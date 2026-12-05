@@ -2,10 +2,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AppContext, EntityInputHandler, TestAppContext, WindowAppearance};
+use gpui::{AppContext, EntityInputHandler, TestAppContext, WindowAppearance, div};
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    MAX_TOASTS, SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone,
+    MAX_TOASTS, OverlayHost, OverlayLayer, SubmitShortcut, TextAreaView, TextInputEvent,
+    TextInputView, ToastQueue, ToastTone,
 };
 
 #[gpui::test]
@@ -134,4 +135,31 @@ fn toast_queue_caps_capacity_and_dismisses_entries(cx: &mut TestAppContext) {
 
         assert!(q.is_empty());
     });
+}
+
+#[test]
+fn overlay_layer_priorities_are_strictly_ordered_and_host_tracks_slots() {
+    let layers = [
+        OverlayLayer::Select,
+        OverlayLayer::Popover,
+        OverlayLayer::ContextMenu,
+        OverlayLayer::Dialog,
+        OverlayLayer::Lightbox,
+        OverlayLayer::Confirm,
+        OverlayLayer::Toast,
+    ];
+
+    for pair in layers.windows(2) {
+        assert!(pair[0].priority() < pair[1].priority());
+    }
+
+    let empty = OverlayHost::new();
+
+    assert!(empty.is_empty());
+
+    let populated = empty
+        .mount(OverlayLayer::Dialog, div())
+        .mount_deferred(OverlayLayer::Popover, div());
+
+    assert!(!populated.is_empty());
 }

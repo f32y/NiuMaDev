@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -243,6 +244,6 @@ impl RenderOnce for ContextMenu {
                 .snap_to_window_with_margin(px(8.0))
                 .child(menu),
         )
-        .with_priority(40)
+        .with_priority(OVERLAY_PRIORITY_CONTEXT_MENU)
     }
 }

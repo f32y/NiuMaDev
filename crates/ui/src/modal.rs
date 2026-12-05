@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
+use crate::overlay_host::{OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_DIALOG};
 use crate::styled_ext::UiSize;
 use crate::theme::ActiveTheme;
 
@@ -22,6 +23,7 @@ pub struct ModalDialog {
     max_height: Option<Pixels>,
     show_close_button: bool,
     dismiss_on_backdrop: bool,
+    priority: usize,
     body: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_close: Option<CloseHandler>,
@@ -37,6 +39,7 @@ impl ModalDialog {
             max_height: None,
             show_close_button: true,
             dismiss_on_backdrop: true,
+            priority: OVERLAY_PRIORITY_DIALOG,
             body: None,
             footer: None,
             on_close: None,
@@ -75,6 +78,12 @@ impl ModalDialog {
 
     pub fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
         self.dismiss_on_backdrop = dismiss;
+
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
 
         self
     }
@@ -231,7 +240,7 @@ impl RenderOnce for ModalDialog {
             });
         }
 
-        deferred(backdrop).with_priority(50)
+        deferred(backdrop).with_priority(self.priority)
     }
 }
 
@@ -324,6 +333,7 @@ impl RenderOnce for ConfirmDialog {
 
         let mut modal = ModalDialog::new(self.id)
             .width(px(440.0))
+            .priority(OVERLAY_PRIORITY_CONFIRM)
             .title(self.title)
             .body(
                 div()

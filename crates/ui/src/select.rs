@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::styled_ext::Disableable;
 use crate::theme::ActiveTheme;
 
@@ -302,7 +303,7 @@ impl RenderOnce for Select {
                             .snap_to_window_with_margin(px(8.0))
                             .child(menu),
                     )
-                    .with_priority(20),
+                    .with_priority(OVERLAY_PRIORITY_SELECT),
                 ),
             );
         }

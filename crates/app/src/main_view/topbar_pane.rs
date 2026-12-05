@@ -1,48 +1,160 @@
+//! Minimal breadcrumb topbar (`Workspace / Chat Title`) with back/forward history,
+//! sidebar toggle, inline title rename, and overflow menu.
+
+use std::cell::Cell;
+
 use gpui::{
-    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, WindowControlArea, div, px,
+    AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, px,
 };
+use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Button, IconButton, IconName, Theme, UiLocale, UiSize, tooltip_text,
+    ActiveLocale, ActiveTheme, Button, ContextMenu, ContextMenuItem, Disableable, IconButton,
+    IconName, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, tooltip_text,
     tooltip_with_shortcut,
 };
 
-use super::{MainViewState, PreviewSection, SIDEBAR_WIDTH};
+use super::ShellOverlayState;
+use crate::app_store::{ActiveSurface, AppStore, TopbarSlice};
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 
 pub(crate) struct TopbarPane {
-    state: Entity<MainViewState>,
+    store: Entity<AppStore>,
+    overlays: Entity<ShellOverlayState>,
+    last_slice: TopbarSlice,
+    rename_chat_id: Option<ChatId>,
+    rename_input: Entity<TextInputView>,
+    more_menu_pos: Option<Point<Pixels>>,
+    render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TopbarPane {
-    pub fn new(state: Entity<MainViewState>, cx: &mut Context<Self>) -> Self {
-        let state_sub = cx.observe(&state, |_this, _state, cx| cx.notify());
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+    pub fn new(
+        store: Entity<AppStore>,
+        overlays: Entity<ShellOverlayState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let last_slice = store.read(cx).topbar_slice(cx);
+        let rename_input = cx.new(|cx| TextInputView::new(cx).placeholder("Conversation title"));
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let next = store.read(cx).topbar_slice(cx);
+
+            if this.last_slice != next {
+                if this.rename_chat_id.as_ref() != next.chat_id.as_ref() {
+                    this.rename_chat_id = None;
+                }
+
+                this.last_slice = next;
+
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            this.last_slice = this.store.read(cx).topbar_slice(cx);
+
+            cx.notify();
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            this.last_slice = this.store.read(cx).topbar_slice(cx);
+
+            cx.notify();
+        });
+
+        let rename_sub = cx.subscribe(&rename_input, |this, input, event, cx| {
+            if matches!(event, TextInputEvent::Submit(_)) {
+                let value = input.read(cx).text().to_string();
+
+                this.commit_inline_rename(value, cx);
+            }
+        });
 
         Self {
-            state,
-            _subscriptions: vec![state_sub, theme_sub, locale_sub],
+            store,
+            overlays,
+            last_slice,
+            rename_chat_id: None,
+            rename_input,
+            more_menu_pos: None,
+            render_count: Cell::new(0),
+            _subscriptions: vec![store_sub, theme_sub, locale_sub, rename_sub],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_count(&self) -> usize {
+        self.render_count.get()
+    }
+
+    fn begin_inline_rename(
+        &mut self,
+        chat_id: ChatId,
+        current_title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_chat_id = Some(chat_id);
+
+        let title = current_title.to_string();
+
+        self.rename_input.update(cx, |input, cx| {
+            input.set_text(title, window, cx);
+
+            let handle = input.focus_handle(cx);
+
+            window.focus(&handle, cx);
+        });
+
+        cx.notify();
+    }
+
+    fn commit_inline_rename(&mut self, value: String, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.rename_chat_id.take() else {
+            return;
+        };
+
+        let trimmed = value.trim().to_string();
+
+        if !trimmed.is_empty() {
+            let result = self
+                .store
+                .update(cx, |store, cx| store.rename_chat(&chat_id, trimmed, cx));
+
+            if let Err(err) = result {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Rename failed",
+                        Some(err.to_string().into()),
+                        cx,
+                    );
+                });
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+        if self.rename_chat_id.take().is_some() {
+            cx.notify();
         }
     }
 }
 
 impl Render for TopbarPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count.set(self.render_count.get() + 1);
+
         let theme = cx.theme();
         let strings = cx.strings();
-        let locale = cx.ui_locale();
-        let state = self.state.read(cx);
-        let sidebar_open = state.sidebar_open;
+        let slice = self.last_slice.clone();
         let is_dark = theme.is_dark();
-
-        let section_title = match state.active_section {
-            PreviewSection::Gallery => strings.gallery,
-            PreviewSection::Settings => strings.settings,
-            PreviewSection::Baseline => strings.baseline,
-        };
 
         let left_inset = if cfg!(target_os = "macos") {
             px(MACOS_TITLEBAR_LEFT_INSET + 6.0)
@@ -50,7 +162,15 @@ impl Render for TopbarPane {
             px(12.0)
         };
 
-        let locale_label = match locale {
+        let left_zone_width = if slice.sidebar_open {
+            px(slice.sidebar_width_px as f32)
+        } else if cfg!(target_os = "macos") {
+            px(MACOS_TITLEBAR_LEFT_INSET + 120.0)
+        } else {
+            px(128.0)
+        };
+
+        let locale_label = match slice.locale {
             ResolvedLocale::En => "中文",
             ResolvedLocale::ZhCn => "EN",
         };
@@ -61,11 +181,16 @@ impl Render for TopbarPane {
             IconName::Moon
         };
 
-        let state_for_sidebar = self.state.clone();
-        let state_for_theme = self.state.clone();
-        let state_for_locale = self.state.clone();
+        let store_sidebar = self.store.clone();
+        let store_back = self.store.clone();
+        let store_forward = self.store.clone();
+        let store_theme = self.store.clone();
+        let store_locale = self.store.clone();
+        let overlays_search = self.overlays.clone();
 
-        div()
+        let breadcrumb = self.render_breadcrumb(&slice, cx);
+
+        let mut root = div()
             .flex()
             .items_center()
             .size_full()
@@ -73,22 +198,63 @@ impl Render for TopbarPane {
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
-                    .w(px(SIDEBAR_WIDTH))
+                    .w(left_zone_width)
+                    .flex_shrink_0()
                     .pl(left_inset)
-                    .pr(px(10.0))
+                    .pr(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .child(
                         IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
                             .size(UiSize::Sm)
                             .ghost()
                             .tooltip(tooltip_with_shortcut("Toggle sidebar", "Cmd+B"))
                             .on_click(move |_event, _window, cx| {
-                                state_for_sidebar.update(cx, |state, cx| {
-                                    state.sidebar_open = !sidebar_open;
-
-                                    cx.notify();
+                                store_sidebar.update(cx, |store, cx| {
+                                    store.toggle_sidebar(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-back", IconName::ArrowLeft)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!slice.can_go_back)
+                            .tooltip(tooltip_text(strings.back))
+                            .on_click(move |_event, _window, cx| {
+                                store_back.update(cx, |store, cx| {
+                                    store.go_back(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-forward", IconName::ArrowRight)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!slice.can_go_forward)
+                            .tooltip(tooltip_text(strings.forward))
+                            .on_click(move |_event, _window, cx| {
+                                store_forward.update(cx, |store, cx| {
+                                    store.go_forward(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-quick-search", IconName::Search)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_with_shortcut("Quick search", "Cmd+K"))
+                            .on_click(move |_event, _window, cx| {
+                                overlays_search.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Info,
+                                        "Quick search",
+                                        Some(SharedString::new_static(
+                                            "Search across workspaces and conversations.",
+                                        )),
+                                        cx,
+                                    );
                                 });
                             }),
                     ),
@@ -100,40 +266,24 @@ impl Render for TopbarPane {
                     .min_w_0()
                     .items_center()
                     .justify_between()
-                    .pr(px(14.0))
+                    .gap(px(12.0))
+                    .pl(px(8.0))
+                    .pr(px(12.0))
+                    .child(breadcrumb)
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
-                            .text_size(px(13.0))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child("NiumaTerm"),
-                            )
-                            .child(div().text_color(theme.fg_muted).child("/"))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.fg_primary)
-                                    .child(section_title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                            .gap(px(4.0))
+                            .flex_shrink_0()
                             .child(
                                 Button::new("topbar-toggle-locale", locale_label)
-                                    .size(UiSize::Sm)
-                                    .soft()
+                                    .size(UiSize::Xs)
+                                    .ghost()
                                     .pill()
                                     .on_click(move |_event, _window, cx| {
-                                        state_for_locale.update(cx, |state, cx| {
-                                            state.toggle_locale(cx);
+                                        store_locale.update(cx, |store, cx| {
+                                            store.toggle_locale(cx);
                                         });
                                     }),
                             )
@@ -143,12 +293,254 @@ impl Render for TopbarPane {
                                     .ghost()
                                     .tooltip(tooltip_text("Toggle appearance"))
                                     .on_click(move |_event, _window, cx| {
-                                        state_for_theme.update(cx, |state, cx| {
-                                            state.toggle_quick_appearance(cx);
+                                        store_theme.update(cx, |store, cx| {
+                                            store.toggle_quick_appearance(cx);
                                         });
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .id("topbar-more-menu-trigger")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                                            cx.stop_propagation();
+
+                                            this.more_menu_pos = Some(event.position);
+
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        IconButton::new(
+                                            "topbar-more-menu-btn",
+                                            IconName::EllipsisVertical,
+                                        )
+                                        .size(UiSize::Sm)
+                                        .ghost()
+                                        .tooltip(tooltip_text("More options")),
+                                    ),
                             ),
                     ),
-            )
+            );
+
+        if let Some(position) = self.more_menu_pos {
+            let store_gallery = self.store.clone();
+            let store_baseline = self.store.clone();
+            let store_settings = self.store.clone();
+            let overlays_add_ws = self.overlays.clone();
+            let this_for_dismiss = cx.entity().clone();
+            let this_close_1 = cx.entity().clone();
+            let this_close_2 = cx.entity().clone();
+            let this_close_3 = cx.entity().clone();
+            let this_close_4 = cx.entity().clone();
+
+            let items = vec![
+                ContextMenuItem::action(strings.add_workspace, move |_window, cx| {
+                    this_close_1.update(cx, |this, cx| {
+                        this.more_menu_pos = None;
+                        cx.notify();
+                    });
+
+                    overlays_add_ws.update(cx, |overlays, cx| {
+                        overlays.open_add_workspace(cx);
+                    });
+                })
+                .with_icon(IconName::Folder),
+                ContextMenuItem::Separator,
+                ContextMenuItem::action(strings.gallery, move |_window, cx| {
+                    this_close_2.update(cx, |this, cx| {
+                        this.more_menu_pos = None;
+                        cx.notify();
+                    });
+
+                    store_gallery.update(cx, |store, cx| {
+                        store.set_surface(ActiveSurface::Gallery, cx);
+                    });
+                })
+                .with_icon(IconName::Palette),
+                ContextMenuItem::action(strings.baseline, move |_window, cx| {
+                    this_close_3.update(cx, |this, cx| {
+                        this.more_menu_pos = None;
+                        cx.notify();
+                    });
+
+                    store_baseline.update(cx, |store, cx| {
+                        store.set_surface(ActiveSurface::Baseline, cx);
+                    });
+                })
+                .with_icon(IconName::Cpu),
+                ContextMenuItem::action(strings.settings, move |_window, cx| {
+                    this_close_4.update(cx, |this, cx| {
+                        this.more_menu_pos = None;
+                        cx.notify();
+                    });
+
+                    store_settings.update(cx, |store, cx| {
+                        store.set_surface(ActiveSurface::Settings, cx);
+                    });
+                })
+                .with_icon(IconName::Settings),
+            ];
+
+            root = root.child(
+                ContextMenu::new("topbar-more-menu", position, items).on_dismiss(
+                    move |_window, cx| {
+                        this_for_dismiss.update(cx, |this, cx| {
+                            this.more_menu_pos = None;
+
+                            cx.notify();
+                        });
+                    },
+                ),
+            );
+        }
+
+        root
+    }
+}
+
+impl TopbarPane {
+    fn render_breadcrumb(&self, slice: &TopbarSlice, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let strings = cx.strings();
+
+        let mut container = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .text_size(px(13.0));
+
+        if slice.active_surface != ActiveSurface::Workspace {
+            let section_label = match slice.active_surface {
+                ActiveSurface::Workspace => "",
+                ActiveSurface::Gallery => strings.gallery,
+                ActiveSurface::Settings => strings.settings,
+                ActiveSurface::Baseline => strings.baseline,
+            };
+
+            let store_home = self.store.clone();
+            let fg_primary = theme.fg_primary;
+
+            return container
+                .child(
+                    div()
+                        .id("breadcrumb-root-app")
+                        .cursor_pointer()
+                        .text_color(theme.fg_muted)
+                        .hover(move |style| style.text_color(fg_primary))
+                        .on_click(move |_event, _window, cx| {
+                            store_home.update(cx, |store, cx| {
+                                store.set_surface(ActiveSurface::Workspace, cx);
+                            });
+                        })
+                        .child("NiumaTerm"),
+                )
+                .child(div().text_color(theme.fg_muted).child("/"))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_primary)
+                        .child(section_label),
+                );
+        }
+
+        let Some(ws_name) = slice.workspace_name.clone() else {
+            return container.child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_primary)
+                    .child("NiumaTerm"),
+            );
+        };
+
+        let store_ws = self.store.clone();
+        let ws_id = slice.workspace_id.clone();
+        let fg_primary = theme.fg_primary;
+
+        container = container.child(
+            div()
+                .id("breadcrumb-workspace")
+                .cursor_pointer()
+                .text_color(if slice.chat_title.is_some() {
+                    theme.fg_muted
+                } else {
+                    theme.fg_primary
+                })
+                .font_weight(if slice.chat_title.is_some() {
+                    FontWeight::NORMAL
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .hover(move |style| style.text_color(fg_primary))
+                .on_click(move |_event, _window, cx| {
+                    if let Some(id) = &ws_id {
+                        store_ws.update(cx, |store, cx| {
+                            store.select_workspace(id, cx);
+                        });
+                    }
+                })
+                .child(ws_name),
+        );
+
+        let Some(chat_id) = slice.chat_id.clone() else {
+            return container;
+        };
+
+        let chat_title = slice
+            .chat_title
+            .clone()
+            .unwrap_or_else(|| "New Chat".to_string());
+
+        container = container.child(div().text_color(theme.fg_muted).child("/"));
+
+        if self.rename_chat_id.as_ref() == Some(&chat_id) {
+            let input = self.rename_input.clone();
+
+            return container.child(
+                div()
+                    .w(px(260.0))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+
+                            this.cancel_inline_rename(cx);
+                        }
+                    }))
+                    .child(input),
+            );
+        }
+
+        let title_for_rename = chat_title.clone();
+        let chat_id_for_rename = chat_id.clone();
+
+        container.child(
+            div()
+                .id("breadcrumb-chat-title")
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        if event.click_count >= 2 {
+                            cx.stop_propagation();
+
+                            this.begin_inline_rename(
+                                chat_id_for_rename.clone(),
+                                &title_for_rename,
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .child(chat_title),
+        )
     }
 }

@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -240,6 +241,8 @@ impl RenderOnce for ToastViewport {
             stack = stack.child(card);
         }
 
-        deferred(stack).with_priority(60).into_any_element()
+        deferred(stack)
+            .with_priority(OVERLAY_PRIORITY_TOAST)
+            .into_any_element()
     }
 }

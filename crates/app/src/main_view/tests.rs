@@ -1,24 +1,36 @@
 use std::time::Instant;
 
 use gpui::{TestAppContext, WindowAppearance};
-use nmt_protocol::state::ResolvedLocale;
+use nmt_protocol::chat::ChatPhase;
+use nmt_protocol::id::ChatId;
+use nmt_protocol::state::{LocalePreference, ResolvedLocale, ThemePreference};
 use nmt_ui::{ActiveLocale, ActiveTheme};
+use tempfile::TempDir;
 
-use crate::main_view::{MainView, PreviewSection};
+use crate::app_store::{
+    ActiveSurface, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH,
+};
+use crate::main_view::MainView;
+use crate::runtime_bridge::RuntimeBridge;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
 };
 
 #[gpui::test]
-async fn main_view_mounts_and_switches_sections_and_theme(cx: &mut TestAppContext) {
+async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
     cx.update(|cx| {
         gpui_tokio::init(cx);
         nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
-    let (view, visual_cx) =
-        cx.add_window_view(|window, cx| MainView::new(Instant::now(), window, cx));
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
 
     visual_cx.run_until_parked();
 
@@ -26,26 +38,300 @@ async fn main_view_mounts_and_switches_sections_and_theme(cx: &mut TestAppContex
 
     assert!(tokio_ready);
 
-    let initial_section = view.read_with(visual_cx, |main_view, cx| main_view.active_section(cx));
+    let initial_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
 
-    assert_eq!(initial_section, PreviewSection::Gallery);
+    assert_eq!(initial_surface, ActiveSurface::Workspace);
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.set_section(PreviewSection::Settings, cx);
+        main_view.set_surface(ActiveSurface::Settings, cx);
         main_view.toggle_quick_appearance(cx);
         main_view.toggle_locale(cx);
     });
 
     visual_cx.run_until_parked();
 
-    let updated_section = view.read_with(visual_cx, |main_view, cx| main_view.active_section(cx));
+    let updated_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
 
-    assert_eq!(updated_section, PreviewSection::Settings);
+    assert_eq!(updated_surface, ActiveSurface::Settings);
 
     let (is_dark, locale) = visual_cx.update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
 
     assert!(is_dark);
     assert_eq!(locale, ResolvedLocale::ZhCn);
+
+    // Reopen SQLite from disk and verify preferences survived restart.
+    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+
+    assert_eq!(
+        hydrated.persisted_app_state.preferences.locale,
+        LocalePreference::ZhCn
+    );
+    assert_eq!(
+        hydrated.persisted_app_state.preferences.theme,
+        ThemePreference::Dark
+    );
+}
+
+#[gpui::test]
+async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let (ws_alpha, chat_1, chat_2, forked) = store.update(visual_cx, |store, cx| {
+        assert!(!store.providers().is_empty(), "default providers seeded");
+
+        let ws_a = store
+            .add_workspace("/tmp/alpha-repo".to_string(), Some("Alpha".to_string()), cx)
+            .expect("add alpha workspace");
+
+        let ws_b = store
+            .add_workspace("/tmp/beta-repo".to_string(), None, cx)
+            .expect("add beta workspace");
+
+        assert_eq!(ws_b.name, "beta-repo");
+
+        let c1 = store
+            .create_chat(
+                Some(ws_a.id.clone()),
+                None,
+                Some("First Task".to_string()),
+                cx,
+            )
+            .expect("create chat 1");
+
+        let c2 = store
+            .create_chat(
+                Some(ws_b.id.clone()),
+                None,
+                Some("Second Task".to_string()),
+                cx,
+            )
+            .expect("create chat 2");
+
+        store
+            .rename_chat(&c1.chat_id, "Renamed Alpha Task".to_string(), cx)
+            .expect("rename chat 1");
+
+        let fork = store.fork_chat(&c1.chat_id, cx).expect("fork chat 1");
+
+        assert!(fork.title.contains("Renamed Alpha Task"));
+
+        (ws_a, c1, c2, fork)
+    });
+
+    visual_cx.run_until_parked();
+
+    // Back/forward history navigation walks fork -> chat_2 -> chat_1 and forward again.
+    store.update(visual_cx, |store, cx| {
+        assert_eq!(store.active_chat_id(), Some(&forked.chat_id));
+        assert!(store.can_go_back());
+        assert!(!store.can_go_forward());
+
+        assert!(store.go_back(cx));
+        assert_eq!(store.active_chat_id(), Some(&chat_2.chat_id));
+        assert!(store.can_go_forward());
+
+        assert!(store.go_back(cx));
+        assert_eq!(store.active_chat_id(), Some(&chat_1.chat_id));
+        assert_eq!(
+            store.topbar_slice(cx).chat_title.as_deref(),
+            Some("Renamed Alpha Task")
+        );
+        assert_eq!(
+            store.topbar_slice(cx).workspace_name.as_deref(),
+            Some("Alpha")
+        );
+
+        assert!(store.go_forward(cx));
+        assert_eq!(store.active_chat_id(), Some(&chat_2.chat_id));
+    });
+
+    // Hibernate and resume roundtrip updates state and LRU membership.
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_2.chat_id, cx);
+
+        let active = store.active_chat().expect("active chat present");
+
+        assert!(active.hibernated);
+        assert!(!store.background_views().contains(&chat_2.chat_id));
+
+        store.resume_chat(&chat_2.chat_id, cx);
+
+        let resumed = store.active_chat().expect("resumed chat present");
+
+        assert!(!resumed.hibernated);
+        assert!(store.background_views().contains(&chat_2.chat_id));
+    });
+
+    // Sidebar width clamping and persistence.
+    store.update(visual_cx, |store, cx| {
+        store.set_sidebar_width_live(90.0, cx);
+
+        assert_eq!(store.sidebar_width(), SIDEBAR_MIN_WIDTH);
+
+        store.commit_sidebar_width(900.0, cx);
+
+        assert_eq!(store.sidebar_width(), SIDEBAR_MAX_WIDTH);
+
+        store.commit_sidebar_width(312.0, cx);
+
+        assert_eq!(store.sidebar_width(), 312.0);
+    });
+
+    // Delete forked chat and verify persistence on reopen.
+    store.update(visual_cx, |store, cx| {
+        store.delete_chat(&forked.chat_id, cx).expect("delete fork");
+
+        assert!(
+            !store
+                .chats()
+                .iter()
+                .any(|chat| chat.chat_id == forked.chat_id)
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+
+    assert_eq!(hydrated.workspaces.len(), 2);
+    assert_eq!(hydrated.workspaces[0].id, ws_alpha.id);
+    assert_eq!(hydrated.chats.len(), 2);
+    assert!(
+        hydrated
+            .chats
+            .iter()
+            .any(|chat| chat.chat_id == chat_1.chat_id && chat.title == "Renamed Alpha Task")
+    );
+    assert_eq!(hydrated.persisted_app_state.desktop_ui.sidebar_width, 312);
+}
+
+#[gpui::test]
+async fn background_chat_phase_update_isolates_topbar_and_active_workspace_pane(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace("/tmp/iso-repo".to_string(), Some("Iso".to_string()), cx)
+            .expect("add workspace");
+
+        let c_bg = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Background".to_string()),
+                cx,
+            )
+            .expect("create bg chat");
+
+        let c_active = store
+            .create_chat(Some(ws.id), None, Some("Active".to_string()), cx)
+            .expect("create active chat");
+
+        (c_bg, c_active)
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
+        Some(active_chat.chat_id)
+    );
+
+    let (topbar_before, workspace_before, sidebar_before) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.workspace_render_count(cx),
+            v.sidebar_render_count(cx),
+        )
+    });
+
+    // Mutate only the background chat's status multiple times.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let (topbar_after, workspace_after, sidebar_after) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.topbar_render_count(cx),
+            v.workspace_render_count(cx),
+            v.sidebar_render_count(cx),
+        )
+    });
+
+    assert_eq!(
+        topbar_after, topbar_before,
+        "TopbarPane must not rerender on background chat phase changes"
+    );
+    assert_eq!(
+        workspace_after, workspace_before,
+        "WorkspacePane must not rerender on background chat phase changes"
+    );
+    assert!(
+        sidebar_after > sidebar_before,
+        "SidebarPane should update its status dot for background chat phase changes"
+    );
+}
+
+#[test]
+fn background_view_lru_evicts_oldest_beyond_capacity() {
+    let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);
+
+    let ids: Vec<_> = (0..7).map(|i| ChatId::from(format!("chat-{i}"))).collect();
+
+    for id in &ids[..5] {
+        assert_eq!(lru.touch(id.clone()), None);
+    }
+
+    assert_eq!(lru.len(), 5);
+
+    // Touching chat-0 refreshes it so chat-1 becomes the oldest candidate for eviction.
+    assert_eq!(lru.touch(ids[0].clone()), None);
+    assert_eq!(lru.touch(ids[5].clone()), Some(ids[1].clone()));
+    assert_eq!(lru.touch(ids[6].clone()), Some(ids[2].clone()));
+    assert!(lru.contains(&ids[0]));
+    assert!(!lru.contains(&ids[1]));
+    assert!(!lru.contains(&ids[2]));
+    assert_eq!(lru.len(), 5);
 }
 
 #[gpui::test]

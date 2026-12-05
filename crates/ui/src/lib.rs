@@ -10,9 +10,15 @@ pub use crate::context_menu::{ContextMenu, ContextMenuItem};
 pub use crate::i18n::{ActiveLocale, UiLocale, UiStrings};
 pub use crate::icon::{Icon, ProviderIcon, Spinner};
 pub use crate::modal::{ConfirmDialog, ModalDialog};
+pub use crate::overlay_host::{
+    OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
+    OVERLAY_PRIORITY_LIGHTBOX, OVERLAY_PRIORITY_POPOVER, OVERLAY_PRIORITY_SELECT,
+    OVERLAY_PRIORITY_TOAST, OverlayHost, OverlayLayer,
+};
 pub use crate::pane_slot::PaneSlot;
 pub use crate::progress::{ContextUsageRing, ProgressBar};
 pub use crate::radio::Radio;
+pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
 pub use crate::scrollbar::Scrollbar;
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
@@ -42,9 +48,11 @@ pub mod context_menu;
 pub mod i18n;
 pub mod icon;
 pub mod modal;
+pub mod overlay_host;
 pub mod pane_slot;
 pub mod progress;
 pub mod radio;
+pub mod resizable_split;
 pub mod scrollbar;
 pub mod segmented_control;
 pub mod select;

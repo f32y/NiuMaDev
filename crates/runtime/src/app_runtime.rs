@@ -5,14 +5,24 @@ use std::sync::Arc;
 use nmt_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmt_protocol::mcp::McpServerConfig;
-use nmt_protocol::provider::{ACP_PRESETS, ProviderConfig, ProviderOptions};
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmt_protocol::provider::{
+    ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
+    BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
+    ClaudeProviderOptions, CodexProviderOptions, DshProviderOptions, ProviderConfig,
+    ProviderOptions,
+};
+use nmt_protocol::state::{
+    AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
+};
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
-use nmt_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord};
+use nmt_storage::records::{
+    ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
+};
 use parking_lot::Mutex;
 use serde_json::Map;
 use tokio::sync::{broadcast, mpsc};
@@ -275,6 +285,14 @@ impl AppRuntime {
         }))
     }
 
+    pub fn db(&self) -> &Arc<Mutex<SqliteDatabase>> {
+        &self.db
+    }
+
+    pub fn blobs(&self) -> &Arc<BlobStore> {
+        &self.blobs
+    }
+
     pub fn mcp_server(&self) -> &Arc<BuiltinMcpServer> {
         &self.mcp_server
     }
@@ -285,6 +303,75 @@ impl AppRuntime {
 
     pub fn git_branch(&self) -> &GitBranchReader {
         &self.git_branch
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, RuntimeError> {
+        Ok(self.db.lock().list_workspaces()?)
+    }
+
+    pub fn upsert_workspace(
+        &self,
+        workspace: &WorkspaceConfig,
+        sort_order: Option<i64>,
+    ) -> Result<(), RuntimeError> {
+        self.db.lock().upsert_workspace(workspace, sort_order)?;
+        self.file_index.invalidate(Some(&workspace.id));
+
+        Ok(())
+    }
+
+    pub fn delete_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<ChatId>, RuntimeError> {
+        self.file_index.invalidate(Some(workspace_id));
+
+        Ok(self.db.lock().delete_workspace(workspace_id)?)
+    }
+
+    pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
+        Ok(self.db.lock().list_providers()?)
+    }
+
+    pub fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), RuntimeError> {
+        Ok(self.db.lock().upsert_provider(provider, now_ms())?)
+    }
+
+    pub fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
+        let existing = self.db.lock().list_providers()?;
+
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+
+        let defaults = default_builtin_providers();
+        let now = now_ms();
+
+        {
+            let db = self.db.lock();
+
+            for provider in &defaults {
+                db.upsert_provider(provider, now)?;
+            }
+        }
+
+        Ok(defaults)
+    }
+
+    pub fn get_persisted_app_state(&self) -> Result<PersistedAppState, RuntimeError> {
+        Ok(self.db.lock().get_persisted_app_state()?)
+    }
+
+    pub fn patch_app_state(
+        &self,
+        preferences_patch: Option<AppPreferencesPatch>,
+        desktop_ui_patch: Option<DesktopUiStatePatch>,
+    ) -> Result<PatchedAppState, RuntimeError> {
+        Ok(self.db.lock().patch_persisted_app_state(
+            preferences_patch,
+            desktop_ui_patch,
+            now_ms(),
+        )?)
     }
 
     pub fn effective_mcp_servers(
@@ -300,8 +387,174 @@ impl AppRuntime {
         self.active_chats.lock().get(chat_id).cloned()
     }
 
+    pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, RuntimeError> {
+        Ok(self.db.lock().get_chat(chat_id)?)
+    }
+
     pub fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, RuntimeError> {
         Ok(self.db.lock().list_chats(filter)?)
+    }
+
+    /// Creates a persisted local chat record immediately without launching the CLI yet.
+    pub fn create_local_chat(
+        &self,
+        workspace_id: &WorkspaceId,
+        provider: &ProviderConfig,
+        cwd: String,
+        title: Option<String>,
+    ) -> Result<ChatRecord, RuntimeError> {
+        let now = now_ms();
+        let chat_id = ChatId::from(Uuid::new_v4().to_string());
+
+        let resolved_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("New Chat")
+            .to_string();
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: workspace_id.clone(),
+            provider_id: provider.id.clone(),
+            provider_kind: provider.kind(),
+            backend_id: provider.id.as_str().to_string(),
+            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+            cwd,
+            title: resolved_title,
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: now as i64,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        self.db.lock().upsert_chat(&record)?;
+
+        Ok(record)
+    }
+
+    /// Duplicates a persisted chat record and its transcript history without requiring a live CLI.
+    pub fn fork_local_chat(
+        &self,
+        source_chat_id: &ChatId,
+        title: Option<String>,
+    ) -> Result<ChatRecord, RuntimeError> {
+        let source = self
+            .db
+            .lock()
+            .get_chat(source_chat_id)?
+            .ok_or_else(|| RuntimeError::not_found("Source chat not found"))?;
+
+        let now = now_ms();
+        let chat_id = ChatId::from(Uuid::new_v4().to_string());
+
+        let resolved_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} (Fork)", source.title));
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: source.workspace_id,
+            provider_id: source.provider_id,
+            provider_kind: source.provider_kind,
+            backend_id: source.backend_id,
+            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+            cwd: source.cwd,
+            title: resolved_title,
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: source.chat_kind,
+            parent_chat_id: Some(source_chat_id.clone()),
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: now as i64,
+            last_mode_id: source.last_mode_id,
+            last_model_id: source.last_model_id,
+            last_thought_level: source.last_thought_level,
+            usage: source.usage,
+            plan: source.plan,
+            backend_meta: source.backend_meta,
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        self.db
+            .lock()
+            .fork_chat_record(&record, source_chat_id, i64::MAX)?;
+
+        Ok(record)
+    }
+
+    pub fn update_chat_title(
+        &self,
+        chat_id: &ChatId,
+        title: String,
+    ) -> Result<Option<ChatRecord>, RuntimeError> {
+        let trimmed = title.trim().to_string();
+
+        if trimmed.is_empty() {
+            return Err(RuntimeError::invalid_request(
+                "Chat title must not be empty",
+            ));
+        }
+
+        let patch = ChatRecordPatch {
+            title: Some(trimmed),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        Ok(self.db.lock().update_chat(chat_id, &patch)?)
+    }
+
+    pub fn set_chat_lifecycle(
+        &self,
+        chat_id: &ChatId,
+        lifecycle: ChatLifecycle,
+    ) -> Result<Option<ChatRecord>, RuntimeError> {
+        let patch = ChatRecordPatch {
+            lifecycle: Some(lifecycle),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        Ok(self.db.lock().update_chat(chat_id, &patch)?)
+    }
+
+    pub fn load_history_tail(
+        &self,
+        chat_id: &ChatId,
+        page_size: usize,
+    ) -> Result<TranscriptPage, RuntimeError> {
+        Ok(self.db.lock().get_transcript_tail(chat_id, page_size)?)
+    }
+
+    pub fn load_history_page(
+        &self,
+        chat_id: &ChatId,
+        before_index: usize,
+        page_size: usize,
+    ) -> Result<TranscriptPage, RuntimeError> {
+        Ok(self
+            .db
+            .lock()
+            .get_transcript_page(chat_id, before_index, page_size)?)
     }
 
     pub async fn create_chat(
@@ -1048,4 +1301,85 @@ fn collect_provider_env(provider: &ProviderConfig) -> (BTreeMap<String, String>,
     }
 
     (overrides, unset_env)
+}
+
+/// Returns the default built-in provider configurations seeded into a fresh SQLite database.
+pub fn default_builtin_providers() -> Vec<ProviderConfig> {
+    vec![
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_ANTIGRAVITY_PROVIDER_ID),
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            accent_color: Some("#2f75c3".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+                binary_path: String::new(),
+                allow_bypass_permissions: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_CLAUDE_CODE_PROVIDER_ID),
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: Some("#d97706".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: String::new(),
+                config_dir: String::new(),
+                allow_bypass_permissions: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 1,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_CODEX_PROVIDER_ID),
+            name: "Codex".to_string(),
+            icon: "codex".to_string(),
+            accent_color: Some("#10b981".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Codex(CodexProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 2,
+        },
+        ProviderConfig {
+            id: ProviderId::from(BUILTIN_DSH_PROVIDER_ID),
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: Some("#6366f1".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 3,
+        },
+    ]
 }

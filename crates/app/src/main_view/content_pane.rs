@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
-use nmt_protocol::state::ResolvedLocale;
+use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, ChoiceCard,
     Collapsible, ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing,
@@ -19,8 +19,16 @@ use nmt_ui::{
     tooltip_with_shortcut,
 };
 
-use super::{AppearanceChoice, INSET_MARGIN, LayoutPreset, MainViewState, PreviewSection};
+use super::INSET_MARGIN;
+use crate::app_store::{ActiveSurface, AppStore};
 use crate::memory::{format_mib, reclaim_unused_memory};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum LayoutPreset {
+    KnowledgeWork,
+    #[default]
+    SoftwareEngineering,
+}
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#2F75C3", "Blue"),
@@ -46,7 +54,7 @@ enum ActiveDialog {
 }
 
 pub(crate) struct ContentPane {
-    state: Entity<MainViewState>,
+    store: Entity<AppStore>,
     scroll_handle: ScrollHandle,
     toasts: Entity<ToastQueue>,
     search_input: Entity<TextInputView>,
@@ -71,12 +79,14 @@ pub(crate) struct ContentPane {
     local_permission_index: usize,
     remote_permission_index: usize,
     settings_advanced_open: bool,
+    layout_preset: LayoutPreset,
+    auto_scroll: bool,
     _tokio_probe_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ContentPane {
-    pub fn new(started_at: Instant, state: Entity<MainViewState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(started_at: Instant, store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
         let cold_start_duration = started_at.elapsed();
         let memory_snapshot = read_process_memory();
         let probe_task = Tokio::spawn(cx, async {});
@@ -122,20 +132,21 @@ impl ContentPane {
 
         let prompt_area_for_state = prompt_area.clone();
 
-        let state_sub = cx.observe(&state, move |this, state, cx| {
+        let state_sub = cx.observe(&store, move |this, store, cx| {
             this.open_select = None;
 
-            let shortcut = if state.read(cx).send_shortcut_index == 1 {
-                SubmitShortcut::CmdEnter
-            } else {
-                SubmitShortcut::Enter
+            let shortcut = match store.read(cx).preferences().send_shortcut {
+                SendShortcut::ModEnter => SubmitShortcut::CmdEnter,
+                SendShortcut::Enter => SubmitShortcut::Enter,
             };
 
             prompt_area_for_state.update(cx, |area, cx| {
                 area.set_submit_shortcut(shortcut, cx);
             });
 
-            cx.notify();
+            if store.read(cx).active_surface() != ActiveSurface::Workspace {
+                cx.notify();
+            }
         });
 
         let toasts_sub = cx.observe(&toasts, |_this, _toasts, cx| cx.notify());
@@ -169,7 +180,7 @@ impl ContentPane {
             });
 
         Self {
-            state,
+            store,
             scroll_handle: ScrollHandle::new(),
             toasts,
             search_input,
@@ -194,6 +205,8 @@ impl ContentPane {
             local_permission_index: 1,
             remote_permission_index: 3,
             settings_advanced_open: false,
+            layout_preset: LayoutPreset::SoftwareEngineering,
+            auto_scroll: true,
             _tokio_probe_task,
             _subscriptions: vec![
                 state_sub,
@@ -757,20 +770,21 @@ impl ContentPane {
         let theme = cx.theme();
         let strings = cx.strings();
         let locale = cx.ui_locale();
-        let state = self.state.read(cx);
+        let store = self.store.read(cx);
+        let prefs = store.preferences();
 
-        let appearance_index = match state.appearance_choice {
-            AppearanceChoice::System => 0,
-            AppearanceChoice::Light => 1,
-            AppearanceChoice::Dark => 2,
+        let appearance_index = match prefs.theme {
+            ThemePreference::System => 0,
+            ThemePreference::Light => 1,
+            ThemePreference::Dark => 2,
         };
 
-        let contrast_index = match state.contrast {
+        let contrast_index = match store.contrast() {
             ThemeContrast::Default => 0,
             ThemeContrast::Strong => 1,
         };
 
-        let preset_index = match state.theme_id {
+        let preset_index = match prefs.light_theme_id.as_str() {
             "ocean" => 1,
             "grove" => 2,
             _ => 0,
@@ -781,11 +795,20 @@ impl ContentPane {
             ResolvedLocale::ZhCn => 1,
         };
 
-        let layout_preset = state.layout_preset;
-        let queued_index = state.queued_behavior_index;
-        let send_index = state.send_shortcut_index;
-        let auto_scroll = state.auto_scroll;
-        let notifications = state.notifications_enabled;
+        let layout_preset = self.layout_preset;
+
+        let queued_index = match prefs.busy_submit_behavior {
+            BusySubmitBehavior::Queue => 0,
+            BusySubmitBehavior::Steer => 1,
+        };
+
+        let send_index = match prefs.send_shortcut {
+            SendShortcut::Enter => 0,
+            SendShortcut::ModEnter => 1,
+        };
+
+        let auto_scroll = self.auto_scroll;
+        let notifications = prefs.notify_on_turn_complete;
         let advanced_open = self.settings_advanced_open;
         let local_perm_idx = self.local_permission_index;
         let remote_perm_idx = self.remote_permission_index;
@@ -796,32 +819,25 @@ impl ContentPane {
         let preset_open = self.open_select == Some(ActiveSelect::SettingsThemePreset);
         let mic_open = self.open_select == Some(ActiveSelect::SettingsMicrophone);
 
-        let state_kw = self.state.clone();
-        let state_se = self.state.clone();
-        let state_appearance = self.state.clone();
-        let state_contrast = self.state.clone();
-        let state_preset = self.state.clone();
-        let state_locale = self.state.clone();
-        let state_queued = self.state.clone();
-        let state_send = self.state.clone();
-        let state_scroll = self.state.clone();
-        let state_notify = self.state.clone();
+        let store_appearance = self.store.clone();
+        let store_contrast = self.store.clone();
+        let store_preset = self.store.clone();
+        let store_locale = self.store.clone();
+        let store_queued = self.store.clone();
+        let store_send = self.store.clone();
+        let store_notify = self.store.clone();
 
         let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(6.0));
 
         for (index, (hex, _name)) in ACCENT_SWATCHES.iter().enumerate() {
-            let state_swatch = self.state.clone();
+            let store_swatch = self.store.clone();
             let hex_val = *hex;
 
             swatch_row = swatch_row.child(
                 ColorSwatchPill::new(("accent-swatch", index), hex_val).on_click(
                     move |_event, _window, cx| {
-                        state_swatch.update(cx, |state, cx| {
-                            state.accent_override = Some(hex_val);
-
-                            state.apply_theme(cx);
-
-                            cx.notify();
+                        store_swatch.update(cx, |store, cx| {
+                            store.set_accent_color(Some(hex_val), cx);
                         });
                     },
                 ),
@@ -978,16 +994,14 @@ impl ContentPane {
                         appearance_index,
                     )
                     .on_select(move |&index, _window, cx| {
-                        state_appearance.update(cx, |state, cx| {
-                            state.appearance_choice = match index {
-                                1 => AppearanceChoice::Light,
-                                2 => AppearanceChoice::Dark,
-                                _ => AppearanceChoice::System,
+                        store_appearance.update(cx, |store, cx| {
+                            let next = match index {
+                                1 => ThemePreference::Light,
+                                2 => ThemePreference::Dark,
+                                _ => ThemePreference::System,
                             };
 
-                            state.apply_theme(cx);
-
-                            cx.notify();
+                            store.set_theme_preference(next, cx);
                         });
                     }),
                 ),
@@ -1003,16 +1017,14 @@ impl ContentPane {
                         contrast_index,
                     )
                     .on_select(move |&index, _window, cx| {
-                        state_contrast.update(cx, |state, cx| {
-                            state.contrast = if index == 1 {
+                        store_contrast.update(cx, |store, cx| {
+                            let contrast = if index == 1 {
                                 ThemeContrast::Strong
                             } else {
                                 ThemeContrast::Default
                             };
 
-                            state.apply_theme(cx);
-
-                            cx.notify();
+                            store.set_contrast(contrast, cx);
                         });
                     }),
                 ),
@@ -1033,18 +1045,15 @@ impl ContentPane {
                         this.set_open_select(ActiveSelect::SettingsThemePreset, open, cx);
                     }))
                     .on_select(move |&index, _window, cx| {
-                        state_preset.update(cx, |state, cx| {
-                            state.theme_id = match index {
+                        store_preset.update(cx, |store, cx| {
+                            let theme_id = match index {
                                 1 => "ocean",
                                 2 => "grove",
                                 _ => "default",
                             };
 
-                            state.accent_override = None;
-
-                            state.apply_theme(cx);
-
-                            cx.notify();
+                            store.set_accent_color(None, cx);
+                            store.set_theme_id(theme_id, cx);
                         });
                     }),
                 ),
@@ -1057,15 +1066,17 @@ impl ContentPane {
                         locale_index,
                     )
                     .on_select(move |&index, _window, cx| {
-                        let next = if index == 1 {
+                        let target = if index == 1 {
                             ResolvedLocale::ZhCn
                         } else {
                             ResolvedLocale::En
                         };
 
-                        UiLocale::set(cx, next);
-
-                        state_locale.update(cx, |_state, cx| cx.notify());
+                        store_locale.update(cx, |store, cx| {
+                            if store.resolved_locale() != target {
+                                store.toggle_locale(cx);
+                            }
+                        });
                     }),
                 ),
             )
@@ -1117,13 +1128,11 @@ impl ContentPane {
                                 )
                                 .icon(IconName::Briefcase)
                                 .selected(layout_preset == LayoutPreset::KnowledgeWork)
-                                .on_click(move |_event, _window, cx| {
-                                    state_kw.update(cx, |state, cx| {
-                                        state.layout_preset = LayoutPreset::KnowledgeWork;
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.layout_preset = LayoutPreset::KnowledgeWork;
 
-                                        cx.notify();
-                                    });
-                                }),
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 ChoiceCard::new(
@@ -1133,13 +1142,11 @@ impl ContentPane {
                                 )
                                 .icon(IconName::Wrench)
                                 .selected(layout_preset == LayoutPreset::SoftwareEngineering)
-                                .on_click(move |_event, _window, cx| {
-                                    state_se.update(cx, |state, cx| {
-                                        state.layout_preset = LayoutPreset::SoftwareEngineering;
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.layout_preset = LayoutPreset::SoftwareEngineering;
 
-                                        cx.notify();
-                                    });
-                                }),
+                                    cx.notify();
+                                })),
                             ),
                     ),
             )
@@ -1160,10 +1167,14 @@ impl ContentPane {
                                     queued_index,
                                 )
                                 .on_select(move |&index, _window, cx| {
-                                    state_queued.update(cx, |state, cx| {
-                                        state.queued_behavior_index = index;
+                                    store_queued.update(cx, |store, cx| {
+                                        let next = if index == 1 {
+                                            BusySubmitBehavior::Steer
+                                        } else {
+                                            BusySubmitBehavior::Queue
+                                        };
 
-                                        cx.notify();
+                                        store.set_busy_submit_behavior(next, cx);
                                     });
                                 }),
                             ),
@@ -1181,10 +1192,14 @@ impl ContentPane {
                                     send_index,
                                 )
                                 .on_select(move |&index, _window, cx| {
-                                    state_send.update(cx, |state, cx| {
-                                        state.send_shortcut_index = index;
+                                    store_send.update(cx, |store, cx| {
+                                        let next = if index == 1 {
+                                            SendShortcut::ModEnter
+                                        } else {
+                                            SendShortcut::Enter
+                                        };
 
-                                        cx.notify();
+                                        store.set_send_shortcut(next, cx);
                                     });
                                 }),
                             ),
@@ -1194,13 +1209,11 @@ impl ContentPane {
                             .description("Keep the viewport anchored at the latest streaming turn.")
                             .control(
                                 ToggleSwitch::new("settings-auto-scroll", auto_scroll).on_toggle(
-                                    move |&checked, _window, cx| {
-                                        state_scroll.update(cx, |state, cx| {
-                                            state.auto_scroll = checked;
+                                    cx.listener(|this, &checked, _window, cx| {
+                                        this.auto_scroll = checked;
 
-                                            cx.notify();
-                                        });
-                                    },
+                                        cx.notify();
+                                    }),
                                 ),
                             ),
                     )
@@ -1210,10 +1223,8 @@ impl ContentPane {
                             .control(
                                 ToggleSwitch::new("settings-notifications", notifications)
                                     .on_toggle(move |&checked, _window, cx| {
-                                        state_notify.update(cx, |state, cx| {
-                                            state.notifications_enabled = checked;
-
-                                            cx.notify();
+                                        store_notify.update(cx, |store, cx| {
+                                            store.set_notifications_enabled(checked, cx);
                                         });
                                     }),
                             ),
@@ -1469,12 +1480,14 @@ impl ContentPane {
 
 impl Render for ContentPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_section = self.state.read(cx).active_section;
+        let active_surface = self.store.read(cx).active_surface();
 
-        let inner = match active_section {
-            PreviewSection::Gallery => self.render_gallery(cx).into_any_element(),
-            PreviewSection::Settings => self.render_settings(cx).into_any_element(),
-            PreviewSection::Baseline => self.render_baseline(cx).into_any_element(),
+        let inner = match active_surface {
+            ActiveSurface::Gallery | ActiveSurface::Workspace => {
+                self.render_gallery(cx).into_any_element()
+            }
+            ActiveSurface::Settings => self.render_settings(cx).into_any_element(),
+            ActiveSurface::Baseline => self.render_baseline(cx).into_any_element(),
         };
 
         let mut root = div()

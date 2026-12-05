@@ -1,0 +1,1331 @@
+//! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
+//! background view LRU eviction, and persisted preferences.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::Path;
+
+use anyhow::{Context as _, Result, bail};
+use gpui::{App, Context, WindowAppearance};
+use nmt_protocol::chat::ChatPhase;
+use nmt_protocol::id::{ChatId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::provider::{ProviderConfig, ProviderKind};
+use nmt_protocol::state::{
+    AppPreferences, AppPreferencesPatch, BusySubmitBehavior, DesktopUiStatePatch, LocalePreference,
+    ResolvedLocale, SendShortcut, ThemePreference,
+};
+use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
+use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_storage::records::ChatRecord;
+use nmt_ui::{ActiveLocale, ActiveTheme, Theme, ThemeContrast, UiLocale, is_dark_window};
+use uuid::Uuid;
+
+use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
+
+pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
+pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
+pub const SIDEBAR_MAX_WIDTH: f32 = 400.0;
+pub const MAX_CACHED_BACKGROUND_VIEWS: usize = 5;
+pub const MAX_NAV_HISTORY: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ActiveSurface {
+    #[default]
+    Workspace,
+    Gallery,
+    Settings,
+    Baseline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatSummary {
+    pub chat_id: ChatId,
+    pub workspace_id: WorkspaceId,
+    pub provider_id: ProviderId,
+    pub provider_kind: ProviderKind,
+    pub cwd: String,
+    pub title: String,
+    pub phase: ChatPhase,
+    pub hibernated: bool,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl From<ChatRecord> for ChatSummary {
+    fn from(record: ChatRecord) -> Self {
+        Self {
+            chat_id: record.chat_id,
+            workspace_id: record.workspace_id,
+            provider_id: record.provider_id,
+            provider_kind: record.provider_kind,
+            cwd: record.cwd,
+            title: record.title,
+            phase: ChatPhase::Idle,
+            hibernated: false,
+            created_at_ms: record.created_at_ms,
+            updated_at_ms: record.updated_at_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavTarget {
+    pub surface: ActiveSurface,
+    pub workspace_id: Option<WorkspaceId>,
+    pub chat_id: Option<ChatId>,
+}
+
+/// Bounded browser-style back/forward stack for workspace and chat navigation.
+#[derive(Clone, Debug, Default)]
+pub struct NavHistory {
+    entries: Vec<NavTarget>,
+    cursor: usize,
+}
+
+impl NavHistory {
+    pub fn new(initial: NavTarget) -> Self {
+        Self {
+            entries: vec![initial],
+            cursor: 0,
+        }
+    }
+
+    pub fn current(&self) -> Option<&NavTarget> {
+        self.entries.get(self.cursor)
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.cursor + 1 < self.entries.len()
+    }
+
+    pub fn push(&mut self, target: NavTarget) {
+        if self.current() == Some(&target) {
+            return;
+        }
+
+        if self.cursor + 1 < self.entries.len() {
+            self.entries.truncate(self.cursor + 1);
+        }
+
+        self.entries.push(target);
+
+        if self.entries.len() > MAX_NAV_HISTORY {
+            let overflow = self.entries.len() - MAX_NAV_HISTORY;
+
+            self.entries.drain(0..overflow);
+        }
+
+        self.cursor = self.entries.len().saturating_sub(1);
+    }
+
+    pub fn go_back(&mut self) -> Option<NavTarget> {
+        if !self.can_go_back() {
+            return None;
+        }
+
+        self.cursor -= 1;
+
+        self.current().cloned()
+    }
+
+    pub fn go_forward(&mut self) -> Option<NavTarget> {
+        if !self.can_go_forward() {
+            return None;
+        }
+
+        self.cursor += 1;
+
+        self.current().cloned()
+    }
+
+    pub fn remove_chat(&mut self, chat_id: &ChatId) {
+        self.retain_entries(|entry| entry.chat_id.as_ref() != Some(chat_id));
+    }
+
+    pub fn remove_workspace(&mut self, workspace_id: &WorkspaceId) {
+        self.retain_entries(|entry| entry.workspace_id.as_ref() != Some(workspace_id));
+    }
+
+    fn retain_entries(&mut self, mut predicate: impl FnMut(&NavTarget) -> bool) {
+        let mut next_entries = Vec::with_capacity(self.entries.len());
+        let mut next_cursor = 0usize;
+
+        for (idx, entry) in self.entries.drain(..).enumerate() {
+            if !predicate(&entry) {
+                continue;
+            }
+
+            if next_entries.last() == Some(&entry) {
+                continue;
+            }
+
+            if idx <= self.cursor {
+                next_cursor = next_entries.len();
+            }
+
+            next_entries.push(entry);
+        }
+
+        self.entries = next_entries;
+        self.cursor = next_cursor.min(self.entries.len().saturating_sub(1));
+    }
+}
+
+/// Bounded LRU tracking cached background chat views (`MAX_CACHED_BACKGROUND_VIEWS = 5`).
+#[derive(Clone, Debug)]
+pub struct BackgroundViewLru {
+    max_entries: usize,
+    order: VecDeque<ChatId>,
+}
+
+impl Default for BackgroundViewLru {
+    fn default() -> Self {
+        Self::new(MAX_CACHED_BACKGROUND_VIEWS)
+    }
+}
+
+impl BackgroundViewLru {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            order: VecDeque::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn contains(&self, chat_id: &ChatId) -> bool {
+        self.order.iter().any(|existing| existing == chat_id)
+    }
+
+    /// Marks `chat_id` as most recently used and returns an evicted `ChatId` if capacity is exceeded.
+    pub fn touch(&mut self, chat_id: ChatId) -> Option<ChatId> {
+        self.remove(&chat_id);
+        self.order.push_back(chat_id);
+
+        if self.order.len() > self.max_entries {
+            self.order.pop_front()
+        } else {
+            None
+        }
+    }
+
+    pub fn remove(&mut self, chat_id: &ChatId) -> bool {
+        let before = self.order.len();
+
+        self.order.retain(|existing| existing != chat_id);
+
+        self.order.len() != before
+    }
+}
+
+/// Narrow projection observed by `MainView` to isolate root shell layout from sidebar/chat churn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellLayoutSlice {
+    pub sidebar_open: bool,
+    pub sidebar_width_px: u32,
+    pub active_surface: ActiveSurface,
+}
+
+/// Narrow projection observed by `TopbarPane` so background chat updates cause zero topbar redraws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopbarSlice {
+    pub sidebar_open: bool,
+    pub sidebar_width_px: u32,
+    pub workspace_id: Option<WorkspaceId>,
+    pub workspace_name: Option<String>,
+    pub chat_id: Option<ChatId>,
+    pub chat_title: Option<String>,
+    pub active_surface: ActiveSurface,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub is_dark: bool,
+    pub locale: ResolvedLocale,
+}
+
+/// Narrow projection observed by `SidebarPane`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarSlice {
+    pub workspaces: Vec<WorkspaceConfig>,
+    pub collapsed_workspaces: Vec<WorkspaceId>,
+    pub chats: Vec<ChatSummary>,
+    pub providers: Vec<ProviderConfig>,
+    pub active_workspace_id: Option<WorkspaceId>,
+    pub active_chat_id: Option<ChatId>,
+    pub active_surface: ActiveSurface,
+}
+
+/// Narrow projection observed by `WorkspacePane` so background chat status updates cause zero redraws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveContentSlice {
+    pub active_surface: ActiveSurface,
+    pub active_workspace: Option<WorkspaceConfig>,
+    pub active_chat: Option<ChatSummary>,
+    pub provider_name: Option<String>,
+    pub runtime_ready: bool,
+    pub runtime_error: Option<String>,
+    pub cached_background_views: usize,
+}
+
+/// Top-level GPUI metadata store backing the desktop shell.
+pub struct AppStore {
+    bridge: RuntimeBridge,
+    workspaces: Vec<WorkspaceConfig>,
+    providers: Vec<ProviderConfig>,
+    chats: Vec<ChatSummary>,
+    collapsed_workspaces: HashSet<WorkspaceId>,
+    active_workspace_id: Option<WorkspaceId>,
+    active_chat_id: Option<ChatId>,
+    active_surface: ActiveSurface,
+    sidebar_open: bool,
+    sidebar_width: f32,
+    nav_history: NavHistory,
+    background_views: BackgroundViewLru,
+    last_evicted_chat_id: Option<ChatId>,
+    preferences: AppPreferences,
+    system_appearance: WindowAppearance,
+    contrast: ThemeContrast,
+    runtime_ready: bool,
+    runtime_error: Option<String>,
+    window_visible: bool,
+}
+
+impl AppStore {
+    pub fn hydrate(
+        bridge: RuntimeBridge,
+        hydrated: HydratedShellState,
+        system_appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let workspaces = hydrated.workspaces;
+        let providers = hydrated.providers;
+        let chats: Vec<ChatSummary> = hydrated.chats.into_iter().map(ChatSummary::from).collect();
+        let ui_state = hydrated.persisted_app_state.desktop_ui;
+        let preferences = hydrated.persisted_app_state.preferences;
+
+        let sidebar_open = !ui_state.sidebar_collapsed;
+
+        let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
+
+        let collapsed_workspaces: HashSet<WorkspaceId> =
+            ui_state.collapsed_workspace_ids.into_iter().collect();
+
+        let active_chat_id = ui_state
+            .active_chat_id
+            .filter(|id| chats.iter().any(|chat| &chat.chat_id == id))
+            .or_else(|| chats.first().map(|chat| chat.chat_id.clone()));
+
+        let active_workspace_id = active_chat_id
+            .as_ref()
+            .and_then(|chat_id| {
+                chats
+                    .iter()
+                    .find(|chat| &chat.chat_id == chat_id)
+                    .map(|chat| chat.workspace_id.clone())
+            })
+            .or_else(|| {
+                ui_state
+                    .active_workspace_id
+                    .filter(|id| workspaces.iter().any(|ws| &ws.id == id))
+            })
+            .or_else(|| workspaces.first().map(|ws| ws.id.clone()));
+
+        let initial_target = NavTarget {
+            surface: ActiveSurface::Workspace,
+            workspace_id: active_workspace_id.clone(),
+            chat_id: active_chat_id.clone(),
+        };
+
+        let mut background_views = BackgroundViewLru::default();
+
+        if let Some(chat_id) = &active_chat_id {
+            background_views.touch(chat_id.clone());
+        }
+
+        let store = Self {
+            bridge,
+            workspaces,
+            providers,
+            chats,
+            collapsed_workspaces,
+            active_workspace_id,
+            active_chat_id,
+            active_surface: ActiveSurface::Workspace,
+            sidebar_open,
+            sidebar_width,
+            nav_history: NavHistory::new(initial_target),
+            background_views,
+            last_evicted_chat_id: None,
+            preferences,
+            system_appearance,
+            contrast: ThemeContrast::Default,
+            runtime_ready: false,
+            runtime_error: None,
+            window_visible: true,
+        };
+
+        store.apply_theme(cx);
+        store.apply_locale(cx);
+
+        store
+    }
+
+    pub fn bridge(&self) -> &RuntimeBridge {
+        &self.bridge
+    }
+
+    pub fn workspaces(&self) -> &[WorkspaceConfig] {
+        &self.workspaces
+    }
+
+    pub fn providers(&self) -> &[ProviderConfig] {
+        &self.providers
+    }
+
+    pub fn chats(&self) -> &[ChatSummary] {
+        &self.chats
+    }
+
+    pub fn active_workspace_id(&self) -> Option<&WorkspaceId> {
+        self.active_workspace_id.as_ref()
+    }
+
+    pub fn active_chat_id(&self) -> Option<&ChatId> {
+        self.active_chat_id.as_ref()
+    }
+
+    pub fn active_surface(&self) -> ActiveSurface {
+        self.active_surface
+    }
+
+    pub fn sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    pub fn preferences(&self) -> &AppPreferences {
+        &self.preferences
+    }
+
+    pub fn contrast(&self) -> ThemeContrast {
+        self.contrast
+    }
+
+    pub fn runtime_ready(&self) -> bool {
+        self.runtime_ready
+    }
+
+    pub fn runtime_error(&self) -> Option<&str> {
+        self.runtime_error.as_deref()
+    }
+
+    pub fn last_evicted_chat_id(&self) -> Option<&ChatId> {
+        self.last_evicted_chat_id.as_ref()
+    }
+
+    pub fn background_views(&self) -> &BackgroundViewLru {
+        &self.background_views
+    }
+
+    pub fn active_workspace(&self) -> Option<&WorkspaceConfig> {
+        let id = self.active_workspace_id.as_ref()?;
+
+        self.workspaces.iter().find(|ws| &ws.id == id)
+    }
+
+    pub fn active_chat(&self) -> Option<&ChatSummary> {
+        let id = self.active_chat_id.as_ref()?;
+
+        self.chats.iter().find(|chat| &chat.chat_id == id)
+    }
+
+    pub fn default_provider(&self) -> Option<&ProviderConfig> {
+        let preferred_id = self
+            .active_workspace()
+            .and_then(|ws| ws.default_provider_id.as_ref())
+            .unwrap_or(&self.preferences.default_provider_id);
+
+        self.providers
+            .iter()
+            .find(|provider| provider.enabled && &provider.id == preferred_id)
+            .or_else(|| self.providers.iter().find(|provider| provider.enabled))
+            .or_else(|| self.providers.first())
+    }
+
+    pub fn provider_by_id(&self, id: &ProviderId) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|provider| &provider.id == id)
+    }
+
+    pub fn is_workspace_collapsed(&self, workspace_id: &WorkspaceId) -> bool {
+        self.collapsed_workspaces.contains(workspace_id)
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.nav_history.can_go_back()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.nav_history.can_go_forward()
+    }
+
+    pub fn shell_layout_slice(&self) -> ShellLayoutSlice {
+        ShellLayoutSlice {
+            sidebar_open: self.sidebar_open,
+            sidebar_width_px: self.sidebar_width.round() as u32,
+            active_surface: self.active_surface,
+        }
+    }
+
+    pub fn topbar_slice(&self, cx: &App) -> TopbarSlice {
+        let workspace_name = self.active_workspace().map(|ws| ws.name.clone());
+        let active_chat = self.active_chat();
+
+        TopbarSlice {
+            sidebar_open: self.sidebar_open,
+            sidebar_width_px: self.sidebar_width.round() as u32,
+            workspace_id: self.active_workspace_id.clone(),
+            workspace_name,
+            chat_id: active_chat.map(|chat| chat.chat_id.clone()),
+            chat_title: active_chat.map(|chat| chat.title.clone()),
+            active_surface: self.active_surface,
+            can_go_back: self.nav_history.can_go_back(),
+            can_go_forward: self.nav_history.can_go_forward(),
+            is_dark: cx.theme().is_dark(),
+            locale: cx.ui_locale(),
+        }
+    }
+
+    pub fn sidebar_slice(&self) -> SidebarSlice {
+        let mut collapsed: Vec<WorkspaceId> = self.collapsed_workspaces.iter().cloned().collect();
+
+        collapsed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+
+        SidebarSlice {
+            workspaces: self.workspaces.clone(),
+            collapsed_workspaces: collapsed,
+            chats: self.chats.clone(),
+            providers: self.providers.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            active_chat_id: self.active_chat_id.clone(),
+            active_surface: self.active_surface,
+        }
+    }
+
+    pub fn active_content_slice(&self) -> ActiveContentSlice {
+        let active_chat = self.active_chat().cloned();
+
+        let provider_name = active_chat
+            .as_ref()
+            .and_then(|chat| self.provider_by_id(&chat.provider_id))
+            .map(|provider| provider.name.clone());
+
+        ActiveContentSlice {
+            active_surface: self.active_surface,
+            active_workspace: self.active_workspace().cloned(),
+            active_chat,
+            provider_name,
+            runtime_ready: self.runtime_ready,
+            runtime_error: self.runtime_error.clone(),
+            cached_background_views: self.background_views.len(),
+        }
+    }
+
+    pub fn mark_runtime_ready(&mut self, outcome: Result<(), String>, cx: &mut Context<Self>) {
+        match outcome {
+            Ok(()) => {
+                self.runtime_ready = true;
+                self.runtime_error = None;
+            }
+            Err(message) => {
+                self.runtime_ready = false;
+                self.runtime_error = Some(message);
+            }
+        }
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        if visible {
+            cx.notify();
+        }
+    }
+
+    pub fn set_system_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
+        if self.system_appearance == appearance {
+            return;
+        }
+
+        self.system_appearance = appearance;
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn resolved_appearance(&self) -> ThemeAppearance {
+        match self.preferences.theme {
+            ThemePreference::System => {
+                if is_dark_window(self.system_appearance) {
+                    ThemeAppearance::Dark
+                } else {
+                    ThemeAppearance::Light
+                }
+            }
+            ThemePreference::Light => ThemeAppearance::Light,
+            ThemePreference::Dark => ThemeAppearance::Dark,
+        }
+    }
+
+    pub fn resolved_locale(&self) -> ResolvedLocale {
+        match self.preferences.locale {
+            LocalePreference::En | LocalePreference::System => ResolvedLocale::En,
+            LocalePreference::ZhCn => ResolvedLocale::ZhCn,
+        }
+    }
+
+    pub fn apply_theme(&self, cx: &mut App) {
+        let appearance = self.resolved_appearance();
+
+        let theme_id = match appearance {
+            ThemeAppearance::Light => self.preferences.light_theme_id.as_str(),
+            ThemeAppearance::Dark => self.preferences.dark_theme_id.as_str(),
+        };
+
+        let resolved = Theme::resolve_builtin(
+            theme_id,
+            appearance,
+            self.contrast,
+            self.preferences.accent_color.as_deref(),
+            self.preferences.diff_palette,
+        );
+
+        cx.set_global(resolved);
+    }
+
+    pub fn apply_locale(&self, cx: &mut App) {
+        UiLocale::set(cx, self.resolved_locale());
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            sidebar_collapsed: Some(!self.sidebar_open),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_sidebar_width_live(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_sidebar_width(width);
+
+        if (self.sidebar_width - clamped).abs() < 0.5 {
+            return;
+        }
+
+        self.sidebar_width = clamped;
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn commit_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_sidebar_width(width);
+
+        self.sidebar_width = clamped;
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            sidebar_width: Some(clamped.round() as u32),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn toggle_workspace_collapsed(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.collapsed_workspaces.remove(workspace_id) {
+            self.collapsed_workspaces.insert(workspace_id.clone());
+        }
+
+        let collapsed_ids: Vec<WorkspaceId> = self.collapsed_workspaces.iter().cloned().collect();
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            collapsed_workspace_ids: Some(collapsed_ids),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_surface(&mut self, surface: ActiveSurface, cx: &mut Context<Self>) {
+        if self.active_surface == surface {
+            return;
+        }
+
+        self.active_surface = surface;
+
+        self.nav_history.push(self.current_nav_target());
+        self.notify_if_visible(cx);
+    }
+
+    pub fn add_workspace(
+        &mut self,
+        raw_root_path: String,
+        raw_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        let trimmed_path = raw_root_path.trim().to_string();
+
+        if trimmed_path.is_empty() {
+            bail!("workspace path must not be empty");
+        }
+
+        if let Some(existing) = self
+            .workspaces
+            .iter()
+            .find(|ws| ws.root_path == trimmed_path)
+            .cloned()
+        {
+            self.select_workspace(&existing.id, cx);
+
+            return Ok(existing);
+        }
+
+        let derived_name = raw_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                Path::new(&trimmed_path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or("Workspace")
+                    .to_string()
+            });
+
+        let now = now_ms();
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from(Uuid::new_v4().to_string()),
+            name: derived_name,
+            root_path: trimmed_path,
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            default_model: None,
+            default_thought_level: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+
+        self.bridge.upsert_workspace(&workspace)?;
+        self.workspaces.push(workspace.clone());
+
+        self.active_workspace_id = Some(workspace.id.clone());
+        self.active_chat_id = None;
+        self.active_surface = ActiveSurface::Workspace;
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace.id.clone())),
+            active_chat_id: Some(None),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(workspace)
+    }
+
+    pub fn delete_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let deleted_chat_ids = self.bridge.delete_workspace(workspace_id)?;
+
+        self.workspaces.retain(|ws| &ws.id != workspace_id);
+        self.collapsed_workspaces.remove(workspace_id);
+        self.chats.retain(|chat| &chat.workspace_id != workspace_id);
+
+        for chat_id in &deleted_chat_ids {
+            self.background_views.remove(chat_id);
+            self.nav_history.remove_chat(chat_id);
+        }
+
+        self.nav_history.remove_workspace(workspace_id);
+
+        if self.active_workspace_id.as_ref() == Some(workspace_id) {
+            self.active_workspace_id = self.workspaces.first().map(|ws| ws.id.clone());
+
+            self.active_chat_id = self.active_workspace_id.as_ref().and_then(|ws_id| {
+                self.chats
+                    .iter()
+                    .find(|chat| &chat.workspace_id == ws_id)
+                    .map(|chat| chat.chat_id.clone())
+            });
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn select_workspace(&mut self, workspace_id: &WorkspaceId, cx: &mut Context<Self>) {
+        if !self.workspaces.iter().any(|ws| &ws.id == workspace_id) {
+            return;
+        }
+
+        let first_chat = self
+            .chats
+            .iter()
+            .find(|chat| &chat.workspace_id == workspace_id)
+            .map(|chat| chat.chat_id.clone());
+
+        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_chat_id = first_chat.clone();
+        self.active_surface = ActiveSurface::Workspace;
+
+        if let Some(chat_id) = &first_chat {
+            self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+        }
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn select_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let Some(workspace_id) = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .map(|chat| chat.workspace_id.clone())
+        else {
+            return;
+        };
+
+        let same_target = self.active_surface == ActiveSurface::Workspace
+            && self.active_chat_id.as_ref() == Some(chat_id);
+
+        if same_target {
+            return;
+        }
+
+        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_chat_id = Some(chat_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace_id)),
+            active_chat_id: Some(Some(chat_id.clone())),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn create_chat(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        provider_id: Option<ProviderId>,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        let workspace = workspace_id
+            .as_ref()
+            .and_then(|id| self.workspaces.iter().find(|ws| &ws.id == id))
+            .or_else(|| self.active_workspace())
+            .or_else(|| self.workspaces.first())
+            .cloned()
+            .context("add a workspace before creating a conversation")?;
+
+        let provider = provider_id
+            .as_ref()
+            .and_then(|id| self.provider_by_id(id))
+            .or_else(|| self.default_provider())
+            .cloned()
+            .context("no provider configured")?;
+
+        let record = self.bridge.create_local_chat(
+            &workspace.id,
+            &provider,
+            workspace.root_path.clone(),
+            title,
+        )?;
+
+        let summary = ChatSummary::from(record);
+
+        self.chats.insert(0, summary.clone());
+        self.collapsed_workspaces.remove(&workspace.id);
+
+        self.active_workspace_id = Some(workspace.id.clone());
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace.id)),
+            active_chat_id: Some(Some(summary.chat_id.clone())),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn rename_chat(
+        &mut self,
+        chat_id: &ChatId,
+        new_title: String,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let updated = self.bridge.update_chat_title(chat_id, new_title)?;
+
+        let Some(record) = updated else {
+            bail!("conversation not found");
+        };
+
+        if let Some(slot) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            slot.title = record.title;
+            slot.updated_at_ms = record.updated_at_ms;
+        }
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn fork_chat(
+        &mut self,
+        source_chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        let forked = self.bridge.fork_local_chat(source_chat_id, None)?;
+        let summary = ChatSummary::from(forked);
+
+        self.chats.insert(0, summary.clone());
+
+        self.active_workspace_id = Some(summary.workspace_id.clone());
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(summary.workspace_id.clone())),
+            active_chat_id: Some(Some(summary.chat_id.clone())),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    pub fn hibernate_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.bridge.hibernate_chat(chat_id, cx);
+        self.background_views.remove(chat_id);
+
+        let mut changed = false;
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
+            && (!chat.hibernated || chat.phase != ChatPhase::Idle)
+        {
+            chat.hibernated = true;
+            chat.phase = ChatPhase::Idle;
+            changed = true;
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let mut found_workspace = None;
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            chat.hibernated = false;
+            found_workspace = Some(chat.workspace_id.clone());
+        }
+
+        let Some(workspace_id) = found_workspace else {
+            return;
+        };
+
+        self.active_workspace_id = Some(workspace_id.clone());
+        self.active_chat_id = Some(chat_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(workspace_id)),
+            active_chat_id: Some(Some(chat_id.clone())),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {
+        let workspace_id = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .map(|chat| chat.workspace_id.clone());
+
+        self.bridge.delete_chat_record(chat_id, cx)?;
+        self.chats.retain(|chat| &chat.chat_id != chat_id);
+        self.background_views.remove(chat_id);
+        self.nav_history.remove_chat(chat_id);
+
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            let replacement = workspace_id
+                .as_ref()
+                .and_then(|ws_id| {
+                    self.chats
+                        .iter()
+                        .find(|chat| &chat.workspace_id == ws_id)
+                        .map(|chat| chat.chat_id.clone())
+                })
+                .or_else(|| self.chats.first().map(|chat| chat.chat_id.clone()));
+
+            self.active_chat_id = replacement.clone();
+
+            if let Some(next_id) = &replacement {
+                if let Some(next_ws) = self
+                    .chats
+                    .iter()
+                    .find(|chat| &chat.chat_id == next_id)
+                    .map(|chat| chat.workspace_id.clone())
+                {
+                    self.active_workspace_id = Some(next_ws);
+                }
+
+                self.last_evicted_chat_id = self.background_views.touch(next_id.clone());
+            }
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    /// Updates a chat's activity status with diff guarding so redundant updates skip notifications.
+    pub fn update_chat_phase(
+        &mut self,
+        chat_id: &ChatId,
+        phase: ChatPhase,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if chat.phase == phase {
+            return;
+        }
+
+        chat.phase = phase;
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.nav_history.go_back() else {
+            return false;
+        };
+
+        self.apply_nav_target(target, cx);
+
+        true
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.nav_history.go_forward() else {
+            return false;
+        };
+
+        self.apply_nav_target(target, cx);
+
+        true
+    }
+
+    pub fn toggle_quick_appearance(&mut self, cx: &mut Context<Self>) {
+        let next = match self.resolved_appearance() {
+            ThemeAppearance::Light => ThemePreference::Dark,
+            ThemeAppearance::Dark => ThemePreference::Light,
+        };
+
+        self.set_theme_preference(next, cx);
+    }
+
+    pub fn set_theme_preference(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
+        if self.preferences.theme == preference {
+            return;
+        }
+
+        self.preferences.theme = preference;
+
+        self.persist_preferences(AppPreferencesPatch {
+            theme: Some(preference),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_theme_id(&mut self, theme_id: &'static str, cx: &mut Context<Self>) {
+        let id = ThemeId::from(theme_id);
+
+        self.preferences.light_theme_id = id.clone();
+        self.preferences.dark_theme_id = id.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            light_theme_id: Some(id.clone()),
+            dark_theme_id: Some(id),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_contrast(&mut self, contrast: ThemeContrast, cx: &mut Context<Self>) {
+        if self.contrast == contrast {
+            return;
+        }
+
+        self.contrast = contrast;
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_accent_color(&mut self, accent: Option<&str>, cx: &mut Context<Self>) {
+        let next = accent.map(str::to_string);
+
+        if self.preferences.accent_color == next {
+            return;
+        }
+
+        self.preferences.accent_color = next.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            accent_color: Some(next),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_diff_palette(&mut self, palette: DiffPalettePreference, cx: &mut Context<Self>) {
+        if self.preferences.diff_palette == palette {
+            return;
+        }
+
+        self.preferences.diff_palette = palette;
+
+        self.persist_preferences(AppPreferencesPatch {
+            diff_palette: Some(palette),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
+        let next = match self.resolved_locale() {
+            ResolvedLocale::En => LocalePreference::ZhCn,
+            ResolvedLocale::ZhCn => LocalePreference::En,
+        };
+
+        self.preferences.locale = next;
+
+        self.persist_preferences(AppPreferencesPatch {
+            locale: Some(next),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_locale(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
+        if self.preferences.send_shortcut == shortcut {
+            return;
+        }
+
+        self.preferences.send_shortcut = shortcut;
+
+        self.persist_preferences(AppPreferencesPatch {
+            send_shortcut: Some(shortcut),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_busy_submit_behavior(
+        &mut self,
+        behavior: BusySubmitBehavior,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preferences.busy_submit_behavior == behavior {
+            return;
+        }
+
+        self.preferences.busy_submit_behavior = behavior;
+
+        self.persist_preferences(AppPreferencesPatch {
+            busy_submit_behavior: Some(behavior),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.notify_on_turn_complete == enabled {
+            return;
+        }
+
+        self.preferences.notify_on_turn_complete = enabled;
+        self.preferences.notify_on_approval = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            notify_on_turn_complete: Some(enabled),
+            notify_on_approval: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    fn apply_nav_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {
+        self.active_surface = target.surface;
+
+        if let Some(ws_id) = target.workspace_id
+            && self.workspaces.iter().any(|ws| ws.id == ws_id)
+        {
+            self.active_workspace_id = Some(ws_id);
+        }
+
+        self.active_chat_id = target
+            .chat_id
+            .filter(|id| self.chats.iter().any(|chat| &chat.chat_id == id));
+
+        if let Some(chat_id) = &self.active_chat_id {
+            self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    fn current_nav_target(&self) -> NavTarget {
+        NavTarget {
+            surface: self.active_surface,
+            workspace_id: self.active_workspace_id.clone(),
+            chat_id: self.active_chat_id.clone(),
+        }
+    }
+
+    fn persist_preferences(&self, patch: AppPreferencesPatch) {
+        let _ = self.bridge.patch_app_state(Some(patch), None);
+    }
+
+    fn persist_desktop_ui(&self, patch: DesktopUiStatePatch) {
+        let _ = self.bridge.patch_app_state(None, Some(patch));
+    }
+
+    fn notify_if_visible(&self, cx: &mut Context<Self>) {
+        if self.window_visible {
+            cx.notify();
+        }
+    }
+}
+
+pub fn clamp_sidebar_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        return SIDEBAR_DEFAULT_WIDTH;
+    }
+
+    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Formats a compact muted timestamp for sidebar rows (`now`, `5m`, `2h`, `3d`).
+pub fn format_relative_time(updated_at_ms: u64, current_ms: u64) -> String {
+    let elapsed_secs = current_ms.saturating_sub(updated_at_ms) / 1000;
+
+    if elapsed_secs < 60 {
+        "now".to_string()
+    } else if elapsed_secs < 3600 {
+        format!("{}m", elapsed_secs / 60)
+    } else if elapsed_secs < 86_400 {
+        format!("{}h", elapsed_secs / 3600)
+    } else {
+        format!("{}d", elapsed_secs / 86_400)
+    }
+}

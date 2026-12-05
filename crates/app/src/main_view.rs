@@ -1,223 +1,543 @@
-//! Root window view composed of three flat parallel `PaneSlot` islands.
+//! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
+//! and a centralized root `OverlayHost`.
 
 mod content_pane;
 mod sidebar_pane;
 mod topbar_pane;
+mod workspace_pane;
 
 #[cfg(test)]
 mod tests;
 
+use std::env;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    Window, WindowAppearance, div, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, px,
 };
-use nmt_protocol::state::ResolvedLocale;
-use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
-use nmt_ui::{ActiveTheme, PaneSlot, Theme, ThemeContrast, UiLocale, is_dark_window};
+use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_ui::{
+    ActiveLocale, ActiveTheme, Button, ConfirmDialog, ModalDialog, OverlayHost, OverlayLayer,
+    PaneSlot, ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
+};
 
 use self::content_pane::ContentPane;
 use self::sidebar_pane::SidebarPane;
 use self::topbar_pane::TopbarPane;
+use self::workspace_pane::WorkspacePane;
+use crate::app_store::{
+    ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+    ShellLayoutSlice,
+};
+use crate::runtime_bridge::RuntimeBridge;
 use crate::window::TITLEBAR_HEIGHT;
 
-pub(crate) const SIDEBAR_WIDTH: f32 = 232.0;
 pub(crate) const INSET_MARGIN: f32 = 8.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum PreviewSection {
-    #[default]
-    Gallery,
-    Settings,
-    Baseline,
+/// Root-level modal, confirmation, and toast coordinator shared by shell panes.
+pub(crate) struct ShellOverlayState {
+    pub add_workspace_open: bool,
+    pub pending_delete_chat: Option<(ChatId, String)>,
+    pub pending_delete_workspace: Option<(WorkspaceId, String)>,
+    pub toasts: Entity<ToastQueue>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum AppearanceChoice {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
+impl ShellOverlayState {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let toasts = cx.new(|_| ToastQueue::new());
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum LayoutPreset {
-    KnowledgeWork,
-    #[default]
-    SoftwareEngineering,
-}
-
-pub(crate) struct MainViewState {
-    pub active_section: PreviewSection,
-    pub sidebar_open: bool,
-    pub theme_id: &'static str,
-    pub appearance_choice: AppearanceChoice,
-    pub system_appearance: WindowAppearance,
-    pub contrast: ThemeContrast,
-    pub accent_override: Option<&'static str>,
-    pub layout_preset: LayoutPreset,
-    pub queued_behavior_index: usize,
-    pub send_shortcut_index: usize,
-    pub auto_scroll: bool,
-    pub notifications_enabled: bool,
-}
-
-impl MainViewState {
-    pub fn new(system_appearance: WindowAppearance) -> Self {
         Self {
-            active_section: PreviewSection::Gallery,
-            sidebar_open: true,
-            theme_id: "default",
-            appearance_choice: AppearanceChoice::System,
-            system_appearance,
-            contrast: ThemeContrast::Default,
-            accent_override: None,
-            layout_preset: LayoutPreset::SoftwareEngineering,
-            queued_behavior_index: 0,
-            send_shortcut_index: 0,
-            auto_scroll: true,
-            notifications_enabled: true,
+            add_workspace_open: false,
+            pending_delete_chat: None,
+            pending_delete_workspace: None,
+            toasts,
         }
     }
 
-    pub fn resolved_appearance(&self) -> ThemeAppearance {
-        match self.appearance_choice {
-            AppearanceChoice::System => {
-                if is_dark_window(self.system_appearance) {
-                    ThemeAppearance::Dark
-                } else {
-                    ThemeAppearance::Light
-                }
-            }
-            AppearanceChoice::Light => ThemeAppearance::Light,
-            AppearanceChoice::Dark => ThemeAppearance::Dark,
-        }
-    }
-
-    pub fn apply_theme(&self, cx: &mut App) {
-        let resolved = Theme::resolve_builtin(
-            self.theme_id,
-            self.resolved_appearance(),
-            self.contrast,
-            self.accent_override,
-            DiffPalettePreference::FollowTheme,
-        );
-
-        cx.set_global(resolved);
-    }
-
-    pub fn toggle_quick_appearance(&mut self, cx: &mut Context<Self>) {
-        self.appearance_choice = match self.resolved_appearance() {
-            ThemeAppearance::Light => AppearanceChoice::Dark,
-            ThemeAppearance::Dark => AppearanceChoice::Light,
-        };
-
-        self.apply_theme(cx);
+    pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = None;
+        self.add_workspace_open = true;
 
         cx.notify();
     }
 
-    pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
-        let next = match cx
-            .try_global::<UiLocale>()
-            .map_or(ResolvedLocale::En, |locale| locale.0)
-        {
-            ResolvedLocale::En => ResolvedLocale::ZhCn,
-            ResolvedLocale::ZhCn => ResolvedLocale::En,
-        };
-
-        UiLocale::set(cx, next);
+    pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
+        self.add_workspace_open = false;
+        self.pending_delete_workspace = None;
+        self.pending_delete_chat = Some((chat_id, title));
 
         cx.notify();
+    }
+
+    pub fn confirm_delete_workspace(
+        &mut self,
+        workspace_id: WorkspaceId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace_open = false;
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = Some((workspace_id, name));
+
+        cx.notify();
+    }
+
+    pub fn dismiss_dialogs(&mut self, cx: &mut Context<Self>) {
+        let changed = self.add_workspace_open
+            || self.pending_delete_chat.is_some()
+            || self.pending_delete_workspace.is_some();
+
+        self.add_workspace_open = false;
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = None;
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn push_toast(
+        &mut self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts.update(cx, |queue, cx| {
+            queue.push(tone, title, description, cx);
+        });
     }
 }
 
 /// Top-level application view hosted by the main desktop window.
 pub struct MainView {
-    state: Entity<MainViewState>,
-    sidebar_open: bool,
+    store: Entity<AppStore>,
+    overlays: Entity<ShellOverlayState>,
+    layout_slice: ShellLayoutSlice,
     topbar: Entity<TopbarPane>,
     sidebar: Entity<SidebarPane>,
-    content: Entity<ContentPane>,
+    workspace_pane: Entity<WorkspacePane>,
+    preview_pane: Entity<ContentPane>,
+    ws_path_input: Entity<TextInputView>,
+    ws_name_input: Entity<TextInputView>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MainView {
-    /// Creates the root view, parallel cached panes, and Tokio runtime probe.
+    /// Creates the root view backed by the default persistent desktop data directory.
     pub fn new(started_at: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
+            let fallback = env::temp_dir().join("niumaterm-fallback");
+
+            RuntimeBridge::open_in_memory(&fallback)
+                .expect("in-memory fallback storage should open")
+        });
+
+        Self::new_with_bridge(started_at, bridge, window, cx)
+    }
+
+    /// Creates the root view with a caller-supplied `RuntimeBridge` (used by isolated tests).
+    pub fn new_with_bridge(
+        started_at: Instant,
+        bridge: RuntimeBridge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = window.appearance();
-        let state = cx.new(|_| MainViewState::new(appearance));
-        let topbar = cx.new(|cx| TopbarPane::new(state.clone(), cx));
-        let sidebar = cx.new(|cx| SidebarPane::new(state.clone(), cx));
-        let content = cx.new(|cx| ContentPane::new(started_at, state.clone(), cx));
 
-        let state_sub = cx.observe(&state, |this, state, cx| {
-            let open = state.read(cx).sidebar_open;
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("initial SQLite shell state should hydrate");
 
-            if this.sidebar_open != open {
-                this.sidebar_open = open;
+        let store = cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, appearance, cx));
+        let overlays = cx.new(ShellOverlayState::new);
+        let layout_slice = store.read(cx).shell_layout_slice();
+
+        let topbar = cx.new(|cx| TopbarPane::new(store.clone(), overlays.clone(), cx));
+        let sidebar = cx.new(|cx| SidebarPane::new(store.clone(), overlays.clone(), cx));
+        let workspace_pane = cx.new(|cx| WorkspacePane::new(store.clone(), overlays.clone(), cx));
+        let preview_pane = cx.new(|cx| ContentPane::new(started_at, store.clone(), cx));
+
+        let ws_path_input = cx
+            .new(|cx| TextInputView::new(cx).placeholder(cx.strings().workspace_path_placeholder));
+
+        let ws_name_input = cx
+            .new(|cx| TextInputView::new(cx).placeholder(cx.strings().workspace_name_placeholder));
+
+        let store_for_boot = store.downgrade();
+
+        bridge.boot_async_runtime(cx, move |outcome, async_cx| {
+            let _ = store_for_boot.update(async_cx, |store, cx| {
+                store.mark_runtime_ready(outcome, cx);
+            });
+        });
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let next = store.read(cx).shell_layout_slice();
+
+            if this.layout_slice != next {
+                this.layout_slice = next;
 
                 cx.notify();
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| {
-            cx.notify();
+        let overlay_sub = cx.observe(&overlays, |_this, _overlays, cx| cx.notify());
+
+        let toast_queue = overlays.read(cx).toasts.clone();
+        let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
+
+        let ws_submit_sub =
+            cx.subscribe_in(&ws_path_input, window, |this, _input, event, window, cx| {
+                if matches!(event, TextInputEvent::Submit(_)) {
+                    this.submit_add_workspace(window, cx);
+                }
+            });
+
+        let ws_name_submit_sub =
+            cx.subscribe_in(&ws_name_input, window, |this, _input, event, window, cx| {
+                if matches!(event, TextInputEvent::Submit(_)) {
+                    this.submit_add_workspace(window, cx);
+                }
+            });
+
+        let store_for_appearance = store.clone();
+
+        let appearance_sub = window.observe_window_appearance(move |window, cx| {
+            let next_appearance = window.appearance();
+
+            store_for_appearance.update(cx, |store, cx| {
+                store.set_system_appearance(next_appearance, cx);
+            });
         });
 
         Self {
-            state,
-            sidebar_open: true,
+            store,
+            overlays,
+            layout_slice,
             topbar,
             sidebar,
-            content,
-            _subscriptions: vec![state_sub, theme_sub],
+            workspace_pane,
+            preview_pane,
+            ws_path_input,
+            ws_name_input,
+            _subscriptions: vec![
+                store_sub,
+                overlay_sub,
+                toast_sub,
+                ws_submit_sub,
+                ws_name_submit_sub,
+                appearance_sub,
+            ],
         }
     }
 
-    pub fn tokio_ready(&self, cx: &App) -> bool {
-        self.content.read(cx).tokio_ready()
+    pub fn store(&self) -> &Entity<AppStore> {
+        &self.store
     }
 
-    pub fn active_section(&self, cx: &App) -> PreviewSection {
-        self.state.read(cx).active_section
+    pub fn active_surface(&self, cx: &App) -> ActiveSurface {
+        self.store.read(cx).active_surface()
     }
 
-    pub fn set_section(&self, section: PreviewSection, cx: &mut App) {
-        self.state.update(cx, |state, cx| {
-            state.active_section = section;
-
-            cx.notify();
+    pub fn set_surface(&self, surface: ActiveSurface, cx: &mut App) {
+        self.store.update(cx, |store, cx| {
+            store.set_surface(surface, cx);
         });
     }
 
     pub fn toggle_quick_appearance(&self, cx: &mut App) {
-        self.state.update(cx, |state, cx| {
-            state.toggle_quick_appearance(cx);
+        self.store.update(cx, |store, cx| {
+            store.toggle_quick_appearance(cx);
         });
     }
 
     pub fn toggle_locale(&self, cx: &mut App) {
-        self.state.update(cx, |state, cx| {
-            state.toggle_locale(cx);
+        self.store.update(cx, |store, cx| {
+            store.toggle_locale(cx);
         });
+    }
+
+    pub fn tokio_ready(&self, cx: &App) -> bool {
+        self.preview_pane.read(cx).tokio_ready()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn topbar_render_count(&self, cx: &App) -> usize {
+        self.topbar.read(cx).render_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar_render_count(&self, cx: &App) -> usize {
+        self.sidebar.read(cx).render_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspace_render_count(&self, cx: &App) -> usize {
+        self.workspace_pane.read(cx).render_count()
+    }
+
+    fn submit_add_workspace(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let path = self.ws_path_input.read(cx).text().trim().to_string();
+        let name = self.ws_name_input.read(cx).text().trim().to_string();
+        let name_opt = (!name.is_empty()).then_some(name);
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.add_workspace(path, name_opt, cx));
+
+        match result {
+            Ok(workspace) => {
+                self.ws_path_input
+                    .update(cx, |input, cx| input.clear(window, cx));
+
+                self.ws_name_input
+                    .update(cx, |input, cx| input.clear(window, cx));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        "Workspace added",
+                        Some(SharedString::from(workspace.name)),
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Invalid workspace",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn render_overlays(&self, cx: &Context<Self>) -> OverlayHost {
+        let strings = cx.strings();
+        let overlays_ref = self.overlays.read(cx);
+        let toasts = overlays_ref.toasts.clone();
+        let add_workspace_open = overlays_ref.add_workspace_open;
+        let pending_delete_chat = overlays_ref.pending_delete_chat.clone();
+        let pending_delete_ws = overlays_ref.pending_delete_workspace.clone();
+
+        let mut host = OverlayHost::new();
+
+        if add_workspace_open {
+            let overlays_close = self.overlays.clone();
+            let overlays_cancel = self.overlays.clone();
+            let this_submit = cx.entity().clone();
+            let path_input = self.ws_path_input.clone();
+            let name_input = self.ws_name_input.clone();
+
+            let modal = ModalDialog::new("add-workspace-modal")
+                .width(px(460.0))
+                .title(strings.add_workspace)
+                .subtitle("Enter a local project directory path to organize conversations.")
+                .body(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().fg_secondary)
+                                        .child("Directory path"),
+                                )
+                                .child(path_input),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(cx.theme().fg_secondary)
+                                        .child("Display name"),
+                                )
+                                .child(name_input),
+                        ),
+                )
+                .footer(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            Button::new("add-workspace-cancel", strings.cancel)
+                                .secondary()
+                                .on_click(move |_event, _window, cx| {
+                                    overlays_cancel.update(cx, |overlays, cx| {
+                                        overlays.dismiss_dialogs(cx);
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::new("add-workspace-confirm", strings.add_workspace)
+                                .primary()
+                                .on_click(move |_event, window, cx| {
+                                    this_submit.update(cx, |this, cx| {
+                                        this.submit_add_workspace(window, cx);
+                                    });
+                                }),
+                        ),
+                )
+                .on_close(move |_window, cx| {
+                    overlays_close.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+                    });
+                });
+
+            host = host.mount(OverlayLayer::Dialog, modal);
+        }
+
+        if let Some((chat_id, title)) = pending_delete_chat {
+            let store_del = self.store.clone();
+            let overlays_ok = self.overlays.clone();
+            let overlays_cancel = self.overlays.clone();
+
+            let confirm = ConfirmDialog::new(
+                "confirm-delete-chat",
+                strings.delete_chat_title,
+                format!("{} ({})", strings.delete_chat_message, title),
+            )
+            .confirm_label(strings.delete)
+            .cancel_label(strings.cancel)
+            .destructive(true)
+            .on_confirm(move |_window, cx| {
+                let result = store_del.update(cx, |store, cx| store.delete_chat(&chat_id, cx));
+
+                overlays_ok.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+
+                    if let Err(err) = result {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Delete failed",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .on_cancel(move |_window, cx| {
+                overlays_cancel.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+                });
+            });
+
+            host = host.mount(OverlayLayer::Confirm, confirm);
+        } else if let Some((workspace_id, name)) = pending_delete_ws {
+            let store_del = self.store.clone();
+            let overlays_ok = self.overlays.clone();
+            let overlays_cancel = self.overlays.clone();
+
+            let confirm = ConfirmDialog::new(
+                "confirm-delete-workspace",
+                format!("Remove workspace \"{name}\"?"),
+                "Removes the workspace and its saved conversations from NiumaTerm without deleting files on disk.",
+            )
+            .confirm_label(strings.delete)
+            .cancel_label(strings.cancel)
+            .destructive(true)
+            .on_confirm(move |_window, cx| {
+                let result =
+                    store_del.update(cx, |store, cx| store.delete_workspace(&workspace_id, cx));
+
+                overlays_ok.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+
+                    if let Err(err) = result {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Remove failed",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    }
+                });
+            })
+            .on_cancel(move |_window, cx| {
+                overlays_cancel.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+                });
+            });
+
+            host = host.mount(OverlayLayer::Confirm, confirm);
+        }
+
+        if !toasts.read(cx).is_empty() {
+            host = host.mount(OverlayLayer::Toast, ToastViewport::new(toasts));
+        }
+
+        host
     }
 }
 
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let sidebar_open = self.layout_slice.sidebar_open;
+        let sidebar_width = self.layout_slice.sidebar_width_px as f32;
+        let active_surface = self.layout_slice.active_surface;
 
-        let mut body = div().flex().flex_1().min_h_0().w_full();
+        let mut body = div().flex().flex_1().min_h_0().w_full().overflow_hidden();
 
-        if self.sidebar_open {
-            body = body.child(PaneSlot::width(self.sidebar.clone(), px(SIDEBAR_WIDTH)));
+        if sidebar_open {
+            let store_live = self.store.clone();
+            let store_commit = self.store.clone();
+
+            body = body
+                .child(PaneSlot::width(self.sidebar.clone(), px(sidebar_width)))
+                .child(
+                    ResizableSplit::horizontal(
+                        "main-sidebar-split",
+                        sidebar_width,
+                        SIDEBAR_MIN_WIDTH,
+                        SIDEBAR_MAX_WIDTH,
+                        SIDEBAR_DEFAULT_WIDTH,
+                    )
+                    .on_resize(move |next_width, _window, cx| {
+                        store_live.update(cx, |store, cx| {
+                            store.set_sidebar_width_live(next_width, cx);
+                        });
+                    })
+                    .on_resize_end(move |final_width, _window, cx| {
+                        store_commit.update(cx, |store, cx| {
+                            store.commit_sidebar_width(final_width, cx);
+                        });
+                    }),
+                );
         }
 
-        body = body.child(PaneSlot::fill(self.content.clone()));
+        let main_slot = match active_surface {
+            ActiveSurface::Workspace => {
+                PaneSlot::fill(self.workspace_pane.clone()).into_any_element()
+            }
+            ActiveSurface::Gallery | ActiveSurface::Settings | ActiveSurface::Baseline => {
+                PaneSlot::fill(self.preview_pane.clone()).into_any_element()
+            }
+        };
+
+        body = body.child(main_slot);
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -225,5 +545,6 @@ impl Render for MainView {
             .text_color(theme.fg_primary)
             .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
             .child(body)
+            .child(self.render_overlays(cx))
     }
 }

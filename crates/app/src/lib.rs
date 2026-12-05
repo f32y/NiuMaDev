@@ -1,14 +1,21 @@
 //! Desktop application entry point and root window view.
 
-pub use crate::main_view::{MainView, PreviewSection};
+pub use crate::app_store::{
+    ActiveSurface, AppStore, BackgroundViewLru, ChatSummary, MAX_CACHED_BACKGROUND_VIEWS,
+    NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+};
+pub use crate::main_view::MainView;
+pub use crate::runtime_bridge::{RuntimeBridge, resolve_data_dir};
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
     main_window_options, open_main_window,
 };
 
+mod app_store;
 mod main_view;
 mod memory;
+mod runtime_bridge;
 mod window;
 
 use std::env;

@@ -3500,8 +3500,14 @@ dependencies = [
  "mimalloc",
  "nmt_profiling",
  "nmt_protocol",
+ "nmt_runtime",
+ "nmt_storage",
  "nmt_ui",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
