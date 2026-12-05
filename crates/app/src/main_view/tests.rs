@@ -2,22 +2,22 @@ use std::time::Instant;
 
 use gpui::TestAppContext;
 
-use crate::shell::AppShell;
+use crate::main_view::MainView;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
 };
 
 #[gpui::test]
-async fn shell_mounts_and_probes_tokio_runtime(cx: &mut TestAppContext) {
+async fn main_view_mounts_and_probes_tokio_runtime(cx: &mut TestAppContext) {
     cx.update(gpui_tokio::init);
 
     let (view, visual_cx) =
-        cx.add_window_view(|window, cx| AppShell::new(Instant::now(), window, cx));
+        cx.add_window_view(|window, cx| MainView::new(Instant::now(), window, cx));
 
     visual_cx.run_until_parked();
 
-    let tokio_ready = view.read_with(visual_cx, |shell, _| shell.tokio_ready());
+    let tokio_ready = view.read_with(visual_cx, |main_view, _| main_view.tokio_ready());
 
     assert!(tokio_ready);
 }

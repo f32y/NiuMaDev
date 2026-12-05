@@ -1,14 +1,14 @@
-//! Desktop application entry point and root window shell.
+//! Desktop application entry point and root window view.
 
-pub use crate::shell::AppShell;
+pub use crate::main_view::MainView;
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
     main_window_options, open_main_window,
 };
 
+mod main_view;
 mod memory;
-mod shell;
 mod window;
 
 use std::env;

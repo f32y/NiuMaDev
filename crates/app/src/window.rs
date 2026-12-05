@@ -8,7 +8,7 @@ use gpui::{
     WindowHandle, WindowOptions, point, px, size,
 };
 
-use crate::shell::AppShell;
+use crate::main_view::MainView;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
@@ -44,11 +44,11 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// Opens the primary application window and constructs the root shell view.
-pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandle<AppShell>> {
+/// Opens the primary application window and constructs the root view.
+pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandle<MainView>> {
     let options = main_window_options(cx);
 
     cx.open_window(options, move |window, cx| {
-        cx.new(|cx| AppShell::new(started_at, window, cx))
+        cx.new(|cx| MainView::new(started_at, window, cx))
     })
 }

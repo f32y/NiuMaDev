@@ -1,7 +1,7 @@
-//! Root window shell displaying startup and memory baseline metrics.
+//! Root window view displaying startup and memory baseline metrics.
 
 #[cfg(test)]
-#[path = "shell/tests.rs"]
+#[path = "main_view/tests.rs"]
 mod tests;
 
 use std::time::{Duration, Instant};
@@ -17,7 +17,7 @@ use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::window::{MACOS_TITLEBAR_LEFT_INSET, TITLEBAR_HEIGHT};
 
-struct ShellPalette {
+struct MainViewPalette {
     bg_app: Rgba,
     bg_panel: Rgba,
     bg_elevated: Rgba,
@@ -29,7 +29,7 @@ struct ShellPalette {
     ok: Rgba,
 }
 
-impl ShellPalette {
+impl MainViewPalette {
     fn for_appearance(appearance: WindowAppearance) -> Self {
         if is_dark_appearance(appearance) {
             Self {
@@ -60,25 +60,25 @@ impl ShellPalette {
 }
 
 /// Top-level application view hosted by the main desktop window.
-pub struct AppShell {
+pub struct MainView {
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     tokio_ready: bool,
     _tokio_probe_task: Task<()>,
 }
 
-impl AppShell {
-    /// Creates the root shell and verifies the background Tokio runtime bridge.
+impl MainView {
+    /// Creates the root view and verifies the background Tokio runtime bridge.
     pub fn new(started_at: Instant, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cold_start_duration = started_at.elapsed();
         let memory_snapshot = read_process_memory();
         let probe_task = Tokio::spawn(cx, async {});
 
-        let _tokio_probe_task = cx.spawn(async move |shell, cx| {
+        let _tokio_probe_task = cx.spawn(async move |main_view, cx| {
             let ready = probe_task.await.is_ok();
             let refreshed_memory = read_process_memory();
 
-            let _ = shell.update(cx, |this, cx| {
+            let _ = main_view.update(cx, |this, cx| {
                 this.tokio_ready = ready;
                 this.memory_snapshot = refreshed_memory;
 
@@ -119,7 +119,7 @@ impl AppShell {
     fn render_titlebar(
         &self,
         appearance: WindowAppearance,
-        palette: &ShellPalette,
+        palette: &MainViewPalette,
     ) -> impl IntoElement {
         let left_inset = if cfg!(target_os = "macos") {
             px(MACOS_TITLEBAR_LEFT_INSET + 12.0)
@@ -165,7 +165,7 @@ impl AppShell {
     }
 
     fn render_metric_row(
-        palette: &ShellPalette,
+        palette: &MainViewPalette,
         label: &'static str,
         value: String,
         accent_ok: bool,
@@ -199,10 +199,10 @@ impl AppShell {
     }
 }
 
-impl Render for AppShell {
+impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = window.appearance();
-        let palette = ShellPalette::for_appearance(appearance);
+        let palette = MainViewPalette::for_appearance(appearance);
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
 
         let memory_text = self.memory_snapshot.map_or_else(
