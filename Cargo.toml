@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+    "tools/readability",
+]
+
+[workspace.lints.cargo]
+non_kebab_case_bins = "allow"
+unused_workspace_dependencies = "allow"
+missing_lints_inheritance = "allow"
+manual_readme = "allow"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rust_analyzer)", "cfg(enable_profiling)"] }
+
+[workspace.lints.clippy]
+all = { level = "allow", priority = -2 }
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+disallowed_types = "deny"
+disallowed_methods = "deny"

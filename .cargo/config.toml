@@ -1,0 +1,22 @@
+[target.aarch64-apple-darwin]
+rustflags = [
+    # Every Apple Silicon Mac supports at least the M1 instruction set.
+    "-Ctarget-cpu=apple-m1",
+]
+
+[target.'cfg(target_os = "macos")']
+rustflags = ["-D", "warnings"]
+
+[target.'cfg(target_os = "windows")']
+rustflags = [
+    "--cfg",
+    "windows_slim_errors",
+    # Match libghostty-vt static MSVC CRT (/MT) across Windows builds.
+    "-C",
+    "target-feature=+crt-static",
+    "-D",
+    "warnings",
+]
+
+[alias]
+readability = "run --quiet --locked --manifest-path tools/readability/Cargo.toml --"

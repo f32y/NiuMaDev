@@ -1,0 +1,8 @@
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "use parking_lot::Mutex instead", replacement = "parking_lot::Mutex" },
+]
+
+disallowed-methods = [
+    { path = "gpui::Entity::cached", reason = "use nmt_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
+    { path = "gpui::AnyView::cached", reason = "use nmt_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
+]

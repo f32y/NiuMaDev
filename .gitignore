@@ -1,0 +1,30 @@
+# Rust & Cargo
+target/
+**/*.rs.bk
+
+# Worktrees & local scratch
+.worktrees/
+.scratch/
+.secrets/
+AGENTS.local.md
+*.log
+
+# OS & Editors
+.DS_Store
+.idea/
+.vs/
+.vscode/
+*.swp
+_ReSharper.Caches/
+*.DotSettings.user
+
+# Build & packaging artifacts
+dist/
+release/
+result/
+/result
+.direnv/
+
+# Local secrets & Cloudflare wrangler dev state
+.wrangler/
+.dev.vars
