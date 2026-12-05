@@ -1,5 +1,5 @@
-//! Workspace-grouped sidebar pane with `+ New Chat`, provider quick-create menu,
-//! collapsible workspace groups, inline chat renaming, context menus, and Settings footer.
+//! Workspace-grouped sidebar pane with `+ New Chat`, collapsible workspace groups,
+//! inline chat renaming, context menus, and Settings footer.
 
 use std::cell::Cell;
 
@@ -9,7 +9,7 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
+use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
     ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, ProviderIcon,
@@ -32,10 +32,6 @@ enum SidebarContextMenu {
     Workspace {
         workspace_id: WorkspaceId,
         name: String,
-        position: Point<Pixels>,
-    },
-    ProviderPicker {
-        workspace_id: Option<WorkspaceId>,
         position: Point<Pixels>,
     },
 }
@@ -167,7 +163,6 @@ impl SidebarPane {
     fn create_chat_or_prompt_workspace(
         &self,
         workspace_id: Option<WorkspaceId>,
-        provider_id: Option<ProviderId>,
         cx: &mut Context<Self>,
     ) {
         if self.store.read(cx).workspaces().is_empty() {
@@ -179,7 +174,7 @@ impl SidebarPane {
         }
 
         let result = self.store.update(cx, |store, cx| {
-            store.create_chat(workspace_id, provider_id, None, cx)
+            store.create_chat(workspace_id, None, None, cx)
         });
 
         if let Err(err) = result {
@@ -278,7 +273,7 @@ impl SidebarPane {
                     .size(UiSize::Xs)
                     .ghost()
                     .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
+                        this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), cx);
                     })),
                 ),
         );
@@ -572,7 +567,7 @@ impl SidebarPane {
                     ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
                         this_new.update(cx, |this, cx| {
                             this.context_menu = None;
-                            this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
+                            this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), cx);
                             cx.notify();
                         });
                     })
@@ -599,51 +594,6 @@ impl SidebarPane {
 
                 Some(
                     ContextMenu::new("sidebar-ws-context-menu", *position, items).on_dismiss(
-                        move |_window, cx| {
-                            this_dismiss.update(cx, |this, cx| {
-                                this.context_menu = None;
-
-                                cx.notify();
-                            });
-                        },
-                    ),
-                )
-            }
-            SidebarContextMenu::ProviderPicker {
-                workspace_id,
-                position,
-            } => {
-                let mut items = vec![ContextMenuItem::section(tr!(cx, "chat.provider"))];
-
-                for provider in &self.last_slice.providers {
-                    if !provider.enabled {
-                        continue;
-                    }
-
-                    let this_create = cx.entity().clone();
-                    let ws = workspace_id.clone();
-                    let provider_id = provider.id.clone();
-
-                    items.push(
-                        ContextMenuItem::action(provider.name.clone(), move |_window, cx| {
-                            this_create.update(cx, |this, cx| {
-                                this.context_menu = None;
-
-                                this.create_chat_or_prompt_workspace(
-                                    ws.clone(),
-                                    Some(provider_id.clone()),
-                                    cx,
-                                );
-
-                                cx.notify();
-                            });
-                        })
-                        .with_icon(IconName::Bot),
-                    );
-                }
-
-                Some(
-                    ContextMenu::new("sidebar-provider-picker", *position, items).on_dismiss(
                         move |_window, cx| {
                             this_dismiss.update(cx, |this, cx| {
                                 this.context_menu = None;
@@ -754,77 +704,34 @@ impl Render for SidebarPane {
             .pb(px(10.0))
             .bg(theme.bg_frame)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .pb(px(10.0))
-                    .child(
-                        div()
-                            .id("sidebar-new-chat")
-                            .flex()
-                            .flex_1()
-                            .items_center()
-                            .gap(px(8.0))
-                            .h(px(32.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(theme.bg_control)
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover_bg))
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.create_chat_or_prompt_workspace(None, None, cx);
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                    cx.stop_propagation();
-
-                                    this.context_menu = Some(SidebarContextMenu::ProviderPicker {
-                                        workspace_id: this.last_slice.active_workspace_id.clone(),
-                                        position: event.position,
-                                    });
-
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                Icon::new(IconName::Plus)
-                                    .size(px(15.0))
-                                    .color(theme.fg_primary),
-                            )
-                            .child(tr!(cx, "nav.new_chat")),
-                    )
-                    .child(
-                        div()
-                            .id("sidebar-new-chat-provider-trigger")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                    cx.stop_propagation();
-
-                                    this.context_menu = Some(SidebarContextMenu::ProviderPicker {
-                                        workspace_id: this.last_slice.active_workspace_id.clone(),
-                                        position: event.position,
-                                    });
-
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                IconButton::new(
-                                    "sidebar-new-chat-provider-btn",
-                                    IconName::ChevronDown,
-                                )
-                                .size(UiSize::Sm)
-                                .soft(),
-                            ),
-                    ),
+                div().pb(px(10.0)).child(
+                    div()
+                        .id("sidebar-new-chat")
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .w_full()
+                        .h(px(32.0))
+                        .px(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(theme.bg_control)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_primary)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.create_chat_or_prompt_workspace(None, cx);
+                        }))
+                        .child(
+                            Icon::new(IconName::Plus)
+                                .size(px(15.0))
+                                .color(theme.fg_primary),
+                        )
+                        .child(tr!(cx, "nav.new_chat")),
+                ),
             )
             .child(
                 div()
