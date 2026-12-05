@@ -8,7 +8,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmt_protocol::chat::{ChatConfigOption, ContextUsage, SteeringMode};
+use nmt_protocol::chat::{ChatConfigOption, SteeringMode};
 use nmt_protocol::id::ExternalChatId;
 use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use parking_lot::Mutex;
@@ -625,18 +625,12 @@ impl AgentClient for AcpClient {
                 _ => PromptStopReason::Other,
             };
 
-            let usage = response.usage.and_then(|raw| {
-                if raw.total_tokens > 0 {
-                    Some(ContextUsage {
-                        used_tokens: raw.total_tokens,
-                        window_tokens: raw.total_tokens.max(1),
-                    })
-                } else {
-                    None
-                }
-            });
-
-            Ok(PromptOutcome { stop_reason, usage })
+            // ACP `PromptResponse.usage` reports per-turn token totals without a context window
+            // size; session context usage comes solely from `usage_update` notifications.
+            Ok(PromptOutcome {
+                stop_reason,
+                usage: None,
+            })
         })
     }
 

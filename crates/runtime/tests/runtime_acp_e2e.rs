@@ -10,8 +10,8 @@ use agent_client_protocol::{
     on_receive_request,
 };
 use nmt_protocol::chat::{
-    AssistantMessageItem, ChatPhase, PermissionOptionKind, QueuePauseReason, TranscriptItem,
-    TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
+    AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
+    TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
@@ -389,7 +389,17 @@ async fn handle_fake_prompt(
             }),
         )?;
 
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+        let end_resp: acp::PromptResponse = serde_json::from_value(json!({
+            "stopReason": "end_turn",
+            "usage": {
+                "inputTokens": 400,
+                "outputTokens": 100,
+                "totalTokens": 500
+            }
+        }))
+        .expect("serialize end_turn PromptResponse with usage");
+
+        return responder.respond(end_resp);
     }
 
     if scenario == "mcp_roundtrip" {
@@ -535,6 +545,16 @@ async fn handle_fake_prompt(
             &connection,
             &sid,
             json!({
+                "sessionUpdate": "usage_update",
+                "used": 42000,
+                "size": 1000000
+            }),
+        )?;
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
                 "sessionUpdate": "agent_message_chunk",
                 "content": { "type": "text", "text": "working..." }
             }),
@@ -544,7 +564,17 @@ async fn handle_fake_prompt(
             let _ = timeout(Duration::from_secs(5), rx).await;
         }
 
-        return responder.respond(acp::PromptResponse::new(acp::StopReason::Cancelled));
+        let cancelled_resp: acp::PromptResponse = serde_json::from_value(json!({
+            "stopReason": "cancelled",
+            "usage": {
+                "inputTokens": 12000,
+                "outputTokens": 3500,
+                "totalTokens": 15500
+            }
+        }))
+        .expect("serialize cancelled PromptResponse with usage");
+
+        return responder.respond(cancelled_resp);
     }
 
     send_raw_update(
@@ -757,7 +787,14 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     assert!(assistant_text.contains("tok0 "));
     assert!(assistant_text.contains("tok24 "));
     assert_eq!(snap1.slots.plan.len(), 2);
-    assert_eq!(snap1.slots.usage.map(|u| u.used_tokens), Some(1200));
+    assert_eq!(
+        snap1.slots.usage,
+        Some(ContextUsage {
+            used_tokens: 1200,
+            window_tokens: 200_000,
+        }),
+        "PromptResponse.usage must not overwrite session usage_update window"
+    );
 
     // Verify patches were published to live subscriber.
     let mut received_patches = 0usize;
@@ -1102,6 +1139,14 @@ async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
     });
 
     assert!(cancelled_status);
+    assert_eq!(
+        snap_paused.slots.usage,
+        Some(ContextUsage {
+            used_tokens: 42_000,
+            window_tokens: 1_000_000,
+        }),
+        "cancelling a turn must preserve session context usage instead of resetting to 100%"
+    );
 
     // Resuming the queue runs the queued follow-up turn to completion.
     chat.resume_queue().expect("resume queue");
