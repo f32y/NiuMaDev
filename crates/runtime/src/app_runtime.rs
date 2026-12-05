@@ -18,14 +18,14 @@ use serde_json::Map;
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
-use crate::acp_client::{AcpClient, AcpDialect, AcpLaunchConfig};
+use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::active_chat::{ActiveChat, ActiveChatInit, now_ms};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
     SharedAgentClient, UrlDecision,
 };
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
-use crate::claude_client::{ClaudeClient, ClaudeLaunchConfig};
+use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::error::RuntimeError;
 use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};

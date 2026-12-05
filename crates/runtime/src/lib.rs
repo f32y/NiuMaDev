@@ -1,9 +1,9 @@
-pub mod acp_client;
+pub mod acp;
 pub mod active_chat;
 pub mod agent_client;
 pub mod app_runtime;
 pub mod builtin_mcp;
-pub mod claude_client;
+pub mod claude;
 pub mod error;
 pub mod login_env;
 pub mod managed_process;

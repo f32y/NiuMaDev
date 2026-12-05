@@ -1,5 +1,3 @@
-pub mod normalize;
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +23,7 @@ use crate::agent_client::{
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, ToolCallUpdateData, UrlDecision,
 };
-use crate::claude_client::normalize::{
+use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
     DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS, apply_env_overrides,
     build_ask_user_question_response_payload, build_claude_cli_args, build_claude_config_options,

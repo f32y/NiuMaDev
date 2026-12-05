@@ -1,5 +1,3 @@
-pub mod normalize;
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
-use crate::acp_client::normalize::{
+use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, normalize_config_options_json, normalize_elicitation_request,
     normalize_permission_request, normalize_session_setup_config, normalize_session_update_params,

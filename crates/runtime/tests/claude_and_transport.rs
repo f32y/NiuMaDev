@@ -20,7 +20,7 @@ use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
     ForkChatRequest, ResumeChatRequest,
 };
-use nmt_runtime::claude_client::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
+use nmt_runtime::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::stdio_transport::{
     MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioLineTransport, StdioTransportConfig,

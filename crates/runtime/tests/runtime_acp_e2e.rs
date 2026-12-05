@@ -16,7 +16,7 @@ use nmt_protocol::chat::{
 use nmt_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
 use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::acp_client::{AcpClient, AcpDialect};
+use nmt_runtime::acp::{AcpClient, AcpDialect};
 use nmt_runtime::active_chat::ActiveChat;
 use nmt_runtime::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
