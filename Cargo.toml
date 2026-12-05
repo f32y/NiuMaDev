@@ -1,8 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/app",
+    "crates/profiling",
     "tools/readability",
 ]
+default-members = [
+    "crates/app",
+]
+
+[workspace.package]
+version = "3.0.0-alpha.0"
+edition = "2024"
+license = "MIT"
+publish = false
 
 [workspace.lints.cargo]
 non_kebab_case_bins = "allow"
@@ -19,3 +30,26 @@ correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
 disallowed_types = "deny"
 disallowed_methods = "deny"
+
+[workspace.dependencies]
+anyhow = "1.0"
+gpui = { path = "../zed/crates/gpui" }
+gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
+gpui_tokio = { path = "../zed/crates/gpui_tokio" }
+libc = "0.2"
+mach2 = "0.6"
+mimalloc = "0.1.48"
+nmt_profiling = { path = "crates/profiling" }
+parking_lot = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+
+[profile.dev.package]
+gpui_macros = { opt-level = 3 }
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }

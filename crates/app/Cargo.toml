@@ -1,0 +1,29 @@
+[package]
+name = "nmt_app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "nmt_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "NiumaTerm"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+gpui_tokio.workspace = true
+mimalloc.workspace = true
+nmt_profiling.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
