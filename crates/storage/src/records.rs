@@ -1,0 +1,199 @@
+use std::path::PathBuf;
+
+use nmt_protocol::chat::{BackgroundTask, ContextUsage, PlanStep, SubagentSummary, TranscriptItem};
+use nmt_protocol::id::{
+    ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId,
+};
+use nmt_protocol::provider::ProviderKind;
+use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmt_protocol::trust::RepoScriptFileDigest;
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use serde_json::{Map, Value};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatRecord {
+    pub chat_id: ChatId,
+    pub workspace_id: WorkspaceId,
+    pub provider_id: ProviderId,
+    pub provider_kind: ProviderKind,
+    pub backend_id: String,
+    pub external_chat_id: ExternalChatId,
+    pub cwd: String,
+    pub title: String,
+    pub lifecycle: ChatLifecycle,
+    pub chat_kind: ChatKind,
+    pub parent_chat_id: Option<ChatId>,
+    pub forked_from_turn: Option<u32>,
+    pub forked_from_item_id: Option<TranscriptItemId>,
+    pub pending_handoff_text: Option<String>,
+    pub tab_order: i64,
+    pub last_mode_id: Option<String>,
+    pub last_model_id: Option<String>,
+    pub last_thought_level: Option<String>,
+    pub usage: Option<ContextUsage>,
+    pub plan: Vec<PlanStep>,
+    pub backend_meta: Map<String, Value>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub archived_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatRecordPatch {
+    pub title: Option<String>,
+    pub lifecycle: Option<ChatLifecycle>,
+    pub chat_kind: Option<ChatKind>,
+    pub parent_chat_id: Option<Option<ChatId>>,
+    pub forked_from_turn: Option<Option<u32>>,
+    pub forked_from_item_id: Option<Option<TranscriptItemId>>,
+    pub pending_handoff_text: Option<Option<String>>,
+    pub tab_order: Option<i64>,
+    pub last_mode_id: Option<Option<String>>,
+    pub last_model_id: Option<Option<String>>,
+    pub last_thought_level: Option<Option<String>>,
+    pub usage: Option<Option<ContextUsage>>,
+    pub plan: Option<Vec<PlanStep>>,
+    pub backend_meta: Option<Map<String, Value>>,
+    pub updated_at_ms: Option<u64>,
+    pub archived_at_ms: Option<Option<u64>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatListFilter {
+    pub workspace_id: Option<WorkspaceId>,
+    pub include_archived: bool,
+    pub chat_kind: Option<ChatKind>,
+    pub parent_chat_id: Option<ChatId>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatDeleteOptions {
+    pub backend_id: Option<String>,
+    pub external_chat_id: Option<ExternalChatId>,
+    pub deleted_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptPage {
+    pub items: Vec<TranscriptItem>,
+    pub start_index: usize,
+    pub end_index: usize,
+    pub total_items: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptSlice {
+    pub items: Vec<TranscriptItem>,
+    pub max_seq: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TranscriptSliceFilter {
+    pub max_turn: Option<u32>,
+    pub through_item_id: Option<TranscriptItemId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSubagentRecord {
+    pub summary: SubagentSummary,
+    pub last_message: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredBackgroundTaskRecord {
+    pub summary: BackgroundTask,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageStats {
+    pub db_path: Option<PathBuf>,
+    pub db_size_bytes: Option<u64>,
+    pub workspace_count: u64,
+    pub open_chat_count: u64,
+    pub archived_chat_count: u64,
+    pub transcript_item_count: u64,
+    pub deleted_tombstone_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalChatCacheRecord {
+    pub file_path: String,
+    pub source: ExternalChatSource,
+    pub backend_id: String,
+    pub external_chat_id: ExternalChatId,
+    pub mtime_ms: i64,
+    pub size_bytes: u64,
+    pub cwd: Option<String>,
+    pub title: String,
+    pub preview_snippet: Option<String>,
+    pub message_count: u64,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub skipped: bool,
+    pub cached_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoScriptTrustRecord {
+    pub workspace_id: WorkspaceId,
+    pub target_key: String,
+    pub latest_hash: Option<String>,
+    pub previous_hashes: Vec<String>,
+    pub always_trust: bool,
+    pub approved_files: Vec<RepoScriptFileDigest>,
+    pub approved_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRemoteHostConfig {
+    pub enabled: bool,
+    pub device_name: String,
+    pub lan_enabled: bool,
+    pub lan_port: u16,
+    pub relay_url: Option<String>,
+    pub relay_access_key_enc: Option<Vec<u8>>,
+    pub relay_host_token_enc: Option<Vec<u8>>,
+    pub device_private_key_enc: Vec<u8>,
+    pub device_public_key_b64: String,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredRemotePairedDevice {
+    pub device_id: DeviceId,
+    pub public_key_b64: String,
+    pub name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub paired_at_ms: u64,
+    pub last_seen_at_ms: u64,
+    pub last_hello_ms: u64,
+    pub push_endpoint: Option<String>,
+    pub push_token: Option<String>,
+    pub push_environment: Option<RemotePushEnvironment>,
+    pub push_key_enc: Option<Vec<u8>>,
+    pub push_kinds: Vec<RemotePushKind>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDeviceHandshakeUpdate {
+    pub device_id: DeviceId,
+    pub name: String,
+    pub platform: RemoteDevicePlatform,
+    pub app_version: String,
+    pub last_seen_at_ms: u64,
+    pub last_hello_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDevicePushUpdate {
+    pub device_id: DeviceId,
+    pub push_endpoint: Option<String>,
+    pub push_token: Option<String>,
+    pub push_environment: Option<RemotePushEnvironment>,
+    pub push_key_enc: Option<Vec<u8>>,
+    pub push_kinds: Vec<RemotePushKind>,
+}

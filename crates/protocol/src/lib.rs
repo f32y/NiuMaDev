@@ -1,0 +1,12 @@
+pub mod chat;
+pub mod error;
+pub mod id;
+pub mod mcp;
+pub mod provider;
+pub mod remote;
+pub mod state;
+pub mod terminal;
+pub mod theme;
+pub mod trust;
+pub mod usage;
+pub mod workspace;

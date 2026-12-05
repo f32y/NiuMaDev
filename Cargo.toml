@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/app",
     "crates/profiling",
+    "crates/protocol",
+    "crates/storage",
     "tools/readability",
 ]
 default-members = [
@@ -32,17 +34,30 @@ disallowed_types = "deny"
 disallowed_methods = "deny"
 
 [workspace.dependencies]
+aes-gcm = "0.10"
 anyhow = "1.0"
+base64 = "0.23"
 gpui = { path = "../zed/crates/gpui" }
 gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../zed/crates/gpui_tokio" }
+hex = "0.4"
 libc = "0.2"
 mach2 = "0.6"
 mimalloc = "0.1.48"
 nmt_profiling = { path = "crates/profiling" }
+nmt_protocol = { path = "crates/protocol" }
+nmt_storage = { path = "crates/storage" }
 parking_lot = "0.12"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+smol_str = { version = "0.3", features = ["serde"] }
+tempfile = "3.27"
+thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
+uuid = { version = "1.29", features = ["v4", "serde"] }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
