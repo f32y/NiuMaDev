@@ -13,3 +13,4 @@ pub mod managed_process;
 pub mod prompt_queue;
 pub mod stdio_transport;
 pub mod view_publisher;
+pub mod workspace;

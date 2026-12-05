@@ -31,6 +31,7 @@ use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
 use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
+use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
 
@@ -247,6 +248,8 @@ pub struct AppRuntime {
     mcp_server: Arc<BuiltinMcpServer>,
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
+    file_index: WorkspaceFileIndex,
+    git_branch: GitBranchReader,
     coalesce_ms: u64,
     mcp_bridge_binary: Option<String>,
 }
@@ -265,6 +268,8 @@ impl AppRuntime {
             mcp_server,
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
+            file_index: WorkspaceFileIndex::default(),
+            git_branch: GitBranchReader::new(),
             coalesce_ms: config.coalesce_ms,
             mcp_bridge_binary: config.mcp_bridge_binary,
         }))
@@ -272,6 +277,23 @@ impl AppRuntime {
 
     pub fn mcp_server(&self) -> &Arc<BuiltinMcpServer> {
         &self.mcp_server
+    }
+
+    pub fn file_index(&self) -> &WorkspaceFileIndex {
+        &self.file_index
+    }
+
+    pub fn git_branch(&self) -> &GitBranchReader {
+        &self.git_branch
+    }
+
+    pub fn effective_mcp_servers(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<McpServerConfig>, RuntimeError> {
+        let all = self.db.lock().list_mcp_servers()?;
+
+        Ok(resolve_effective_mcp_servers(&all, workspace_id))
     }
 
     pub fn get_active_chat(&self, chat_id: &ChatId) -> Option<Arc<ActiveChat>> {
