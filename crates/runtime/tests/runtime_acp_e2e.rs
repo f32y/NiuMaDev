@@ -1,0 +1,1602 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use agent_client_protocol::v1::{ConnectionTo, Responder, schema as acp};
+use agent_client_protocol::{
+    Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
+    on_receive_request,
+};
+use nmt_protocol::chat::{
+    AssistantMessageItem, ChatPhase, PermissionOptionKind, QueuePauseReason, TranscriptItem,
+    TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
+};
+use nmt_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmt_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
+use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::acp_client::{AcpClient, AcpDialect};
+use nmt_runtime::active_chat::ActiveChat;
+use nmt_runtime::agent_client::{
+    BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
+};
+use nmt_runtime::app_runtime::{
+    AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
+    ForkChatRequest, ResumeChatRequest,
+};
+use nmt_runtime::builtin_mcp::{
+    BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
+    MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
+};
+use nmt_runtime::error::RuntimeError;
+use nmt_runtime::login_env::LoginShellEnv;
+use nmt_runtime::managed_process::{
+    DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
+};
+use nmt_runtime::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
+use nmt_runtime::view_publisher::{ViewPublisher, ViewPublisherConfig};
+use nmt_storage::blob_store::BlobStore;
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::html_render_store::HtmlRenderStore;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, duplex, split,
+};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep, timeout};
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+struct FakeAgentState {
+    next_session_num: u32,
+    mcp_endpoints: HashMap<String, (String, String)>,
+    cancel_waiters: HashMap<String, oneshot::Sender<()>>,
+    last_mode: Option<String>,
+    last_config: Option<(String, String)>,
+}
+
+impl FakeAgentState {
+    fn new() -> Self {
+        Self {
+            next_session_num: 1,
+            mcp_endpoints: HashMap::new(),
+            cancel_waiters: HashMap::new(),
+            last_mode: None,
+            last_config: None,
+        }
+    }
+}
+
+struct InMemoryAcpFactory {
+    agent_state: Arc<Mutex<FakeAgentState>>,
+}
+
+impl InMemoryAcpFactory {
+    fn new() -> (Arc<Self>, Arc<Mutex<FakeAgentState>>) {
+        let state = Arc::new(Mutex::new(FakeAgentState::new()));
+
+        (
+            Arc::new(Self {
+                agent_state: Arc::clone(&state),
+            }),
+            state,
+        )
+    }
+}
+
+impl AgentClientFactory for InMemoryAcpFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let state = Arc::clone(&self.agent_state);
+
+        Box::pin(async move {
+            let (client_stream, agent_stream) = duplex(128 * 1024);
+            let (client_read, client_write) = split(client_stream);
+            let (agent_read, agent_write) = split(agent_stream);
+
+            spawn_fake_acp_agent(agent_read, agent_write, state);
+
+            let (client, events_rx) = AcpClient::connect_streams(
+                client_read,
+                client_write,
+                AcpDialect::Antigravity,
+                None,
+            )
+            .await?;
+
+            Ok((client as SharedAgentClient, events_rx))
+        })
+    }
+}
+
+fn spawn_fake_acp_agent<R, W>(incoming: R, outgoing: W, state: Arc<Mutex<FakeAgentState>>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let transport = ByteStreams::new(outgoing.compat_write(), incoming.compat());
+
+    let new_state = Arc::clone(&state);
+    let resume_state = Arc::clone(&state);
+    let fork_state = Arc::clone(&state);
+    let prompt_state = Arc::clone(&state);
+    let cancel_state = Arc::clone(&state);
+    let mode_state = Arc::clone(&state);
+    let config_state = Arc::clone(&state);
+
+    tokio::spawn(async move {
+        let _ = Agent
+            .v1()
+            .name("FakeAcpAgent")
+            .on_receive_request(
+                async move |init: acp::InitializeRequest, responder, _conn| {
+                    let mut caps = acp::AgentCapabilities::new()
+                        .load_session(true)
+                        .prompt_capabilities(acp::PromptCapabilities::new().image(true))
+                        .mcp_capabilities(acp::McpCapabilities::new().http(true));
+
+                    caps.session_capabilities = acp::SessionCapabilities::new()
+                        .resume(acp::SessionResumeCapabilities::new())
+                        .fork(acp::SessionForkCapabilities::new())
+                        .list(acp::SessionListCapabilities::new());
+
+                    responder.respond(
+                        acp::InitializeResponse::new(init.protocol_version)
+                            .agent_capabilities(caps)
+                            .agent_info(acp::Implementation::new("FakeAcpAgent", "1.0.0")),
+                    )
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: acp::NewSessionRequest, responder, _conn| {
+                    let session_id = {
+                        let mut guard = new_state.lock();
+
+                        let id = format!("ext-session-{}", guard.next_session_num);
+
+                        guard.next_session_num += 1;
+
+                        capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
+
+                        id
+                    };
+
+                    let modes = acp::SessionModeState::new(
+                        acp::SessionModeId::new("default"),
+                        vec![
+                            acp::SessionMode::new(acp::SessionModeId::new("default"), "Default"),
+                            acp::SessionMode::new(acp::SessionModeId::new("plan"), "Plan"),
+                        ],
+                    );
+
+                    responder.respond(acp::NewSessionResponse::new(session_id).modes(modes))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: acp::ResumeSessionRequest, responder, _conn| {
+                    {
+                        let mut guard = resume_state.lock();
+
+                        capture_builtin_mcp_endpoint(
+                            &mut guard,
+                            req.session_id.0.as_ref(),
+                            &req.mcp_servers,
+                        );
+                    }
+
+                    responder.respond(acp::ResumeSessionResponse::new())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: acp::ForkSessionRequest, responder, _conn| {
+                    let forked_id = {
+                        let mut guard = fork_state.lock();
+
+                        let id = format!("ext-fork-{}", guard.next_session_num);
+
+                        guard.next_session_num += 1;
+
+                        capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
+
+                        id
+                    };
+
+                    responder.respond(acp::ForkSessionResponse::new(forked_id))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: acp::SetSessionModeRequest, responder, _conn| {
+                    mode_state.lock().last_mode = Some(req.mode_id.to_string());
+
+                    responder.respond(acp::SetSessionModeResponse::new())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |req: acp::SetSessionConfigOptionRequest, responder, _conn| {
+                    let val_str = req
+                        .value
+                        .as_value_id()
+                        .map(|id| id.to_string())
+                        .or_else(|| req.value.as_bool().map(|b| b.to_string()))
+                        .unwrap_or_default();
+
+                    config_state.lock().last_config = Some((req.config_id.to_string(), val_str));
+
+                    responder.respond(acp::SetSessionConfigOptionResponse::new(Vec::new()))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_notification(
+                async move |cancel: acp::CancelNotification, _conn| {
+                    let waiter = cancel_state
+                        .lock()
+                        .cancel_waiters
+                        .remove(cancel.session_id.0.as_ref());
+
+                    if let Some(tx) = waiter {
+                        let _ = tx.send(());
+                    }
+
+                    Ok(())
+                },
+                on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |req: acp::PromptRequest,
+                            responder,
+                            connection: ConnectionTo<Client>| {
+                    let scenario = req
+                        .prompt
+                        .iter()
+                        .find_map(|block| match block {
+                            acp::ContentBlock::Text(t) => Some(t.text.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+
+                    let session_id = req.session_id.clone();
+                    let state_ref = Arc::clone(&prompt_state);
+                    let conn = connection.clone();
+
+                    let cancel_rx = if scenario == "slow_cancel" {
+                        let (tx, rx) = oneshot::channel::<()>();
+
+                        state_ref
+                            .lock()
+                            .cancel_waiters
+                            .insert(session_id.to_string(), tx);
+
+                        Some(rx)
+                    } else {
+                        None
+                    };
+
+                    connection.spawn(async move {
+                        handle_fake_prompt(
+                            &scenario, session_id, state_ref, conn, responder, cancel_rx,
+                        )
+                        .await
+                    })
+                },
+                on_receive_request!(),
+            )
+            .connect_to(transport)
+            .await;
+    });
+}
+
+fn capture_builtin_mcp_endpoint(
+    state: &mut FakeAgentState,
+    session_id: &str,
+    servers: &[acp::McpServer],
+) {
+    for server in servers {
+        if let acp::McpServer::Http(http) = server
+            && http.name == HTML_RENDER_MCP_SERVER_NAME
+            && let Some(auth) = http
+                .headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("authorization"))
+            && let Some(token) = auth.value.strip_prefix("Bearer ")
+        {
+            state.mcp_endpoints.insert(
+                session_id.to_string(),
+                (http.url.clone(), token.to_string()),
+            );
+        }
+    }
+}
+
+async fn handle_fake_prompt(
+    scenario: &str,
+    session_id: acp::SessionId,
+    state: Arc<Mutex<FakeAgentState>>,
+    connection: ConnectionTo<Client>,
+    responder: Responder<acp::PromptResponse>,
+    cancel_rx: Option<oneshot::Receiver<()>>,
+) -> Result<(), AcpError> {
+    let sid = session_id.to_string();
+
+    if scenario == "auth_error" {
+        return responder.respond_with_error(AcpError::new(-32000, "Sign in required"));
+    }
+
+    if scenario == "stream_and_tools" {
+        for chunk in ["Plan ", "step ", "1."] {
+            send_raw_update(
+                &connection,
+                &sid,
+                json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": chunk }
+                }),
+            )?;
+        }
+
+        // Send an unknown future sessionUpdate to prove tolerant handling never fails the stream.
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "future_unknown_variant_v99",
+                "payload": { "x": 42 }
+            }),
+        )?;
+
+        for i in 0..25 {
+            send_raw_update(
+                &connection,
+                &sid,
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": format!("tok{i} ") }
+                }),
+            )?;
+        }
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "plan",
+                "entries": [
+                    { "content": "Inspect workspace", "status": "completed", "priority": "high" },
+                    { "content": "Run tests", "status": "in_progress", "priority": "medium" }
+                ]
+            }),
+        )?;
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "usage_update",
+                "used": 1200,
+                "size": 200000
+            }),
+        )?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+    }
+
+    if scenario == "mcp_roundtrip" {
+        let endpoint = state.lock().mcp_endpoints.get(&sid).cloned();
+
+        let Some((url, token)) = endpoint else {
+            return responder.respond_with_internal_error("Missing built-in MCP endpoint");
+        };
+
+        let call_payload = json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": HTML_RENDER_TOOL_NAME,
+                "arguments": {
+                    "title": "Sales Chart",
+                    "html": "<html><body><h1>Sales</h1></body></html>",
+                    "height": 420
+                }
+            }
+        });
+
+        let mcp_reply = post_mcp_loopback_request(&url, &token, &call_payload)
+            .await
+            .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
+
+        let text_out = mcp_reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-html-1",
+                "name": "niumaterm_ui__html_render",
+                "title": "Render HTML",
+                "kind": "other",
+                "status": "in_progress"
+            }),
+        )?;
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-html-1",
+                "status": "completed",
+                "content": [{ "type": "text", "text": text_out }]
+            }),
+        )?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+    }
+
+    if scenario == "permission_and_question" {
+        let perm_req = acp::RequestPermissionRequest::new(
+            session_id.clone(),
+            acp::ToolCallUpdate::new(
+                acp::ToolCallId::new("tc-exec-1"),
+                acp::ToolCallUpdateFields::new()
+                    .title("Run cargo test")
+                    .kind(acp::ToolKind::Execute),
+            ),
+            vec![
+                acp::PermissionOption::new(
+                    acp::PermissionOptionId::new("allow_once"),
+                    "Allow once",
+                    acp::PermissionOptionKind::AllowOnce,
+                ),
+                acp::PermissionOption::new(
+                    acp::PermissionOptionId::new("reject_once"),
+                    "Reject",
+                    acp::PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        );
+
+        let perm_resp = connection.send_request(perm_req).block_task().await?;
+
+        let chosen = match perm_resp.outcome {
+            acp::RequestPermissionOutcome::Selected(sel) => sel.option_id.to_string(),
+            _ => "cancelled".to_string(),
+        };
+
+        let schema: acp::ElicitationSchema = serde_json::from_value(json!({
+            "type": "object",
+            "properties": {
+                "env": {
+                    "type": "string",
+                    "title": "Environment",
+                    "description": "Target environment",
+                    "enum": ["staging", "prod"]
+                }
+            },
+            "required": ["env"]
+        }))
+        .map_err(|err| AcpError::internal_error().data(err.to_string()))?;
+
+        let elicit_req = acp::CreateElicitationRequest::new(
+            acp::ElicitationFormMode::new(
+                acp::ElicitationSessionScope::new(session_id.clone()),
+                schema,
+            ),
+            "Choose deployment target",
+        );
+
+        let elicit_resp = connection.send_request(elicit_req).block_task().await?;
+
+        let env_answer = match elicit_resp.action {
+            acp::ElicitationAction::Accept(accepted) => accepted
+                .content
+                .and_then(|map| map.get("env").cloned())
+                .and_then(|val| match val {
+                    acp::ElicitationContentValue::String(s) => Some(s),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => "declined".to_string(),
+        };
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": format!("perm={chosen};env={env_answer}")
+                }
+            }),
+        )?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+    }
+
+    if scenario == "slow_cancel" {
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "working..." }
+            }),
+        )?;
+
+        if let Some(rx) = cancel_rx {
+            let _ = timeout(Duration::from_secs(5), rx).await;
+        }
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::Cancelled));
+    }
+
+    send_raw_update(
+        &connection,
+        &sid,
+        json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": format!("echo:{scenario}") }
+        }),
+    )?;
+
+    responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn))
+}
+
+fn send_raw_update(
+    connection: &ConnectionTo<Client>,
+    session_id: &str,
+    update: Value,
+) -> Result<(), AcpError> {
+    let notif = UntypedMessage::new(
+        "session/update",
+        json!({
+            "sessionId": session_id,
+            "update": update
+        }),
+    )?;
+
+    connection.send_notification(notif)
+}
+
+struct TestHarness {
+    _temp: TempDir,
+    runtime: Arc<AppRuntime>,
+    html_renders: Arc<HtmlRenderStore>,
+    workspace_id: WorkspaceId,
+    workspace_dir: PathBuf,
+    provider: ProviderConfig,
+    agent_state: Arc<Mutex<FakeAgentState>>,
+}
+
+async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
+    let temp = TempDir::new().expect("temp dir");
+    let workspace_dir = temp.path().join("workspace");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace");
+
+    let db = SqliteDatabase::open(temp.path().join("niumaterm.db")).expect("open sqlite");
+    let workspace_id = WorkspaceId::from("ws-1");
+
+    db.upsert_workspace(
+        &WorkspaceConfig {
+            id: workspace_id.clone(),
+            name: "Test Workspace".to_string(),
+            root_path: workspace_dir.to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            default_model: None,
+            default_thought_level: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        },
+        None,
+    )
+    .expect("insert workspace");
+
+    let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blob store"));
+
+    let html_renders = Arc::new(
+        HtmlRenderStore::open(temp.path().join("html-renders")).expect("open html render store"),
+    );
+
+    let (factory, agent_state) = InMemoryAcpFactory::new();
+
+    let config = AppRuntimeConfig {
+        db: Arc::new(Mutex::new(db)),
+        blobs,
+        html_renders: Arc::clone(&html_renders),
+        coalesce_ms,
+        mcp_bridge_binary: None,
+        client_factory: Some(factory),
+    };
+
+    let runtime = AppRuntime::start(config).await.expect("start runtime");
+
+    let provider = ProviderConfig {
+        id: ProviderId::from("antigravity"),
+        name: "Antigravity".to_string(),
+        icon: "antigravity".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+            binary_path: "agy".to_string(),
+            allow_bypass_permissions: false,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 0,
+    };
+
+    TestHarness {
+        _temp: temp,
+        runtime,
+        html_renders,
+        workspace_id,
+        workspace_dir,
+        provider,
+        agent_state,
+    }
+}
+
+async fn wait_until_phase(chat: &Arc<ActiveChat>, target: ChatPhase) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        if chat.phase() == target {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!(
+        "timed out waiting for phase {:?}, got {:?}",
+        target,
+        chat.phase()
+    );
+}
+
+async fn wait_for_turn_count(chat: &Arc<ActiveChat>, expected_turn_statuses: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        let count = snap
+            .items
+            .iter()
+            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
+            .count();
+
+        if count >= expected_turn_statuses {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for {expected_turn_statuses} completed turns");
+}
+
+#[tokio::test]
+async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
+    let harness = setup_test_harness(16).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("E2E Chat".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    let (initial_snap, mut patches_rx) = harness
+        .runtime
+        .attach_chat(&chat_id, None)
+        .expect("attach chat");
+
+    assert_eq!(initial_snap.slots.phase, ChatPhase::Ready);
+    assert_eq!(initial_snap.slots.supports_images, Some(true));
+    assert_eq!(initial_snap.slots.config_options.len(), 1);
+    assert_eq!(initial_snap.slots.config_options[0].id, "mode");
+
+    // 1. Streaming + unknown sessionUpdate tolerance + plan + usage.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "stream_and_tools".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit stream prompt");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap1, _) = chat.attach(None);
+
+    let assistant_text: String = snap1
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(assistant_text.contains("tok0 "));
+    assert!(assistant_text.contains("tok24 "));
+    assert_eq!(snap1.slots.plan.len(), 2);
+    assert_eq!(snap1.slots.usage.map(|u| u.used_tokens), Some(1200));
+
+    // Verify patches were published to live subscriber.
+    let mut received_patches = 0usize;
+
+    while patches_rx.try_recv().is_ok() {
+        received_patches += 1;
+    }
+
+    assert!(received_patches > 0);
+
+    // 2. Built-in MCP html_render roundtrip triggered by the ACP agent during a prompt turn.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "mcp_roundtrip".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit mcp roundtrip prompt");
+
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap2, _) = chat.attach(None);
+
+    let html_ref = snap2
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::ToolCall(tc) => tc.html_render.clone(),
+            _ => None,
+        })
+        .expect("tool call should carry parsed HtmlRenderRef");
+
+    assert_eq!(html_ref.title, "Sales Chart");
+    assert_eq!(html_ref.height, 420);
+
+    let stored_html = harness
+        .html_renders
+        .get(&html_ref.render_id)
+        .expect("html render stored in HtmlRenderStore");
+
+    assert!(stored_html.html.contains("<h1>Sales</h1>"));
+
+    // 3. Mode and config option updates forward cleanly to ACP agent.
+    harness
+        .runtime
+        .set_mode(&chat_id, "plan".to_string())
+        .await
+        .expect("set_mode");
+
+    harness
+        .runtime
+        .set_config_option(&chat_id, "thinking".to_string(), "high".to_string())
+        .await
+        .expect("set_config_option");
+
+    assert_eq!(
+        harness.agent_state.lock().last_mode.as_deref(),
+        Some("plan")
+    );
+    assert_eq!(
+        harness.agent_state.lock().last_config,
+        Some(("thinking".to_string(), "high".to_string()))
+    );
+
+    // 4. Hibernate -> verify process released & MCP token revoked -> Resume restores transcript.
+    let old_endpoint = harness
+        .agent_state
+        .lock()
+        .mcp_endpoints
+        .get(chat.external_chat_id().as_str())
+        .cloned()
+        .expect("captured mcp endpoint");
+
+    harness.runtime.hibernate_chat(&chat_id).await;
+
+    assert_eq!(chat.phase(), ChatPhase::Idle);
+    assert!(!chat.is_live());
+
+    let revoked_call = post_mcp_loopback_request(
+        &old_endpoint.0,
+        &old_endpoint.1,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+    )
+    .await;
+
+    assert!(
+        revoked_call.is_err(),
+        "revoked chat token must fail with 401"
+    );
+
+    let resumed = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("resume chat");
+
+    assert!(resumed.is_live());
+    assert_eq!(resumed.phase(), ChatPhase::Ready);
+    assert_eq!(resumed.attach(None).0.items.len(), snap2.items.len());
+
+    // 5. Fork chat copies transcript prefix into a new persisted chat.
+    let forked = harness
+        .runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            max_seq_inclusive: Some(2),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("fork chat");
+
+    assert_ne!(forked.chat_id(), chat_id);
+    assert_eq!(forked.attach(None).0.items.len(), 3);
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn permission_and_form_elicitation_roundtrip() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "permission_and_question".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit");
+
+    // Wait for pending permission prompt.
+    let perm_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(perm) = snap.slots.pending_permissions.first() {
+                assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
+                assert_eq!(perm.options[0].kind, PermissionOptionKind::AllowOnce);
+
+                break perm.permission_request_id.clone();
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for permission"
+            );
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    harness
+        .runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id,
+            PermissionDecision::Selected {
+                option_id: "allow_once".to_string(),
+            },
+        )
+        .expect("respond permission");
+
+    // Wait for pending form question prompt.
+    let question_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(q) = snap
+                .slots
+                .pending_questions
+                .as_ref()
+                .and_then(|list| list.first())
+            {
+                assert_eq!(q.questions.len(), 1);
+                assert_eq!(q.questions[0].id, "env");
+
+                break q.question_request_id.clone();
+            }
+
+            assert!(Instant::now() < deadline, "timed out waiting for question");
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    let mut answers = BTreeMap::new();
+
+    answers.insert("env".to_string(), Value::String("prod".to_string()));
+
+    harness
+        .runtime
+        .respond_question(
+            &chat_id,
+            &question_id,
+            QuestionDecision::Accepted { answers },
+        )
+        .expect("respond question");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap, _) = chat.attach(None);
+
+    let has_receipt = snap
+        .items
+        .iter()
+        .any(|item| matches!(item, TranscriptItem::QuestionAnswer(_)));
+
+    let assistant_reply: String = snap
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(has_receipt);
+    assert_eq!(assistant_reply, "perm=allow_once;env=prod");
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn prompt_queue_auto_drain_cancel_pause_and_resume() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    // Start a slow turn, wait until fake agent starts streaming, then queue a follow-up.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
+        .expect("start slow turn");
+
+    wait_until_phase(&chat, ChatPhase::Prompting).await;
+
+    let stream_deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let (snap, _) = chat.attach(None);
+
+        let started = snap.items.iter().any(|item| {
+            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("working..."))
+        });
+
+        if started {
+            break;
+        }
+
+        assert!(
+            Instant::now() < stream_deadline,
+            "timed out waiting for slow_cancel stream"
+        );
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "queued_after_cancel".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("enqueue follow-up");
+
+    let (snap_busy, _) = chat.attach(None);
+
+    assert_eq!(
+        snap_busy.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(1)
+    );
+
+    // Cancel the active turn -> queue pauses with QueuePauseReason::Cancelled.
+    harness
+        .runtime
+        .cancel_turn(&chat_id)
+        .await
+        .expect("cancel turn");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap_paused, _) = chat.attach(None);
+
+    assert_eq!(
+        snap_paused.slots.queue_paused_reason,
+        Some(QueuePauseReason::Cancelled)
+    );
+    assert_eq!(
+        snap_paused.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(1)
+    );
+
+    let cancelled_status = snap_paused.items.iter().any(|item| {
+        matches!(item, TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Cancelled)
+    });
+
+    assert!(cancelled_status);
+
+    // Resuming the queue runs the queued follow-up turn to completion.
+    chat.resume_queue().expect("resume queue");
+
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap_done, _) = chat.attach(None);
+
+    assert_eq!(snap_done.slots.queue_paused_reason, None);
+    assert_eq!(
+        snap_done.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(0)
+    );
+
+    let reply: String = snap_done
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(reply.contains("echo:queued_after_cancel"));
+
+    // Auth errors must move the chat into AuthRequired.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "auth_error".to_string(), Vec::new(), Vec::new())
+        .expect("submit auth error");
+
+    wait_for_turn_count(&chat, 3).await;
+    wait_until_phase(&chat, ChatPhase::AuthRequired).await;
+
+    harness.runtime.shutdown().await;
+}
+
+#[test]
+fn view_publisher_coalescing_and_byte_budget_bounds() {
+    let mut publisher = ViewPublisher::new(
+        ChatId::from("chat-vp"),
+        Vec::new(),
+        ViewSlots::default(),
+        ViewPublisherConfig {
+            coalesce_ms: 16,
+            max_patch_log: 50,
+            max_patch_log_bytes: 256,
+            default_page_size: 40,
+        },
+    );
+
+    let item_id = TranscriptItemId::from("msg-1");
+
+    publisher.push_item(TranscriptItem::AssistantMessage(Box::new(
+        AssistantMessageItem {
+            id: item_id.clone(),
+            turn: 1,
+            text: "a".to_string(),
+            images: None,
+            streaming: true,
+            created_at_ms: 1,
+        },
+    )));
+
+    publisher.append_text(0, &item_id, "b");
+    publisher.append_text(0, &item_id, "c");
+    publisher.replace_slot(ViewSlotPatch::Title("Draft 1".to_string()));
+    publisher.replace_slot(ViewSlotPatch::Title("Draft 2".to_string()));
+
+    let patch1 = publisher.flush().expect("first coalesced patch");
+
+    // Two AppendText deltas must coalesce into one "bc", and two Title slots into "Draft 2".
+    let append_deltas: Vec<&str> = patch1
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            ViewOp::AppendText { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    let titles: Vec<&str> = patch1
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Title(title),
+            } => Some(title.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(append_deltas, vec!["bc"]);
+    assert_eq!(titles, vec!["Draft 2"]);
+
+    // Lightweight SetStreaming op.
+    publisher.set_streaming(0, &item_id, false);
+
+    let patch2 = publisher.flush().expect("set_streaming patch");
+
+    assert!(matches!(
+        patch2.ops.as_slice(),
+        [ViewOp::SetStreaming {
+            streaming: false,
+            ..
+        }]
+    ));
+
+    // Push large patches exceeding max_patch_log_bytes = 256 so old revisions are evicted.
+    for i in 0..8 {
+        publisher.append_text(0, &item_id, &format!("payload-{i}-{}", "x".repeat(60)));
+        publisher.flush();
+    }
+
+    assert!(
+        publisher.patch_log_bytes() <= 256,
+        "patch log bytes must stay within budget"
+    );
+    assert!(
+        publisher.patches_since(1).is_none(),
+        "evicted revision must return None to trigger snapshot resync"
+    );
+}
+
+#[tokio::test]
+async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
+    let temp = TempDir::new().expect("temp dir");
+    let workspace_dir = temp.path().join("ws");
+
+    fs::create_dir_all(&workspace_dir).expect("create ws");
+
+    let allowed_html = workspace_dir.join("chart.html");
+
+    fs::write(&allowed_html, "<html><body>Allowed Chart</body></html>").expect("write allowed");
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(temp.path().join("renders")).expect("open html renders"));
+
+    let server = BuiltinMcpServer::start(Arc::clone(&html_renders))
+        .await
+        .expect("start builtin mcp");
+
+    let chat_id = ChatId::from("chat-mcp-sec");
+
+    let endpoint = server
+        .issue_grant(BuiltinMcpGrant {
+            chat_id: chat_id.clone(),
+            workspace_roots: vec![workspace_dir.clone()],
+            allow_file_read: true,
+        })
+        .expect("issue grant");
+
+    let ro_endpoint = server
+        .issue_grant(BuiltinMcpGrant {
+            chat_id: ChatId::from("chat-mcp-ro"),
+            workspace_roots: vec![workspace_dir.clone()],
+            allow_file_read: false,
+        })
+        .expect("issue read-only grant");
+
+    // 1. Missing Authorization -> 401.
+    let status_no_auth = send_raw_http(
+        endpoint.port,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            endpoint.port
+        ),
+    )
+    .await;
+
+    assert_eq!(status_no_auth, 401);
+
+    // 2. Cross-origin Origin header -> 403.
+    let status_origin = send_raw_http(
+        endpoint.port,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            endpoint.port, endpoint.token
+        ),
+    )
+    .await;
+
+    assert_eq!(status_origin, 403);
+
+    // 3. Non-loopback Host header -> 403.
+    let status_host = send_raw_http(
+        endpoint.port,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer {}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            endpoint.token
+        ),
+    )
+    .await;
+
+    assert_eq!(status_host, 403);
+
+    // 4. Oversized Content-Length (> 1 MiB) -> 413.
+    let status_too_large = send_raw_http(
+        endpoint.port,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Length: 2000000\r\nConnection: close\r\n\r\n",
+            endpoint.port, endpoint.token
+        ),
+    )
+    .await;
+
+    assert_eq!(status_too_large, 413);
+
+    // 5. Read-only grant rejects local file read, non-html/relative paths rejected, workspace .html allowed.
+    let ro_reply = post_mcp_loopback_request(
+        &ro_endpoint.url,
+        &ro_endpoint.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": HTML_RENDER_TOOL_NAME,
+                "arguments": {
+                    "title": "Blocked ReadOnly",
+                    "path": allowed_html.to_string_lossy()
+                }
+            }
+        }),
+    )
+    .await
+    .expect("read-only tool result");
+
+    assert_eq!(ro_reply["result"]["isError"], Value::Bool(true));
+
+    let relative_reply = post_mcp_loopback_request(
+        &endpoint.url,
+        &endpoint.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": HTML_RENDER_TOOL_NAME,
+                "arguments": {
+                    "title": "Relative",
+                    "path": "chart.html"
+                }
+            }
+        }),
+    )
+    .await
+    .expect("relative path tool result");
+
+    assert_eq!(relative_reply["result"]["isError"], Value::Bool(true));
+
+    let inside_reply = post_mcp_loopback_request(
+        &endpoint.url,
+        &endpoint.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": HTML_RENDER_TOOL_NAME,
+                "arguments": {
+                    "title": "Inside Chart",
+                    "path": allowed_html.to_string_lossy()
+                }
+            }
+        }),
+    )
+    .await
+    .expect("allowed file call");
+
+    assert_eq!(inside_reply["result"]["isError"], Value::Bool(false));
+
+    // 6. Real `nmt-mcp-bridge` binary test over stdio powered by `rmcp` ServerHandler.
+    let bridge_bin = PathBuf::from(env!("CARGO_BIN_EXE_nmt-mcp-bridge"));
+
+    let mut env = BTreeMap::new();
+
+    env.insert(MCP_BRIDGE_TOKEN_ENV.to_string(), endpoint.token.clone());
+
+    let (process, mut stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
+        program: bridge_bin,
+        args: vec!["--url".to_string(), endpoint.url.clone()],
+        cwd: None,
+        env,
+        unset_env: Vec::new(),
+    })
+    .expect("spawn nmt-mcp-bridge");
+
+    let mut lines = BufReader::new(stdout).lines();
+
+    let init_line = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "test-client", "version": "1.0.0" }
+        }
+    })
+    .to_string();
+
+    stdin
+        .write_all(format!("{init_line}\n").as_bytes())
+        .await
+        .expect("write initialize");
+
+    stdin.flush().await.expect("flush initialize");
+
+    let init_resp_str = timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("init timeout")
+        .expect("read init")
+        .expect("init eof");
+
+    let init_resp: Value = serde_json::from_str(&init_resp_str).expect("parse init resp");
+
+    assert_eq!(
+        init_resp["result"]["serverInfo"]["name"],
+        Value::String(HTML_RENDER_MCP_SERVER_NAME.to_string())
+    );
+
+    let initialized_notif = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    })
+    .to_string();
+
+    stdin
+        .write_all(format!("{initialized_notif}\n").as_bytes())
+        .await
+        .expect("write initialized");
+
+    let list_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {}
+    })
+    .to_string();
+
+    stdin
+        .write_all(format!("{list_req}\n").as_bytes())
+        .await
+        .expect("write tools/list");
+
+    stdin.flush().await.expect("flush tools/list");
+
+    let list_resp_str = timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("list timeout")
+        .expect("read list")
+        .expect("list eof");
+
+    let list_resp: Value = serde_json::from_str(&list_resp_str).expect("parse list resp");
+
+    assert_eq!(
+        list_resp["result"]["tools"][0]["name"],
+        Value::String(HTML_RENDER_TOOL_NAME.to_string())
+    );
+
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": HTML_RENDER_TOOL_NAME,
+            "arguments": {
+                "title": "Bridge Visual",
+                "html": "<html><body>Via Bridge</body></html>",
+                "height": 300
+            }
+        }
+    })
+    .to_string();
+
+    stdin
+        .write_all(format!("{call_req}\n").as_bytes())
+        .await
+        .expect("write tools/call");
+
+    stdin.flush().await.expect("flush tools/call");
+
+    let call_resp_str = timeout(Duration::from_secs(5), lines.next_line())
+        .await
+        .expect("call timeout")
+        .expect("read call")
+        .expect("call eof");
+
+    let call_resp: Value = serde_json::from_str(&call_resp_str).expect("parse call resp");
+
+    assert_eq!(call_resp["result"]["isError"], Value::Bool(false));
+
+    let render_id = call_resp["result"]["structuredContent"]["htmlRender"]["renderId"]
+        .as_str()
+        .expect("renderId from bridge");
+
+    let stored = html_renders
+        .get(&HtmlRenderId::from(render_id))
+        .expect("stored render from bridge");
+
+    assert!(stored.html.contains("Via Bridge"));
+
+    drop(stdin);
+
+    process.terminate(DEFAULT_TERMINATE_GRACE).await;
+    server.shutdown().await;
+}
+
+#[test]
+fn prompt_queue_and_stderr_ring_buffer_enforce_bounds() {
+    let mut queue = PromptQueue::new();
+
+    for i in 0..MAX_QUEUED_PROMPTS {
+        queue
+            .enqueue(
+                format!("id-{i}"),
+                format!("prompt {i}"),
+                Vec::new(),
+                None,
+                i as u64,
+            )
+            .expect("enqueue within cap");
+    }
+
+    assert!(
+        queue
+            .enqueue(
+                "overflow".to_string(),
+                "extra".to_string(),
+                Vec::new(),
+                None,
+                999
+            )
+            .is_err(),
+        "queue must reject items above MAX_QUEUED_PROMPTS"
+    );
+
+    let mut ring = StderrRingBuffer::new(4, 1024);
+
+    for i in 0..10 {
+        ring.push_line(format!("err-line-{i}"));
+    }
+
+    assert_eq!(ring.recent_lines().len(), 4);
+    assert_eq!(ring.recent_lines()[0], "err-line-6");
+}
+
+#[test]
+fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
+    let temp = TempDir::new().expect("temp dir");
+    let bin_dir = temp.path().join("bin");
+    let pkg_dir = bin_dir.join("node_modules").join("demo");
+
+    fs::create_dir_all(&pkg_dir).expect("create dirs");
+
+    let script = pkg_dir.join("cli.js");
+    let shim = bin_dir.join("demo.cmd");
+
+    fs::write(&script, "console.log('ok');").expect("write script");
+
+    fs::write(
+        &shim,
+        "@ECHO off\r\n\"%~dp0\\node.exe\" \"%dp0%\\node_modules\\demo\\cli.js\" %*\r\n",
+    )
+    .expect("write cmd shim");
+
+    let unwrapped = LoginShellEnv::unwrap_windows_npm_shim(&shim).expect("unwrap cmd shim");
+
+    assert_eq!(unwrapped.1, script);
+
+    let env_map = LoginShellEnv::resolve();
+
+    assert!(!env_map.is_empty());
+}
+
+async fn send_raw_http(port: u16, request: &str) -> u16 {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect loopback");
+
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write raw request");
+
+    let mut response = Vec::new();
+
+    let _ = stream.read_to_end(&mut response).await;
+    let text = String::from_utf8_lossy(&response);
+
+    text.lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(0)
+}

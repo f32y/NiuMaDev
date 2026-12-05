@@ -1,0 +1,1470 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use nmt_protocol::chat::{
+    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatPatch, ChatPhase,
+    ChatSnapshot, ConversationOutline, FileReference, NoticeItem, NoticeLevel, PermissionPrompt,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, SubagentItem, SubagentSummary,
+    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
+    TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
+    extract_html_render_ref_from_tool_output, is_builtin_html_render_tool_name,
+};
+use nmt_protocol::error::DomainErrorCode;
+use nmt_protocol::id::{
+    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, ToolCallId, TranscriptItemId,
+    WorkspaceId,
+};
+use nmt_protocol::provider::ProviderKind;
+use nmt_storage::blob_store::BlobStore;
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::records::{ChatRecord, ChatRecordPatch};
+use parking_lot::Mutex;
+use serde_json::Value;
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+use crate::agent_client::{
+    ClientCapabilities, ClientEvent, PermissionDecision, PromptImagePayload, PromptOutcome,
+    PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient, ToolCallUpdateData,
+    UrlDecision,
+};
+use crate::error::RuntimeError;
+use crate::prompt_queue::PromptQueue;
+use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
+
+struct PendingPermission {
+    prompt: PermissionPrompt,
+    responder: oneshot::Sender<PermissionDecision>,
+}
+
+struct PendingQuestion {
+    prompt: QuestionPrompt,
+    responder: oneshot::Sender<QuestionDecision>,
+}
+
+struct PendingUrl {
+    prompt: UrlPrompt,
+    responder: oneshot::Sender<UrlDecision>,
+}
+
+struct ActiveStreamSlot {
+    index: usize,
+    item_id: TranscriptItemId,
+}
+
+struct ChatCore {
+    chat_id: ChatId,
+    workspace_id: WorkspaceId,
+    provider_id: ProviderId,
+    provider_kind: ProviderKind,
+    cwd: String,
+    external_chat_id: ExternalChatId,
+    client: Option<SharedAgentClient>,
+    capabilities: ClientCapabilities,
+    publisher: ViewPublisher,
+    queue: PromptQueue,
+    turn_counter: u32,
+    active_turn_started_at_ms: Option<u64>,
+    active_assistant: Option<ActiveStreamSlot>,
+    active_thought: Option<ActiveStreamSlot>,
+    tool_indices: HashMap<ToolCallId, usize>,
+    subagent_indices: HashMap<SubagentId, usize>,
+    background_task_indices: HashMap<BackgroundTaskId, usize>,
+    subagents: HashMap<SubagentId, SubagentSummary>,
+    background_tasks: HashMap<BackgroundTaskId, BackgroundTask>,
+    pending_permissions: Vec<PendingPermission>,
+    pending_questions: Vec<PendingQuestion>,
+    pending_urls: Vec<PendingUrl>,
+    flush_scheduled: bool,
+    closed: bool,
+}
+
+impl ChatCore {
+    fn sync_pending_slots(&mut self) {
+        let perms: Vec<PermissionPrompt> = self
+            .pending_permissions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let questions: Vec<QuestionPrompt> = self
+            .pending_questions
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let urls: Vec<UrlPrompt> = self
+            .pending_urls
+            .iter()
+            .map(|entry| entry.prompt.clone())
+            .collect();
+
+        let has_waiting = !perms.is_empty() || !questions.is_empty() || !urls.is_empty();
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingPermissions(perms));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingQuestions(questions));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::PendingUrlElicitations(urls));
+
+        if has_waiting && self.publisher.slots().phase == ChatPhase::Prompting {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::AwaitingPermission));
+        } else if !has_waiting && self.publisher.slots().phase == ChatPhase::AwaitingPermission {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+        }
+    }
+
+    fn sync_queue_slots(&mut self) {
+        self.publisher
+            .replace_slot(ViewSlotPatch::QueuedPrompts(self.queue.snapshot()));
+
+        self.publisher
+            .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
+    }
+
+    fn finish_streaming_blocks(&mut self) {
+        if let Some(slot) = self.active_assistant.take() {
+            self.publisher
+                .set_streaming(slot.index, &slot.item_id, false);
+        }
+
+        if let Some(slot) = self.active_thought.take() {
+            self.publisher
+                .set_streaming(slot.index, &slot.item_id, false);
+        }
+    }
+
+    fn cancel_all_pending_interactions(&mut self) {
+        for pending in self.pending_permissions.drain(..) {
+            let _ = pending.responder.send(PermissionDecision::Cancelled);
+        }
+
+        for pending in self.pending_questions.drain(..) {
+            let _ = pending.responder.send(QuestionDecision::Cancelled);
+        }
+
+        for pending in self.pending_urls.drain(..) {
+            let _ = pending.responder.send(UrlDecision::Cancelled);
+        }
+
+        self.sync_pending_slots();
+    }
+}
+
+pub struct ActiveChatInit {
+    pub record: ChatRecord,
+    pub initial_items: Vec<TranscriptItem>,
+    pub initial_slots: ViewSlots,
+    pub capabilities: ClientCapabilities,
+    pub client: Option<SharedAgentClient>,
+    pub events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
+    pub publisher_config: ViewPublisherConfig,
+    pub db: Arc<Mutex<SqliteDatabase>>,
+    pub blobs: Arc<BlobStore>,
+}
+
+/// Live chat execution host managing one conversation's state machine, streaming patches,
+/// pending interactive approvals, prompt queue, and WAL persistence checkpoints.
+pub struct ActiveChat {
+    core: Arc<Mutex<ChatCore>>,
+    db: Arc<Mutex<SqliteDatabase>>,
+    blobs: Arc<BlobStore>,
+    pump_task: Mutex<Option<JoinHandle<()>>>,
+    turn_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ActiveChat {
+    pub fn open(init: ActiveChatInit) -> Arc<Self> {
+        let ActiveChatInit {
+            record,
+            initial_items,
+            initial_slots,
+            capabilities,
+            client,
+            events_rx,
+            publisher_config,
+            db,
+            blobs,
+        } = init;
+
+        let mut tool_indices = HashMap::new();
+        let mut subagent_indices = HashMap::new();
+        let mut background_task_indices = HashMap::new();
+        let mut turn_counter = 0u32;
+
+        for (index, item) in initial_items.iter().enumerate() {
+            turn_counter = turn_counter.max(item.turn());
+
+            match item {
+                TranscriptItem::ToolCall(tool) => {
+                    tool_indices.insert(tool.tool_call_id.clone(), index);
+                }
+                TranscriptItem::Subagent(sub) => {
+                    subagent_indices.insert(sub.subagent_id.clone(), index);
+                }
+                TranscriptItem::BackgroundTask(task) => {
+                    background_task_indices.insert(task.task_id.clone(), index);
+                }
+                _ => {}
+            }
+        }
+
+        let publisher = ViewPublisher::new(
+            record.chat_id.clone(),
+            initial_items,
+            initial_slots,
+            publisher_config,
+        );
+
+        let core = Arc::new(Mutex::new(ChatCore {
+            chat_id: record.chat_id.clone(),
+            workspace_id: record.workspace_id.clone(),
+            provider_id: record.provider_id.clone(),
+            provider_kind: record.provider_kind,
+            cwd: record.cwd.clone(),
+            external_chat_id: record.external_chat_id.clone(),
+            client,
+            capabilities,
+            publisher,
+            queue: PromptQueue::new(),
+            turn_counter,
+            active_turn_started_at_ms: None,
+            active_assistant: None,
+            active_thought: None,
+            tool_indices,
+            subagent_indices,
+            background_task_indices,
+            subagents: HashMap::new(),
+            background_tasks: HashMap::new(),
+            pending_permissions: Vec::new(),
+            pending_questions: Vec::new(),
+            pending_urls: Vec::new(),
+            flush_scheduled: false,
+            closed: false,
+        }));
+
+        let active = Arc::new(Self {
+            core,
+            db,
+            blobs,
+            pump_task: Mutex::new(None),
+            turn_task: Mutex::new(None),
+        });
+
+        if let Some(rx) = events_rx {
+            active.attach_event_stream(rx);
+        }
+
+        active
+    }
+
+    pub fn chat_id(&self) -> ChatId {
+        self.core.lock().chat_id.clone()
+    }
+
+    pub fn workspace_id(&self) -> WorkspaceId {
+        self.core.lock().workspace_id.clone()
+    }
+
+    pub fn provider_id(&self) -> ProviderId {
+        self.core.lock().provider_id.clone()
+    }
+
+    pub fn provider_kind(&self) -> ProviderKind {
+        self.core.lock().provider_kind
+    }
+
+    pub fn cwd(&self) -> String {
+        self.core.lock().cwd.clone()
+    }
+
+    pub fn external_chat_id(&self) -> ExternalChatId {
+        self.core.lock().external_chat_id.clone()
+    }
+
+    pub fn phase(&self) -> ChatPhase {
+        self.core.lock().publisher.slots().phase
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.core.lock().client.is_some()
+    }
+
+    pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
+        self.core.lock().publisher.set_coalesce_ms(coalesce_ms);
+    }
+
+    pub fn attach(
+        &self,
+        page_size: Option<usize>,
+    ) -> (ChatSnapshot, broadcast::Receiver<ChatPatch>) {
+        let core = self.core.lock();
+
+        (
+            core.publisher.snapshot(page_size),
+            core.publisher.subscribe(),
+        )
+    }
+
+    pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
+        self.core.lock().publisher.patches_since(from_revision)
+    }
+
+    pub fn outline(&self) -> ConversationOutline {
+        self.core.lock().publisher.outline()
+    }
+
+    pub fn flush_now(&self) -> Option<ChatPatch> {
+        let mut core = self.core.lock();
+
+        core.flush_scheduled = false;
+
+        core.publisher.flush()
+    }
+
+    pub fn attach_client(
+        self: &Arc<Self>,
+        external_chat_id: ExternalChatId,
+        capabilities: ClientCapabilities,
+        client: SharedAgentClient,
+        events_rx: mpsc::UnboundedReceiver<ClientEvent>,
+    ) {
+        if let Some(previous) = self.pump_task.lock().take() {
+            previous.abort();
+        }
+
+        {
+            let mut core = self.core.lock();
+
+            core.external_chat_id = external_chat_id;
+            core.capabilities = capabilities.clone();
+            core.client = Some(client);
+            core.closed = false;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
+
+            if let Some(steering) = capabilities.steering_mode {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::SteeringMode(steering));
+            }
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.publisher.flush();
+        }
+
+        self.attach_event_stream(events_rx);
+    }
+
+    /// Submits a prompt immediately if idle/ready, or queues it when a turn is already active.
+    pub fn submit_prompt(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
+            return Err(RuntimeError::invalid_request("Prompt cannot be empty"));
+        }
+
+        let start_immediately = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            if core.client.is_none() {
+                return Err(RuntimeError::not_ready("Chat client is hibernated"));
+            }
+
+            let busy = matches!(
+                core.publisher.slots().phase,
+                ChatPhase::Prompting
+                    | ChatPhase::AwaitingPermission
+                    | ChatPhase::Cancelling
+                    | ChatPhase::Starting
+                    | ChatPhase::Replaying
+            );
+
+            if busy {
+                let refs_opt = (!references.is_empty()).then_some(references);
+
+                core.queue.enqueue(
+                    Uuid::new_v4().to_string(),
+                    text,
+                    attachments,
+                    refs_opt,
+                    now_ms(),
+                )?;
+
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                None
+            } else {
+                Some((text, attachments, references))
+            }
+        };
+
+        if let Some((prompt_text, prompt_attachments, prompt_refs)) = start_immediately {
+            self.start_turn(prompt_text, prompt_attachments, prompt_refs)?;
+        }
+
+        Ok(())
+    }
+
+    pub async fn cancel_turn(&self) -> Result<(), RuntimeError> {
+        let (client, external_chat_id) = {
+            let mut core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            let phase = core.publisher.slots().phase;
+
+            if !matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission) {
+                return Ok(());
+            }
+
+            core.cancel_all_pending_interactions();
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+            core.publisher.flush();
+
+            (client, core.external_chat_id.clone())
+        };
+
+        client.cancel_turn(external_chat_id).await
+    }
+
+    pub fn respond_permission(
+        &self,
+        permission_request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), RuntimeError> {
+        let mut core = self.core.lock();
+
+        let Some(pos) = core
+            .pending_permissions
+            .iter()
+            .position(|entry| entry.prompt.permission_request_id == permission_request_id)
+        else {
+            return Err(RuntimeError::already_resolved(
+                "Permission request already resolved",
+            ));
+        };
+
+        let pending = core.pending_permissions.remove(pos);
+
+        let _ = pending.responder.send(decision);
+
+        core.sync_pending_slots();
+        core.publisher.flush();
+
+        Ok(())
+    }
+
+    pub fn respond_question(
+        &self,
+        question_request_id: &str,
+        decision: QuestionDecision,
+    ) -> Result<(), RuntimeError> {
+        let mut core = self.core.lock();
+
+        let Some(pos) = core
+            .pending_questions
+            .iter()
+            .position(|entry| entry.prompt.question_request_id == question_request_id)
+        else {
+            return Err(RuntimeError::already_resolved(
+                "Question request already resolved",
+            ));
+        };
+
+        let pending = core.pending_questions.remove(pos);
+        let receipt = build_question_receipt(&pending.prompt, &decision, core.turn_counter);
+
+        let _ = pending.responder.send(decision);
+
+        core.publisher
+            .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+
+        core.sync_pending_slots();
+        core.publisher.flush();
+
+        Ok(())
+    }
+
+    pub fn respond_url(
+        &self,
+        elicitation_request_id: &str,
+        decision: UrlDecision,
+    ) -> Result<(), RuntimeError> {
+        let mut core = self.core.lock();
+
+        let Some(pos) = core
+            .pending_urls
+            .iter()
+            .position(|entry| entry.prompt.elicitation_request_id == elicitation_request_id)
+        else {
+            return Err(RuntimeError::already_resolved(
+                "URL request already resolved",
+            ));
+        };
+
+        let pending = core.pending_urls.remove(pos);
+
+        let outcome = match decision {
+            UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,
+            UrlDecision::Declined => QuestionAnswerOutcome::Declined,
+            UrlDecision::Cancelled => QuestionAnswerOutcome::Cancelled,
+        };
+
+        let receipt = QuestionAnswerItem {
+            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+            turn: core.turn_counter,
+            request_kind: QuestionAnswerRequestKind::Url,
+            title: Some(pending.prompt.message.clone()),
+            entries: Vec::new(),
+            outcome,
+            url: Some(pending.prompt.url.clone()),
+            display_host: Some(pending.prompt.display_host.clone()),
+            elicitation_id: Some(pending.prompt.elicitation_id.clone()),
+            completed_at_ms: Some(now_ms()),
+            created_at_ms: now_ms(),
+        };
+
+        let _ = pending.responder.send(decision);
+
+        core.publisher
+            .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+
+        core.sync_pending_slots();
+        core.publisher.flush();
+
+        Ok(())
+    }
+
+    pub async fn set_mode(&self, mode_id: String) -> Result<(), RuntimeError> {
+        let (client, external_chat_id, chat_id) = {
+            let core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            (client, core.external_chat_id.clone(), core.chat_id.clone())
+        };
+
+        client.set_mode(external_chat_id, mode_id.clone()).await?;
+
+        let patch = ChatRecordPatch {
+            last_mode_id: Some(Some(mode_id)),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        let _ = self.db.lock().update_chat(&chat_id, &patch);
+
+        Ok(())
+    }
+
+    pub async fn set_config_option(
+        &self,
+        config_id: String,
+        value: String,
+    ) -> Result<(), RuntimeError> {
+        let (client, external_chat_id) = {
+            let core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            (client, core.external_chat_id.clone())
+        };
+
+        let updated = client
+            .set_config_option(external_chat_id, config_id, value)
+            .await?;
+
+        if !updated.is_empty() {
+            let mut core = self.core.lock();
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ConfigOptions(updated));
+
+            core.publisher.flush();
+        }
+
+        Ok(())
+    }
+
+    pub fn remove_queued_prompt(&self, id: &str) -> bool {
+        let mut core = self.core.lock();
+
+        let removed = core.queue.remove(id);
+
+        if removed {
+            core.sync_queue_slots();
+            core.publisher.flush();
+        }
+
+        removed
+    }
+
+    pub fn resume_queue(self: &Arc<Self>) -> Result<(), RuntimeError> {
+        let next = {
+            let mut core = self.core.lock();
+
+            core.queue.resume();
+            core.sync_queue_slots();
+
+            let is_ready = matches!(
+                core.publisher.slots().phase,
+                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error
+            );
+
+            let popped = if is_ready {
+                core.queue.pop_next()
+            } else {
+                None
+            };
+
+            if popped.is_some() {
+                core.sync_queue_slots();
+            }
+
+            core.publisher.flush();
+
+            popped
+        };
+
+        if let Some(item) = next {
+            self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
+    pub async fn hibernate(&self) {
+        self.teardown_client(ChatPhase::Idle, false).await;
+    }
+
+    /// Permanently closes the active chat instance and releases all handles.
+    pub async fn close(&self) {
+        self.teardown_client(ChatPhase::Closed, true).await;
+    }
+
+    async fn teardown_client(&self, final_phase: ChatPhase, mark_closed: bool) {
+        if let Some(handle) = self.turn_task.lock().take() {
+            handle.abort();
+        }
+
+        if let Some(handle) = self.pump_task.lock().take() {
+            handle.abort();
+        }
+
+        let client = {
+            let mut core = self.core.lock();
+
+            core.closed = mark_closed;
+
+            core.cancel_all_pending_interactions();
+            core.finish_streaming_blocks();
+
+            core.active_turn_started_at_ms = None;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(final_phase));
+
+            core.publisher.flush();
+
+            core.client.take()
+        };
+
+        self.checkpoint_to_storage();
+
+        if let Some(client) = client {
+            client.close().await;
+        }
+    }
+
+    fn start_turn(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        let started_at_ms = now_ms();
+
+        let (client, external_chat_id, images) = {
+            let mut core = self.core.lock();
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            let encoded_images = load_prompt_images(&self.blobs, &attachments);
+
+            core.turn_counter = core.turn_counter.saturating_add(1);
+
+            let turn = core.turn_counter;
+
+            let user_item = UserMessageItem {
+                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                turn,
+                text: text.clone(),
+                attachments,
+                references: (!references.is_empty()).then_some(references.clone()),
+                created_at_ms: started_at_ms,
+            };
+
+            core.finish_streaming_blocks();
+
+            core.publisher
+                .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
+
+            core.active_turn_started_at_ms = Some(started_at_ms);
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+            core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+            core.publisher.flush();
+
+            (client, core.external_chat_id.clone(), encoded_images)
+        };
+
+        self.checkpoint_to_storage();
+
+        let submission = PromptSubmission {
+            text,
+            images,
+            references,
+        };
+
+        let active = Arc::clone(self);
+
+        let handle = tokio::spawn(async move {
+            let result = client.send_prompt(external_chat_id, submission).await;
+
+            active.finish_turn(result, started_at_ms);
+        });
+
+        *self.turn_task.lock() = Some(handle);
+
+        Ok(())
+    }
+
+    fn finish_turn(
+        self: &Arc<Self>,
+        result: Result<PromptOutcome, RuntimeError>,
+        started_at_ms: u64,
+    ) {
+        let ended_at_ms = now_ms();
+        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+
+        let next_queued = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return;
+            }
+
+            core.finish_streaming_blocks();
+            core.cancel_all_pending_interactions();
+
+            core.active_turn_started_at_ms = None;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(Some(ended_at_ms)));
+
+            let turn = core.turn_counter;
+
+            let (turn_outcome, next_phase, pause_reason) = match result {
+                Ok(outcome) => {
+                    if let Some(usage) = outcome.usage {
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                    }
+
+                    match outcome.stop_reason {
+                        PromptStopReason::Cancelled => (
+                            TurnOutcome::Cancelled,
+                            ChatPhase::Ready,
+                            Some(QueuePauseReason::Cancelled),
+                        ),
+                        _ => (TurnOutcome::Completed, ChatPhase::Ready, None),
+                    }
+                }
+                Err(error) => {
+                    let phase = match error.code() {
+                        DomainErrorCode::AuthRequired => ChatPhase::AuthRequired,
+                        _ => ChatPhase::Error,
+                    };
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::LastError(Some(error.to_string())));
+
+                    core.publisher
+                        .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                            turn,
+                            level: NoticeLevel::Error,
+                            message: error.to_string(),
+                            created_at_ms: ended_at_ms,
+                        })));
+
+                    (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
+                }
+            };
+
+            core.publisher
+                .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn,
+                    status: turn_outcome,
+                    started_at_ms,
+                    ended_at_ms,
+                    duration_ms,
+                    created_at_ms: ended_at_ms,
+                })));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::Phase(next_phase));
+
+            if let Some(reason) = pause_reason {
+                core.queue.pause(reason);
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                None
+            } else {
+                let next = core.queue.pop_next();
+
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                next
+            }
+        };
+
+        self.checkpoint_to_storage();
+
+        if let Some(item) = next_queued {
+            let _ = self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            );
+        }
+    }
+
+    fn attach_event_stream(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<ClientEvent>) {
+        let active = Arc::clone(self);
+
+        let handle = tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                active.handle_client_event(event);
+            }
+        });
+
+        *self.pump_task.lock() = Some(handle);
+    }
+
+    fn handle_client_event(self: &Arc<Self>, event: ClientEvent) {
+        let mut flush_immediately = false;
+        let mut schedule_coalesced_flush = false;
+        let mut checkpoint_needed = false;
+
+        {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return;
+            }
+
+            let now = now_ms();
+
+            match event {
+                ClientEvent::AssistantTextDelta { delta } => {
+                    if let Some(thought) = core.active_thought.take() {
+                        core.publisher
+                            .set_streaming(thought.index, &thought.item_id, false);
+                    }
+
+                    if let Some(slot) = &core.active_assistant {
+                        let index = slot.index;
+                        let item_id = slot.item_id.clone();
+
+                        core.publisher.append_text(index, &item_id, &delta);
+                    } else {
+                        let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
+
+                        let item = AssistantMessageItem {
+                            id: item_id.clone(),
+                            turn: core.turn_counter,
+                            text: delta,
+                            images: None,
+                            streaming: true,
+                            created_at_ms: now,
+                        };
+
+                        let index = core
+                            .publisher
+                            .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
+
+                        core.active_assistant = Some(ActiveStreamSlot { index, item_id });
+                    }
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::ThoughtTextDelta { delta } => {
+                    if let Some(assistant) = core.active_assistant.take() {
+                        core.publisher
+                            .set_streaming(assistant.index, &assistant.item_id, false);
+                    }
+
+                    if let Some(slot) = &core.active_thought {
+                        let index = slot.index;
+                        let item_id = slot.item_id.clone();
+
+                        core.publisher.append_text(index, &item_id, &delta);
+                    } else {
+                        let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
+
+                        let item = ThoughtItem {
+                            id: item_id.clone(),
+                            turn: core.turn_counter,
+                            text: delta,
+                            streaming: true,
+                            created_at_ms: now,
+                        };
+
+                        let index = core
+                            .publisher
+                            .push_item(TranscriptItem::Thought(Box::new(item)));
+
+                        core.active_thought = Some(ActiveStreamSlot { index, item_id });
+                    }
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::ToolCallStarted {
+                    tool_call_id,
+                    name,
+                    title,
+                    tool_kind,
+                    status,
+                    locations,
+                } => {
+                    core.finish_streaming_blocks();
+
+                    if let Some(&existing_index) = core.tool_indices.get(&tool_call_id)
+                        && let Some(TranscriptItem::ToolCall(existing)) =
+                            core.publisher.items().get(existing_index).cloned()
+                    {
+                        let mut updated = existing;
+
+                        if !title.is_empty() {
+                            updated.title = title;
+                        }
+
+                        updated.status = status;
+
+                        if !locations.is_empty() {
+                            updated.locations = locations;
+                        }
+
+                        core.publisher
+                            .replace_item(existing_index, TranscriptItem::ToolCall(updated));
+                    } else {
+                        let item = ToolCallItem {
+                            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                            turn: core.turn_counter,
+                            tool_call_id: tool_call_id.clone(),
+                            name,
+                            title,
+                            tool_kind,
+                            status,
+                            locations,
+                            diffs: None,
+                            images: None,
+                            html_render: None,
+                            output_text: None,
+                            exit_code: None,
+                            created_at_ms: now,
+                        };
+
+                        let index = core
+                            .publisher
+                            .push_item(TranscriptItem::ToolCall(Box::new(item)));
+
+                        core.tool_indices.insert(tool_call_id, index);
+                    }
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::ToolCallUpdated(update) => {
+                    let is_terminal = matches!(
+                        update.status,
+                        Some(
+                            ToolCallStatus::Completed
+                                | ToolCallStatus::Failed
+                                | ToolCallStatus::Cancelled
+                        )
+                    );
+
+                    apply_tool_call_update(&mut core, update, now);
+
+                    if is_terminal {
+                        flush_immediately = true;
+                        checkpoint_needed = true;
+                    } else {
+                        schedule_coalesced_flush = true;
+                    }
+                }
+                ClientEvent::PlanUpdated(steps) => {
+                    core.publisher.replace_slot(ViewSlotPatch::Plan(steps));
+
+                    flush_immediately = true;
+                }
+                ClientEvent::CommandsUpdated(commands) => {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Commands(commands));
+
+                    flush_immediately = true;
+                }
+                ClientEvent::ConfigOptionsUpdated(options) => {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ConfigOptions(options));
+
+                    flush_immediately = true;
+                }
+                ClientEvent::ModeChanged { mode_id } => {
+                    let mut options = core.publisher.slots().config_options.clone();
+
+                    for opt in &mut options {
+                        if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
+                            opt.current_value = mode_id.clone();
+                        }
+                    }
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ConfigOptions(options));
+
+                    flush_immediately = true;
+                }
+                ClientEvent::UsageUpdated(usage) => {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::SubagentUpserted(summary) => {
+                    upsert_subagent(&mut core, summary, now);
+
+                    flush_immediately = true;
+                }
+                ClientEvent::BackgroundTaskUpserted(task) => {
+                    upsert_background_task(&mut core, task, now);
+
+                    flush_immediately = true;
+                }
+                ClientEvent::PermissionRequested { prompt, responder } => {
+                    core.pending_permissions
+                        .push(PendingPermission { prompt, responder });
+
+                    core.sync_pending_slots();
+
+                    flush_immediately = true;
+                }
+                ClientEvent::QuestionRequested { prompt, responder } => {
+                    core.pending_questions
+                        .push(PendingQuestion { prompt, responder });
+
+                    core.sync_pending_slots();
+
+                    flush_immediately = true;
+                }
+                ClientEvent::UrlRequested { prompt, responder } => {
+                    core.pending_urls.push(PendingUrl { prompt, responder });
+                    core.sync_pending_slots();
+
+                    flush_immediately = true;
+                }
+                ClientEvent::UrlCompleted { elicitation_id } => {
+                    core.pending_urls
+                        .retain(|entry| entry.prompt.elicitation_id != elicitation_id);
+
+                    core.sync_pending_slots();
+
+                    flush_immediately = true;
+                }
+                ClientEvent::Disconnected { reason } => {
+                    core.cancel_all_pending_interactions();
+                    core.finish_streaming_blocks();
+
+                    core.client = None;
+
+                    if core.publisher.slots().phase != ChatPhase::Closed {
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::LastError(Some(reason)));
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
+                    }
+
+                    flush_immediately = true;
+                    checkpoint_needed = true;
+                }
+            }
+
+            if flush_immediately {
+                core.flush_scheduled = false;
+
+                core.publisher.flush();
+            } else if schedule_coalesced_flush && !core.flush_scheduled {
+                let delay_ms = core.publisher.config().coalesce_ms;
+
+                if delay_ms == 0 {
+                    core.publisher.flush();
+                } else {
+                    core.flush_scheduled = true;
+
+                    let active = Arc::clone(self);
+
+                    tokio::spawn(async move {
+                        sleep(Duration::from_millis(delay_ms)).await;
+
+                        active.flush_now();
+                    });
+                }
+            }
+        }
+
+        if checkpoint_needed {
+            self.checkpoint_to_storage();
+        }
+    }
+
+    pub fn checkpoint_to_storage(&self) {
+        let (chat_id, items, title, usage, plan) = {
+            let core = self.core.lock();
+
+            (
+                core.chat_id.clone(),
+                core.publisher.items().to_vec(),
+                core.publisher.slots().title.clone(),
+                core.publisher.slots().usage,
+                core.publisher.slots().plan.clone(),
+            )
+        };
+
+        let db = self.db.lock();
+        let _ = db.replace_transcript(&chat_id, &items);
+
+        let patch = ChatRecordPatch {
+            title: (!title.is_empty()).then_some(title),
+            usage: Some(usage),
+            plan: Some(plan),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        let _ = db.update_chat(&chat_id, &patch);
+    }
+}
+
+fn apply_tool_call_update(core: &mut ChatCore, update: ToolCallUpdateData, now: u64) {
+    if let Some(&index) = core.tool_indices.get(&update.tool_call_id)
+        && let Some(TranscriptItem::ToolCall(existing)) = core.publisher.items().get(index).cloned()
+    {
+        let mut updated = existing;
+
+        if let Some(name) = update.name
+            && !name.is_empty()
+        {
+            updated.name = name;
+        }
+
+        if let Some(title) = update.title
+            && !title.is_empty()
+        {
+            updated.title = title;
+        }
+
+        if let Some(kind) = update.tool_kind {
+            updated.tool_kind = kind;
+        }
+
+        if let Some(status) = update.status {
+            updated.status = status;
+        }
+
+        if !update.locations.is_empty() {
+            updated.locations = update.locations;
+        }
+
+        if !update.diffs.is_empty() {
+            updated.diffs = Some(update.diffs);
+        }
+
+        if let Some(output) = update.output_text {
+            if is_builtin_html_render_tool_name(&updated.name)
+                && let Some(html_ref) = extract_html_render_ref_from_tool_output(&output)
+            {
+                updated.html_render = Some(html_ref);
+            }
+
+            updated.output_text = Some(output);
+        }
+
+        if let Some(code) = update.exit_code {
+            updated.exit_code = Some(code);
+        }
+
+        core.publisher
+            .replace_item(index, TranscriptItem::ToolCall(updated));
+
+        return;
+    }
+
+    let html_render = update.name.as_deref().and_then(|name| {
+        if is_builtin_html_render_tool_name(name) {
+            update
+                .output_text
+                .as_deref()
+                .and_then(extract_html_render_ref_from_tool_output)
+        } else {
+            None
+        }
+    });
+
+    let item = ToolCallItem {
+        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+        turn: core.turn_counter,
+        tool_call_id: update.tool_call_id.clone(),
+        name: update.name.unwrap_or_else(|| "tool".to_string()),
+        title: update.title.unwrap_or_else(|| "Tool call".to_string()),
+        tool_kind: update.tool_kind.unwrap_or(ToolCallKind::Other),
+        status: update.status.unwrap_or(ToolCallStatus::InProgress),
+        locations: update.locations,
+        diffs: (!update.diffs.is_empty()).then_some(update.diffs),
+        images: None,
+        html_render,
+        output_text: update.output_text,
+        exit_code: update.exit_code,
+        created_at_ms: now,
+    };
+
+    let index = core
+        .publisher
+        .push_item(TranscriptItem::ToolCall(Box::new(item)));
+
+    core.tool_indices.insert(update.tool_call_id, index);
+}
+
+fn upsert_subagent(core: &mut ChatCore, summary: SubagentSummary, now: u64) {
+    let subagent_id = summary.subagent_id.clone();
+
+    core.subagents.insert(subagent_id.clone(), summary.clone());
+
+    let item = SubagentItem {
+        id: TranscriptItemId::from(format!("subagent-{}", subagent_id.as_str())),
+        turn: summary.turn.max(core.turn_counter),
+        subagent_id: subagent_id.clone(),
+        parent_subagent_id: summary.parent_subagent_id.clone(),
+        group_id: summary.group_id.clone(),
+        label: summary.label.clone(),
+        agent_type: summary.agent_type.clone(),
+        model: summary.model.clone(),
+        effort: summary.effort.clone(),
+        status: summary.status,
+        started_at_ms: summary.started_at_ms,
+        settled_at_ms: summary.settled_at_ms,
+        tokens: summary.tokens,
+        current_operation: summary.current_operation.clone(),
+        last_message: None,
+        can_stop: summary.can_stop,
+        has_transcript: summary.has_transcript,
+        created_at_ms: now,
+    };
+
+    if let Some(&index) = core.subagent_indices.get(&subagent_id) {
+        core.publisher
+            .replace_item(index, TranscriptItem::Subagent(Box::new(item)));
+    } else {
+        let index = core
+            .publisher
+            .push_item(TranscriptItem::Subagent(Box::new(item)));
+
+        core.subagent_indices.insert(subagent_id, index);
+    }
+
+    let list: Vec<SubagentSummary> = core.subagents.values().cloned().collect();
+
+    core.publisher.replace_slot(ViewSlotPatch::Subagents(list));
+}
+
+fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
+    let task_id = task.task_id.clone();
+
+    core.background_tasks.insert(task_id.clone(), task.clone());
+
+    let item = BackgroundTaskItem {
+        id: TranscriptItemId::from(format!("bgtask-{}", task_id.as_str())),
+        turn: task.turn.max(core.turn_counter),
+        task_id: task_id.clone(),
+        group_id: task.group_id.clone(),
+        task_kind: task.task_kind,
+        label: task.label.clone(),
+        command: task.command.clone(),
+        cwd: task.cwd.clone(),
+        status: task.status,
+        started_at_ms: task.started_at_ms,
+        settled_at_ms: task.settled_at_ms,
+        duration_ms: task.duration_ms,
+        exit_code: task.exit_code,
+        progress: task.progress.clone(),
+        summary: task.summary.clone(),
+        error: task.error.clone(),
+        output_preview: task.output_preview.clone(),
+        output_file: task.output_file.clone(),
+        resource_links: task.resource_links.clone(),
+        parent_tool_call_id: task.parent_tool_call_id.clone(),
+        parent_subagent_id: task.parent_subagent_id.clone(),
+        can_stop: task.can_stop,
+        has_output: task.has_output,
+        created_at_ms: now,
+    };
+
+    if let Some(&index) = core.background_task_indices.get(&task_id) {
+        core.publisher
+            .replace_item(index, TranscriptItem::BackgroundTask(Box::new(item)));
+    } else {
+        let index = core
+            .publisher
+            .push_item(TranscriptItem::BackgroundTask(Box::new(item)));
+
+        core.background_task_indices.insert(task_id, index);
+    }
+
+    let list: Vec<BackgroundTask> = core.background_tasks.values().cloned().collect();
+
+    core.publisher
+        .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+}
+
+fn build_question_receipt(
+    prompt: &QuestionPrompt,
+    decision: &QuestionDecision,
+    turn: u32,
+) -> QuestionAnswerItem {
+    let now = now_ms();
+
+    let (outcome, entries) = match decision {
+        QuestionDecision::Accepted { answers } => {
+            let mapped = prompt
+                .questions
+                .iter()
+                .map(|field| {
+                    let answer_text = answers
+                        .get(&field.id)
+                        .map(format_answer_value)
+                        .unwrap_or_default();
+
+                    QuestionAnswerReceiptEntry {
+                        question: field.prompt.clone(),
+                        answer: answer_text,
+                        skipped: (!answers.contains_key(&field.id)).then_some(true),
+                    }
+                })
+                .collect();
+
+            (QuestionAnswerOutcome::Answered, mapped)
+        }
+        QuestionDecision::Declined => (QuestionAnswerOutcome::Declined, Vec::new()),
+        QuestionDecision::Cancelled => (QuestionAnswerOutcome::Cancelled, Vec::new()),
+    };
+
+    QuestionAnswerItem {
+        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+        turn,
+        request_kind: QuestionAnswerRequestKind::Form,
+        title: prompt.message.clone(),
+        entries,
+        outcome,
+        url: None,
+        display_host: None,
+        elicitation_id: None,
+        completed_at_ms: Some(now),
+        created_at_ms: now,
+    }
+}
+
+fn format_answer_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(format_answer_value)
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
+fn load_prompt_images(blobs: &BlobStore, attachments: &[BlobRef]) -> Vec<PromptImagePayload> {
+    let mut images = Vec::with_capacity(attachments.len());
+
+    for blob_ref in attachments {
+        if let Some(stored) = blobs.get(&blob_ref.blob_id) {
+            images.push(PromptImagePayload {
+                media_type: blob_ref.media_type.clone(),
+                base64_data: BASE64_STANDARD.encode(&stored.bytes),
+            });
+        }
+    }
+
+    images
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
+}

@@ -1,0 +1,905 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nmt_protocol::chat::{
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, ViewSlots,
+};
+use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_protocol::mcp::McpServerConfig;
+use nmt_protocol::provider::{ACP_PRESETS, ProviderConfig, ProviderOptions};
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmt_storage::blob_store::BlobStore;
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::html_render_store::HtmlRenderStore;
+use nmt_storage::records::{ChatDeleteOptions, ChatListFilter, ChatRecord};
+use parking_lot::Mutex;
+use serde_json::Map;
+use tokio::sync::{broadcast, mpsc};
+use uuid::Uuid;
+
+use crate::acp_client::{AcpClient, AcpDialect, AcpLaunchConfig};
+use crate::active_chat::{ActiveChat, ActiveChatInit, now_ms};
+use crate::agent_client::{
+    BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
+    SharedAgentClient, UrlDecision,
+};
+use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
+use crate::error::RuntimeError;
+use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
+
+const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+
+#[derive(Clone, Debug)]
+pub struct ClientSpawnRequest {
+    pub provider: ProviderConfig,
+    pub cwd: PathBuf,
+    pub env_overrides: BTreeMap<String, String>,
+    pub mcp_bridge_binary: Option<String>,
+}
+
+/// Factory creating provider-specific `AgentClient` instances. Tests can supply an in-memory
+/// implementation while production uses `DefaultAgentClientFactory`.
+pub trait AgentClientFactory: Send + Sync {
+    fn spawn_client(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    >;
+}
+
+pub struct DefaultAgentClientFactory;
+
+impl AgentClientFactory for DefaultAgentClientFactory {
+    fn spawn_client(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        Box::pin(async move {
+            let launch = build_acp_launch_config(&request)?;
+            let (client, events_rx) = AcpClient::spawn(launch).await?;
+
+            Ok((client as SharedAgentClient, events_rx))
+        })
+    }
+}
+
+pub struct AppRuntimeConfig {
+    pub db: Arc<Mutex<SqliteDatabase>>,
+    pub blobs: Arc<BlobStore>,
+    pub html_renders: Arc<HtmlRenderStore>,
+    pub coalesce_ms: u64,
+    pub mcp_bridge_binary: Option<String>,
+    pub client_factory: Option<Arc<dyn AgentClientFactory>>,
+}
+
+impl AppRuntimeConfig {
+    pub fn new(
+        db: Arc<Mutex<SqliteDatabase>>,
+        blobs: Arc<BlobStore>,
+        html_renders: Arc<HtmlRenderStore>,
+    ) -> Self {
+        Self {
+            db,
+            blobs,
+            html_renders,
+            coalesce_ms: DEFAULT_COALESCE_MS,
+            mcp_bridge_binary: None,
+            client_factory: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CreateChatRequest {
+    pub workspace_id: WorkspaceId,
+    pub provider: ProviderConfig,
+    pub cwd: String,
+    pub title: Option<String>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub allow_html_file_read: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResumeChatRequest {
+    pub chat_id: ChatId,
+    pub provider: ProviderConfig,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub allow_html_file_read: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForkChatRequest {
+    pub source_chat_id: ChatId,
+    pub provider: ProviderConfig,
+    pub max_seq_inclusive: Option<usize>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub allow_html_file_read: bool,
+}
+
+/// Top-level runtime host coordinating active chats, SQLite persistence, built-in MCP server,
+/// and provider client lifecycle.
+pub struct AppRuntime {
+    db: Arc<Mutex<SqliteDatabase>>,
+    blobs: Arc<BlobStore>,
+    mcp_server: Arc<BuiltinMcpServer>,
+    client_factory: Arc<dyn AgentClientFactory>,
+    active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
+    coalesce_ms: u64,
+    mcp_bridge_binary: Option<String>,
+}
+
+impl AppRuntime {
+    pub async fn start(config: AppRuntimeConfig) -> Result<Arc<Self>, RuntimeError> {
+        let mcp_server = BuiltinMcpServer::start(config.html_renders).await?;
+
+        let client_factory = config
+            .client_factory
+            .unwrap_or_else(|| Arc::new(DefaultAgentClientFactory));
+
+        Ok(Arc::new(Self {
+            db: config.db,
+            blobs: config.blobs,
+            mcp_server,
+            client_factory,
+            active_chats: Mutex::new(HashMap::new()),
+            coalesce_ms: config.coalesce_ms,
+            mcp_bridge_binary: config.mcp_bridge_binary,
+        }))
+    }
+
+    pub fn mcp_server(&self) -> &Arc<BuiltinMcpServer> {
+        &self.mcp_server
+    }
+
+    pub fn get_active_chat(&self, chat_id: &ChatId) -> Option<Arc<ActiveChat>> {
+        self.active_chats.lock().get(chat_id).cloned()
+    }
+
+    pub fn list_chats(&self, filter: &ChatListFilter) -> Result<Vec<ChatRecord>, RuntimeError> {
+        Ok(self.db.lock().list_chats(filter)?)
+    }
+
+    pub async fn create_chat(
+        &self,
+        request: CreateChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        let chat_id = ChatId::from(Uuid::new_v4().to_string());
+        let env_overrides = collect_provider_env_overrides(&request.provider);
+
+        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
+            chat_id: chat_id.clone(),
+            workspace_roots: vec![PathBuf::from(&request.cwd)],
+            allow_file_read: request.allow_html_file_read,
+        })?;
+
+        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
+
+        merged_mcp.push(mcp_endpoint.to_http_server_config());
+        merged_mcp.extend(request.mcp_servers);
+
+        let spawned = self
+            .client_factory
+            .spawn_client(ClientSpawnRequest {
+                provider: request.provider.clone(),
+                cwd: PathBuf::from(&request.cwd),
+                env_overrides,
+                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+            })
+            .await;
+
+        let (client, events_rx) = match spawned {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.mcp_server.revoke_chat(&chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let init_outcome = match client.initialize().await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let session_start = match client.start_chat(request.cwd.clone(), merged_mcp).await {
+            Ok(started) => started,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let now = now_ms();
+
+        let title = request
+            .title
+            .filter(|val| !val.trim().is_empty())
+            .unwrap_or_else(|| "New Chat".to_string());
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: request.workspace_id,
+            provider_id: request.provider.id.clone(),
+            provider_kind: request.provider.kind(),
+            backend_id: request.provider.kind().as_str().to_string(),
+            external_chat_id: session_start.external_chat_id,
+            cwd: request.cwd,
+            title: title.clone(),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        let upsert_result = self.db.lock().upsert_chat(&record);
+
+        if let Err(error) = upsert_result {
+            client.close().await;
+            self.mcp_server.revoke_chat(&chat_id);
+
+            return Err(RuntimeError::Storage(error));
+        }
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            title,
+            config_options: session_start.config_options,
+            commands: session_start.commands,
+            supports_images: Some(init_outcome.capabilities.supports_images),
+            steering_mode: init_outcome.capabilities.steering_mode,
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots,
+            capabilities: init_outcome.capabilities,
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: self.publisher_config(),
+            db: Arc::clone(&self.db),
+            blobs: Arc::clone(&self.blobs),
+        });
+
+        self.active_chats
+            .lock()
+            .insert(chat_id, Arc::clone(&active));
+
+        Ok(active)
+    }
+
+    pub async fn resume_chat(
+        &self,
+        request: ResumeChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        if let Some(existing) = self.get_active_chat(&request.chat_id)
+            && existing.is_live()
+        {
+            return Ok(existing);
+        }
+
+        let (record, persisted_items) = {
+            let db = self.db.lock();
+
+            let Some(record) = db.get_chat(&request.chat_id)? else {
+                return Err(RuntimeError::not_found(format!(
+                    "Chat {} not found",
+                    request.chat_id.as_str()
+                )));
+            };
+
+            let page = db.get_transcript_tail(&request.chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+
+            (record, page.items)
+        };
+
+        let env_overrides = collect_provider_env_overrides(&request.provider);
+
+        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
+            chat_id: request.chat_id.clone(),
+            workspace_roots: vec![PathBuf::from(&record.cwd)],
+            allow_file_read: request.allow_html_file_read,
+        })?;
+
+        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
+
+        merged_mcp.push(mcp_endpoint.to_http_server_config());
+        merged_mcp.extend(request.mcp_servers);
+
+        let (client, events_rx) = match self
+            .client_factory
+            .spawn_client(ClientSpawnRequest {
+                provider: request.provider.clone(),
+                cwd: PathBuf::from(&record.cwd),
+                env_overrides,
+                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+            })
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.mcp_server.revoke_chat(&request.chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let init_outcome = match client.initialize().await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&request.chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let session_start = if init_outcome.capabilities.supports_resume {
+            client
+                .resume_chat(
+                    record.external_chat_id.clone(),
+                    record.cwd.clone(),
+                    merged_mcp.clone(),
+                )
+                .await
+        } else if init_outcome.capabilities.supports_load {
+            client
+                .load_chat(
+                    record.external_chat_id.clone(),
+                    record.cwd.clone(),
+                    merged_mcp.clone(),
+                )
+                .await
+        } else {
+            client
+                .start_chat(record.cwd.clone(), merged_mcp.clone())
+                .await
+        };
+
+        let session_start = match session_start {
+            Ok(started) => started,
+            Err(_) => match client.start_chat(record.cwd.clone(), merged_mcp).await {
+                Ok(fallback) => fallback,
+                Err(error) => {
+                    client.close().await;
+                    self.mcp_server.revoke_chat(&request.chat_id);
+
+                    return Err(error);
+                }
+            },
+        };
+
+        let mut updated_record = record;
+
+        if session_start.external_chat_id != updated_record.external_chat_id {
+            updated_record.external_chat_id = session_start.external_chat_id.clone();
+            updated_record.lifecycle = ChatLifecycle::Open;
+            updated_record.updated_at_ms = now_ms();
+
+            let _ = self.db.lock().upsert_chat(&updated_record);
+        }
+
+        if let Some(dormant) = self.get_active_chat(&request.chat_id) {
+            dormant.attach_client(
+                session_start.external_chat_id,
+                init_outcome.capabilities,
+                client,
+                events_rx,
+            );
+
+            return Ok(dormant);
+        }
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            title: updated_record.title.clone(),
+            config_options: session_start.config_options,
+            commands: session_start.commands,
+            plan: updated_record.plan.clone(),
+            usage: updated_record.usage,
+            supports_images: Some(init_outcome.capabilities.supports_images),
+            steering_mode: init_outcome.capabilities.steering_mode,
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record: updated_record,
+            initial_items: persisted_items,
+            initial_slots,
+            capabilities: init_outcome.capabilities,
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: self.publisher_config(),
+            db: Arc::clone(&self.db),
+            blobs: Arc::clone(&self.blobs),
+        });
+
+        self.active_chats
+            .lock()
+            .insert(request.chat_id, Arc::clone(&active));
+
+        Ok(active)
+    }
+
+    pub async fn fork_chat(
+        &self,
+        request: ForkChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        if let Some(source_active) = self.get_active_chat(&request.source_chat_id) {
+            source_active.checkpoint_to_storage();
+        }
+
+        let (source_record, source_total) = {
+            let db = self.db.lock();
+
+            let Some(record) = db.get_chat(&request.source_chat_id)? else {
+                return Err(RuntimeError::not_found(format!(
+                    "Source chat {} not found",
+                    request.source_chat_id.as_str()
+                )));
+            };
+
+            let tail = db.get_transcript_tail(&request.source_chat_id, 1)?;
+
+            (record, tail.total_items)
+        };
+
+        let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
+        let env_overrides = collect_provider_env_overrides(&request.provider);
+
+        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
+            chat_id: new_chat_id.clone(),
+            workspace_roots: vec![PathBuf::from(&source_record.cwd)],
+            allow_file_read: request.allow_html_file_read,
+        })?;
+
+        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
+
+        merged_mcp.push(mcp_endpoint.to_http_server_config());
+        merged_mcp.extend(request.mcp_servers);
+
+        let (client, events_rx) = match self
+            .client_factory
+            .spawn_client(ClientSpawnRequest {
+                provider: request.provider.clone(),
+                cwd: PathBuf::from(&source_record.cwd),
+                env_overrides,
+                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+            })
+            .await
+        {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.mcp_server.revoke_chat(&new_chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let init_outcome = match client.initialize().await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&new_chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let session_start = if init_outcome.capabilities.supports_fork {
+            client
+                .fork_chat(
+                    source_record.external_chat_id.clone(),
+                    source_record.cwd.clone(),
+                    merged_mcp.clone(),
+                )
+                .await
+        } else {
+            client
+                .start_chat(source_record.cwd.clone(), merged_mcp.clone())
+                .await
+        };
+
+        let session_start = match session_start {
+            Ok(started) => started,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&new_chat_id);
+
+                return Err(error);
+            }
+        };
+
+        let now = now_ms();
+
+        let max_seq_i64 = match request.max_seq_inclusive {
+            Some(seq) => seq as i64,
+            None if source_total > 0 => (source_total - 1) as i64,
+            None => -1,
+        };
+
+        let fork_record = ChatRecord {
+            chat_id: new_chat_id.clone(),
+            workspace_id: source_record.workspace_id,
+            provider_id: request.provider.id.clone(),
+            provider_kind: request.provider.kind(),
+            backend_id: request.provider.kind().as_str().to_string(),
+            external_chat_id: session_start.external_chat_id,
+            cwd: source_record.cwd,
+            title: format!("{} (Fork)", source_record.title),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: Some(request.source_chat_id.clone()),
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: source_record.tab_order,
+            last_mode_id: source_record.last_mode_id,
+            last_model_id: source_record.last_model_id,
+            last_thought_level: source_record.last_thought_level,
+            usage: source_record.usage,
+            plan: source_record.plan,
+            backend_meta: Map::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        let fork_result = {
+            let db = self.db.lock();
+
+            db.fork_chat_record(&fork_record, &request.source_chat_id, max_seq_i64)
+                .and_then(|_| db.get_transcript_tail(&new_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS))
+        };
+
+        let copied_items = match fork_result {
+            Ok(page) => page.items,
+            Err(error) => {
+                client.close().await;
+                self.mcp_server.revoke_chat(&new_chat_id);
+
+                return Err(RuntimeError::Storage(error));
+            }
+        };
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            title: fork_record.title.clone(),
+            config_options: session_start.config_options,
+            commands: session_start.commands,
+            plan: fork_record.plan.clone(),
+            usage: fork_record.usage,
+            supports_images: Some(init_outcome.capabilities.supports_images),
+            steering_mode: init_outcome.capabilities.steering_mode,
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record: fork_record,
+            initial_items: copied_items,
+            initial_slots,
+            capabilities: init_outcome.capabilities,
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: self.publisher_config(),
+            db: Arc::clone(&self.db),
+            blobs: Arc::clone(&self.blobs),
+        });
+
+        self.active_chats
+            .lock()
+            .insert(new_chat_id, Arc::clone(&active));
+
+        Ok(active)
+    }
+
+    pub fn attach_chat(
+        &self,
+        chat_id: &ChatId,
+        page_size: Option<usize>,
+    ) -> Result<(ChatSnapshot, broadcast::Receiver<ChatPatch>), RuntimeError> {
+        if let Some(active) = self.get_active_chat(chat_id) {
+            return Ok(active.attach(page_size));
+        }
+
+        let (record, persisted_items) = {
+            let db = self.db.lock();
+
+            let Some(record) = db.get_chat(chat_id)? else {
+                return Err(RuntimeError::not_found(format!(
+                    "Chat {} not found",
+                    chat_id.as_str()
+                )));
+            };
+
+            let page = db.get_transcript_tail(chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
+
+            (record, page.items)
+        };
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Idle,
+            title: record.title.clone(),
+            plan: record.plan.clone(),
+            usage: record.usage,
+            ..ViewSlots::default()
+        };
+
+        let dormant = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: persisted_items,
+            initial_slots,
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: None,
+            publisher_config: self.publisher_config(),
+            db: Arc::clone(&self.db),
+            blobs: Arc::clone(&self.blobs),
+        });
+
+        let attached = dormant.attach(page_size);
+
+        self.active_chats.lock().insert(chat_id.clone(), dormant);
+
+        Ok(attached)
+    }
+
+    pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, RuntimeError> {
+        if let Some(active) = self.get_active_chat(chat_id) {
+            return Ok(active.outline());
+        }
+
+        self.db
+            .lock()
+            .get_conversation_outline(chat_id)?
+            .ok_or_else(|| RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str())))
+    }
+
+    pub fn submit_prompt(
+        &self,
+        chat_id: &ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.submit_prompt(text, attachments, references)
+    }
+
+    pub async fn cancel_turn(&self, chat_id: &ChatId) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.cancel_turn().await
+    }
+
+    pub fn respond_permission(
+        &self,
+        chat_id: &ChatId,
+        permission_request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.respond_permission(permission_request_id, decision)
+    }
+
+    pub fn respond_question(
+        &self,
+        chat_id: &ChatId,
+        question_request_id: &str,
+        decision: QuestionDecision,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.respond_question(question_request_id, decision)
+    }
+
+    pub fn respond_url(
+        &self,
+        chat_id: &ChatId,
+        elicitation_request_id: &str,
+        decision: UrlDecision,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.respond_url(elicitation_request_id, decision)
+    }
+
+    pub async fn set_mode(&self, chat_id: &ChatId, mode_id: String) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.set_mode(mode_id).await
+    }
+
+    pub async fn set_config_option(
+        &self,
+        chat_id: &ChatId,
+        config_id: String,
+        value: String,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.set_config_option(config_id, value).await
+    }
+
+    pub async fn hibernate_chat(&self, chat_id: &ChatId) {
+        self.mcp_server.revoke_chat(chat_id);
+
+        if let Some(active) = self.get_active_chat(chat_id) {
+            active.hibernate().await;
+        }
+    }
+
+    pub async fn close_chat(&self, chat_id: &ChatId) {
+        self.mcp_server.revoke_chat(chat_id);
+
+        let removed = self.active_chats.lock().remove(chat_id);
+
+        if let Some(active) = removed {
+            active.close().await;
+        }
+
+        let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
+    }
+
+    pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {
+        self.mcp_server.revoke_chat(chat_id);
+
+        let removed = self.active_chats.lock().remove(chat_id);
+
+        if let Some(active) = removed {
+            active.close().await;
+        }
+
+        Ok(self
+            .db
+            .lock()
+            .delete_chat(chat_id, &ChatDeleteOptions::default())?)
+    }
+
+    pub async fn shutdown(&self) {
+        let chats: Vec<Arc<ActiveChat>> =
+            self.active_chats.lock().drain().map(|(_, v)| v).collect();
+
+        for chat in chats {
+            chat.close().await;
+        }
+
+        self.mcp_server.shutdown().await;
+    }
+
+    fn require_active_chat(&self, chat_id: &ChatId) -> Result<Arc<ActiveChat>, RuntimeError> {
+        self.get_active_chat(chat_id).ok_or_else(|| {
+            RuntimeError::not_found(format!("Chat {} is not active", chat_id.as_str()))
+        })
+    }
+
+    fn publisher_config(&self) -> ViewPublisherConfig {
+        ViewPublisherConfig {
+            coalesce_ms: self.coalesce_ms,
+            ..ViewPublisherConfig::default()
+        }
+    }
+}
+
+fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConfig, RuntimeError> {
+    match &request.provider.options {
+        ProviderOptions::Antigravity(opts) => {
+            let command = if opts.binary_path.trim().is_empty() {
+                "agy".to_string()
+            } else {
+                opts.binary_path.clone()
+            };
+
+            let mut args = vec!["acp".to_string()];
+
+            args.extend(opts.extra_args.clone());
+
+            Ok(AcpLaunchConfig {
+                command,
+                args,
+                cwd: request.cwd.clone(),
+                env_overrides: request.env_overrides.clone(),
+                dialect: AcpDialect::Antigravity,
+                mcp_bridge_binary: request.mcp_bridge_binary.clone(),
+            })
+        }
+        ProviderOptions::Acp(opts) => {
+            let preset = opts
+                .preset
+                .as_deref()
+                .and_then(|id| ACP_PRESETS.iter().find(|entry| entry.id == id));
+
+            let command = if opts.command.trim().is_empty() {
+                preset
+                    .map(|entry| entry.default_command.to_string())
+                    .unwrap_or_default()
+            } else {
+                opts.command.clone()
+            };
+
+            if command.trim().is_empty() {
+                return Err(RuntimeError::invalid_request(
+                    "ACP provider command cannot be empty",
+                ));
+            }
+
+            let args = if opts.args.is_empty() {
+                preset
+                    .map(|entry| {
+                        entry
+                            .default_args
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                opts.args.clone()
+            };
+
+            let dialect = match opts.preset.as_deref() {
+                Some("opencode") => AcpDialect::OpenCode,
+                _ => AcpDialect::Generic,
+            };
+
+            Ok(AcpLaunchConfig {
+                command,
+                args,
+                cwd: request.cwd.clone(),
+                env_overrides: request.env_overrides.clone(),
+                dialect,
+                mcp_bridge_binary: request.mcp_bridge_binary.clone(),
+            })
+        }
+        ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
+            Err(RuntimeError::unsupported(format!(
+                "Provider backend '{}' is not yet implemented",
+                request.provider.kind().as_str()
+            )))
+        }
+    }
+}
+
+fn collect_provider_env_overrides(provider: &ProviderConfig) -> BTreeMap<String, String> {
+    let mut overrides = BTreeMap::new();
+
+    for entry in &provider.env {
+        if !entry.enabled || entry.unset == Some(true) {
+            continue;
+        }
+
+        if !entry.name.trim().is_empty() {
+            overrides.insert(entry.name.clone(), entry.value.clone());
+        }
+    }
+
+    overrides
+}

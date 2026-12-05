@@ -1,0 +1,10 @@
+pub mod acp_client;
+pub mod active_chat;
+pub mod agent_client;
+pub mod app_runtime;
+pub mod builtin_mcp;
+pub mod error;
+pub mod login_env;
+pub mod managed_process;
+pub mod prompt_queue;
+pub mod view_publisher;

@@ -1,0 +1,1157 @@
+use std::collections::BTreeMap;
+
+use agent_client_protocol::v1::schema as acp;
+use nmt_protocol::chat::{
+    ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepPriority, PlanStepStatus,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
+    SlashCommand, SubagentStatus, SubagentSummary, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolDiffChangeKind, ToolLocation, UrlPrompt,
+};
+use nmt_protocol::id::{SubagentId, ToolCallId};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::active_chat::now_ms;
+use crate::agent_client::{
+    ClientEvent, PermissionDecision, QuestionDecision, ToolCallUpdateData, UrlDecision,
+};
+
+const MAX_DIFF_TEXT_CHARS: usize = 96_000;
+const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
+const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
+const TRUNCATED_OUTPUT_PREFIX: &str = "[Earlier output truncated]";
+
+pub fn normalize_tool_kind(raw: Option<&str>) -> ToolCallKind {
+    match raw {
+        Some("read") => ToolCallKind::Read,
+        Some("edit") => ToolCallKind::Edit,
+        Some("delete") => ToolCallKind::Delete,
+        Some("move") => ToolCallKind::Move,
+        Some("search") => ToolCallKind::Search,
+        Some("execute") => ToolCallKind::Execute,
+        Some("think") => ToolCallKind::Think,
+        Some("fetch") => ToolCallKind::Fetch,
+        Some("switch_mode") => ToolCallKind::SwitchMode,
+        _ => ToolCallKind::Other,
+    }
+}
+
+pub fn normalize_tool_status(raw: Option<&str>) -> ToolCallStatus {
+    match raw {
+        Some("pending") => ToolCallStatus::Pending,
+        Some("in_progress") => ToolCallStatus::InProgress,
+        Some("completed") => ToolCallStatus::Completed,
+        Some("failed") => ToolCallStatus::Failed,
+        Some("cancelled") => ToolCallStatus::Cancelled,
+        _ => ToolCallStatus::InProgress,
+    }
+}
+
+pub fn normalize_tool_locations(raw: Option<&Value>) -> Vec<ToolLocation> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut locations = Vec::new();
+
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+
+        let Some(path) = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        let line = obj
+            .get("line")
+            .and_then(Value::as_u64)
+            .filter(|&val| val > 0)
+            .and_then(|val| u32::try_from(val).ok());
+
+        locations.push(ToolLocation {
+            path: normalize_path_uri(path),
+            line,
+        });
+    }
+
+    locations
+}
+
+/// Normalizes a raw ACP `session/update` notification payload into zero or more runtime events.
+/// Unknown future `sessionUpdate` variants are ignored safely without failing the connection.
+pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
+    let Some(update) = params.get("update").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+
+    match kind {
+        "agent_message_chunk" => {
+            let text = extract_content_block_text(update.get("content"));
+
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![ClientEvent::AssistantTextDelta { delta: text }]
+            }
+        }
+        "agent_thought_chunk" => {
+            let text = extract_content_block_text(update.get("content"));
+
+            if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![ClientEvent::ThoughtTextDelta { delta: text }]
+            }
+        }
+        "tool_call" => normalize_tool_call_started(update),
+        "tool_call_update" => normalize_tool_call_update(update)
+            .map(|data| vec![ClientEvent::ToolCallUpdated(data)])
+            .unwrap_or_default(),
+        "plan" => vec![ClientEvent::PlanUpdated(normalize_plan_entries(
+            update.get("entries"),
+        ))],
+        "available_commands_update" => vec![ClientEvent::CommandsUpdated(normalize_commands(
+            update.get("availableCommands"),
+        ))],
+        "current_mode_update" => update
+            .get("currentModeId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(|id| {
+                vec![ClientEvent::ModeChanged {
+                    mode_id: id.to_string(),
+                }]
+            })
+            .unwrap_or_default(),
+        "config_option_update" => {
+            let options = normalize_config_options_json(update.get("configOptions"));
+
+            vec![ClientEvent::ConfigOptionsUpdated(options)]
+        }
+        "usage_update" => normalize_usage_update(update)
+            .map(|usage| vec![ClientEvent::UsageUpdated(usage)])
+            .unwrap_or_default(),
+        "subagent_update" => normalize_subagent_update(update)
+            .map(|summary| vec![ClientEvent::SubagentUpserted(summary)])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn normalize_session_setup_config(
+    modes: Option<&acp::SessionModeState>,
+    config_options: Option<&[acp::SessionConfigOption]>,
+) -> Vec<ChatConfigOption> {
+    let mut normalized = Vec::new();
+
+    if let Some(options) = config_options
+        && let Ok(raw_value) = serde_json::to_value(options)
+    {
+        normalized = normalize_config_options_json(Some(&raw_value));
+    }
+
+    let has_mode_option = normalized
+        .iter()
+        .any(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"));
+
+    if !has_mode_option
+        && let Some(mode_state) = modes
+        && !mode_state.available_modes.is_empty()
+    {
+        let choices = mode_state
+            .available_modes
+            .iter()
+            .map(|mode| ConfigSelectOption {
+                value: mode.id.to_string(),
+                name: mode.name.clone(),
+                description: mode.description.clone(),
+                is_custom: None,
+                is_favorite: None,
+            })
+            .collect();
+
+        normalized.insert(
+            0,
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: mode_state.current_mode_id.to_string(),
+                options: choices,
+            },
+        );
+    }
+
+    normalized
+}
+
+pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> PermissionPrompt {
+    let raw_tool = serde_json::to_value(&request.tool_call).unwrap_or(Value::Null);
+    let fields = raw_tool.as_object();
+
+    let tool_call_id = request.tool_call.tool_call_id.to_string();
+
+    let title = fields
+        .and_then(|obj| obj.get("title"))
+        .and_then(Value::as_str)
+        .filter(|val| !val.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Permission requested".to_string());
+
+    let tool_kind = normalize_tool_kind(
+        fields
+            .and_then(|obj| obj.get("kind"))
+            .and_then(Value::as_str),
+    );
+
+    let raw_input_preview = fields.and_then(|obj| obj.get("rawInput")).and_then(|raw| {
+        if raw.is_null() {
+            return None;
+        }
+
+        let formatted = match raw {
+            Value::String(text) => text.clone(),
+            other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+        };
+
+        let trimmed = formatted.trim();
+
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(truncate_chars(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
+        }
+    });
+
+    let options = request
+        .options
+        .iter()
+        .map(|opt| PermissionOption {
+            option_id: opt.option_id.to_string(),
+            name: opt.name.clone(),
+            kind: match opt.kind {
+                acp::PermissionOptionKind::AllowOnce => PermissionOptionKind::AllowOnce,
+                acp::PermissionOptionKind::AllowAlways => PermissionOptionKind::AllowAlways,
+                acp::PermissionOptionKind::RejectOnce => PermissionOptionKind::RejectOnce,
+                acp::PermissionOptionKind::RejectAlways => PermissionOptionKind::RejectAlways,
+                _ => PermissionOptionKind::Other,
+            },
+            warning: None,
+        })
+        .collect();
+
+    PermissionPrompt {
+        permission_request_id: Uuid::new_v4().to_string(),
+        tool_call_id: ToolCallId::from(tool_call_id),
+        title,
+        tool_kind,
+        is_question: false,
+        raw_input_preview,
+        options,
+        subagent_id: None,
+        subagent_label: None,
+    }
+}
+
+pub fn build_permission_response(decision: PermissionDecision) -> acp::RequestPermissionResponse {
+    let outcome = match decision {
+        PermissionDecision::Selected { option_id } => acp::RequestPermissionOutcome::Selected(
+            acp::SelectedPermissionOutcome::new(acp::PermissionOptionId::new(option_id)),
+        ),
+        PermissionDecision::Cancelled => acp::RequestPermissionOutcome::Cancelled,
+    };
+
+    acp::RequestPermissionResponse::new(outcome)
+}
+
+pub enum NormalizedElicitation {
+    Form(QuestionPrompt),
+    Url(UrlPrompt),
+    Unsupported,
+}
+
+pub fn normalize_elicitation_request(
+    request: &acp::CreateElicitationRequest,
+) -> NormalizedElicitation {
+    let tool_call_id = extract_elicitation_tool_call_id(request.scope());
+
+    match &request.mode {
+        acp::ElicitationMode::Form(form) => {
+            let schema_json = serde_json::to_value(&form.requested_schema).unwrap_or(Value::Null);
+            let fields = parse_elicitation_form_fields(&schema_json);
+
+            if fields.is_empty() {
+                return NormalizedElicitation::Unsupported;
+            }
+
+            NormalizedElicitation::Form(QuestionPrompt {
+                question_request_id: Uuid::new_v4().to_string(),
+                source: QuestionPromptSource::ElicitationForm,
+                tool_call_id,
+                message: (!request.message.trim().is_empty()).then(|| request.message.clone()),
+                questions: fields,
+                subagent_id: None,
+                subagent_label: None,
+            })
+        }
+        acp::ElicitationMode::Url(url_mode) => {
+            let Some(display_host) = validate_http_url_host(&url_mode.url) else {
+                return NormalizedElicitation::Unsupported;
+            };
+
+            NormalizedElicitation::Url(UrlPrompt {
+                elicitation_request_id: Uuid::new_v4().to_string(),
+                elicitation_id: url_mode.elicitation_id.to_string(),
+                tool_call_id,
+                message: request.message.clone(),
+                url: url_mode.url.clone(),
+                display_host,
+                subagent_id: None,
+                subagent_label: None,
+            })
+        }
+        _ => NormalizedElicitation::Unsupported,
+    }
+}
+
+pub fn build_question_elicitation_response(
+    decision: QuestionDecision,
+) -> acp::CreateElicitationResponse {
+    let action = match decision {
+        QuestionDecision::Accepted { answers } => {
+            let mut content = BTreeMap::new();
+
+            for (key, value) in answers {
+                if let Some(converted) = json_to_elicitation_value(&value) {
+                    content.insert(key, converted);
+                }
+            }
+
+            acp::ElicitationAction::Accept(acp::ElicitationAcceptAction::new().content(content))
+        }
+        QuestionDecision::Declined => acp::ElicitationAction::Decline,
+        QuestionDecision::Cancelled => acp::ElicitationAction::Cancel,
+    };
+
+    acp::CreateElicitationResponse::new(action)
+}
+
+pub fn build_url_elicitation_response(decision: UrlDecision) -> acp::CreateElicitationResponse {
+    let action = match decision {
+        UrlDecision::Accepted => {
+            acp::ElicitationAction::Accept(acp::ElicitationAcceptAction::new())
+        }
+        UrlDecision::Declined => acp::ElicitationAction::Decline,
+        UrlDecision::Cancelled => acp::ElicitationAction::Cancel,
+    };
+
+    acp::CreateElicitationResponse::new(action)
+}
+
+fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> {
+    let Some(tool_call_id) = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Vec::new();
+    };
+
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("Tool call")
+        .to_string();
+
+    let name = extract_tool_name(update).unwrap_or_else(|| title.clone());
+    let tool_kind = normalize_tool_kind(update.get("kind").and_then(Value::as_str));
+    let status = normalize_tool_status(update.get("status").and_then(Value::as_str));
+    let locations = normalize_tool_locations(update.get("locations"));
+
+    let mut events = vec![ClientEvent::ToolCallStarted {
+        tool_call_id: ToolCallId::from(tool_call_id),
+        name: name.clone(),
+        title: title.clone(),
+        tool_kind,
+        status,
+        locations: locations.clone(),
+    }];
+
+    let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
+
+    if extracted.output_text.is_some()
+        || !extracted.diffs.is_empty()
+        || extracted.exit_code.is_some()
+    {
+        events.push(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            tool_call_id: ToolCallId::from(tool_call_id),
+            name: Some(name),
+            title: Some(title),
+            tool_kind: Some(tool_kind),
+            status: Some(status),
+            locations,
+            diffs: extracted.diffs,
+            output_text: extracted.output_text,
+            exit_code: extracted.exit_code,
+        }));
+    }
+
+    events
+}
+
+fn normalize_tool_call_update(update: &Map<String, Value>) -> Option<ToolCallUpdateData> {
+    let tool_call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+
+    let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
+
+    Some(ToolCallUpdateData {
+        tool_call_id: ToolCallId::from(tool_call_id),
+        name: extract_tool_name(update),
+        title: update
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        tool_kind: update
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(|raw| normalize_tool_kind(Some(raw))),
+        status: update
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|raw| normalize_tool_status(Some(raw))),
+        locations: normalize_tool_locations(update.get("locations")),
+        diffs: extracted.diffs,
+        output_text: extracted.output_text,
+        exit_code: extracted.exit_code,
+    })
+}
+
+fn extract_tool_name(update: &Map<String, Value>) -> Option<String> {
+    for key in ["name", "toolName"] {
+        if let Some(val) = update
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
+
+    if let Some(meta) = update.get("_meta").and_then(Value::as_object) {
+        for key in ["toolName", "name"] {
+            if let Some(val) = meta
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+struct ExtractedToolOutput {
+    output_text: Option<String>,
+    diffs: Vec<ToolDiff>,
+    exit_code: Option<i32>,
+}
+
+fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> ExtractedToolOutput {
+    let mut parts = Vec::new();
+    let mut diffs = Vec::new();
+    let mut exit_code: Option<i32> = None;
+
+    if let Some(entries) = content.and_then(Value::as_array) {
+        for entry in entries {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+
+            match obj.get("type").and_then(Value::as_str) {
+                Some("diff") => {
+                    if let Some(diff) = normalize_diff_entry(obj) {
+                        diffs.push(diff);
+                    }
+                }
+                Some("content") => {
+                    let text = extract_content_block_text(obj.get("content"));
+
+                    if !text.is_empty() {
+                        parts.push(text);
+                    }
+                }
+                Some("text") => {
+                    if let Some(text) = obj.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        parts.push(text.to_string());
+                    }
+                }
+                _ => {
+                    let text = extract_content_block_text(Some(entry));
+
+                    if !text.is_empty() {
+                        parts.push(text);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(raw) = raw_output {
+        if let Some(obj) = raw.as_object() {
+            if let Some(code) = obj
+                .get("exitCode")
+                .or_else(|| obj.get("exit_code"))
+                .and_then(Value::as_i64)
+                .and_then(|val| i32::try_from(val).ok())
+            {
+                exit_code = Some(code);
+            }
+
+            if parts.is_empty() {
+                if let Some(stdout) = obj.get("stdout").and_then(Value::as_str)
+                    && !stdout.is_empty()
+                {
+                    parts.push(stdout.to_string());
+                }
+
+                if let Some(stderr) = obj.get("stderr").and_then(Value::as_str)
+                    && !stderr.is_empty()
+                {
+                    parts.push(stderr.to_string());
+                }
+
+                if parts.is_empty()
+                    && let Ok(serialized) = serde_json::to_string(raw)
+                    && serialized != "{}"
+                {
+                    parts.push(serialized);
+                }
+            }
+        } else if parts.is_empty() {
+            match raw {
+                Value::String(text) if !text.is_empty() => parts.push(text.clone()),
+                Value::Null => {}
+                other => parts.push(other.to_string()),
+            }
+        }
+    }
+
+    let output_text = if parts.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS))
+    };
+
+    ExtractedToolOutput {
+        output_text,
+        diffs,
+        exit_code,
+    }
+}
+
+fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff> {
+    let raw_path = obj
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+
+    let path = normalize_path_uri(raw_path);
+    let raw_old = obj.get("oldText").and_then(Value::as_str);
+    let raw_new = obj.get("newText").and_then(Value::as_str).unwrap_or("");
+
+    let old_has_marker = raw_old.is_some_and(|val| val.starts_with(TRUNCATED_OUTPUT_PREFIX));
+    let new_has_marker = raw_new.starts_with(TRUNCATED_OUTPUT_PREFIX);
+    let old_over_limit = raw_old.is_some_and(|val| val.chars().count() > MAX_DIFF_TEXT_CHARS);
+    let new_over_limit = raw_new.chars().count() > MAX_DIFF_TEXT_CHARS;
+    let truncated = old_has_marker || new_has_marker || old_over_limit || new_over_limit;
+
+    let old_text = raw_old.map(|val| {
+        if old_over_limit {
+            truncate_chars(val, MAX_DIFF_TEXT_CHARS)
+        } else {
+            val.to_string()
+        }
+    });
+
+    let new_text = if new_over_limit {
+        truncate_chars(raw_new, MAX_DIFF_TEXT_CHARS)
+    } else {
+        raw_new.to_string()
+    };
+
+    let change_kind = match raw_old {
+        None => ToolDiffChangeKind::Added,
+        Some("") if !raw_new.is_empty() => ToolDiffChangeKind::Added,
+        Some(old) if !old.is_empty() && raw_new.is_empty() => ToolDiffChangeKind::Deleted,
+        _ => ToolDiffChangeKind::Edited,
+    };
+
+    Some(ToolDiff {
+        path,
+        old_text,
+        new_text,
+        change_kind: Some(change_kind),
+        truncated: truncated.then_some(true),
+    })
+}
+
+fn normalize_plan_entries(raw: Option<&Value>) -> Vec<PlanStep> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+            let content = obj.get("content")?.as_str()?.trim();
+
+            if content.is_empty() {
+                return None;
+            }
+
+            let status = match obj.get("status").and_then(Value::as_str) {
+                Some("in_progress") => PlanStepStatus::InProgress,
+                Some("completed") => PlanStepStatus::Completed,
+                _ => PlanStepStatus::Pending,
+            };
+
+            let priority = match obj.get("priority").and_then(Value::as_str) {
+                Some("low") => Some(PlanStepPriority::Low),
+                Some("medium") => Some(PlanStepPriority::Medium),
+                Some("high") => Some(PlanStepPriority::High),
+                _ => None,
+            };
+
+            Some(PlanStep {
+                content: content.to_string(),
+                status,
+                priority,
+            })
+        })
+        .collect()
+}
+
+fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+            let name = obj.get("name")?.as_str()?.trim();
+
+            if name.is_empty() {
+                return None;
+            }
+
+            let description = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            Some(SlashCommand {
+                name: name.to_string(),
+                description,
+            })
+        })
+        .collect()
+}
+
+pub fn normalize_config_options_json(raw: Option<&Value>) -> Vec<ChatConfigOption> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut result = Vec::new();
+
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+
+        let Some(id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+            .unwrap_or(id)
+            .to_string();
+
+        let category = obj
+            .get("category")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let option_type = match obj.get("type").and_then(Value::as_str) {
+            Some("boolean") => ChatConfigOptionType::Boolean,
+            _ => ChatConfigOptionType::Select,
+        };
+
+        let current_value = match obj.get("currentValue") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Bool(b)) => b.to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+
+        let mut choices = Vec::new();
+
+        if let Some(raw_options) = obj.get("options").and_then(Value::as_array) {
+            for choice in raw_options {
+                collect_select_options(choice, &mut choices);
+            }
+        }
+
+        result.push(ChatConfigOption {
+            id: id.to_string(),
+            name,
+            category,
+            description,
+            option_type,
+            current_value,
+            options: choices,
+        });
+    }
+
+    result
+}
+
+fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
+    let Some(obj) = entry.as_object() else {
+        return;
+    };
+
+    if let Some(grouped) = obj.get("options").and_then(Value::as_array) {
+        for nested in grouped {
+            collect_select_options(nested, out);
+        }
+
+        return;
+    }
+
+    let Some(value) = obj
+        .get("value")
+        .and_then(Value::as_str)
+        .filter(|val| !val.is_empty())
+    else {
+        return;
+    };
+
+    let name = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|val| !val.is_empty())
+        .unwrap_or(value)
+        .to_string();
+
+    out.push(ConfigSelectOption {
+        value: value.to_string(),
+        name,
+        description: obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        is_custom: None,
+        is_favorite: None,
+    });
+}
+
+fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {
+    let used = update
+        .get("used")
+        .or_else(|| update.get("usedTokens"))
+        .and_then(Value::as_u64)?;
+
+    let window = update
+        .get("size")
+        .or_else(|| update.get("windowTokens"))
+        .and_then(Value::as_u64)?;
+
+    if window == 0 {
+        return None;
+    }
+
+    Some(ContextUsage {
+        used_tokens: used,
+        window_tokens: window,
+    })
+}
+
+fn normalize_subagent_update(update: &Map<String, Value>) -> Option<SubagentSummary> {
+    let subagent_id = update
+        .get("subagentId")
+        .or_else(|| update.get("childSessionId"))
+        .or_else(|| update.get("sessionId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+
+    let label = update
+        .get("label")
+        .or_else(|| update.get("title"))
+        .and_then(Value::as_str)
+        .filter(|val| !val.trim().is_empty())
+        .unwrap_or("Subagent")
+        .to_string();
+
+    let status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .map(SubagentStatus::parse)
+        .unwrap_or(SubagentStatus::Running);
+
+    let now = now_ms();
+
+    Some(SubagentSummary {
+        subagent_id: SubagentId::from(subagent_id),
+        parent_subagent_id: update
+            .get("parentSubagentId")
+            .and_then(Value::as_str)
+            .map(SubagentId::from),
+        group_id: update
+            .get("groupId")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string(),
+        turn: update
+            .get("turn")
+            .and_then(Value::as_u64)
+            .and_then(|val| u32::try_from(val).ok())
+            .unwrap_or(0),
+        label,
+        agent_type: update
+            .get("agentType")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        model: update
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        effort: update
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status,
+        started_at_ms: update
+            .get("startedAtMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(now),
+        settled_at_ms: update.get("settledAtMs").and_then(Value::as_u64),
+        tokens: update.get("tokens").and_then(Value::as_u64),
+        current_operation: None,
+        can_stop: update.get("canStop").and_then(Value::as_bool),
+        has_transcript: update.get("hasTranscript").and_then(Value::as_bool),
+    })
+}
+
+fn extract_content_block_text(block: Option<&Value>) -> String {
+    let Some(obj) = block.and_then(Value::as_object) else {
+        return String::new();
+    };
+
+    match obj.get("type").and_then(Value::as_str) {
+        Some("text") => obj
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        Some("resource_link") => {
+            let label = obj
+                .get("name")
+                .or_else(|| obj.get("uri"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+
+            if label.is_empty() {
+                String::new()
+            } else {
+                format!("[{label}]")
+            }
+        }
+        Some("resource") => {
+            let Some(resource) = obj.get("resource").and_then(Value::as_object) else {
+                return String::new();
+            };
+
+            if let Some(text) = resource.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                return text.to_string();
+            }
+
+            resource
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(|uri| format!("[{uri}]"))
+                .unwrap_or_default()
+        }
+        Some("image") => "[image]".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn extract_elicitation_tool_call_id(scope: &acp::ElicitationScope) -> Option<ToolCallId> {
+    let raw = serde_json::to_value(scope).ok()?;
+
+    raw.get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(ToolCallId::from)
+}
+
+fn parse_elicitation_form_fields(schema: &Value) -> Vec<QuestionField> {
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+
+    let required_keys: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    let mut fields = Vec::new();
+
+    for (field_id, field_schema) in props {
+        let Some(obj) = field_schema.as_object() else {
+            continue;
+        };
+
+        let prompt = obj
+            .get("description")
+            .or_else(|| obj.get("title"))
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+            .unwrap_or(field_id)
+            .to_string();
+
+        let header = obj.get("title").and_then(Value::as_str).map(str::to_string);
+
+        let schema_type = obj.get("type").and_then(Value::as_str).unwrap_or("string");
+
+        let (input_kind, options) = match schema_type {
+            "boolean" => (QuestionFieldKind::Boolean, Vec::new()),
+            "integer" => (QuestionFieldKind::Integer, Vec::new()),
+            "number" => (QuestionFieldKind::Number, Vec::new()),
+            "array" => {
+                let choices = obj
+                    .get("items")
+                    .and_then(Value::as_object)
+                    .map(extract_schema_choices)
+                    .unwrap_or_default();
+
+                (QuestionFieldKind::MultiSelect, choices)
+            }
+            _ => {
+                let choices = extract_schema_choices(obj);
+
+                if choices.is_empty() {
+                    (QuestionFieldKind::Text, Vec::new())
+                } else {
+                    (QuestionFieldKind::SingleSelect, choices)
+                }
+            }
+        };
+
+        let default_value = obj.get("default").and_then(|val| match val {
+            Value::String(s) => Some(s.clone()),
+            Value::Bool(b) => Some(b.to_string()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+
+        let min_length = obj
+            .get("minLength")
+            .and_then(Value::as_u64)
+            .and_then(|val| u32::try_from(val).ok());
+
+        let min_items = obj
+            .get("minItems")
+            .and_then(Value::as_u64)
+            .and_then(|val| u32::try_from(val).ok());
+
+        let max_items = obj
+            .get("maxItems")
+            .and_then(Value::as_u64)
+            .and_then(|val| u32::try_from(val).ok());
+
+        fields.push(QuestionField {
+            id: field_id.clone(),
+            header,
+            prompt,
+            input_kind,
+            options,
+            required: required_keys.contains(&field_id.as_str()),
+            allow_other: false,
+            other_placeholder: None,
+            default_value,
+            min_length,
+            min_items,
+            max_items,
+        });
+    }
+
+    fields
+}
+
+fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {
+    if let Some(one_of) = obj
+        .get("oneOf")
+        .or_else(|| obj.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        let mut parsed = Vec::new();
+
+        for item in one_of {
+            let Some(item_obj) = item.as_object() else {
+                continue;
+            };
+
+            let Some(const_val) = item_obj.get("const").and_then(Value::as_str) else {
+                continue;
+            };
+
+            let label = item_obj
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or(const_val)
+                .to_string();
+
+            parsed.push(QuestionOption {
+                id: const_val.to_string(),
+                label,
+                description: item_obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                recommended: None,
+            });
+        }
+
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+
+    let Some(values) = obj.get("enum").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let labels = obj.get("enumNames").and_then(Value::as_array);
+
+    values
+        .iter()
+        .enumerate()
+        .filter_map(|(index, val)| {
+            let id = val.as_str()?;
+
+            let label = labels
+                .and_then(|arr| arr.get(index))
+                .and_then(Value::as_str)
+                .unwrap_or(id);
+
+            Some(QuestionOption {
+                id: id.to_string(),
+                label: label.to_string(),
+                description: None,
+                recommended: None,
+            })
+        })
+        .collect()
+}
+
+fn json_to_elicitation_value(value: &Value) -> Option<acp::ElicitationContentValue> {
+    match value {
+        Value::String(s) => Some(acp::ElicitationContentValue::String(s.clone())),
+        Value::Bool(b) => Some(acp::ElicitationContentValue::Boolean(*b)),
+        Value::Number(n) => {
+            if let Some(int_val) = n.as_i64() {
+                Some(acp::ElicitationContentValue::Integer(int_val))
+            } else {
+                n.as_f64().map(acp::ElicitationContentValue::Number)
+            }
+        }
+        Value::Array(items) => {
+            let strings: Vec<String> = items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect();
+
+            Some(acp::ElicitationContentValue::StringArray(strings))
+        }
+        _ => None,
+    }
+}
+
+fn validate_http_url_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().map(|h| format!("{h}]"))?
+    } else {
+        host_port.split(':').next()?.to_string()
+    };
+
+    if host.trim().is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+fn normalize_path_uri(raw: &str) -> String {
+    if let Some(stripped) = raw.strip_prefix("file://") {
+        stripped.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+
+    text.chars().take(max_chars).collect()
+}

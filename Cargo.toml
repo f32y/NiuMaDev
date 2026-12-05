@@ -4,6 +4,7 @@ members = [
     "crates/app",
     "crates/profiling",
     "crates/protocol",
+    "crates/runtime",
     "crates/storage",
     "crates/ui",
     "tools/readability",
@@ -36,8 +37,12 @@ disallowed_methods = "deny"
 
 [workspace.dependencies]
 aes-gcm = "0.10"
+agent-client-protocol = { version = "=5.5.1", features = ["unstable"] }
 anyhow = "1.0"
 base64 = "0.23"
+bytes = "1.12"
+futures = "0.3"
+getrandom = "0.4"
 gpui = { path = "../zed/crates/gpui" }
 gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../zed/crates/gpui_tokio" }
@@ -47,9 +52,11 @@ mach2 = "0.6"
 mimalloc = "0.1.48"
 nmt_profiling = { path = "crates/profiling" }
 nmt_protocol = { path = "crates/protocol" }
+nmt_runtime = { path = "crates/runtime" }
 nmt_storage = { path = "crates/storage" }
 nmt_ui = { path = "crates/ui" }
 parking_lot = "0.12"
+rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -57,7 +64,8 @@ sha2 = "0.10"
 smol_str = { version = "0.3", features = ["serde"] }
 tempfile = "3.27"
 thiserror = "2.0"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 unicode-segmentation = "1.13"
 uuid = { version = "1.29", features = ["v4", "serde"] }
