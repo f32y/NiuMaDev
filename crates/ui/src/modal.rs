@@ -114,8 +114,11 @@ impl RenderOnce for ModalDialog {
         let on_close_btn = self.on_close.as_ref().map(Rc::clone);
         let on_close_key = self.on_close.as_ref().map(Rc::clone);
 
+        let debug_card_id = self.id.clone();
+
         let mut card = div()
             .id((self.id.clone(), 1usize))
+            .debug_selector(move || format!("modal-card:{debug_card_id}"))
             .relative()
             .flex()
             .flex_col()

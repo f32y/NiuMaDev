@@ -156,6 +156,7 @@ impl RenderOnce for ToastViewport {
         let theme = cx.theme();
 
         let mut stack = div()
+            .debug_selector(|| "toast-viewport".to_string())
             .absolute()
             .right(px(20.0))
             .bottom(px(20.0))

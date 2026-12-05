@@ -1,12 +1,16 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AppContext, EntityInputHandler, TestAppContext, WindowAppearance, div};
+use gpui::{
+    AppContext, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
+    WindowAppearance, div, point, px, size,
+};
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    MAX_TOASTS, OverlayHost, OverlayLayer, SubmitShortcut, TextAreaView, TextInputEvent,
-    TextInputView, ToastQueue, ToastTone,
+    MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, SubmitShortcut, TextAreaView,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
 };
 
 #[gpui::test]
@@ -162,4 +166,119 @@ fn overlay_layer_priorities_are_strictly_ordered_and_host_tracks_slots() {
         .mount_deferred(OverlayLayer::Popover, div());
 
     assert!(!populated.is_empty());
+}
+
+struct OverlayLayoutTestView {
+    show_modal: bool,
+    toasts: Entity<ToastQueue>,
+    underlying_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for OverlayLayoutTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let clicks = Rc::clone(&self.underlying_clicks);
+
+        let mut host = OverlayHost::new();
+
+        if self.show_modal {
+            host = host.mount(
+                OverlayLayer::Dialog,
+                ModalDialog::new("layout-test-modal")
+                    .width(px(460.0))
+                    .title("Add Workspace")
+                    .body(div().child("Directory path")),
+            );
+        }
+
+        host = host.mount(OverlayLayer::Toast, ToastViewport::new(self.toasts.clone()));
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex_1().size_full().child(
+                div().id("underlying-target").size(px(120.0)).on_mouse_down(
+                    MouseButton::Left,
+                    move |_event, _window, _cx| {
+                        clicks.set(clicks.get() + 1);
+                    },
+                ),
+            ))
+            .child(host)
+    }
+}
+
+#[gpui::test]
+fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let clicks = Rc::new(Cell::new(0));
+    let toasts = cx.new(|_| ToastQueue::new());
+
+    toasts.update(cx, |queue, cx| {
+        queue.push_with_duration(
+            ToastTone::Info,
+            "Quick search",
+            Some("Search across workspaces and conversations.".into()),
+            Duration::ZERO,
+            cx,
+        );
+    });
+
+    let clicks_for_view = Rc::clone(&clicks);
+    let toasts_for_view = toasts.clone();
+
+    let window = cx.open_window(size(px(1000.0), px(700.0)), |_window, _cx| {
+        OverlayLayoutTestView {
+            show_modal: false,
+            toasts: toasts_for_view,
+            underlying_clicks: clicks_for_view,
+        }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    let toast_bounds = visual_cx
+        .debug_bounds("toast-viewport")
+        .expect("toast viewport should be laid out");
+
+    assert!(
+        f32::from(toast_bounds.size.width) >= 320.0,
+        "toast viewport must keep full card width, got {toast_bounds:?}"
+    );
+    assert!(
+        f32::from(toast_bounds.origin.x) > 500.0,
+        "toast viewport must be anchored on the right side, got {toast_bounds:?}"
+    );
+
+    // Non-modal OverlayHost container must not intercept clicks destined for underlying panes.
+    visual_cx.simulate_click(point(px(40.0), px(40.0)), Modifiers::none());
+
+    assert_eq!(clicks.get(), 1);
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.show_modal = true;
+
+            cx.notify();
+        })
+        .expect("show modal");
+
+    visual_cx.run_until_parked();
+
+    let modal_bounds = visual_cx
+        .debug_bounds("modal-card:layout-test-modal")
+        .expect("modal card should be laid out");
+
+    assert!(
+        f32::from(modal_bounds.size.width) >= 440.0,
+        "modal dialog must keep full configured width, got {modal_bounds:?}"
+    );
+    assert!(
+        f32::from(modal_bounds.origin.x) > 200.0,
+        "modal dialog must be horizontally centered, got {modal_bounds:?}"
+    );
 }

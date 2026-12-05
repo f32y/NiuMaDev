@@ -110,12 +110,14 @@ impl OverlayHost {
 impl RenderOnce for OverlayHost {
     fn render(mut self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         if self.slots.is_empty() {
-            return div().into_any_element();
+            return div().absolute().size_0().into_any_element();
         }
 
         self.slots.sort_by_key(|slot| slot.layer);
 
-        let mut host = div().size_0();
+        // Full-window non-occluding container so deferred children using `.absolute().inset_0()`
+        // or corner offsets lay out against the full window instead of a collapsed 0x0 box.
+        let mut host = div().absolute().inset_0();
 
         for slot in self.slots {
             if slot.wrap_deferred {

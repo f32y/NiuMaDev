@@ -17,6 +17,7 @@
     "add": "添加工作区",
     "add_subtitle": "输入本地项目目录路径以按项目组织对话。",
     "directory_path": "目录路径",
+    "browse": "浏览...",
     "display_name": "显示名称",
     "path_placeholder": "/path/to/project",
     "name_placeholder": "工作区名称（可选）",

@@ -17,6 +17,7 @@
     "add": "Add Workspace",
     "add_subtitle": "Enter a local project directory path to organize conversations.",
     "directory_path": "Directory path",
+    "browse": "Browse...",
     "display_name": "Display name",
     "path_placeholder": "/path/to/project",
     "name_placeholder": "Project name (optional)",

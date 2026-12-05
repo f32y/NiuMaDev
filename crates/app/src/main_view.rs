@@ -13,13 +13,14 @@ use std::env;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, px,
+    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
+    Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
-    ActiveTheme, Button, ConfirmDialog, ModalDialog, OverlayHost, OverlayLayer, PaneSlot,
-    ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, tr,
+    ActiveTheme, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost, OverlayLayer, PaneSlot,
+    ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize,
+    tr,
 };
 
 use self::content_pane::ContentPane;
@@ -122,6 +123,7 @@ pub struct MainView {
     preview_pane: Entity<ContentPane>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
+    add_workspace_was_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -184,7 +186,19 @@ impl MainView {
             }
         });
 
-        let overlay_sub = cx.observe(&overlays, |_this, _overlays, cx| cx.notify());
+        let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
+            let add_ws_open = overlays.read(cx).add_workspace_open;
+
+            if add_ws_open && !this.add_workspace_was_open {
+                let handle = this.ws_path_input.focus_handle(cx);
+
+                window.focus(&handle, cx);
+            }
+
+            this.add_workspace_was_open = add_ws_open;
+
+            cx.notify();
+        });
 
         let toast_queue = overlays.read(cx).toasts.clone();
         let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
@@ -223,6 +237,7 @@ impl MainView {
             preview_pane,
             ws_path_input,
             ws_name_input,
+            add_workspace_was_open: false,
             _subscriptions: vec![
                 store_sub,
                 overlay_sub,
@@ -279,6 +294,43 @@ impl MainView {
         self.workspace_pane.read(cx).render_count()
     }
 
+    fn browse_workspace_directory(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = tr!(cx, "workspace.add");
+
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+            file_types: Vec::new(),
+        });
+
+        let path_input = self.ws_path_input.clone();
+
+        cx.spawn_in(window, async move |_this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+
+            let Some(chosen) = paths.into_iter().next() else {
+                return;
+            };
+
+            let display = chosen.to_string_lossy().into_owned();
+
+            let _ = cx.update(|window, cx| {
+                path_input.update(cx, |input, cx| {
+                    input.set_text(display, window, cx);
+
+                    let handle = input.focus_handle(cx);
+
+                    window.focus(&handle, cx);
+                });
+            });
+        })
+        .detach();
+    }
+
     fn submit_add_workspace(&mut self, window: &Window, cx: &mut Context<Self>) {
         let path = self.ws_path_input.read(cx).text().trim().to_string();
         let name = self.ws_name_input.read(cx).text().trim().to_string();
@@ -333,74 +385,96 @@ impl MainView {
             let overlays_close = self.overlays.clone();
             let overlays_cancel = self.overlays.clone();
             let this_submit = cx.entity().clone();
+            let this_browse = cx.entity().clone();
             let path_input = self.ws_path_input.clone();
             let name_input = self.ws_name_input.clone();
 
-            let modal = ModalDialog::new("add-workspace-modal")
-                .width(px(460.0))
-                .title(tr!(cx, "workspace.add"))
-                .subtitle(tr!(cx, "workspace.add_subtitle"))
-                .body(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(cx.theme().fg_secondary)
-                                        .child(tr!(cx, "workspace.directory_path")),
-                                )
-                                .child(path_input),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(cx.theme().fg_secondary)
-                                        .child(tr!(cx, "workspace.display_name")),
-                                )
-                                .child(name_input),
-                        ),
-                )
-                .footer(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            Button::new("add-workspace-cancel", tr!(cx, "common.cancel"))
-                                .secondary()
-                                .on_click(move |_event, _window, cx| {
-                                    overlays_cancel.update(cx, |overlays, cx| {
-                                        overlays.dismiss_dialogs(cx);
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::new("add-workspace-confirm", tr!(cx, "workspace.add"))
-                                .primary()
-                                .on_click(move |_event, window, cx| {
-                                    this_submit.update(cx, |this, cx| {
-                                        this.submit_add_workspace(window, cx);
-                                    });
-                                }),
-                        ),
-                )
-                .on_close(move |_window, cx| {
-                    overlays_close.update(cx, |overlays, cx| {
-                        overlays.dismiss_dialogs(cx);
+            let modal =
+                ModalDialog::new("add-workspace-modal")
+                    .width(px(480.0))
+                    .title(tr!(cx, "workspace.add"))
+                    .subtitle(tr!(cx, "workspace.add_subtitle"))
+                    .body(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(cx.theme().fg_secondary)
+                                            .child(tr!(cx, "workspace.directory_path")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(div().flex_1().min_w_0().child(path_input))
+                                            .child(
+                                                Button::new(
+                                                    "add-workspace-browse",
+                                                    tr!(cx, "workspace.browse"),
+                                                )
+                                                .size(UiSize::Md)
+                                                .secondary()
+                                                .icon(IconName::Folder)
+                                                .on_click(move |_event, window, cx| {
+                                                    this_browse.update(cx, |this, cx| {
+                                                        this.browse_workspace_directory(window, cx);
+                                                    });
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(cx.theme().fg_secondary)
+                                            .child(tr!(cx, "workspace.display_name")),
+                                    )
+                                    .child(name_input),
+                            ),
+                    )
+                    .footer(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("add-workspace-cancel", tr!(cx, "common.cancel"))
+                                    .secondary()
+                                    .on_click(move |_event, _window, cx| {
+                                        overlays_cancel.update(cx, |overlays, cx| {
+                                            overlays.dismiss_dialogs(cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("add-workspace-confirm", tr!(cx, "workspace.add"))
+                                    .primary()
+                                    .on_click(move |_event, window, cx| {
+                                        this_submit.update(cx, |this, cx| {
+                                            this.submit_add_workspace(window, cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                    .on_close(move |_window, cx| {
+                        overlays_close.update(cx, |overlays, cx| {
+                            overlays.dismiss_dialogs(cx);
+                        });
                     });
-                });
 
             host = host.mount(OverlayLayer::Dialog, modal);
         }
