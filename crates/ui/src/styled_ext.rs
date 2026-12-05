@@ -12,10 +12,10 @@ pub enum UiSize {
 impl UiSize {
     pub const fn height(self) -> Pixels {
         match self {
-            Self::Xs => px(22.0),
-            Self::Sm => px(26.0),
-            Self::Md => px(30.0),
-            Self::Lg => px(34.0),
+            Self::Xs => px(24.0),
+            Self::Sm => px(28.0),
+            Self::Md => px(32.0),
+            Self::Lg => px(36.0),
         }
     }
 
@@ -39,10 +39,10 @@ impl UiSize {
 
     pub const fn padding_x(self) -> Pixels {
         match self {
-            Self::Xs => px(8.0),
-            Self::Sm => px(10.0),
-            Self::Md => px(12.0),
-            Self::Lg => px(14.0),
+            Self::Xs => px(10.0),
+            Self::Sm => px(12.0),
+            Self::Md => px(14.0),
+            Self::Lg => px(18.0),
         }
     }
 }

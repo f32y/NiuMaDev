@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -40,7 +40,7 @@ impl SegmentOption {
     }
 }
 
-/// Pill-shaped segmented control with an elevated white thumb on a soft neutral track.
+/// Capsule segmented radio control with a crisp bordered white thumb on a soft neutral track.
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: SharedString,
@@ -79,7 +79,8 @@ impl RenderOnce for SegmentedControl {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .p(px(2.5))
+            .h(px(32.0))
+            .p(px(2.0))
             .rounded_full()
             .bg(theme.bg_control)
             .flex_shrink_0();
@@ -91,7 +92,7 @@ impl RenderOnce for SegmentedControl {
             let fg = if is_selected {
                 theme.fg_primary
             } else {
-                theme.fg_muted
+                theme.fg_secondary
             };
 
             let hover_fg = theme.fg_primary;
@@ -102,24 +103,28 @@ impl RenderOnce for SegmentedControl {
                 .items_center()
                 .justify_center()
                 .gap(px(5.0))
-                .h(px(24.0))
-                .px(if icon_only { px(8.0) } else { px(11.0) })
+                .h(px(28.0))
+                .px(if icon_only { px(10.0) } else { px(12.0) })
                 .rounded_full()
-                .text_size(px(12.0))
+                .border_1()
+                .text_size(px(13.0))
                 .text_color(fg)
                 .cursor_pointer();
 
             if is_selected {
                 item = item
                     .bg(theme.bg_control_active)
+                    .border_color(theme.border_strong)
                     .font_weight(FontWeight::MEDIUM)
                     .shadow(theme.shadow_pill.clone());
             } else {
-                item = item.hover(move |s| s.text_color(hover_fg));
+                item = item
+                    .border_color(Hsla::transparent_black())
+                    .hover(move |s| s.text_color(hover_fg));
             }
 
             if let Some(icon) = option.icon {
-                item = item.child(Icon::new(icon).size(px(13.0)).color(fg));
+                item = item.child(Icon::new(icon).size(px(14.0)).color(fg));
             }
 
             if let Some(label) = option.label {

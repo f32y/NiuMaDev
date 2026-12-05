@@ -124,6 +124,7 @@ pub struct Theme {
     pub bg_frame: Hsla,
     pub bg_canvas: Hsla,
     pub bg_panel: Hsla,
+    pub bg_popover: Hsla,
     pub bg_control: Hsla,
     pub bg_control_hover: Hsla,
     pub bg_control_active: Hsla,
@@ -132,6 +133,7 @@ pub struct Theme {
     pub border_subtle: Hsla,
     pub border_strong: Hsla,
     pub fg_primary: Hsla,
+    pub fg_secondary: Hsla,
     pub fg_muted: Hsla,
     pub accent: Hsla,
     pub accent_hover: Hsla,
@@ -150,7 +152,9 @@ pub struct Theme {
     pub backdrop_dialog: Hsla,
     pub backdrop_lightbox: Hsla,
     pub shadow_card: Vec<BoxShadow>,
+    pub shadow_button: Vec<BoxShadow>,
     pub shadow_pill: Vec<BoxShadow>,
+    pub shadow_popover: Vec<BoxShadow>,
     pub shadow_dialog: Vec<BoxShadow>,
     pub diff: DiffThemeColors,
     pub motion: MotionConfig,
@@ -252,51 +256,51 @@ impl Theme {
         let is_dark = appearance == ThemeAppearance::Dark;
 
         let fallback_frame = if is_dark {
-            hex_hsla(0x111317)
+            hex_hsla(0x070708)
         } else {
-            hex_hsla(0xf8f9fa)
+            hex_hsla(0xf8f8f9)
         };
 
         let fallback_canvas = if is_dark {
-            hex_hsla(0x181b21)
+            hex_hsla(0x131317)
         } else {
             hex_hsla(0xffffff)
         };
 
         let fallback_control = if is_dark {
-            hex_hsla(0x232730)
+            rgba_hsla(255, 255, 255, 0.075)
         } else {
-            hex_hsla(0xf1f3f5)
+            rgba_hsla(10, 10, 12, 0.06)
         };
 
         let fallback_fg = if is_dark {
-            hex_hsla(0xf2f4f8)
+            hex_hsla(0xffffff)
         } else {
             hex_hsla(0x0a0a0c)
         };
 
         let fallback_muted = if is_dark {
-            hex_hsla(0x8e96a4)
+            hex_hsla(0x87888f)
         } else {
-            hex_hsla(0x68707c)
+            hex_hsla(0x71717a)
         };
 
         let fallback_accent = if is_dark {
-            hex_hsla(0x5b9bf0)
+            hex_hsla(0x2f71e3)
         } else {
             hex_hsla(0x2f75c3)
         };
 
         let fallback_border = if is_dark {
-            hex_hsla(0x282d37)
+            rgba_hsla(255, 255, 255, 0.08)
         } else {
-            hex_hsla(0xe6e8ec)
+            rgba_hsla(10, 10, 12, 0.07)
         };
 
         let fallback_border_strong = if is_dark {
-            hex_hsla(0x383f4d)
+            rgba_hsla(255, 255, 255, 0.13)
         } else {
-            hex_hsla(0xd5d9e0)
+            rgba_hsla(10, 10, 12, 0.11)
         };
 
         let fallback_ok = if is_dark {
@@ -312,9 +316,9 @@ impl Theme {
         };
 
         let fallback_danger = if is_dark {
-            hex_hsla(0xef4444)
+            hex_hsla(0xde5555)
         } else {
-            hex_hsla(0xdc2626)
+            hex_hsla(0xcb3d3d)
         };
 
         let colors = &variant.colors;
@@ -353,13 +357,21 @@ impl Theme {
 
         if contrast == ThemeContrast::Strong {
             border_subtle =
-                blend_hsla(border_subtle, fg_primary, if is_dark { 0.22 } else { 0.16 });
+                blend_hsla(border_subtle, fg_primary, if is_dark { 0.12 } else { 0.08 });
 
             border_strong =
-                blend_hsla(border_strong, fg_primary, if is_dark { 0.32 } else { 0.24 });
+                blend_hsla(border_strong, fg_primary, if is_dark { 0.18 } else { 0.14 });
 
             fg_muted = blend_hsla(fg_muted, fg_primary, 0.22);
         }
+
+        let fg_secondary = blend_hsla(fg_primary, fg_muted, 0.50);
+
+        let bg_popover = if is_dark {
+            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.05)
+        } else {
+            hex_hsla(0xffffff)
+        };
 
         let accent = accent_override
             .and_then(parse_css_color)
@@ -391,10 +403,10 @@ impl Theme {
         };
 
         let bg_control_hover =
-            blend_hsla(bg_control, fg_primary, if is_dark { 0.08 } else { 0.05 });
+            blend_hsla(bg_control, fg_primary, if is_dark { 0.06 } else { 0.04 });
 
         let bg_control_active = if is_dark {
-            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.10)
+            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.11)
         } else {
             hex_hsla(0xffffff)
         };
@@ -406,7 +418,7 @@ impl Theme {
             .and_then(parse_css_color)
             .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
 
-        let bg_inline_code = blend_hsla(bg_control, accent, if is_dark { 0.08 } else { 0.05 });
+        let bg_inline_code = bg_control;
 
         let ok = colors
             .ok
@@ -442,10 +454,28 @@ impl Theme {
             ]
         };
 
+        let shadow_button = if is_dark {
+            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.28)).blur_radius(px(2.0))]
+        } else {
+            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(2.0))]
+        };
+
         let shadow_pill = if is_dark {
             vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.35)).blur_radius(px(3.0))]
         } else {
-            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.08)).blur_radius(px(2.0))]
+            vec![
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.06)).blur_radius(px(2.0)),
+                BoxShadow::new(px(0.0), px(0.5), hsla(0.0, 0.0, 0.0, 0.04)).blur_radius(px(1.0)),
+            ]
+        };
+
+        let shadow_popover = if is_dark {
+            vec![BoxShadow::new(px(0.0), px(10.0), hsla(0.0, 0.0, 0.0, 0.48)).blur_radius(px(28.0))]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(10.0), hsla(0.0, 0.0, 0.0, 0.10)).blur_radius(px(28.0)),
+                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(6.0)),
+            ]
         };
 
         let shadow_dialog = if is_dark {
@@ -467,6 +497,7 @@ impl Theme {
             bg_frame,
             bg_canvas,
             bg_panel: bg_canvas,
+            bg_popover,
             bg_control,
             bg_control_hover,
             bg_control_active,
@@ -475,6 +506,7 @@ impl Theme {
             border_subtle,
             border_strong,
             fg_primary,
+            fg_secondary,
             fg_muted,
             accent,
             accent_hover,
@@ -493,7 +525,9 @@ impl Theme {
             backdrop_dialog,
             backdrop_lightbox,
             shadow_card,
+            shadow_button,
             shadow_pill,
+            shadow_popover,
             shadow_dialog,
             diff,
             motion,

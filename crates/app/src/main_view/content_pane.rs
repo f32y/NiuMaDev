@@ -10,9 +10,9 @@ use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, ChoiceCard,
     Collapsible, ColorSwatchPill, ContextUsageRing, Disableable, IconButton, IconName, InsetCanvas,
-    Kbd, ProgressBar, ProviderIcon, ProviderLogo, SegmentOption, SegmentedControl, Selectable,
-    SettingFooterLink, SettingGroup, SettingRow, Spinner, StatusDot, Theme, ThemeContrast,
-    ToggleSwitch, UiLocale, UiSize, UiTone,
+    Kbd, ProgressBar, ProviderIcon, ProviderLogo, Radio, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, Selectable, SettingFooterLink, SettingGroup, SettingRow, Spinner,
+    StatusDot, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone,
 };
 
 use super::{AppearanceChoice, INSET_MARGIN, LayoutPreset, MainViewState, PreviewSection};
@@ -26,15 +26,28 @@ const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#F43F5E", "Rose"),
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveSelect {
+    GalleryPermission,
+    SettingsLocalPermission,
+    SettingsRemotePermission,
+    SettingsThemePreset,
+}
+
 pub(crate) struct ContentPane {
     state: Entity<MainViewState>,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     tokio_ready: bool,
+    open_select: Option<ActiveSelect>,
+    gallery_select_index: usize,
+    gallery_radio_index: usize,
     gallery_toggle: bool,
     gallery_checkbox: bool,
     gallery_segment: usize,
     gallery_collapsible_open: bool,
+    local_permission_index: usize,
+    remote_permission_index: usize,
     settings_advanced_open: bool,
     _tokio_probe_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -58,7 +71,12 @@ impl ContentPane {
             });
         });
 
-        let state_sub = cx.observe(&state, |_this, _state, cx| cx.notify());
+        let state_sub = cx.observe(&state, |this, _state, cx| {
+            this.open_select = None;
+
+            cx.notify();
+        });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -67,10 +85,15 @@ impl ContentPane {
             cold_start_duration,
             memory_snapshot,
             tokio_ready: false,
+            open_select: None,
+            gallery_select_index: 1,
+            gallery_radio_index: 0,
             gallery_toggle: true,
             gallery_checkbox: true,
             gallery_segment: 0,
             gallery_collapsible_open: false,
+            local_permission_index: 1,
+            remote_permission_index: 3,
             settings_advanced_open: false,
             _tokio_probe_task,
             _subscriptions: vec![state_sub, theme_sub, locale_sub],
@@ -79,6 +102,16 @@ impl ContentPane {
 
     pub fn tokio_ready(&self) -> bool {
         self.tokio_ready
+    }
+
+    fn set_open_select(&mut self, target: ActiveSelect, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.open_select = Some(target);
+        } else if self.open_select == Some(target) {
+            self.open_select = None;
+        }
+
+        cx.notify();
     }
 
     fn refresh_memory(&mut self, cx: &mut Context<Self>) {
@@ -102,6 +135,9 @@ impl ContentPane {
         let toggle_on = self.gallery_toggle;
         let checkbox_on = self.gallery_checkbox;
         let segment_idx = self.gallery_segment;
+        let radio_idx = self.gallery_radio_index;
+        let select_idx = self.gallery_select_index;
+        let select_open = self.open_select == Some(ActiveSelect::GalleryPermission);
 
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
 
@@ -170,7 +206,9 @@ impl ContentPane {
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.fg_muted)
-                            .child("Native GPUI design system primitives in the inset rounded canvas."),
+                            .child(
+                                "Native GPUI Onyx design tokens, capsule pills, dropdowns, and controls.",
+                            ),
                     ),
             )
             .child(
@@ -184,14 +222,27 @@ impl ContentPane {
                             .items_center()
                             .gap(px(8.0))
                             .pt(px(12.0))
-                            .child(Button::new("btn-primary", "Primary").primary())
-                            .child(Button::new("btn-soft", "Soft").soft())
-                            .child(Button::new("btn-secondary", "Secondary").secondary())
+                            .child(Button::new("btn-primary", "Continue").primary())
+                            .child(Button::new("btn-secondary", "Change").secondary())
+                            .child(Button::new("btn-outline", "Outline").outline())
                             .child(Button::new("btn-ghost", "Ghost").ghost())
-                            .child(Button::new("btn-danger", "Delete").danger().icon(IconName::Trash))
-                            .child(Button::new("btn-pill", "Review").soft().pill().icon(IconName::FileText))
+                            .child(
+                                Button::new("btn-danger", "Delete")
+                                    .danger()
+                                    .icon(IconName::Trash),
+                            )
+                            .child(
+                                Button::new("btn-rect", "Review")
+                                    .soft()
+                                    .rounded_rect()
+                                    .icon(IconName::FileText),
+                            )
                             .child(Button::new("btn-loading", "Streaming").soft().loading(true))
-                            .child(Button::new("btn-disabled", "Disabled").soft().disabled(true)),
+                            .child(
+                                Button::new("btn-disabled", "Disabled")
+                                    .soft()
+                                    .disabled(true),
+                            ),
                     )
                     .child(
                         div()
@@ -212,39 +263,50 @@ impl ContentPane {
             .child(
                 Card::new()
                     .padding(16.0)
-                    .child(section_heading("Badges, Chips & Keycaps", theme))
+                    .child(section_heading("Dropdowns, Segmented & Radio Controls", theme))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(14.0))
                             .pt(px(12.0))
-                            .child(Badge::new("Idle").tone(UiTone::Neutral))
-                            .child(Badge::new("Active").tone(UiTone::Accent).icon(IconName::Sparkles))
-                            .child(Badge::new("Connected").tone(UiTone::Ok).icon(IconName::CircleCheck))
-                            .child(Badge::new("Warning").tone(UiTone::Warn).icon(IconName::TriangleAlert))
-                            .child(Badge::new("Error").tone(UiTone::Danger).icon(IconName::CircleAlert))
-                            .child(Chip::code("MainView"))
-                            .child(Chip::file("pane_slot.rs"))
-                            .child(Kbd::new("Cmd"))
-                            .child(Kbd::new("K"))
-                            .child(StatusDot::new(UiTone::Ok))
-                            .child(StatusDot::new(UiTone::Warn))
-                            .child(StatusDot::new(UiTone::Danger)),
-                    ),
-            )
-            .child(
-                Card::new()
-                    .padding(16.0)
-                    .child(section_heading("Interactive Controls", theme))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(16.0))
-                            .pt(px(12.0))
+                            .child(
+                                Select::new(
+                                    "gallery-permission-select",
+                                    permission_options(),
+                                    select_idx,
+                                    select_open,
+                                )
+                                .align(SelectAlign::Left)
+                                .on_open_change(cx.listener(|this, &open, _window, cx| {
+                                    this.set_open_select(
+                                        ActiveSelect::GalleryPermission,
+                                        open,
+                                        cx,
+                                    );
+                                }))
+                                .on_select(cx.listener(|this, &index, _window, cx| {
+                                    this.gallery_select_index = index;
+
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                SegmentedControl::new(
+                                    "gallery-segment",
+                                    vec![
+                                        SegmentOption::text("Enter"),
+                                        SegmentOption::text("Cmd+Enter"),
+                                    ],
+                                    segment_idx,
+                                )
+                                .on_select(cx.listener(|this, &index, _window, cx| {
+                                    this.gallery_segment = index;
+
+                                    cx.notify();
+                                })),
+                            )
                             .child(
                                 ToggleSwitch::new("gallery-toggle", toggle_on).on_toggle(
                                     cx.listener(|this, &checked, _window, cx| {
@@ -262,22 +324,32 @@ impl ContentPane {
 
                                         cx.notify();
                                     })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(18.0))
+                            .pt(px(14.0))
+                            .child(
+                                Radio::new("gallery-radio-0", "Default approval", radio_idx == 0)
+                                    .description("Ask before sensitive operations.")
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.gallery_radio_index = 0;
+
+                                        cx.notify();
+                                    })),
                             )
                             .child(
-                                SegmentedControl::new(
-                                    "gallery-segment",
-                                    vec![
-                                        SegmentOption::text("Default"),
-                                        SegmentOption::text("Verbose"),
-                                        SegmentOption::icon(IconName::Sparkles),
-                                    ],
-                                    segment_idx,
-                                )
-                                .on_select(cx.listener(|this, &index, _window, cx| {
-                                    this.gallery_segment = index;
+                                Radio::new("gallery-radio-1", "Auto approve", radio_idx == 1)
+                                    .description("Automatically decide if commands run.")
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.gallery_radio_index = 1;
 
-                                    cx.notify();
-                                })),
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     .child(
@@ -286,10 +358,51 @@ impl ContentPane {
                             .flex_wrap()
                             .items_center()
                             .gap(px(8.0))
-                            .pt(px(12.0))
+                            .pt(px(14.0))
                             .child(ColorSwatchPill::new("swatch-bg", "#FFFFFF"))
                             .child(ColorSwatchPill::new("swatch-fg", "#0A0A0C"))
                             .child(ColorSwatchPill::new("swatch-accent", "#2F75C3")),
+                    ),
+            )
+            .child(
+                Card::new()
+                    .padding(16.0)
+                    .child(section_heading("Badges, Chips & Keycaps", theme))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(12.0))
+                            .child(Badge::new("Idle").tone(UiTone::Neutral))
+                            .child(
+                                Badge::new("Active")
+                                    .tone(UiTone::Accent)
+                                    .icon(IconName::Sparkles),
+                            )
+                            .child(
+                                Badge::new("Connected")
+                                    .tone(UiTone::Ok)
+                                    .icon(IconName::CircleCheck),
+                            )
+                            .child(
+                                Badge::new("Warning")
+                                    .tone(UiTone::Warn)
+                                    .icon(IconName::TriangleAlert),
+                            )
+                            .child(
+                                Badge::new("Error")
+                                    .tone(UiTone::Danger)
+                                    .icon(IconName::CircleAlert),
+                            )
+                            .child(Chip::code("MainView"))
+                            .child(Chip::file("pane_slot.rs"))
+                            .child(Kbd::new("Cmd"))
+                            .child(Kbd::new("K"))
+                            .child(StatusDot::new(UiTone::Ok))
+                            .child(StatusDot::new(UiTone::Warn))
+                            .child(StatusDot::new(UiTone::Danger)),
                     ),
             )
             .child(
@@ -388,6 +501,11 @@ impl ContentPane {
         let auto_scroll = state.auto_scroll;
         let notifications = state.notifications_enabled;
         let advanced_open = self.settings_advanced_open;
+        let local_perm_idx = self.local_permission_index;
+        let remote_perm_idx = self.remote_permission_index;
+        let local_perm_open = self.open_select == Some(ActiveSelect::SettingsLocalPermission);
+        let remote_perm_open = self.open_select == Some(ActiveSelect::SettingsRemotePermission);
+        let preset_open = self.open_select == Some(ActiveSelect::SettingsThemePreset);
 
         let state_kw = self.state.clone();
         let state_se = self.state.clone();
@@ -421,7 +539,84 @@ impl ContentPane {
             );
         }
 
-        let mut appearance_group = SettingGroup::new()
+        let mut permissions_group = SettingGroup::new()
+            .title("Permissions")
+            .subtitle("Configure what the agent can do in local and remote conversations.")
+            .row(
+                SettingRow::new("This computer")
+                    .description("Controls the actions the agent can take.")
+                    .control(
+                        Select::new(
+                            "settings-local-perm",
+                            permission_options(),
+                            local_perm_idx,
+                            local_perm_open,
+                        )
+                        .on_open_change(cx.listener(|this, &open, _window, cx| {
+                            this.set_open_select(ActiveSelect::SettingsLocalPermission, open, cx);
+                        }))
+                        .on_select(cx.listener(
+                            |this, &index, _window, cx| {
+                                this.local_permission_index = index;
+
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .row(
+                SettingRow::new("Remote")
+                    .description("Controls permissions for remote conversations.")
+                    .control(
+                        Select::new(
+                            "settings-remote-perm",
+                            permission_options(),
+                            remote_perm_idx,
+                            remote_perm_open,
+                        )
+                        .on_open_change(cx.listener(|this, &open, _window, cx| {
+                            this.set_open_select(ActiveSelect::SettingsRemotePermission, open, cx);
+                        }))
+                        .on_select(cx.listener(
+                            |this, &index, _window, cx| {
+                                this.remote_permission_index = index;
+
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .row(
+                SettingFooterLink::new("settings-advanced-link", "Advanced")
+                    .expanded(advanced_open)
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.settings_advanced_open = !this.settings_advanced_open;
+
+                        cx.notify();
+                    })),
+            );
+
+        if advanced_open {
+            permissions_group = permissions_group.row(
+                SettingRow::new("Active Theme")
+                    .description("Pre-resolved Hsla global tokens; zero CSS parsing per frame.")
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(theme.fg_muted)
+                                    .child(theme.name.clone()),
+                            )
+                            .child(Button::new("settings-change-theme", "Change").secondary()),
+                    ),
+            );
+        }
+
+        let appearance_group = SettingGroup::new()
             .title(strings.appearance)
             .subtitle("Live preview of global Theme and UiLocale updates across all panes.")
             .row(
@@ -477,15 +672,19 @@ impl ContentPane {
             )
             .row(
                 SettingRow::new("Preset").control(
-                    SegmentedControl::new(
-                        "settings-preset",
+                    Select::new(
+                        "settings-preset-select",
                         vec![
-                            SegmentOption::text("Default"),
-                            SegmentOption::text("Ocean"),
-                            SegmentOption::text("Grove"),
+                            SelectOption::new("Default"),
+                            SelectOption::new("Ocean"),
+                            SelectOption::new("Grove"),
                         ],
                         preset_index,
+                        preset_open,
                     )
+                    .on_open_change(cx.listener(|this, &open, _window, cx| {
+                        this.set_open_select(ActiveSelect::SettingsThemePreset, open, cx);
+                    }))
                     .on_select(move |&index, _window, cx| {
                         state_preset.update(cx, |state, cx| {
                             state.theme_id = match index {
@@ -523,24 +722,7 @@ impl ContentPane {
                     }),
                 ),
             )
-            .row(SettingRow::new("Accent").control(swatch_row))
-            .row(
-                SettingFooterLink::new("settings-advanced-link", "Advanced")
-                    .expanded(advanced_open)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.settings_advanced_open = !this.settings_advanced_open;
-
-                        cx.notify();
-                    })),
-            );
-
-        if advanced_open {
-            appearance_group = appearance_group.row(
-                SettingRow::new("Active Theme")
-                    .description("Pre-resolved Hsla global tokens; zero CSS parsing per frame.")
-                    .control(Badge::new(theme.name.clone()).tone(UiTone::Accent)),
-            );
-        }
+            .row(SettingRow::new("Accent").control(swatch_row));
 
         div()
             .flex()
@@ -564,14 +746,16 @@ impl ContentPane {
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.fg_muted)
-                            .child("Configure interface layout, appearance tokens, and chat composer behavior."),
+                            .child(
+                                "Configure agent execution, queued message delivery, and permissions.",
+                            ),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(section_heading("Interface Layout", theme))
                     .child(
                         div()
@@ -612,7 +796,7 @@ impl ContentPane {
                             ),
                     ),
             )
-            .child(appearance_group)
+            .child(permissions_group)
             .child(
                 SettingGroup::new()
                     .title("Input Box")
@@ -688,6 +872,7 @@ impl ContentPane {
                             ),
                     ),
             )
+            .child(appearance_group)
     }
 
     fn render_baseline(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -758,8 +943,7 @@ impl ContentPane {
                     .child(
                         Button::new("refresh-rss-button", strings.refresh_rss)
                             .size(UiSize::Md)
-                            .soft()
-                            .pill()
+                            .secondary()
                             .icon(IconName::RefreshCw)
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.refresh_memory(cx);
@@ -769,7 +953,6 @@ impl ContentPane {
                         Button::new("reclaim-memory-button", strings.reclaim_memory)
                             .size(UiSize::Md)
                             .primary()
-                            .pill()
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.reclaim_and_refresh(cx);
                             })),
@@ -813,9 +996,18 @@ impl Render for ContentPane {
     }
 }
 
+fn permission_options() -> Vec<SelectOption> {
+    vec![
+        SelectOption::with_description("Request Review", "Every command requires approval."),
+        SelectOption::with_description("Default", "Ask before sensitive operations."),
+        SelectOption::with_description("Auto", "Automatically decide if commands run."),
+        SelectOption::with_description("Turbo", "Run all commands without restrictions."),
+    ]
+}
+
 fn section_heading(label: &'static str, theme: &Theme) -> impl IntoElement {
     div()
-        .text_size(px(13.0))
+        .text_size(px(14.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.fg_primary)
         .child(label)

@@ -50,9 +50,9 @@ impl RenderOnce for ToggleSwitch {
             theme.accent
         } else {
             blend_hsla(
-                theme.bg_control,
-                theme.fg_muted,
-                if theme.is_dark() { 0.25 } else { 0.22 },
+                theme.bg_panel,
+                theme.fg_primary,
+                if theme.is_dark() { 0.22 } else { 0.16 },
             )
         };
 

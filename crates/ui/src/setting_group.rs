@@ -9,7 +9,7 @@ use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Grouped setting card stacking rows separated by subtle 1px hairlines.
+/// Grouped setting card stacking rows separated by delicate 1px hairlines.
 #[derive(IntoElement)]
 pub struct SettingGroup {
     title: Option<SharedString>,
@@ -63,8 +63,7 @@ impl RenderOnce for SettingGroup {
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border_subtle)
-            .bg(theme.bg_panel)
-            .overflow_hidden();
+            .bg(theme.bg_panel);
 
         for (index, row) in self.rows.into_iter().enumerate() {
             let mut wrapper = div().w_full();
@@ -80,13 +79,13 @@ impl RenderOnce for SettingGroup {
             return card;
         }
 
-        let mut section = div().flex().flex_col().w_full().gap(px(8.0));
-        let mut header = div().flex().flex_col().gap(px(2.0));
+        let mut section = div().flex().flex_col().w_full().gap(px(10.0));
+        let mut header = div().flex().flex_col().gap(px(3.0));
 
         if let Some(title) = self.title {
             header = header.child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg_primary)
                     .child(title),
@@ -96,7 +95,7 @@ impl RenderOnce for SettingGroup {
         if let Some(subtitle) = self.subtitle {
             header = header.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(theme.fg_muted)
                     .child(subtitle),
             );
@@ -145,12 +144,12 @@ impl RenderOnce for SettingRow {
         let mut labels = div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(3.0))
             .min_w_0()
             .flex_1()
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(13.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_primary)
                     .child(self.title),
@@ -159,7 +158,7 @@ impl RenderOnce for SettingRow {
         if let Some(description) = self.description {
             labels = labels.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(theme.fg_muted)
                     .child(description),
             );
@@ -172,7 +171,7 @@ impl RenderOnce for SettingRow {
             .gap(px(16.0))
             .w_full()
             .px(px(16.0))
-            .py(px(12.0))
+            .py(px(13.0))
             .child(labels);
 
         if let Some(control) = self.control {
@@ -236,8 +235,8 @@ impl RenderOnce for SettingFooterLink {
             .gap(px(4.0))
             .w_full()
             .px(px(16.0))
-            .py(px(10.0))
-            .text_size(px(12.0))
+            .py(px(11.0))
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.fg_muted)
             .cursor_pointer()

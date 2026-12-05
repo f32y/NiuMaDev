@@ -16,11 +16,12 @@ pub enum ButtonVariant {
     Secondary,
     #[default]
     Soft,
+    Outline,
     Ghost,
     Danger,
 }
 
-/// Stateless Antigravity-style button supporting pill, solid, soft, and ghost variants.
+/// Stateless Antigravity-style action button defaulting to a full capsule pill.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -45,7 +46,7 @@ impl Button {
             trailing_icon: None,
             variant: ButtonVariant::Soft,
             size: UiSize::Md,
-            pill: false,
+            pill: true,
             loading: false,
             disabled: false,
             selected: false,
@@ -77,6 +78,12 @@ impl Button {
         self
     }
 
+    pub fn outline(mut self) -> Self {
+        self.variant = ButtonVariant::Outline;
+
+        self
+    }
+
     pub fn ghost(mut self) -> Self {
         self.variant = ButtonVariant::Ghost;
 
@@ -97,6 +104,12 @@ impl Button {
 
     pub fn pill(mut self) -> Self {
         self.pill = true;
+
+        self
+    }
+
+    pub fn rounded_rect(mut self) -> Self {
+        self.pill = false;
 
         self
     }
@@ -175,12 +188,19 @@ impl RenderOnce for Button {
             element = element.border_1().border_color(border);
         }
 
+        if style.use_shadow {
+            element = element.shadow(theme.shadow_button.clone());
+        }
+
         if inactive {
             element = element.opacity(0.5);
         } else {
             let hover_bg = style.hover_bg;
+            let hover_fg = style.hover_fg;
 
-            element = element.cursor_pointer().hover(move |s| s.bg(hover_bg));
+            element = element
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg));
 
             if let Some(handler) = self.on_click {
                 element = element.on_click(move |event, window, cx| handler(event, window, cx));
@@ -246,6 +266,12 @@ impl IconButton {
 
     pub fn soft(mut self) -> Self {
         self.variant = ButtonVariant::Soft;
+
+        self
+    }
+
+    pub fn outline(mut self) -> Self {
+        self.variant = ButtonVariant::Outline;
 
         self
     }
@@ -319,6 +345,10 @@ impl RenderOnce for IconButton {
             element = element.border_1().border_color(border);
         }
 
+        if style.use_shadow {
+            element = element.shadow(theme.shadow_button.clone());
+        }
+
         if self.disabled {
             element = element.opacity(0.45);
         } else {
@@ -343,7 +373,9 @@ struct ResolvedButtonColors {
     bg: Hsla,
     hover_bg: Hsla,
     fg: Hsla,
+    hover_fg: Hsla,
     border: Option<Hsla>,
+    use_shadow: bool,
 }
 
 fn resolve_button_colors(
@@ -356,9 +388,27 @@ fn resolve_button_colors(
             bg: theme.accent,
             hover_bg: theme.accent_hover,
             fg: theme.accent_fg,
+            hover_fg: theme.accent_fg,
             border: None,
+            use_shadow: true,
         },
-        ButtonVariant::Secondary => ResolvedButtonColors {
+        ButtonVariant::Secondary | ButtonVariant::Soft => ResolvedButtonColors {
+            bg: if selected {
+                theme.bg_control_hover
+            } else {
+                theme.bg_control
+            },
+            hover_bg: theme.bg_control_hover,
+            fg: if selected {
+                theme.fg_primary
+            } else {
+                theme.fg_secondary
+            },
+            hover_fg: theme.fg_primary,
+            border: None,
+            use_shadow: false,
+        },
+        ButtonVariant::Outline => ResolvedButtonColors {
             bg: if selected {
                 theme.bg_control
             } else {
@@ -366,23 +416,15 @@ fn resolve_button_colors(
             },
             hover_bg: theme.bg_control,
             fg: theme.fg_primary,
-            border: Some(theme.border_subtle),
-        },
-        ButtonVariant::Soft => ResolvedButtonColors {
-            bg: if selected {
-                theme.bg_control_hover
-            } else {
-                theme.bg_control
-            },
-            hover_bg: theme.bg_control_hover,
-            fg: theme.fg_primary,
-            border: None,
+            hover_fg: theme.fg_primary,
+            border: Some(theme.border_strong),
+            use_shadow: false,
         },
         ButtonVariant::Ghost => ResolvedButtonColors {
             bg: if selected {
                 theme.bg_control
             } else {
-                theme.bg_control.opacity(0.0)
+                Hsla::transparent_black()
             },
             hover_bg: theme.bg_control,
             fg: if selected {
@@ -390,13 +432,17 @@ fn resolve_button_colors(
             } else {
                 theme.fg_muted
             },
+            hover_fg: theme.fg_primary,
             border: None,
+            use_shadow: false,
         },
         ButtonVariant::Danger => ResolvedButtonColors {
             bg: theme.danger_soft,
-            hover_bg: theme.danger.opacity(0.22),
+            hover_bg: theme.danger.opacity(0.20),
             fg: theme.danger,
+            hover_fg: theme.danger,
             border: None,
+            use_shadow: false,
         },
     }
 }
