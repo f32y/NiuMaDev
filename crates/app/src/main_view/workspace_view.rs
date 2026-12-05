@@ -201,6 +201,7 @@ impl WorkspaceView {
                         chat.provider_kind,
                         is_live,
                         slots,
+                        pane_ref.is_plan_docked(),
                     ),
                     pane_ref.latest_metrics().cloned(),
                 )
@@ -502,7 +503,11 @@ impl WorkspaceView {
                     return;
                 };
 
-                let slots = entry.pane.read(cx).slots().clone();
+                let (slots, plan_docked) = {
+                    let pane_ref = entry.pane.read(cx);
+
+                    (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                };
 
                 if *phase_changed {
                     let phase = slots.phase;
@@ -539,6 +544,7 @@ impl WorkspaceView {
                         chat.provider_kind,
                         is_live,
                         &slots,
+                        plan_docked,
                     );
 
                     self.composer.update(cx, |composer, cx| {
@@ -552,6 +558,15 @@ impl WorkspaceView {
 
                     self.status_bar.update(cx, |bar, cx| {
                         bar.set_metrics(next, cx);
+                    });
+                }
+            }
+            ChatViewEvent::PlanDockedChanged { chat_id, docked } => {
+                if self.active_chat_id.as_ref() == Some(chat_id) {
+                    let next_docked = *docked;
+
+                    self.composer.update(cx, |composer, cx| {
+                        composer.set_plan_docked(next_docked, cx);
                     });
                 }
             }
@@ -658,7 +673,11 @@ impl WorkspaceView {
                     });
 
                     if let Some(entry) = self.cached_views.get(&chat.chat_id) {
-                        let mut slots = entry.pane.read(cx).slots().clone();
+                        let (mut slots, plan_docked) = {
+                            let pane_ref = entry.pane.read(cx);
+
+                            (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                        };
 
                         slots.phase = ChatPhase::Starting;
 
@@ -668,6 +687,7 @@ impl WorkspaceView {
                             chat.provider_kind,
                             false,
                             &slots,
+                            plan_docked,
                         );
 
                         self.composer.update(cx, |composer, cx| {
@@ -997,7 +1017,11 @@ impl WorkspaceView {
             });
 
             if let Some(entry) = self.cached_views.get(&pending.chat_id) {
-                let slots = entry.pane.read(cx).slots().clone();
+                let (slots, plan_docked) = {
+                    let pane_ref = entry.pane.read(cx);
+
+                    (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                };
 
                 let next_state = ComposerSessionState::from_slots(
                     Some(pending.workspace.clone()),
@@ -1005,6 +1029,7 @@ impl WorkspaceView {
                     pending.provider.kind(),
                     false,
                     &slots,
+                    plan_docked,
                 );
 
                 self.composer.update(cx, |composer, cx| {

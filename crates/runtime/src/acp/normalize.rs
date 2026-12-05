@@ -121,6 +121,10 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
         "plan" => vec![ClientEvent::PlanUpdated(normalize_plan_entries(
             update.get("entries"),
         ))],
+        "plan_update" => normalize_plan_update(update.get("plan"))
+            .map(|steps| vec![ClientEvent::PlanUpdated(steps)])
+            .unwrap_or_default(),
+        "plan_removed" => vec![ClientEvent::PlanUpdated(Vec::new())],
         "available_commands_update" => vec![ClientEvent::CommandsUpdated(normalize_commands(
             update.get("availableCommands"),
         ))],
@@ -370,13 +374,26 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
         return Vec::new();
     };
 
-    let title = update
+    let raw_title = update
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("Tool call")
         .to_string();
 
-    let name = extract_tool_name(update).unwrap_or_else(|| title.clone());
+    let name = extract_tool_name(update).unwrap_or_else(|| raw_title.clone());
+
+    if name.eq_ignore_ascii_case("update_steps")
+        && let Some(steps) = extract_update_steps_input(update.get("rawInput"))
+    {
+        return vec![ClientEvent::PlanUpdated(steps)];
+    }
+
+    let title = if name.eq_ignore_ascii_case("update_focus") {
+        extract_focus_input(update.get("rawInput")).unwrap_or(raw_title)
+    } else {
+        raw_title
+    };
+
     let tool_kind = normalize_tool_kind(update.get("kind").and_then(Value::as_str));
     let status = normalize_tool_status(update.get("status").and_then(Value::as_str));
     let locations = normalize_tool_locations(update.get("locations"));
@@ -420,13 +437,29 @@ fn normalize_tool_call_update(update: &Map<String, Value>) -> Option<ToolCallUpd
 
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
 
-    Some(ToolCallUpdateData {
-        tool_call_id: ToolCallId::from(tool_call_id),
-        name: extract_tool_name(update),
-        title: update
+    let name = extract_tool_name(update);
+
+    let title = if name
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case("update_focus"))
+    {
+        extract_focus_input(update.get("rawInput")).or_else(|| {
+            update
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+    } else {
+        update
             .get("title")
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(str::to_string)
+    };
+
+    Some(ToolCallUpdateData {
+        tool_call_id: ToolCallId::from(tool_call_id),
+        name,
+        title,
         tool_kind: update
             .get("kind")
             .and_then(Value::as_str)
@@ -614,6 +647,116 @@ fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff> {
         change_kind: Some(change_kind),
         truncated: truncated.then_some(true),
     })
+}
+
+fn normalize_plan_update(raw: Option<&Value>) -> Option<Vec<PlanStep>> {
+    let obj = raw?.as_object()?;
+
+    match obj.get("type").and_then(Value::as_str) {
+        Some("items") => Some(normalize_plan_entries(obj.get("entries"))),
+        Some("markdown") => {
+            let content = obj.get("content").and_then(Value::as_str)?;
+
+            Some(parse_markdown_plan_steps(content))
+        }
+        _ => obj
+            .get("entries")
+            .map(|entries| normalize_plan_entries(Some(entries))),
+    }
+}
+
+fn parse_markdown_plan_steps(markdown: &str) -> Vec<PlanStep> {
+    let mut steps = Vec::new();
+
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+
+        let (status, rest) = if let Some(rest) = trimmed
+            .strip_prefix("- [x] ")
+            .or_else(|| trimmed.strip_prefix("- [X] "))
+            .or_else(|| trimmed.strip_prefix("* [x] "))
+            .or_else(|| trimmed.strip_prefix("* [X] "))
+        {
+            (PlanStepStatus::Completed, rest)
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [/] ")
+            .or_else(|| trimmed.strip_prefix("- [~] "))
+            .or_else(|| trimmed.strip_prefix("* [/] "))
+        {
+            (PlanStepStatus::InProgress, rest)
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- [ ] ")
+            .or_else(|| trimmed.strip_prefix("* [ ] "))
+        {
+            (PlanStepStatus::Pending, rest)
+        } else {
+            continue;
+        };
+
+        let content = rest.trim();
+
+        if !content.is_empty() {
+            steps.push(PlanStep {
+                content: content.to_string(),
+                status,
+                priority: None,
+            });
+        }
+    }
+
+    steps
+}
+
+fn extract_focus_input(raw_input: Option<&Value>) -> Option<String> {
+    let obj = raw_input?.as_object()?;
+
+    for key in ["focus", "summary", "status", "title"] {
+        if let Some(text) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(text.to_string());
+        }
+    }
+
+    None
+}
+
+fn extract_update_steps_input(raw_input: Option<&Value>) -> Option<Vec<PlanStep>> {
+    let entries = raw_input?.as_object()?.get("steps")?.as_array()?;
+
+    let steps: Vec<PlanStep> = entries
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+
+            let content = obj
+                .get("title")
+                .or_else(|| obj.get("content"))
+                .and_then(Value::as_str)?
+                .trim();
+
+            if content.is_empty() {
+                return None;
+            }
+
+            let status = match obj.get("status").and_then(Value::as_str) {
+                Some("in_progress") => PlanStepStatus::InProgress,
+                Some("done" | "completed") => PlanStepStatus::Completed,
+                _ => PlanStepStatus::Pending,
+            };
+
+            Some(PlanStep {
+                content: content.to_string(),
+                status,
+                priority: None,
+            })
+        })
+        .collect();
+
+    Some(steps)
 }
 
 fn normalize_plan_entries(raw: Option<&Value>) -> Vec<PlanStep> {
@@ -1154,4 +1297,133 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 
     text.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::chat::PlanStepStatus;
+    use serde_json::json;
+
+    use super::normalize_session_update_params;
+    use crate::agent_client::ClientEvent;
+
+    #[test]
+    fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
+        let items_payload = json!({
+            "update": {
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "items",
+                    "planId": "p-1",
+                    "entries": [
+                        { "content": "Inspect codebase", "status": "completed", "priority": "high" },
+                        { "content": "Build task panel", "status": "in_progress", "priority": "medium" },
+                        { "content": "Run tests", "status": "pending", "priority": "low" }
+                    ]
+                }
+            }
+        });
+
+        let events = normalize_session_update_params(&items_payload);
+
+        assert_eq!(events.len(), 1);
+
+        match &events[0] {
+            ClientEvent::PlanUpdated(steps) => {
+                assert_eq!(steps.len(), 3);
+                assert_eq!(steps[0].status, PlanStepStatus::Completed);
+                assert_eq!(steps[1].status, PlanStepStatus::InProgress);
+                assert_eq!(steps[2].status, PlanStepStatus::Pending);
+            }
+            _ => panic!("expected PlanUpdated event"),
+        }
+
+        let md_payload = json!({
+            "update": {
+                "sessionUpdate": "plan_update",
+                "plan": {
+                    "type": "markdown",
+                    "planId": "p-2",
+                    "content": "- [x] Done step\n- [/] Active step\n- [ ] Todo step\n"
+                }
+            }
+        });
+
+        let md_events = normalize_session_update_params(&md_payload);
+
+        match &md_events[0] {
+            ClientEvent::PlanUpdated(steps) => {
+                assert_eq!(steps.len(), 3);
+                assert_eq!(steps[0].content, "Done step");
+                assert_eq!(steps[1].status, PlanStepStatus::InProgress);
+                assert_eq!(steps[2].content, "Todo step");
+            }
+            _ => panic!("expected markdown PlanUpdated event"),
+        }
+
+        let removed_payload = json!({
+            "update": {
+                "sessionUpdate": "plan_removed",
+                "planId": "p-2"
+            }
+        });
+
+        let removed_events = normalize_session_update_params(&removed_payload);
+
+        assert!(matches!(
+            removed_events.as_slice(),
+            [ClientEvent::PlanUpdated(steps)] if steps.is_empty()
+        ));
+    }
+
+    #[test]
+    fn normalizes_update_focus_and_update_steps_tool_calls() {
+        let focus_payload = json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-focus-1",
+                "name": "update_focus",
+                "title": "update_focus",
+                "status": "completed",
+                "rawInput": {
+                    "focus": "Adding Waiting approval state and runtime APIs"
+                }
+            }
+        });
+
+        let focus_events = normalize_session_update_params(&focus_payload);
+
+        assert!(matches!(
+            focus_events.as_slice(),
+            [ClientEvent::ToolCallStarted { name, title, .. }]
+                if name == "update_focus" && title == "Adding Waiting approval state and runtime APIs"
+        ));
+
+        let steps_payload = json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-steps-1",
+                "name": "update_steps",
+                "title": "update_steps",
+                "status": "completed",
+                "rawInput": {
+                    "steps": [
+                        { "title": "First step", "status": "done" },
+                        { "title": "Second step", "status": "in_progress" }
+                    ]
+                }
+            }
+        });
+
+        let steps_events = normalize_session_update_params(&steps_payload);
+
+        match steps_events.as_slice() {
+            [ClientEvent::PlanUpdated(steps)] => {
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0].status, PlanStepStatus::Completed);
+                assert_eq!(steps[1].status, PlanStepStatus::InProgress);
+            }
+            _ => panic!("expected PlanUpdated from update_steps"),
+        }
+    }
 }

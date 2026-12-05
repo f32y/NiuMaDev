@@ -9,7 +9,7 @@ use gpui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
     WeakEntity, Window, div, px,
 };
-use nmt_chat_ui::ChatView;
+use nmt_chat_ui::{ChatView, render_plan_dots_indicator};
 use nmt_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionPrompt, UrlPrompt,
@@ -21,8 +21,8 @@ use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, Radio, Spinner, TextInputEvent, TextInputView, Theme, ToggleSwitch,
-    UiSize, UiTone, tr,
+    OVERLAY_PRIORITY_DIALOG, Radio, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiSize,
+    UiTone, tr,
 };
 use serde_json::{Number, Value};
 
@@ -1122,6 +1122,7 @@ pub(crate) fn render_url_card(
 /// Unmounts the step list subtree when collapsed.
 pub(crate) fn render_plan_bar(
     steps: &[PlanStep],
+    active: bool,
     expanded: bool,
     on_toggle: PlanToggleFn,
     cx: &App,
@@ -1150,17 +1151,27 @@ pub(crate) fn render_plan_bar(
 
     let hover_bg = theme.bg_control_hover;
 
+    let leading_indicator: AnyElement = if active_step.is_some() {
+        render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary, cx)
+    } else if completed == total {
+        Icon::new(IconName::CircleCheck)
+            .size(px(13.5))
+            .color(theme.ok)
+            .into_any_element()
+    } else {
+        Icon::new(IconName::Layers)
+            .size(px(13.0))
+            .color(theme.fg_muted)
+            .into_any_element()
+    };
+
     let mut header_left = div()
         .flex()
         .items_center()
         .gap(px(6.0))
         .flex_1()
         .min_w_0()
-        .child(
-            Icon::new(IconName::Layers)
-                .size(px(13.0))
-                .color(theme.fg_muted),
-        )
+        .child(leading_indicator)
         .child(
             div()
                 .text_size(px(12.0))
@@ -1235,31 +1246,37 @@ pub(crate) fn render_plan_bar(
             .border_t_1()
             .border_color(theme.border_subtle);
 
-        for step in steps {
+        for (idx, step) in steps.iter().enumerate() {
             let (icon_el, text_color): (AnyElement, _) = match step.status {
                 PlanStepStatus::Completed => (
                     Icon::new(IconName::CircleCheck)
-                        .size(px(12.5))
+                        .size(px(13.0))
                         .color(theme.ok)
                         .into_any_element(),
                     theme.fg_muted,
                 ),
                 PlanStepStatus::InProgress => (
-                    Spinner::new()
-                        .size(px(12.5))
-                        .color(theme.accent)
-                        .into_any_element(),
+                    render_plan_dots_indicator(
+                        SharedString::from(format!("composer-plan-step-dots-{idx}")),
+                        active,
+                        theme.fg_secondary,
+                        cx,
+                    ),
                     theme.fg_primary,
                 ),
                 PlanStepStatus::Pending => (
                     div()
-                        .size(px(12.5))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(10.0))
-                        .text_color(theme.fg_muted)
-                        .child("○")
+                        .size(px(14.0))
+                        .child(
+                            div()
+                                .size(px(11.5))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(theme.fg_muted.opacity(0.6)),
+                        )
                         .into_any_element(),
                     theme.fg_secondary,
                 ),
@@ -1478,6 +1495,7 @@ pub(crate) fn estimate_prompt_stack_height(
     pending_questions: &[QuestionPrompt],
     pending_urls: &[UrlPrompt],
     plan: &[PlanStep],
+    plan_docked: bool,
     plan_expanded: bool,
 ) -> f32 {
     let mut extra = 0.0f32;
@@ -1504,7 +1522,7 @@ pub(crate) fn estimate_prompt_stack_height(
         extra += 156.0;
     }
 
-    if !plan.is_empty() {
+    if plan_docked && !plan.is_empty() {
         extra += 40.0;
 
         if plan_expanded {

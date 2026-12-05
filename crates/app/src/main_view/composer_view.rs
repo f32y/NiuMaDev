@@ -104,6 +104,7 @@ pub struct ComposerSessionState {
     pub pending_questions: Vec<QuestionPrompt>,
     pub pending_url_elicitations: Vec<UrlPrompt>,
     pub plan: Vec<PlanStep>,
+    pub plan_docked: bool,
     pub last_error: Option<String>,
 }
 
@@ -114,6 +115,7 @@ impl ComposerSessionState {
         provider_kind: ProviderKind,
         is_live: bool,
         slots: &ViewSlots,
+        plan_docked: bool,
     ) -> Self {
         Self {
             workspace,
@@ -131,6 +133,7 @@ impl ComposerSessionState {
             pending_questions: slots.pending_questions.clone().unwrap_or_default(),
             pending_url_elicitations: slots.pending_url_elicitations.clone().unwrap_or_default(),
             plan: slots.plan.clone(),
+            plan_docked,
             last_error: slots.last_error.clone(),
         }
     }
@@ -408,7 +411,7 @@ impl ComposerView {
 
             self.sync_question_draft(cx);
 
-            if self.session.plan.is_empty() {
+            if self.session.plan.is_empty() || !self.session.plan_docked {
                 self.plan_expanded = false;
             }
 
@@ -421,6 +424,20 @@ impl ComposerView {
                     .is_some_and(|popup| !popup.trigger.is_mention())
             {
                 self.refresh_completion_trigger(cx);
+            }
+
+            self.report_height_if_changed(cx);
+
+            cx.notify();
+        }
+    }
+
+    pub fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.session.plan_docked != docked {
+            self.session.plan_docked = docked;
+
+            if !docked {
+                self.plan_expanded = false;
             }
 
             self.report_height_if_changed(cx);
@@ -1650,20 +1667,23 @@ impl Render for ComposerView {
             column = column.child(prompt_card);
         }
 
-        if let Some(plan_bar) = render_plan_bar(
-            &self.session.plan,
-            self.plan_expanded,
-            {
-                let entity = cx.entity().clone();
+        if self.session.plan_docked
+            && let Some(plan_bar) = render_plan_bar(
+                &self.session.plan,
+                running,
+                self.plan_expanded,
+                {
+                    let entity = cx.entity().clone();
 
-                Rc::new(move |_window, cx| {
-                    entity.update(cx, |this, cx| {
-                        this.toggle_plan_expanded(cx);
-                    });
-                })
-            },
-            cx,
-        ) {
+                    Rc::new(move |_window, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.toggle_plan_expanded(cx);
+                        });
+                    })
+                },
+                cx,
+            )
+        {
             column = column.child(plan_bar);
         }
 
@@ -1806,6 +1826,7 @@ fn compute_composer_height(
         &session.pending_questions,
         &session.pending_url_elicitations,
         &session.plan,
+        session.plan_docked,
         plan_expanded,
     );
 

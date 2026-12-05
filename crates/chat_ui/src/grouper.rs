@@ -177,6 +177,14 @@ pub struct PendingStatusInput {
 }
 
 #[derive(Clone, Debug)]
+pub struct PlanCardRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub steps: Vec<PlanStep>,
+    pub streaming: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct PendingStatusRow {
     pub key: SharedString,
     pub label: Option<SharedString>,
@@ -189,6 +197,7 @@ pub struct PendingStatusRow {
 #[derive(Clone, Debug)]
 pub enum PreparedRow {
     UserMessage(UserRow),
+    PlanCard(PlanCardRow),
     AssistantMarkdown(AssistantRow),
     WorkGroup(WorkGroupRow),
     TurnInterrupted(TurnInterruptedRow),
@@ -204,6 +213,7 @@ impl PreparedRow {
     pub fn key(&self) -> &SharedString {
         match self {
             Self::UserMessage(row) => &row.key,
+            Self::PlanCard(row) => &row.key,
             Self::AssistantMarkdown(row) => &row.key,
             Self::WorkGroup(row) => &row.key,
             Self::TurnInterrupted(row) => &row.key,
@@ -317,6 +327,16 @@ impl TranscriptGrouper {
             .iter()
             .filter(|step| step.status == PlanStepStatus::Completed)
             .count();
+
+        let latest_turn = pending_users
+            .last()
+            .map(|user| user.turn)
+            .or_else(|| items.last().map(TranscriptItem::turn));
+
+        let active_plan_step = plan
+            .iter()
+            .find(|step| step.status == PlanStepStatus::InProgress)
+            .map(|step| step.content.as_str());
 
         let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len());
         let mut index = 0usize;
@@ -493,11 +513,14 @@ impl TranscriptGrouper {
                             )
                     });
 
-                    let (show_plan_done, show_plan_total) = if is_last_work_in_turn {
-                        (plan_completed, plan_total)
-                    } else {
-                        (0, 0)
-                    };
+                    let is_latest_turn = latest_turn == Some(item_turn);
+
+                    let (show_plan_done, show_plan_total) =
+                        if is_last_work_in_turn && is_latest_turn {
+                            (plan_completed, plan_total)
+                        } else {
+                            (0, 0)
+                        };
 
                     for entry in slice {
                         match entry {
@@ -559,6 +582,9 @@ impl TranscriptGrouper {
 
                     let group_outcome = (!has_following_content).then_some(turn_outcome).flatten();
 
+                    let work_active_plan_step =
+                        is_latest_turn.then_some(active_plan_step).flatten();
+
                     let cached = build_or_reuse_work_group(
                         slice,
                         item_turn,
@@ -568,6 +594,7 @@ impl TranscriptGrouper {
                         group_outcome,
                         show_plan_done,
                         show_plan_total,
+                        work_active_plan_step,
                         &prev_by_key,
                     );
 
@@ -674,6 +701,16 @@ impl TranscriptGrouper {
 
         for pending in pending_users {
             next_cached.push(build_or_reuse_user_row(pending, &prev_by_key));
+        }
+
+        // Insert the inline task checklist card for the latest turn right below its user message.
+        if !plan.is_empty()
+            && let Some(plan_turn) = latest_turn
+        {
+            let plan_cached = build_or_reuse_plan_card(plan_turn, plan, turn_active, &prev_by_key);
+            let insert_pos = find_plan_card_insert_index(&next_cached, plan_turn);
+
+            next_cached.insert(insert_pos, plan_cached);
         }
 
         let tail_is_streaming_work_group = pending_users.is_empty()
@@ -983,6 +1020,7 @@ fn build_or_reuse_work_group(
     outcome: Option<TurnOutcome>,
     plan_completed: usize,
     plan_total: usize,
+    active_plan_step: Option<&str>,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
 ) -> CachedRow {
     let first_id = slice.first().map_or("empty", |item| item.id().as_str());
@@ -997,6 +1035,7 @@ fn build_or_reuse_work_group(
     outcome.map(|status| status as u8).hash(&mut hasher);
     plan_completed.hash(&mut hasher);
     plan_total.hash(&mut hasher);
+    active_plan_step.hash(&mut hasher);
     slice.len().hash(&mut hasher);
 
     for item in slice {
@@ -1062,7 +1101,9 @@ fn build_or_reuse_work_group(
         Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
     };
 
-    let (focus_label, active_preview) = derive_focus_and_preview(slice, streaming);
+    let (focus_label, active_preview) =
+        derive_focus_and_preview(slice, streaming, active_plan_step);
+
     let semantic_groups = build_semantic_groups(&key, slice);
 
     let row = Arc::new(PreparedRow::WorkGroup(WorkGroupRow {
@@ -1087,10 +1128,97 @@ fn build_or_reuse_work_group(
     }
 }
 
+fn build_or_reuse_plan_card(
+    turn: u32,
+    plan: &[PlanStep],
+    streaming: bool,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("plan-card-{turn}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    turn.hash(&mut hasher);
+    streaming.hash(&mut hasher);
+
+    for step in plan {
+        step.content.hash(&mut hasher);
+        step.status.hash(&mut hasher);
+        step.priority.hash(&mut hasher);
+    }
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::PlanCard(PlanCardRow {
+        key: key.clone(),
+        turn,
+        steps: plan.to_vec(),
+        streaming,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn find_plan_card_insert_index(rows: &[CachedRow], plan_turn: u32) -> usize {
+    if let Some(pos) = rows.iter().rposition(|entry| {
+        matches!(
+            entry.row.as_ref(),
+            PreparedRow::UserMessage(user) if user.turn == plan_turn
+        )
+    }) {
+        return pos + 1;
+    }
+
+    if let Some(pos) = rows
+        .iter()
+        .position(|entry| row_turn(entry.row.as_ref()).is_some_and(|turn| turn == plan_turn))
+    {
+        return pos;
+    }
+
+    rows.len()
+}
+
+fn row_turn(row: &PreparedRow) -> Option<u32> {
+    match row {
+        PreparedRow::UserMessage(r) => Some(r.turn),
+        PreparedRow::PlanCard(r) => Some(r.turn),
+        PreparedRow::AssistantMarkdown(r) => Some(r.turn),
+        PreparedRow::WorkGroup(r) => Some(r.turn),
+        PreparedRow::TurnInterrupted(r) => Some(r.turn),
+        PreparedRow::TurnFooter(r) => Some(r.turn),
+        PreparedRow::Notice(_)
+        | PreparedRow::QuestionAnswer(_)
+        | PreparedRow::SubagentGroup(_)
+        | PreparedRow::BackgroundTaskGroup(_)
+        | PreparedRow::PendingStatus(_) => None,
+    }
+}
+
+fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
+    tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
+}
+
 fn derive_focus_and_preview(
     slice: &[TranscriptItem],
     streaming: bool,
+    active_plan_step: Option<&str>,
 ) -> (SharedString, Option<WorkPreviewLine>) {
+    let mut latest_focus_label: Option<String> = None;
     let mut latest_active_tool: Option<&ToolCallItem> = None;
     let mut latest_thought: Option<&ThoughtItem> = None;
     let mut latest_tool: Option<&ToolCallItem> = None;
@@ -1098,6 +1226,22 @@ fn derive_focus_and_preview(
     for item in slice.iter().rev() {
         match item {
             TranscriptItem::ToolCall(tool) => {
+                if tool.name.eq_ignore_ascii_case("update_focus") {
+                    if latest_focus_label.is_none() {
+                        let text = tool.title.trim();
+
+                        if !text.is_empty() && !text.eq_ignore_ascii_case("update_focus") {
+                            latest_focus_label = Some(text.chars().take(120).collect());
+                        }
+                    }
+
+                    continue;
+                }
+
+                if is_internal_progress_tool(tool) {
+                    continue;
+                }
+
                 if latest_tool.is_none() {
                     latest_tool = Some(tool);
                 }
@@ -1122,16 +1266,30 @@ fn derive_focus_and_preview(
         return (SharedString::default(), None);
     }
 
+    let active_preview_for = |tool: &ToolCallItem| WorkPreviewLine {
+        verb: SharedString::from(tool_verb_label(tool.tool_kind)),
+        label: SharedString::from(compact_tool_label(tool)),
+    };
+
+    if let Some(explicit_focus) = latest_focus_label {
+        let preview = latest_active_tool.map(active_preview_for);
+
+        return (SharedString::from(explicit_focus), preview);
+    }
+
     let thought_headline =
         latest_thought.and_then(|thought| extract_thought_headline(&thought.text));
 
     if let Some(tool) = latest_active_tool {
         let preview_verb = tool_verb_label(tool.tool_kind);
         let preview_label = compact_tool_label(tool);
+        let tool_focus = format!("{preview_verb} {preview_label}");
 
-        let focus = thought_headline.unwrap_or_else(|| format!("{preview_verb} {preview_label}"));
+        let focus = thought_headline
+            .or_else(|| active_plan_step.map(str::to_string))
+            .unwrap_or_else(|| tool_focus.clone());
 
-        let preview = if focus != format!("{preview_verb} {preview_label}") {
+        let preview = if focus != tool_focus {
             Some(WorkPreviewLine {
                 verb: SharedString::from(preview_verb),
                 label: SharedString::from(preview_label),
@@ -1143,16 +1301,17 @@ fn derive_focus_and_preview(
         return (SharedString::from(focus), preview);
     }
 
+    if let Some(step) = active_plan_step {
+        return (SharedString::from(step.to_string()), None);
+    }
+
     if let Some(headline) = thought_headline {
-        let preview = latest_tool.map(|tool| WorkPreviewLine {
-            verb: SharedString::from(tool_verb_label(tool.tool_kind)),
-            label: SharedString::from(compact_tool_label(tool)),
-        });
+        let preview = latest_tool.map(active_preview_for);
 
         return (SharedString::from(headline), preview);
     }
 
-    (SharedString::from("Working..."), None)
+    (SharedString::default(), None)
 }
 
 fn extract_thought_headline(text: &str) -> Option<String> {
@@ -1231,7 +1390,7 @@ fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<Seman
                     });
                 }
             }
-            TranscriptItem::ToolCall(tool) => {
+            TranscriptItem::ToolCall(tool) if !is_internal_progress_tool(tool) => {
                 push_tool_steps(group_key, tool, &mut flat_steps);
             }
             _ => {}

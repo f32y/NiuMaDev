@@ -72,12 +72,39 @@ pub fn render_work_group(
             .child(tr!(cx, "chat.phase_waiting_approval"))
             .into_any_element()
     } else if row.streaming {
-        let label = tr!(cx, "chat.working_for", duration = elapsed_label);
+        if !row.focus_label.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .min_w_0()
+                .child(
+                    ShimmerText::new(
+                        SharedString::from(format!("{}-shimmer", row.key)),
+                        row.focus_label.clone(),
+                    )
+                    .active(true)
+                    .font_size(px(13.0)),
+                )
+                .child(
+                    div().flex_shrink_0().child(
+                        ShimmerText::new(
+                            SharedString::from(format!("{}-elapsed", row.key)),
+                            elapsed_label,
+                        )
+                        .active(false)
+                        .font_size(px(13.0)),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            let label = tr!(cx, "chat.working_for", duration = elapsed_label);
 
-        ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
-            .active(true)
-            .font_size(px(13.0))
-            .into_any_element()
+            ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
+                .active(true)
+                .font_size(px(13.0))
+                .into_any_element()
+        }
     } else {
         let settled_label = match row.outcome {
             Some(TurnOutcome::Cancelled) => tr!(cx, "chat.stopped_after", duration = elapsed_label),
@@ -107,25 +134,6 @@ pub fn render_work_group(
         .hover(move |s| s.text_color(hover_fg))
         .child(header_title)
         .child(Icon::new(chevron).size(px(12.5)).color(theme.fg_muted));
-
-    if row.plan_total > 0 {
-        header = header.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .pl(px(6.0))
-                .text_size(px(12.0))
-                .text_color(theme.fg_muted)
-                .child("○")
-                .child(tr!(
-                    cx,
-                    "chat.steps_progress",
-                    done = row.plan_completed,
-                    total = row.plan_total
-                )),
-        );
-    }
 
     if let Some(on_toggle) = ctx.on_toggle_group.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {

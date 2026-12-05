@@ -232,26 +232,35 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
 
     grouper.reconcile(&items, &plan, false);
 
-    assert_eq!(grouper.len(), 4);
+    assert_eq!(grouper.len(), 5);
 
     match grouper.rows()[1].as_ref() {
+        PreparedRow::PlanCard(card) => {
+            assert_eq!(card.turn, 1);
+            assert!(!card.streaming);
+            assert_eq!(card.steps.len(), 2);
+        }
+        other => panic!("expected PlanCard at row 1, got {other:?}"),
+    }
+
+    match grouper.rows()[2].as_ref() {
         PreparedRow::WorkGroup(work) => {
             assert!(!work.streaming);
             assert_eq!(work.plan_completed, 1);
             assert_eq!(work.plan_total, 2);
             assert_eq!(work.semantic_groups.len(), 3);
         }
-        other => panic!("expected WorkGroup at row 1, got {other:?}"),
+        other => panic!("expected WorkGroup at row 2, got {other:?}"),
     }
 
-    match grouper.rows()[3].as_ref() {
+    match grouper.rows()[4].as_ref() {
         PreparedRow::TurnFooter(footer) => {
             assert_eq!(footer.diff_files.len(), 1);
             assert_eq!(footer.total_added, 2);
             assert_eq!(footer.total_deleted, 1);
             assert!(footer.copy_text.contains("Updated"));
         }
-        other => panic!("expected TurnFooter at row 3, got {other:?}"),
+        other => panic!("expected TurnFooter at row 4, got {other:?}"),
     }
 }
 
@@ -1629,5 +1638,326 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
     assert!(
         highlight_cache_stats().entries >= 2,
         "both closed Rust code block and expanded Rust DiffCard must populate highlight cache"
+    );
+}
+
+#[test]
+fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus() {
+    let mut grouper = TranscriptGrouper::new();
+
+    let plan = vec![
+        PlanStep {
+            content: "Build approval cards".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Add inline task card".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+        PlanStep {
+            content: "Run verification suite".to_string(),
+            status: PlanStepStatus::Pending,
+            priority: None,
+        },
+    ];
+
+    let update_focus_tool = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from("tc-focus"),
+        turn: 2,
+        tool_call_id: ToolCallId::from("tc-focus"),
+        name: "update_focus".to_string(),
+        title: "Adding Waiting approval state and bridge APIs".to_string(),
+        tool_kind: ToolCallKind::Other,
+        status: ToolCallStatus::Completed,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render: None,
+        output_text: None,
+        exit_code: None,
+        created_at_ms: 2100,
+    }));
+
+    let update_steps_tool = TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from("tc-steps"),
+        turn: 2,
+        tool_call_id: ToolCallId::from("tc-steps"),
+        name: "update_steps".to_string(),
+        title: "Update steps".to_string(),
+        tool_kind: ToolCallKind::Other,
+        status: ToolCallStatus::Completed,
+        locations: Vec::new(),
+        diffs: None,
+        images: None,
+        html_render: None,
+        output_text: None,
+        exit_code: None,
+        created_at_ms: 2150,
+    }));
+
+    let items = vec![
+        user_item("u1", 1, "First prompt", 1000),
+        assistant_item("a1", 1, "First reply", false, 1200),
+        user_item("u2", 2, "Second prompt", 2000),
+        update_focus_tool,
+        update_steps_tool,
+        tool_item(
+            "t-read",
+            2,
+            ToolCallKind::Read,
+            ToolCallStatus::InProgress,
+            "Read chat_view.rs",
+            None,
+            2200,
+        ),
+    ];
+
+    grouper.reconcile(&items, &plan, true);
+
+    let plan_cards: Vec<(usize, u32)> = grouper
+        .rows()
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, row)| match row.as_ref() {
+            PreparedRow::PlanCard(card) => Some((idx, card.turn)),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(plan_cards.len(), 1, "only latest turn must render PlanCard");
+    assert_eq!(plan_cards[0].1, 2, "PlanCard must belong to latest turn");
+
+    let user2_idx = grouper
+        .rows()
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
+        .expect("turn 2 user row");
+
+    assert_eq!(
+        plan_cards[0].0,
+        user2_idx + 1,
+        "PlanCard must sit directly below latest user message"
+    );
+
+    let work = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
+            _ => None,
+        })
+        .expect("turn 2 work group");
+
+    assert_eq!(
+        work.focus_label.as_ref(),
+        "Adding Waiting approval state and bridge APIs"
+    );
+    assert_eq!(
+        work.semantic_groups.len(),
+        1,
+        "update_focus and update_steps must be filtered from semantic tool groups"
+    );
+
+    // Without update_focus or running tools, focus_label falls back to the InProgress plan step.
+    let fallback_items = vec![
+        user_item("u1", 1, "First prompt", 1000),
+        assistant_item("a1", 1, "First reply", false, 1200),
+        user_item("u2", 2, "Second prompt", 2000),
+        tool_item(
+            "t-done",
+            2,
+            ToolCallKind::Read,
+            ToolCallStatus::Completed,
+            "Read lib.rs",
+            None,
+            2100,
+        ),
+    ];
+
+    grouper.reconcile(&fallback_items, &plan, true);
+
+    let fallback_work = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
+            _ => None,
+        })
+        .expect("fallback turn 2 work group");
+
+    assert_eq!(fallback_work.focus_label.as_ref(), "Add inline task card");
+}
+
+#[gpui::test]
+async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-plan-dock");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let docked_events = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let docked_sink = Arc::clone(&docked_events);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::PlanDockedChanged { docked, .. } = event {
+                docked_sink.lock().push(*docked);
+            }
+        })
+        .detach();
+    });
+
+    let plan = vec![
+        PlanStep {
+            content: "Analyze task".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Stream long response".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+    ];
+
+    let mut items = Vec::new();
+
+    for turn in 1..=10u32 {
+        items.push(user_item(
+            &format!("u-{turn}"),
+            turn,
+            &format!("History prompt {turn}"),
+            1000 + u64::from(turn) * 100,
+        ));
+
+        items.push(assistant_item(
+            &format!("a-{turn}"),
+            turn,
+            &format!("History reply {turn}\n\nParagraph two for spacing.\n\nParagraph three."),
+            false,
+            1050 + u64::from(turn) * 100,
+        ));
+    }
+
+    items.push(user_item("u-latest", 11, "Latest prompt", 5000));
+    items.push(assistant_item("a-latest", 11, "Short reply.", true, 5100));
+
+    let total_items = items.len();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: total_items,
+                    total_items,
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Plan Dock".to_string(),
+                    plan,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("inline-plan-card").is_some(),
+        "inline PlanCard must be visible initially"
+    );
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
+        "PlanBar must stay undocked while inline PlanCard is in view"
+    );
+
+    // Push a long response that scrolls the inline PlanCard above the viewport.
+    let long_chunk = (0..60)
+        .map(|i| format!("\n\nStreaming paragraph {i}: detailed architecture notes and checks."))
+        .collect::<String>();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![ViewOp::AppendText {
+                    item_id: TranscriptItemId::from("a-latest"),
+                    delta: long_chunk,
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
+        "PlanBar must dock once long output pushes inline PlanCard above the viewport"
+    );
+
+    // Scroll to the top of history so the inline PlanCard is below the viewport.
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
+        "PlanBar must remain docked when inline PlanCard is below the viewport"
+    );
+
+    // Clearing the plan must undock immediately.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Plan(Vec::new()),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pane.read_with(visual_cx, |pane, _| pane.inline_plan_row_index().is_none()),
+        "inline PlanCard must unmount when plan becomes empty"
+    );
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
+        "PlanBar must undock when plan becomes empty"
+    );
+    assert!(
+        docked_events.lock().as_slice() == [true, false],
+        "expected PlanDockedChanged transitions [true, false], got {:?}",
+        docked_events.lock().as_slice()
     );
 }

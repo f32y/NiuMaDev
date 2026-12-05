@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FollowMode, FontWeight,
-    InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, list, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FollowMode, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
+    div, list, px,
 };
 use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
@@ -29,6 +30,7 @@ use crate::grouper::{
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
+use crate::plan_card::render_plan_card;
 use crate::user_bubble::render_user_bubble;
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
@@ -57,6 +59,10 @@ pub enum ChatViewEvent {
     MetricsChanged {
         chat_id: ChatId,
         metrics: Option<ChatTurnMetrics>,
+    },
+    PlanDockedChanged {
+        chat_id: ChatId,
+        docked: bool,
     },
 }
 
@@ -177,6 +183,8 @@ pub struct ChatView {
     expanded_code_blocks: HashSet<SharedString>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
+    plan_docked: bool,
+    plan_card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     loading_older_history: bool,
     metrics_tracker: TurnMetricsTracker,
     elapsed_ticker: Option<Task<()>>,
@@ -229,6 +237,10 @@ impl ChatView {
                         should_notify = true;
                     }
 
+                    if this.inline_plan_row_index().is_some() {
+                        should_notify = true;
+                    }
+
                     if near_top && this.has_more_history() && !this.loading_older_history {
                         this.loading_older_history = true;
                         should_notify = true;
@@ -271,6 +283,8 @@ impl ChatView {
             expanded_code_blocks: HashSet::new(),
             hovered_message_row: None,
             show_scroll_to_bottom: false,
+            plan_docked: false,
+            plan_card_bounds: Rc::new(Cell::new(None)),
             loading_older_history: false,
             metrics_tracker: TurnMetricsTracker::default(),
             elapsed_ticker: None,
@@ -313,6 +327,37 @@ impl ChatView {
 
     pub fn show_scroll_to_bottom(&self) -> bool {
         self.show_scroll_to_bottom
+    }
+
+    pub fn inline_plan_row_index(&self) -> Option<usize> {
+        self.grouper
+            .rows()
+            .iter()
+            .position(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_)))
+    }
+
+    pub fn is_plan_docked(&self) -> bool {
+        self.plan_docked
+    }
+
+    pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.list_state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+
+        cx.notify();
+    }
+
+    fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.plan_docked != docked {
+            self.plan_docked = docked;
+
+            cx.emit(ChatViewEvent::PlanDockedChanged {
+                chat_id: self.chat_id.clone(),
+                docked,
+            });
+        }
     }
 
     pub fn latest_metrics(&self) -> Option<&ChatTurnMetrics> {
@@ -496,6 +541,10 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+
+        if self.slots.plan.is_empty() {
+            self.set_plan_docked(false, cx);
+        }
 
         self.sync_elapsed_ticker(cx);
 
@@ -687,6 +736,10 @@ impl ChatView {
 
         self.show_scroll_to_bottom = false;
 
+        if self.slots.plan.is_empty() {
+            self.set_plan_docked(false, cx);
+        }
+
         self.sync_elapsed_ticker(cx);
 
         cx.emit(ChatViewEvent::SlotsChanged {
@@ -829,6 +882,10 @@ impl ChatView {
 
             self.apply_list_update(update, false);
             self.sync_elapsed_ticker(cx);
+
+            if self.slots.plan.is_empty() {
+                self.set_plan_docked(false, cx);
+            }
         }
 
         if summary.phase_changed || summary.title_changed || summary.composer_slots_changed {
@@ -1290,6 +1347,25 @@ impl ChatView {
                     cx,
                 )
             }
+            PreparedRow::PlanCard(plan_card) => {
+                let tracker = Rc::clone(&self.plan_card_bounds);
+
+                div()
+                    .relative()
+                    .w_full()
+                    .child(render_plan_card(plan_card, cx))
+                    .child(
+                        canvas(
+                            move |bounds, _window, _cx| {
+                                tracker.set(Some(bounds));
+                            },
+                            |_bounds, _state, _window, _cx| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .into_any_element()
+            }
             PreparedRow::AssistantMarkdown(assistant) => {
                 let entity_copy = entity.clone();
                 let entity_expand = entity.clone();
@@ -1547,6 +1623,18 @@ impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
+        let has_plan_card = self.inline_plan_row_index().is_some();
+
+        if !has_plan_card && self.plan_docked {
+            let weak_self = cx.weak_entity();
+
+            cx.defer(move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.set_plan_docked(false, cx);
+                });
+            });
+        }
+
         let theme = cx.theme();
         let entity = cx.entity();
 
@@ -1601,9 +1689,63 @@ impl Render for ChatView {
                 if !*hovered {
                     this.clear_hovered_message_row(cx);
                 }
-            }))
-            .child(transcript_list)
-            .child(Scrollbar::for_list(self.list_state.clone()));
+            }));
+
+        if has_plan_card {
+            let reset_tracker = Rc::clone(&self.plan_card_bounds);
+
+            container = container.child(
+                canvas(
+                    move |_bounds, _window, _cx| {
+                        reset_tracker.set(None);
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .size_0(),
+            );
+        }
+
+        container = container.child(transcript_list);
+
+        if has_plan_card {
+            let read_tracker = Rc::clone(&self.plan_card_bounds);
+            let weak_probe = cx.weak_entity();
+
+            container = container.child(
+                canvas(
+                    move |viewport_bounds, _window, cx| {
+                        if viewport_bounds.size.height <= px(0.0) {
+                            return;
+                        }
+
+                        let Some(entity) = weak_probe.upgrade() else {
+                            return;
+                        };
+
+                        let visible = read_tracker.get().is_some_and(|card_bounds| {
+                            card_bounds.bottom() > viewport_bounds.top()
+                                && card_bounds.top() < viewport_bounds.bottom()
+                        });
+
+                        let next_docked = !visible;
+
+                        if entity.read(cx).is_plan_docked() != next_docked {
+                            cx.defer(move |cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.set_plan_docked(next_docked, cx);
+                                });
+                            });
+                        }
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+
+        container = container.child(Scrollbar::for_list(self.list_state.clone()));
 
         if self.loading_older_history {
             container = container.child(
@@ -1939,7 +2081,8 @@ fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
         match row.as_ref() {
             PreparedRow::TurnFooter(_) | PreparedRow::UserMessage(_) => return Some(idx),
             PreparedRow::AssistantMarkdown(_) | PreparedRow::WorkGroup(_) => return None,
-            PreparedRow::TurnInterrupted(_)
+            PreparedRow::PlanCard(_)
+            | PreparedRow::TurnInterrupted(_)
             | PreparedRow::Notice(_)
             | PreparedRow::QuestionAnswer(_)
             | PreparedRow::SubagentGroup(_)

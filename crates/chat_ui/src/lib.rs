@@ -12,9 +12,9 @@ pub use crate::diff_stats::{
 pub use crate::diff_summary::format_exact_timestamp;
 pub use crate::grouper::{
     AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, GrouperUpdate, NoticeRow,
-    PendingStatusInput, PendingStatusRow, PreparedRow, QuestionAnswerRow, SemanticWorkGroup,
-    SubagentEntry, SubagentGroupRow, TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow,
-    WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
+    PendingStatusInput, PendingStatusRow, PlanCardRow, PreparedRow, QuestionAnswerRow,
+    SemanticWorkGroup, SubagentEntry, SubagentGroupRow, TranscriptGrouper, TurnFooterRow,
+    TurnInterruptedRow, UserRow, WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
 };
 pub use crate::highlight::{
     HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
@@ -27,6 +27,7 @@ pub use crate::markdown::{
     MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
     render_markdown_blocks,
 };
+pub use crate::plan_card::{render_plan_card, render_plan_dots_indicator};
 
 pub mod chat_view;
 pub mod diff_card;
@@ -35,5 +36,6 @@ pub mod diff_summary;
 pub mod grouper;
 pub mod highlight;
 pub mod markdown;
+pub mod plan_card;
 pub mod user_bubble;
 pub mod work_group;

@@ -363,11 +363,13 @@ impl AcpClient {
 impl AgentClient for AcpClient {
     fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
         Box::pin(async move {
-            let client_caps = acp::ClientCapabilities::new().elicitation(
-                acp::ElicitationCapabilities::new()
-                    .form(acp::ElicitationFormCapabilities::new())
-                    .url(acp::ElicitationUrlCapabilities::new()),
-            );
+            let client_caps = acp::ClientCapabilities::new()
+                .elicitation(
+                    acp::ElicitationCapabilities::new()
+                        .form(acp::ElicitationFormCapabilities::new())
+                        .url(acp::ElicitationUrlCapabilities::new()),
+                )
+                .plan(acp::PlanCapabilities::new());
 
             let request = acp::InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(client_caps)

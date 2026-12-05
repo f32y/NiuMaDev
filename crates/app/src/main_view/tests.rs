@@ -1876,9 +1876,15 @@ impl AgentClient for MockInteractiveClient {
                 exit_code: Some(0),
             }));
 
-            let _ = tx.send(ClientEvent::AssistantTextDelta {
-                delta: "All interactive prompts handled.".to_string(),
-            });
+            let long_reply = (0..50)
+                .map(|idx| {
+                    format!(
+                        "All interactive prompts handled: detailed summary paragraph {idx}.\n\n"
+                    )
+                })
+                .collect::<String>();
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta { delta: long_reply });
 
             Ok(PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -2025,32 +2031,13 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         "PermissionPromptCard must appear when AwaitingPermission"
     );
     assert!(
-        visual_cx.debug_bounds("composer-plan-bar").is_some(),
-        "PlanBar must appear once PlanUpdated arrives"
+        visual_cx.debug_bounds("inline-plan-card").is_some(),
+        "inline PlanCard must appear directly in ChatView once PlanUpdated arrives"
     );
     assert!(
-        visual_cx.debug_bounds("composer-plan-steps").is_none(),
-        "PlanBar step list must be unmounted while collapsed"
+        visual_cx.debug_bounds("composer-plan-bar").is_none(),
+        "sticky PlanBar must stay hidden while inline PlanCard is visible in viewport"
     );
-
-    // Toggle PlanBar open and closed.
-    let plan_toggle = visual_cx
-        .debug_bounds("composer-plan-toggle")
-        .expect("plan toggle bounds");
-
-    visual_cx.simulate_click(plan_toggle.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    assert!(visual_cx.debug_bounds("composer-plan-steps").is_some());
-
-    let plan_toggle_open = visual_cx
-        .debug_bounds("composer-plan-toggle")
-        .expect("plan toggle open bounds");
-
-    visual_cx.simulate_click(plan_toggle_open.center(), Modifiers::none());
-    visual_cx.run_until_parked();
-
-    assert!(visual_cx.debug_bounds("composer-plan-steps").is_none());
 
     // Verify WorkGroup reports waiting_approval while permission is pending.
     let waiting_flag = view.read_with(visual_cx, |v, cx| {
@@ -2170,6 +2157,71 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     }
 
     assert_eq!(outcomes.lock().url, Some(UrlDecision::Declined));
+
+    // Wait for long reply to push the inline PlanCard above the viewport and dock PlanBar.
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("composer-plan-bar").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("composer-plan-bar").is_some(),
+        "sticky PlanBar must dock above composer once inline PlanCard scrolls out of view"
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-plan-steps").is_none(),
+        "PlanBar step list must be unmounted while collapsed"
+    );
+
+    // Toggle docked PlanBar open and closed.
+    let plan_toggle = visual_cx
+        .debug_bounds("composer-plan-toggle")
+        .expect("plan toggle bounds");
+
+    visual_cx.simulate_click(plan_toggle.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-plan-steps").is_some());
+
+    let plan_toggle_open = visual_cx
+        .debug_bounds("composer-plan-toggle")
+        .expect("plan toggle open bounds");
+
+    visual_cx.simulate_click(plan_toggle_open.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-plan-steps").is_none());
+
+    // Scrolling back to the inline PlanCard must undock PlanBar.
+    let active_chat = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat")
+    });
+
+    active_chat.update(visual_cx, |chat, cx| {
+        chat.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("inline-plan-card").is_some(),
+        "inline PlanCard must reappear when scrolled back to top"
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-plan-bar").is_none(),
+        "sticky PlanBar must hide again once inline PlanCard is back in view"
+    );
     assert!(visual_cx.debug_bounds("url-prompt-card").is_none());
 }
 
