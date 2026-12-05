@@ -278,7 +278,7 @@ impl ChatView {
             slots: ViewSlots::default(),
             chat_width,
             expanded_work_groups: AnimatedDisclosureSet::new(),
-            semantic_groups: AnimatedDisclosureSet::default_open(),
+            semantic_groups: AnimatedDisclosureSet::new(),
             expanded_tool_steps: AnimatedDisclosureSet::new(),
             expanded_diff_footers: AnimatedDisclosureSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),

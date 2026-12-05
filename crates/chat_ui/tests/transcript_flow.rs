@@ -2044,12 +2044,29 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
 
     visual_cx.run_until_parked();
 
-    let (work_key, footer_key) = pane.read_with(visual_cx, |pane, _| {
-        let work = pane
+    let (work_key, sg_ids, step_ids, footer_key) = pane.read_with(visual_cx, |pane, _| {
+        let (work, sg_ids, step_ids) = pane
             .rows()
             .iter()
             .find_map(|row| match row.as_ref() {
-                PreparedRow::WorkGroup(wg) => Some(wg.key.clone()),
+                PreparedRow::WorkGroup(wg) => {
+                    let sgs: Vec<SharedString> =
+                        wg.semantic_groups.iter().map(|g| g.id.clone()).collect();
+
+                    let steps: Vec<SharedString> = wg
+                        .semantic_groups
+                        .iter()
+                        .flat_map(|g| g.steps.iter())
+                        .filter_map(|s| match s {
+                            WorkStep::Command { id, .. }
+                            | WorkStep::Edit { id, .. }
+                            | WorkStep::GenericTool { id, .. } => Some(id.clone()),
+                            _ => None,
+                        })
+                        .collect();
+
+                    Some((wg.key.clone(), sgs, steps))
+                }
                 _ => None,
             })
             .expect("work group key");
@@ -2063,14 +2080,29 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
             })
             .expect("turn footer key");
 
-        (work, footer)
+        (work, sg_ids, step_ids, footer)
     });
+
+    assert_eq!(sg_ids.len(), 2, "expected Explore + Edit semantic groups");
+    assert!(!step_ids.is_empty());
 
     let work_reveal_selector: &'static str =
         Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
 
+    let sg0_reveal_selector: &'static str =
+        Box::leak(format!("semantic-group-reveal:{}", sg_ids[0]).into_boxed_str());
+
+    let sg1_reveal_selector: &'static str =
+        Box::leak(format!("semantic-group-reveal:{}", sg_ids[1]).into_boxed_str());
+
+    let step0_reveal_selector: &'static str =
+        Box::leak(format!("tool-step-reveal:{}", step_ids[0]).into_boxed_str());
+
     let footer_reveal_selector: &'static str =
         Box::leak(format!("diff-footer-reveal:{footer_key}").into_boxed_str());
+
+    let file0_reveal_selector: &'static str =
+        Box::leak(format!("diff-file-reveal:{footer_key}-file-0").into_boxed_str());
 
     assert!(visual_cx.debug_bounds(work_reveal_selector).is_none());
     assert!(visual_cx.debug_bounds(footer_reveal_selector).is_none());
@@ -2125,6 +2157,41 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         mid_work_h > 1.0 && mid_work_h < full_work_h,
         "WorkGroup height must animate smoothly: mid={mid_work_h}, full={full_work_h}"
     );
+    assert!(
+        visual_cx.debug_bounds(sg0_reveal_selector).is_none()
+            && visual_cx.debug_bounds(sg1_reveal_selector).is_none(),
+        "expanding WorkGroup must keep all child semantic groups collapsed"
+    );
+
+    // Expanding a single semantic group opens only that clicked group, keeping siblings and steps collapsed.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_semantic_group(sg_ids[0].clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert!(
+        visual_cx.debug_bounds(sg0_reveal_selector).is_some(),
+        "clicked semantic group must expand"
+    );
+    assert!(
+        visual_cx.debug_bounds(sg1_reveal_selector).is_none(),
+        "sibling semantic group must stay collapsed"
+    );
+    assert!(
+        visual_cx.debug_bounds(step0_reveal_selector).is_none(),
+        "child tool step must stay collapsed until clicked"
+    );
 
     // Collapse WorkGroup: stays mounted mid-exit and unmounts after EXIT_DURATION.
     pane.update(visual_cx, |pane, cx| {
@@ -2151,7 +2218,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         "WorkGroup subtree must unmount after collapse finishes"
     );
 
-    // Expand and collapse TurnFooter diff summary smoothly.
+    // Expand and collapse TurnFooter diff summary smoothly without auto-expanding child files.
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(footer_key.clone(), cx);
     });
@@ -2177,6 +2244,10 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     );
 
     assert!(full_footer_h > 20.0);
+    assert!(
+        visual_cx.debug_bounds(file0_reveal_selector).is_none(),
+        "expanding TurnFooter summary must keep per-file DiffCards collapsed"
+    );
 
     pane.update(visual_cx, |pane, cx| {
         pane.toggle_diff_footer(footer_key, cx);

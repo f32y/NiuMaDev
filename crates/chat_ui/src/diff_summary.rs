@@ -283,6 +283,8 @@ fn render_diff_summary_card(
 
             if let Some(on_toggle_file) = ctx.on_toggle_file.as_ref().map(Rc::clone) {
                 file_header = file_header.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
                     on_toggle_file(toggle_key.clone(), window, cx);
                 });
             }

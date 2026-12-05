@@ -256,6 +256,8 @@ fn render_semantic_group(
 
     if let Some(on_toggle) = ctx.on_toggle_semantic_group.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+
             on_toggle(group_id.clone(), window, cx);
         });
     }
@@ -393,6 +395,8 @@ fn render_work_step(
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                 row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
                     on_toggle(step_key.clone(), window, cx);
                 });
             }
@@ -562,6 +566,8 @@ fn render_work_step(
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                 row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
                     on_toggle(step_key.clone(), window, cx);
                 });
             }
@@ -669,6 +675,8 @@ fn render_work_step(
 
                 if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                     row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+
                         on_toggle(step_key.clone(), window, cx);
                     });
                 }
