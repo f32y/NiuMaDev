@@ -2,14 +2,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext, TouchPhase,
     WindowAppearance, point, px,
 };
 use nmt_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, GrouperUpdate,
-    INITIAL_VISIBLE_DIFF_LINES, MarkdownBlock, MessageActionTarget, PreparedRow, TranscriptGrouper,
-    WorkStep, clear_diff_cache, compute_tool_diff_summary, diff_cache_stats,
-    format_exact_timestamp, parse_markdown_blocks,
+    INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
+    MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
+    PreparedRow, TranscriptGrouper, WorkStep, clear_diff_cache, clear_highlight_cache,
+    compute_tool_diff_summary, diff_cache_stats, format_exact_timestamp, highlight_cache_stats,
+    highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
+    peek_or_queue_code_highlight, resolve_syntax_theme,
 };
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
@@ -19,6 +22,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmt_protocol::state::{ChatWidthPreference, ResolvedLocale};
+use nmt_ui::Theme;
 use parking_lot::Mutex;
 
 fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
@@ -1429,5 +1433,201 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
             .debug_bounds("diff-collapse:turn-footer-1-file-0")
             .is_some(),
         "clicking expand must reveal all diff lines and swap to collapse bar"
+    );
+}
+
+#[test]
+fn syntax_highlight_enforces_streaming_size_bounds_theme_mapping_and_lru_caps() {
+    clear_highlight_cache();
+
+    let light_theme = Theme::default_light();
+    let dark_theme = Theme::default_dark();
+
+    assert_ne!(
+        resolve_syntax_theme(&light_theme),
+        resolve_syntax_theme(&dark_theme)
+    );
+
+    // 1. Streaming unclosed code fence must stay plain text and enqueue zero jobs.
+    let lang = SharedString::from("rust");
+    let sample = SharedString::from("pub fn greet(name: &str) -> usize {\n    name.len()\n}");
+
+    let mut pending = Vec::new();
+
+    assert!(
+        peek_or_queue_code_highlight(Some(&lang), &sample, false, &light_theme, &mut pending)
+            .is_none()
+    );
+    assert!(
+        pending.is_empty(),
+        "unclosed streaming code block must never schedule syntax highlighting"
+    );
+
+    // 2. Oversized block (> 128 KiB) must fall back to plain text without enqueueing.
+    let huge_code =
+        SharedString::from("let x = 1;\n".repeat((MAX_HIGHLIGHT_BLOCK_BYTES / 10) + 64));
+
+    assert!(huge_code.len() > MAX_HIGHLIGHT_BLOCK_BYTES);
+    assert!(
+        peek_or_queue_code_highlight(Some(&lang), &huge_code, true, &light_theme, &mut pending)
+            .is_none()
+    );
+    assert!(
+        pending.is_empty(),
+        "code block above 128 KiB must fall back to plain text"
+    );
+
+    // 3. Closed normal Rust block highlights cleanly with valid UTF-8 byte ranges.
+    let theme_name = resolve_syntax_theme(&dark_theme);
+    let runs = highlight_code_blocking("rust", sample.as_ref(), theme_name);
+
+    assert!(
+        !runs.is_empty(),
+        "Rust snippet must produce colored highlight spans"
+    );
+
+    for (range, _) in runs.iter() {
+        assert!(range.start < range.end);
+        assert!(range.end <= sample.len());
+        assert!(sample.is_char_boundary(range.start));
+        assert!(sample.is_char_boundary(range.end));
+    }
+
+    // 4. Single line > 4 KiB is skipped to plain text while normal lines still highlight.
+    let long_line = format!(
+        "let s = \"{}\";\n",
+        "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 64)
+    );
+
+    let mixed = format!("fn before() {{}}\n{long_line}fn after() {{}}");
+    let mixed_runs = highlight_code_blocking("rust", &mixed, theme_name);
+
+    let long_start = "fn before() {}\n".len();
+    let long_end = long_start + long_line.len();
+
+    assert!(!mixed_runs.is_empty());
+    assert!(
+        mixed_runs
+            .iter()
+            .all(|(range, _)| range.end <= long_start || range.start >= long_end),
+        "single line exceeding 4 KiB must stay plain text"
+    );
+
+    // 5. Cache strictly obeys both 200-entry and 4 MiB bounds.
+    clear_highlight_cache();
+
+    for idx in 0..(MAX_HIGHLIGHT_CACHE_ENTRIES + 30) {
+        let code = format!("pub const VALUE_{idx}: usize = {idx};");
+        let _ = highlight_code_blocking("rust", &code, theme_name);
+    }
+
+    let stats = highlight_cache_stats();
+
+    assert_eq!(stats.entries, MAX_HIGHLIGHT_CACHE_ENTRIES);
+    assert!(stats.total_bytes <= MAX_HIGHLIGHT_CACHE_BYTES);
+}
+
+#[gpui::test]
+async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
+    cx: &mut TestAppContext,
+) {
+    cx.background_executor.allow_parking();
+
+    clear_highlight_cache();
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-syntax-highlight");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let diff = ToolDiff {
+        path: "src/highlight_target.rs".to_string(),
+        old_text: Some("pub fn old_value() -> i32 { 1 }\n".to_string()),
+        new_text: "pub fn new_value() -> i32 { 42 }\n".to_string(),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+    };
+
+    let markdown = "Here is the snippet:\n\n```rust\npub fn answer() -> u32 {\n    42\n}\n```";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                items: vec![
+                    user_item("u1", 1, "Show Rust code", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Edit src/highlight_target.rs",
+                        Some(vec![diff]),
+                        1_750_000_001_000,
+                    ),
+                    assistant_item("a1", 1, markdown, false, 1_750_000_002_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Syntax".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let footer_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => Some(footer.key.clone()),
+                _ => None,
+            })
+            .expect("footer key")
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.review_diff_footer(footer_key, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if is_highlight_engine_loaded() && highlight_cache_stats().entries >= 2 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        is_highlight_engine_loaded(),
+        "background syntect engine must load lazily on first closed code block/diff"
+    );
+    assert!(
+        highlight_cache_stats().entries >= 2,
+        "both closed Rust code block and expanded Rust DiffCard must populate highlight cache"
     );
 }

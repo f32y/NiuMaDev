@@ -20,6 +20,8 @@ nmt_protocol.workspace = true
 nmt_ui.workspace = true
 parking_lot.workspace = true
 pulldown-cmark.workspace = true
+syntect.workspace = true
+two-face.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

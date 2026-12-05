@@ -12,6 +12,7 @@ use nmt_ui::{ActiveTheme, Icon, IconName, ShimmerText, Spinner, Theme, tr};
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
+use crate::highlight::HighlightRequest;
 
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
 
@@ -39,6 +40,7 @@ pub struct WorkGroupRenderContext<'a> {
 pub fn render_work_group(
     row: &WorkGroupRow,
     ctx: &WorkGroupRenderContext<'_>,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -143,7 +145,13 @@ pub fn render_work_group(
         let mut tree = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(8.0));
 
         for group in &row.semantic_groups {
-            tree = tree.child(render_semantic_group(group, ctx, theme, cx));
+            tree = tree.child(render_semantic_group(
+                group,
+                ctx,
+                theme,
+                pending_highlights,
+                cx,
+            ));
         }
 
         root = root.child(tree);
@@ -186,6 +194,7 @@ fn render_semantic_group(
     group: &SemanticWorkGroup,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let is_open = !ctx.collapsed_semantic_groups.contains(&group.id);
@@ -224,7 +233,7 @@ fn render_semantic_group(
         let mut steps_col = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(12.0));
 
         for step in &group.steps {
-            steps_col = steps_col.child(render_work_step(step, ctx, theme, cx));
+            steps_col = steps_col.child(render_work_step(step, ctx, theme, pending_highlights, cx));
         }
 
         container = container.child(steps_col);
@@ -237,6 +246,7 @@ fn render_work_step(
     step: &WorkStep,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let hover_fg = theme.fg_primary;
@@ -505,7 +515,7 @@ fn render_work_step(
                         .border_1()
                         .border_color(theme.border_subtle)
                         .overflow_hidden()
-                        .child(render_diff_card(summary, &diff_ctx, cx)),
+                        .child(render_diff_card(summary, &diff_ctx, pending_highlights, cx)),
                 );
             }
 

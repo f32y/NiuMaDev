@@ -27,6 +27,7 @@ use crate::grouper::{
     QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
     format_elapsed_duration,
 };
+use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
 use crate::user_bubble::render_user_bubble;
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
@@ -1228,7 +1229,13 @@ impl ChatView {
         }
     }
 
-    fn render_row(&self, index: usize, entity: Entity<Self>, cx: &App) -> AnyElement {
+    fn render_row(
+        &self,
+        index: usize,
+        entity: Entity<Self>,
+        pending_highlights: &mut Vec<HighlightRequest>,
+        cx: &App,
+    ) -> AnyElement {
         let Some(row) = self.grouper.get(index).cloned() else {
             return div().into_any_element();
         };
@@ -1305,7 +1312,12 @@ impl ChatView {
                 div()
                     .w_full()
                     .py(px(4.0))
-                    .child(render_markdown_blocks(&assistant.blocks, &md_ctx, cx))
+                    .child(render_markdown_blocks(
+                        &assistant.blocks,
+                        &md_ctx,
+                        pending_highlights,
+                        cx,
+                    ))
                     .into_any_element()
             }
             PreparedRow::WorkGroup(work) => {
@@ -1360,7 +1372,7 @@ impl ChatView {
                     })),
                 };
 
-                render_work_group(work, &wg_ctx, cx)
+                render_work_group(work, &wg_ctx, pending_highlights, cx)
             }
             PreparedRow::TurnFooter(footer) => {
                 let entity_toggle = entity.clone();
@@ -1426,7 +1438,7 @@ impl ChatView {
                     })),
                 };
 
-                render_turn_footer(footer, &footer_ctx, cx)
+                render_turn_footer(footer, &footer_ctx, pending_highlights, cx)
             }
             PreparedRow::TurnInterrupted(interrupted) => {
                 render_turn_interrupted_row(interrupted, cx)
@@ -1563,7 +1575,18 @@ impl Render for ChatView {
         let list_entity = entity.clone();
 
         let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
-            list_entity.read(cx).render_row(ix, list_entity.clone(), cx)
+            let mut pending = Vec::new();
+
+            let element =
+                list_entity
+                    .read(cx)
+                    .render_row(ix, list_entity.clone(), &mut pending, cx);
+
+            if !pending.is_empty() {
+                dispatch_highlight_requests(pending, list_entity.downgrade(), cx);
+            }
+
+            element
         })
         .size_full()
         .pt(px(12.0))

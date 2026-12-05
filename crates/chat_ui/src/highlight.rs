@@ -1,0 +1,770 @@
+//! Lazy pure-Rust syntax highlighting powered by `syntect` (`fancy-regex`) and `two-face`.
+//!
+//! Syntax packdump decompression happens lazily on a background thread on the first closed code
+//! block or diff card so application startup pays zero syntax-loading overhead. Render passes use
+//! strictly read-only cache peeks and never mutate LRU state or block the UI thread.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::mem::size_of;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, OnceLock};
+
+use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, WeakEntity};
+use nmt_protocol::theme::ThemeAppearance;
+use nmt_ui::Theme;
+use parking_lot::Mutex;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
+use syntect::parsing::{SyntaxReference, SyntaxSet};
+use two_face::syntax;
+use two_face::theme::{self, EmbeddedLazyThemeSet, EmbeddedThemeName};
+
+use crate::diff_stats::{DiffLineKind, DiffPreviewLine};
+
+pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
+pub const MAX_HIGHLIGHT_BLOCK_BYTES: usize = 128 * 1024;
+pub const MAX_HIGHLIGHT_CACHE_ENTRIES: usize = 200;
+pub const MAX_HIGHLIGHT_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+/// A single highlighted byte span inside a code block or diff line.
+pub type HighlightRun = (Range<usize>, HighlightStyle);
+
+/// Highlighted token runs for a complete code block (byte ranges relative to the rendered string).
+pub type HighlightedCode = Arc<Vec<HighlightRun>>;
+
+/// Highlighted token runs per line for an expanded diff card.
+pub type HighlightedDiffLines = Arc<Vec<Vec<HighlightRun>>>;
+
+/// Diagnostic snapshot for the bounded syntax-highlight cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HighlightCacheStats {
+    pub entries: usize,
+    pub total_bytes: usize,
+    pub engine_loaded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HighlightCacheKey {
+    kind: CacheKind,
+    sip_hash: u64,
+    fnv_hash: u64,
+    byte_len: usize,
+    theme: EmbeddedThemeName,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum CacheKind {
+    Code,
+    Diff,
+}
+
+#[derive(Clone)]
+enum CachedHighlightValue {
+    Code(HighlightedCode),
+    Diff(HighlightedDiffLines),
+}
+
+impl CachedHighlightValue {
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Code(runs) => runs.len().saturating_mul(size_of::<HighlightRun>()) + 64,
+            Self::Diff(lines) => {
+                let inner_runs: usize = lines.iter().map(Vec::len).sum();
+
+                lines.len().saturating_mul(size_of::<Vec<HighlightRun>>())
+                    + inner_runs.saturating_mul(size_of::<HighlightRun>())
+                    + 64
+            }
+        }
+    }
+}
+
+/// Asynchronous highlight job collected during render and dispatched after view borrows drop.
+#[derive(Clone)]
+pub enum HighlightRequest {
+    Code {
+        key: HighlightCacheKey,
+        language: SharedString,
+        code: SharedString,
+        theme: EmbeddedThemeName,
+    },
+    Diff {
+        key: HighlightCacheKey,
+        language: SharedString,
+        lines: Arc<Vec<DiffPreviewLine>>,
+        line_limit: usize,
+        theme: EmbeddedThemeName,
+    },
+}
+
+impl HighlightRequest {
+    fn key(&self) -> HighlightCacheKey {
+        match self {
+            Self::Code { key, .. } | Self::Diff { key, .. } => *key,
+        }
+    }
+}
+
+struct HighlightEngine {
+    syntax_set: SyntaxSet,
+    theme_set: EmbeddedLazyThemeSet,
+}
+
+impl HighlightEngine {
+    fn load() -> Self {
+        Self {
+            syntax_set: syntax::extra_newlines(),
+            theme_set: theme::extra(),
+        }
+    }
+
+    fn find_syntax(&self, raw_token: &str) -> Option<&SyntaxReference> {
+        let normalized = normalize_language_token(raw_token)?;
+
+        self.syntax_set
+            .find_syntax_by_extension(normalized)
+            .or_else(|| self.syntax_set.find_syntax_by_token(normalized))
+    }
+
+    fn highlight_code(
+        &self,
+        code: &str,
+        language: &str,
+        theme_name: EmbeddedThemeName,
+    ) -> HighlightedCode {
+        if code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
+            return Arc::new(Vec::new());
+        }
+
+        let Some(syntax) = self.find_syntax(language) else {
+            return Arc::new(Vec::new());
+        };
+
+        let theme = self.theme_set.get(theme_name);
+
+        let mut highlighter = HighlightLines::new(syntax, theme);
+        let mut runs = Vec::new();
+        let mut line_offset = 0usize;
+
+        for raw_line in code.split_inclusive('\n') {
+            let line_len = raw_line.len();
+            let trimmed_len = raw_line.trim_end_matches(['\r', '\n']).len();
+
+            if line_len <= MAX_HIGHLIGHT_LINE_BYTES && trimmed_len > 0 {
+                let mut line_buf = String::new();
+
+                let input = if raw_line.ends_with('\n') {
+                    raw_line
+                } else {
+                    line_buf.reserve(line_len + 1);
+                    line_buf.push_str(raw_line);
+                    line_buf.push('\n');
+
+                    line_buf.as_str()
+                };
+
+                if let Ok(ranges) = highlighter.highlight_line(input, &self.syntax_set) {
+                    let mut cursor = 0usize;
+
+                    for (style, slice) in ranges {
+                        let start = cursor.min(trimmed_len);
+                        let end = (cursor + slice.len()).min(trimmed_len);
+
+                        cursor = cursor.saturating_add(slice.len());
+
+                        if start < end
+                            && code.is_char_boundary(line_offset + start)
+                            && code.is_char_boundary(line_offset + end)
+                            && let Some(hl) = syntect_style_to_gpui(style)
+                        {
+                            runs.push(((line_offset + start)..(line_offset + end), hl));
+                        }
+                    }
+                }
+            }
+
+            line_offset = line_offset.saturating_add(line_len);
+        }
+
+        Arc::new(runs)
+    }
+
+    fn highlight_diff(
+        &self,
+        lines: &[DiffPreviewLine],
+        line_limit: usize,
+        language: &str,
+        theme_name: EmbeddedThemeName,
+    ) -> HighlightedDiffLines {
+        let count = lines.len().min(line_limit);
+
+        if count == 0 {
+            return Arc::new(Vec::new());
+        }
+
+        let total_bytes: usize = lines.iter().take(count).map(|line| line.text.len()).sum();
+
+        if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+            return Arc::new(vec![Vec::new(); count]);
+        }
+
+        let Some(syntax) = self.find_syntax(language) else {
+            return Arc::new(vec![Vec::new(); count]);
+        };
+
+        let theme = self.theme_set.get(theme_name);
+
+        let mut old_hl = HighlightLines::new(syntax, theme);
+        let mut new_hl = HighlightLines::new(syntax, theme);
+        let mut out = Vec::with_capacity(count);
+        let mut scratch = String::new();
+
+        for line in lines.iter().take(count) {
+            match line.kind {
+                DiffLineKind::HunkSeparator { .. } => {
+                    old_hl = HighlightLines::new(syntax, theme);
+                    new_hl = HighlightLines::new(syntax, theme);
+
+                    out.push(Vec::new());
+                }
+                DiffLineKind::Context => {
+                    let runs = highlight_single_diff_line(
+                        &mut new_hl,
+                        &self.syntax_set,
+                        line.text.as_ref(),
+                        &mut scratch,
+                    );
+
+                    // Advance old-side state alongside context lines to stay synchronized.
+                    let _ = highlight_single_diff_line(
+                        &mut old_hl,
+                        &self.syntax_set,
+                        line.text.as_ref(),
+                        &mut scratch,
+                    );
+
+                    out.push(runs);
+                }
+                DiffLineKind::Removed => {
+                    out.push(highlight_single_diff_line(
+                        &mut old_hl,
+                        &self.syntax_set,
+                        line.text.as_ref(),
+                        &mut scratch,
+                    ));
+                }
+                DiffLineKind::Added => {
+                    out.push(highlight_single_diff_line(
+                        &mut new_hl,
+                        &self.syntax_set,
+                        line.text.as_ref(),
+                        &mut scratch,
+                    ));
+                }
+            }
+        }
+
+        Arc::new(out)
+    }
+}
+
+fn highlight_single_diff_line(
+    highlighter: &mut HighlightLines<'_>,
+    syntax_set: &SyntaxSet,
+    text: &str,
+    scratch: &mut String,
+) -> Vec<HighlightRun> {
+    if text.is_empty() || text.len() > MAX_HIGHLIGHT_LINE_BYTES {
+        return Vec::new();
+    }
+
+    scratch.clear();
+    scratch.push_str(text);
+    scratch.push('\n');
+
+    let Ok(ranges) = highlighter.highlight_line(scratch.as_str(), syntax_set) else {
+        return Vec::new();
+    };
+
+    let mut runs = Vec::new();
+    let mut cursor = 0usize;
+
+    let max_len = text.len();
+
+    for (style, slice) in ranges {
+        let start = cursor.min(max_len);
+        let end = (cursor + slice.len()).min(max_len);
+
+        cursor = cursor.saturating_add(slice.len());
+
+        if start < end
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
+            && let Some(hl) = syntect_style_to_gpui(style)
+        {
+            runs.push((start..end, hl));
+        }
+    }
+
+    runs
+}
+
+#[derive(Default)]
+struct HighlightCache {
+    map: HashMap<HighlightCacheKey, (CachedHighlightValue, usize)>,
+    order: VecDeque<HighlightCacheKey>,
+    total_bytes: usize,
+    in_flight: HashSet<HighlightCacheKey>,
+}
+
+impl HighlightCache {
+    /// Strictly read-only cache peek safe to call during GPUI `render()`.
+    fn peek(&self, key: &HighlightCacheKey) -> Option<CachedHighlightValue> {
+        self.map.get(key).map(|(value, _)| value.clone())
+    }
+
+    fn mark_in_flight(&mut self, key: HighlightCacheKey) -> bool {
+        if self.map.contains_key(&key) {
+            return false;
+        }
+
+        self.in_flight.insert(key)
+    }
+
+    fn insert(&mut self, key: HighlightCacheKey, value: CachedHighlightValue) {
+        self.in_flight.remove(&key);
+
+        let entry_bytes = value.estimated_bytes();
+
+        if entry_bytes > MAX_HIGHLIGHT_CACHE_BYTES {
+            return;
+        }
+
+        if let Some((_, prev_bytes)) = self.map.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev_bytes);
+
+            self.order.retain(|existing| existing != &key);
+        }
+
+        while self.map.len() >= MAX_HIGHLIGHT_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(entry_bytes) > MAX_HIGHLIGHT_CACHE_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+
+            if let Some((_, freed)) = self.map.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(freed);
+            }
+        }
+
+        self.map.insert(key, (value, entry_bytes));
+        self.order.push_back(key);
+
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.order.clear();
+
+        self.total_bytes = 0;
+
+        self.in_flight.clear();
+    }
+}
+
+static HIGHLIGHT_ENGINE: OnceLock<Arc<HighlightEngine>> = OnceLock::new();
+
+static HIGHLIGHT_CACHE: LazyLock<Mutex<HighlightCache>> =
+    LazyLock::new(|| Mutex::new(HighlightCache::default()));
+
+fn ensure_engine() -> Arc<HighlightEngine> {
+    Arc::clone(HIGHLIGHT_ENGINE.get_or_init(|| Arc::new(HighlightEngine::load())))
+}
+
+/// Returns whether the background syntax packdump has been decompressed yet.
+pub fn is_highlight_engine_loaded() -> bool {
+    HIGHLIGHT_ENGINE.get().is_some()
+}
+
+/// Returns current bounded entry count, estimated byte usage, and engine load status.
+pub fn highlight_cache_stats() -> HighlightCacheStats {
+    let cache = HIGHLIGHT_CACHE.lock();
+
+    HighlightCacheStats {
+        entries: cache.map.len(),
+        total_bytes: cache.total_bytes,
+        engine_loaded: is_highlight_engine_loaded(),
+    }
+}
+
+/// Clears cached highlight runs (without unloading the process-wide syntax packdump).
+pub fn clear_highlight_cache() {
+    HIGHLIGHT_CACHE.lock().clear();
+}
+
+/// Maps the active NiumaTerm theme and appearance to an embedded `two-face` TextMate theme.
+pub fn resolve_syntax_theme(theme: &Theme) -> EmbeddedThemeName {
+    match (theme.id.as_str(), theme.appearance) {
+        ("ocean", ThemeAppearance::Light) => EmbeddedThemeName::CatppuccinLatte,
+        ("ocean", ThemeAppearance::Dark) => EmbeddedThemeName::Nord,
+        ("grove", ThemeAppearance::Light) => EmbeddedThemeName::GruvboxLight,
+        ("grove", ThemeAppearance::Dark) => EmbeddedThemeName::GruvboxDark,
+        (_, ThemeAppearance::Light) => EmbeddedThemeName::Github,
+        (_, ThemeAppearance::Dark) => EmbeddedThemeName::OneHalfDark,
+    }
+}
+
+/// Extracts a language hint token from a file path extension or special filename.
+pub fn language_from_path(path: &str) -> Option<SharedString> {
+    let p = Path::new(path);
+
+    if let Some(ext) = p.extension().and_then(|s| s.to_str())
+        && !ext.is_empty()
+    {
+        return Some(SharedString::from(ext.to_ascii_lowercase()));
+    }
+
+    let file_name = p.file_name().and_then(|s| s.to_str())?;
+
+    match file_name.to_ascii_lowercase().as_str() {
+        "dockerfile" => Some(SharedString::from("dockerfile")),
+        "makefile" => Some(SharedString::from("makefile")),
+        "cargo.lock" => Some(SharedString::from("toml")),
+        _ => None,
+    }
+}
+
+/// Read-only cache lookup for a closed code block; populates `pending` on cache miss.
+///
+/// Unclosed streaming code blocks (`!is_closed`) and oversized blocks (`> 128 KiB`) always stay
+/// plain text and never enqueue highlight work.
+pub fn peek_or_queue_code_highlight(
+    language: Option<&SharedString>,
+    code: &SharedString,
+    is_closed: bool,
+    theme: &Theme,
+    pending: &mut Vec<HighlightRequest>,
+) -> Option<HighlightedCode> {
+    if !is_closed || code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
+        return None;
+    }
+
+    let lang = language?;
+
+    normalize_language_token(lang.as_ref())?;
+
+    let theme_name = resolve_syntax_theme(theme);
+    let key = make_code_key(lang.as_ref(), code.as_ref(), theme_name);
+
+    if let Some(CachedHighlightValue::Code(runs)) = HIGHLIGHT_CACHE.lock().peek(&key) {
+        return Some(runs);
+    }
+
+    pending.push(HighlightRequest::Code {
+        key,
+        language: lang.clone(),
+        code: code.clone(),
+        theme: theme_name,
+    });
+
+    None
+}
+
+/// Read-only cache lookup for an expanded diff card; populates `pending` on cache miss.
+pub fn peek_or_queue_diff_highlight(
+    path: &str,
+    lines: &Arc<Vec<DiffPreviewLine>>,
+    line_limit: usize,
+    theme: &Theme,
+    pending: &mut Vec<HighlightRequest>,
+) -> Option<HighlightedDiffLines> {
+    let count = lines.len().min(line_limit);
+
+    if count == 0 {
+        return None;
+    }
+
+    let lang = language_from_path(path)?;
+
+    normalize_language_token(lang.as_ref())?;
+
+    let total_bytes: usize = lines.iter().take(count).map(|line| line.text.len()).sum();
+
+    if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+        return None;
+    }
+
+    let theme_name = resolve_syntax_theme(theme);
+    let key = make_diff_key(lang.as_ref(), lines, count, theme_name);
+
+    if let Some(CachedHighlightValue::Diff(highlighted)) = HIGHLIGHT_CACHE.lock().peek(&key) {
+        return Some(highlighted);
+    }
+
+    pending.push(HighlightRequest::Diff {
+        key,
+        language: lang,
+        lines: Arc::clone(lines),
+        line_limit: count,
+        theme: theme_name,
+    });
+
+    None
+}
+
+/// Synchronously highlights a code block (loads the lazy engine if needed and stores into cache).
+/// Intended for tests and background worker execution.
+pub fn highlight_code_blocking(
+    language: &str,
+    code: &str,
+    theme_name: EmbeddedThemeName,
+) -> HighlightedCode {
+    if code.is_empty() || code.len() > MAX_HIGHLIGHT_BLOCK_BYTES {
+        return Arc::new(Vec::new());
+    }
+
+    let key = make_code_key(language, code, theme_name);
+
+    if let Some(CachedHighlightValue::Code(runs)) = HIGHLIGHT_CACHE.lock().peek(&key) {
+        return runs;
+    }
+
+    let engine = ensure_engine();
+    let runs = engine.highlight_code(code, language, theme_name);
+
+    HIGHLIGHT_CACHE
+        .lock()
+        .insert(key, CachedHighlightValue::Code(Arc::clone(&runs)));
+
+    runs
+}
+
+/// Dispatches deduplicated background highlight jobs and notifies `target` once results complete.
+pub fn dispatch_highlight_requests<V: 'static>(
+    requests: Vec<HighlightRequest>,
+    target: WeakEntity<V>,
+    cx: &mut App,
+) {
+    if requests.is_empty() {
+        return;
+    }
+
+    let mut queued = Vec::new();
+
+    {
+        let mut cache = HIGHLIGHT_CACHE.lock();
+
+        for req in requests {
+            if cache.mark_in_flight(req.key()) {
+                queued.push(req);
+            }
+        }
+    }
+
+    if queued.is_empty() {
+        return;
+    }
+
+    let bg_task = cx.background_executor().spawn(async move {
+        let engine = ensure_engine();
+
+        let mut finished = Vec::with_capacity(queued.len());
+
+        for req in queued {
+            match req {
+                HighlightRequest::Code {
+                    key,
+                    language,
+                    code,
+                    theme,
+                } => {
+                    let runs = engine.highlight_code(code.as_ref(), language.as_ref(), theme);
+
+                    finished.push((key, CachedHighlightValue::Code(runs)));
+                }
+                HighlightRequest::Diff {
+                    key,
+                    language,
+                    lines,
+                    line_limit,
+                    theme,
+                } => {
+                    let highlighted =
+                        engine.highlight_diff(&lines, line_limit, language.as_ref(), theme);
+
+                    finished.push((key, CachedHighlightValue::Diff(highlighted)));
+                }
+            }
+        }
+
+        let mut cache = HIGHLIGHT_CACHE.lock();
+
+        for (key, value) in finished {
+            cache.insert(key, value);
+        }
+    });
+
+    cx.spawn(async move |cx| {
+        bg_task.await;
+
+        let _ = target.update(cx, |_view, cx| {
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn make_code_key(language: &str, code: &str, theme: EmbeddedThemeName) -> HighlightCacheKey {
+    let norm = normalize_language_token(language).unwrap_or(language);
+
+    let mut sip = DefaultHasher::new();
+
+    CacheKind::Code.hash(&mut sip);
+    norm.hash(&mut sip);
+    code.hash(&mut sip);
+    theme.hash(&mut sip);
+
+    let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+
+    fnv_mix(&mut fnv, norm.as_bytes());
+    fnv_mix(&mut fnv, &[0xff]);
+    fnv_mix(&mut fnv, code.as_bytes());
+
+    HighlightCacheKey {
+        kind: CacheKind::Code,
+        sip_hash: sip.finish(),
+        fnv_hash: fnv,
+        byte_len: code.len(),
+        theme,
+    }
+}
+
+fn make_diff_key(
+    language: &str,
+    lines: &[DiffPreviewLine],
+    count: usize,
+    theme: EmbeddedThemeName,
+) -> HighlightCacheKey {
+    let norm = normalize_language_token(language).unwrap_or(language);
+
+    let mut sip = DefaultHasher::new();
+
+    CacheKind::Diff.hash(&mut sip);
+    norm.hash(&mut sip);
+    count.hash(&mut sip);
+    theme.hash(&mut sip);
+
+    let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+    let mut byte_len = 0usize;
+
+    fnv_mix(&mut fnv, norm.as_bytes());
+    fnv_mix(&mut fnv, &[0xfe]);
+
+    for line in lines.iter().take(count) {
+        let kind_tag = match line.kind {
+            DiffLineKind::Context => 1u8,
+            DiffLineKind::Added => 2u8,
+            DiffLineKind::Removed => 3u8,
+            DiffLineKind::HunkSeparator { .. } => 4u8,
+        };
+
+        kind_tag.hash(&mut sip);
+        line.text.hash(&mut sip);
+
+        fnv_mix(&mut fnv, &[kind_tag]);
+        fnv_mix(&mut fnv, line.text.as_bytes());
+        fnv_mix(&mut fnv, &[0]);
+
+        byte_len = byte_len.saturating_add(line.text.len());
+    }
+
+    HighlightCacheKey {
+        kind: CacheKind::Diff,
+        sip_hash: sip.finish(),
+        fnv_hash: fnv,
+        byte_len,
+        theme,
+    }
+}
+
+fn fnv_mix(state: &mut u64, bytes: &[u8]) {
+    for &byte in bytes {
+        *state ^= u64::from(byte);
+        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+fn normalize_language_token(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim().trim_start_matches('.');
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let token = match trimmed {
+        "rust" | "Rust" | "RUST" | "rs" => "rs",
+        "typescript" | "TypeScript" | "ts" => "ts",
+        "tsx" | "TSX" => "tsx",
+        "javascript" | "JavaScript" | "js" | "mjs" | "cjs" => "js",
+        "jsx" | "JSX" => "jsx",
+        "python" | "Python" | "py" | "py3" => "py",
+        "shell" | "bash" | "zsh" | "sh" => "sh",
+        "yaml" | "yml" => "yaml",
+        "markdown" | "md" => "md",
+        "json" | "jsonc" | "jsonl" => "json",
+        "toml" => "toml",
+        "golang" | "go" => "go",
+        "cpp" | "c++" | "cxx" | "cc" | "hpp" => "cpp",
+        "c" | "h" => "c",
+        "html" | "htm" => "html",
+        "css" => "css",
+        "scss" => "scss",
+        "sql" => "sql",
+        "swift" => "swift",
+        "kotlin" | "kt" => "kt",
+        "java" => "java",
+        "ruby" | "rb" => "rb",
+        "diff" | "patch" => "diff",
+        "xml" | "svg" => "xml",
+        "dockerfile" | "Dockerfile" => "Dockerfile",
+        "makefile" | "Makefile" => "Makefile",
+        "text" | "plain" | "plaintext" | "txt" => return None,
+        other => other,
+    };
+
+    Some(token)
+}
+
+fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
+    let fg = style.foreground;
+
+    let color: Hsla = Rgba {
+        r: f32::from(fg.r) / 255.0,
+        g: f32::from(fg.g) / 255.0,
+        b: f32::from(fg.b) / 255.0,
+        a: f32::from(fg.a) / 255.0,
+    }
+    .into();
+
+    let font_weight = style
+        .font_style
+        .contains(SyntectFontStyle::BOLD)
+        .then_some(FontWeight::SEMIBOLD);
+
+    let font_style = style
+        .font_style
+        .contains(SyntectFontStyle::ITALIC)
+        .then_some(FontStyle::Italic);
+
+    Some(HighlightStyle {
+        color: Some(color),
+        font_weight,
+        font_style,
+        ..HighlightStyle::default()
+    })
+}

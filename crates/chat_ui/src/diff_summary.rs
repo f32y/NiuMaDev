@@ -13,6 +13,7 @@ use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::TurnFooterRow;
+use crate::highlight::HighlightRequest;
 
 /// Critically damped spring curve shared by message action bar fade-in and fade-out transitions.
 pub(crate) const ACTION_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
@@ -43,6 +44,7 @@ pub struct TurnFooterRenderContext<'a> {
 pub fn render_turn_footer(
     row: &TurnFooterRow,
     ctx: &TurnFooterRenderContext<'_>,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -50,7 +52,13 @@ pub fn render_turn_footer(
     let mut stack = div().flex().flex_col().w_full();
 
     if !row.diff_files.is_empty() {
-        stack = stack.child(render_diff_summary_card(row, ctx, theme, cx));
+        stack = stack.child(render_diff_summary_card(
+            row,
+            ctx,
+            theme,
+            pending_highlights,
+            cx,
+        ));
     }
 
     stack = stack.child(render_micro_action_row(row, ctx, theme, cx));
@@ -62,6 +70,7 @@ fn render_diff_summary_card(
     row: &TurnFooterRow,
     ctx: &TurnFooterRenderContext<'_>,
     theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let is_open = ctx.expanded_diff_footers.contains(&row.key);
@@ -286,7 +295,8 @@ fn render_diff_summary_card(
                     on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
                 };
 
-                file_list = file_list.child(render_diff_card(file, &diff_ctx, cx));
+                file_list =
+                    file_list.child(render_diff_card(file, &diff_ctx, pending_highlights, cx));
             }
         }
 

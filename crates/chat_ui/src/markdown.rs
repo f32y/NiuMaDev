@@ -14,6 +14,8 @@ use gpui::{
 use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tr};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
+
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -836,6 +838,7 @@ pub struct MarkdownRenderContext<'a> {
 pub fn render_markdown_blocks(
     blocks: &[MarkdownBlock],
     ctx: &MarkdownRenderContext<'_>,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -843,7 +846,14 @@ pub fn render_markdown_blocks(
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.iter().enumerate() {
-        column = column.child(render_markdown_block(block, idx, ctx, theme, cx));
+        column = column.child(render_markdown_block(
+            block,
+            idx,
+            ctx,
+            theme,
+            pending_highlights,
+            cx,
+        ));
     }
 
     column.into_any_element()
@@ -854,6 +864,7 @@ fn render_markdown_block(
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let chat_size = theme.typography.chat_font_size;
@@ -898,6 +909,7 @@ fn render_markdown_block(
             block_idx,
             ctx,
             theme,
+            pending_highlights,
             cx,
         ),
         MarkdownBlock::List {
@@ -960,6 +972,7 @@ fn render_markdown_block(
                         block_idx * 31 + item_idx * 7 + child_idx + 1,
                         ctx,
                         theme,
+                        pending_highlights,
                         cx,
                     ));
                 }
@@ -994,6 +1007,7 @@ fn render_markdown_block(
                     block_idx * 17 + idx + 1,
                     ctx,
                     theme,
+                    pending_highlights,
                     cx,
                 ));
             }
@@ -1074,6 +1088,7 @@ fn render_code_block(
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
@@ -1100,6 +1115,21 @@ fn render_code_block(
         SharedString::from(truncated)
     } else {
         code.clone()
+    };
+
+    let highlighted_runs = peek_or_queue_code_highlight(
+        language,
+        &visible_code,
+        is_closed,
+        theme,
+        pending_highlights,
+    );
+
+    let code_body_el: AnyElement = match highlighted_runs {
+        Some(runs) if !runs.is_empty() => StyledText::new(visible_code)
+            .with_highlights(runs.iter().cloned())
+            .into_any_element(),
+        _ => visible_code.into_any_element(),
     };
 
     let hover_bg = theme.bg_control_hover;
@@ -1167,7 +1197,7 @@ fn render_code_block(
                 .text_size(px(code_font_size))
                 .line_height(px(code_font_size * 1.55))
                 .text_color(theme.fg_primary)
-                .child(visible_code),
+                .child(code_body_el),
         );
 
     if hidden_lines > 0 || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES) {

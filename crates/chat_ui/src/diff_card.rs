@@ -5,11 +5,12 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
 use crate::diff_stats::{DiffLineKind, FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
+use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -30,6 +31,7 @@ pub struct DiffCardRenderContext {
 pub fn render_diff_card(
     file: &FileDiffSummary,
     ctx: &DiffCardRenderContext,
+    pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -150,6 +152,14 @@ pub fn render_diff_card(
         total_lines.min(INITIAL_VISIBLE_DIFF_LINES)
     };
 
+    let highlighted_lines = peek_or_queue_diff_highlight(
+        file.path.as_ref(),
+        &file.lines,
+        visible_limit,
+        theme,
+        pending_highlights,
+    );
+
     let mut body = div()
         .flex()
         .flex_col()
@@ -159,7 +169,7 @@ pub fn render_diff_card(
         .text_size(px(code_size))
         .line_height(px(18.0));
 
-    for line in file.lines.iter().take(visible_limit) {
+    for (line_idx, line) in file.lines.iter().take(visible_limit).enumerate() {
         match line.kind {
             DiffLineKind::HunkSeparator { omitted } => {
                 let omitted_label = if omitted > 0 {
@@ -213,6 +223,16 @@ pub fn render_diff_card(
                 let old_num = line.old_line.map_or_else(String::new, |n| n.to_string());
                 let new_num = line.new_line.map_or_else(String::new, |n| n.to_string());
 
+                let code_el: AnyElement = match highlighted_lines
+                    .as_ref()
+                    .and_then(|lines| lines.get(line_idx))
+                {
+                    Some(runs) if !runs.is_empty() => StyledText::new(line.text.clone())
+                        .with_highlights(runs.iter().cloned())
+                        .into_any_element(),
+                    _ => line.text.clone().into_any_element(),
+                };
+
                 body = body.child(
                     div()
                         .flex()
@@ -251,13 +271,7 @@ pub fn render_diff_card(
                                 .text_color(marker_fg)
                                 .child(marker),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_color(text_fg)
-                                .child(line.text.clone()),
-                        ),
+                        .child(div().flex_1().min_w_0().text_color(text_fg).child(code_el)),
                 );
             }
         }

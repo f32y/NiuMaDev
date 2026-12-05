@@ -16,6 +16,12 @@ pub use crate::grouper::{
     SubagentEntry, SubagentGroupRow, TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow,
     WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
 };
+pub use crate::highlight::{
+    HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
+    MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, clear_highlight_cache,
+    highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
+    peek_or_queue_code_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
+};
 pub use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,
     MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
@@ -27,6 +33,7 @@ pub mod diff_card;
 pub mod diff_stats;
 pub mod diff_summary;
 pub mod grouper;
+pub mod highlight;
 pub mod markdown;
 pub mod user_bubble;
 pub mod work_group;
