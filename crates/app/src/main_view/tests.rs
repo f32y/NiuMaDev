@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Keystroke, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui::{
+    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
+};
 use gpui_tokio::Tokio;
 use nmt_chat_ui::PreparedRow;
 use nmt_protocol::chat::{
@@ -1554,5 +1556,77 @@ async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppConte
     assert!(
         cached_count <= MAX_CACHED_BACKGROUND_VIEWS,
         "cached chat panes ({cached_count}) must not exceed MAX_CACHED_BACKGROUND_VIEWS"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Demo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chats_before = store.read_with(visual_cx, |store, _| store.chats().len());
+
+    assert!(
+        !store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
+        "workspace should start expanded"
+    );
+
+    let plus_selector: &'static str =
+        Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
+
+    let plus_bounds = visual_cx
+        .debug_bounds(plus_selector)
+        .expect("workspace plus button should be laid out");
+
+    visual_cx.simulate_click(plus_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        assert_eq!(
+            store.chats().len(),
+            chats_before + 1,
+            "clicking workspace plus button must create a new chat"
+        );
+        assert!(
+            !store.is_workspace_collapsed(&ws.id),
+            "clicking workspace plus button must not collapse the workspace list"
+        );
+    });
+
+    let toggle_selector: &'static str =
+        Box::leak(format!("ws-toggle:{}", ws.id.as_str()).into_boxed_str());
+
+    let toggle_bounds = visual_cx
+        .debug_bounds(toggle_selector)
+        .expect("workspace toggle header should be laid out");
+
+    visual_cx.simulate_click(toggle_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
+        "clicking workspace header label should still collapse the workspace list"
     );
 }

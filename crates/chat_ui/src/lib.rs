@@ -8,9 +8,9 @@ pub use crate::diff_stats::{
 pub use crate::diff_summary::format_exact_timestamp;
 pub use crate::grouper::{
     AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, GrouperUpdate, NoticeRow,
-    PendingStatusRow, PreparedRow, QuestionAnswerRow, SemanticWorkGroup, SubagentEntry,
-    SubagentGroupRow, TranscriptGrouper, TurnFooterRow, UserRow, WorkGroupRow, WorkPreviewLine,
-    WorkStep, format_elapsed_duration,
+    PendingStatusInput, PendingStatusRow, PreparedRow, QuestionAnswerRow, SemanticWorkGroup,
+    SubagentEntry, SubagentGroupRow, TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow,
+    WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
 };
 pub use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,

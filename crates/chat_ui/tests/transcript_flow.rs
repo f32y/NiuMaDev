@@ -541,9 +541,24 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
         ));
     });
 
+    // Finish turn 1 before verifying rollback on a failed turn 2 prompt.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                }],
+            }],
+            cx,
+        );
+    });
+
     // Rollback on another failed prompt removes it cleanly.
     let failed_id = pane.update(visual_cx, |pane, cx| {
-        pane.push_optimistic_user_message("Will fail".to_string(), Some("Working...".into()), cx)
+        pane.push_optimistic_user_message("Will fail".to_string(), None, cx)
     });
 
     assert_ne!(pending_id, failed_id);
@@ -918,4 +933,235 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
             Some(MessageActionTarget::User(_))
         ));
     });
+}
+
+#[gpui::test]
+async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupted_on_cancel(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-work-and-interrupt");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    // Turn 1: tool call already Completed, yet agent is still actively prompting.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Run diagnostics", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Read,
+                        ToolCallStatus::Completed,
+                        "Read Cargo.toml",
+                        None,
+                        1_750_000_001_000,
+                    ),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Work".to_string(),
+                    active_turn_started_at_ms: Some(1_750_000_000_000),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.row_count(),
+            2,
+            "streaming WorkGroup owns the bottom status without duplicating PendingStatus"
+        );
+
+        match pane.rows()[1].as_ref() {
+            PreparedRow::WorkGroup(work) => {
+                assert!(
+                    work.streaming,
+                    "trailing WorkGroup must stay streaming while turn is active"
+                );
+                assert_eq!(work.outcome, None);
+                assert_eq!(work.ended_at_ms, None);
+            }
+            other => panic!("expected streaming WorkGroup at row 1, got {other:?}"),
+        }
+    });
+
+    // Normal completion transitions the WorkGroup to settled Completed (`Worked for ...`).
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 2,
+                        delete_count: 0,
+                        items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                            id: TranscriptItemId::from("ts1"),
+                            turn: 1,
+                            status: TurnOutcome::Completed,
+                            started_at_ms: 1_750_000_000_000,
+                            ended_at_ms: 1_750_000_006_000,
+                            duration_ms: 6_000,
+                            created_at_ms: 1_750_000_006_000,
+                        }))],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        match pane.rows()[1].as_ref() {
+            PreparedRow::WorkGroup(work) => {
+                assert!(!work.streaming);
+                assert_eq!(work.outcome, Some(TurnOutcome::Completed));
+                assert_eq!(work.ended_at_ms, Some(1_750_000_006_000));
+            }
+            other => panic!("expected settled WorkGroup at row 1, got {other:?}"),
+        }
+
+        assert!(
+            !pane
+                .rows()
+                .iter()
+                .any(|row| matches!(row.as_ref(), PreparedRow::TurnInterrupted(_)))
+        );
+    });
+
+    // Turn 2: interrupted mid-work settles WorkGroup as Cancelled (not Worked for) and inserts Interrupted row.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 3,
+                        delete_count: 0,
+                        items: vec![
+                            user_item("u2", 2, "Long task", 1_750_000_010_000),
+                            tool_item(
+                                "t2",
+                                2,
+                                ToolCallKind::Execute,
+                                ToolCallStatus::InProgress,
+                                "cargo test",
+                                None,
+                                1_750_000_011_000,
+                            ),
+                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                                id: TranscriptItemId::from("ts2"),
+                                turn: 2,
+                                status: TurnOutcome::Cancelled,
+                                started_at_ms: 1_750_000_010_000,
+                                ended_at_ms: 1_750_000_015_000,
+                                duration_ms: 5_000,
+                                created_at_ms: 1_750_000_015_000,
+                            })),
+                        ],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert!(matches!(
+            pane.rows()[3].as_ref(),
+            PreparedRow::WorkGroup(work)
+                if !work.streaming && work.outcome == Some(TurnOutcome::Cancelled)
+        ));
+        assert!(matches!(
+            pane.rows()[4].as_ref(),
+            PreparedRow::TurnInterrupted(row) if row.turn == 2
+        ));
+    });
+
+    assert!(
+        visual_cx
+            .debug_bounds("turn-interrupted:turn-interrupted-2")
+            .is_some(),
+        "Interrupted message row must render after cancellation"
+    );
+
+    // Turn 3: interrupted before any tool or assistant output still inserts Interrupted row.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 6,
+                        delete_count: 0,
+                        items: vec![
+                            user_item("u3", 3, "Cancel right away", 1_750_000_020_000),
+                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                                id: TranscriptItemId::from("ts3"),
+                                turn: 3,
+                                status: TurnOutcome::Cancelled,
+                                started_at_ms: 1_750_000_020_000,
+                                ended_at_ms: 1_750_000_021_000,
+                                duration_ms: 1_000,
+                                created_at_ms: 1_750_000_021_000,
+                            })),
+                        ],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("turn-interrupted:turn-interrupted-3")
+            .is_some(),
+        "Interrupted row must render even when cancelled before output"
+    );
 }

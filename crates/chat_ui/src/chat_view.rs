@@ -5,12 +5,12 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FollowMode, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, list, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, list, px,
 };
 use nmt_protocol::chat::{
     BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, NoticeLevel,
@@ -23,8 +23,9 @@ use nmt_ui::{ActiveTheme, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme
 
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::grouper::{
-    BackgroundTaskGroupRow, GrouperUpdate, NoticeRow, PreparedRow, QuestionAnswerRow,
-    SubagentGroupRow, TranscriptGrouper,
+    BackgroundTaskGroupRow, GrouperUpdate, NoticeRow, PendingStatusInput, PreparedRow,
+    QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
+    format_elapsed_duration,
 };
 use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
 use crate::user_bubble::render_user_bubble;
@@ -159,6 +160,7 @@ pub struct ChatView {
     items: Vec<TranscriptItem>,
     pending_user_messages: Vec<UserMessageItem>,
     pending_status_label: Option<SharedString>,
+    optimistic_turn_started_at_ms: Option<u64>,
     next_optimistic_seq: u64,
     cursor: ViewCursor,
     slots: ViewSlots,
@@ -173,6 +175,7 @@ pub struct ChatView {
     show_scroll_to_bottom: bool,
     loading_older_history: bool,
     metrics_tracker: TurnMetricsTracker,
+    elapsed_ticker: Option<Task<()>>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -250,6 +253,7 @@ impl ChatView {
             items: Vec::new(),
             pending_user_messages: Vec::new(),
             pending_status_label: None,
+            optimistic_turn_started_at_ms: None,
             next_optimistic_seq: 0,
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
@@ -264,6 +268,7 @@ impl ChatView {
             show_scroll_to_bottom: false,
             loading_older_history: false,
             metrics_tracker: TurnMetricsTracker::default(),
+            elapsed_ticker: None,
             render_count: Cell::new(0),
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -437,6 +442,7 @@ impl ChatView {
         self.next_optimistic_seq = self.next_optimistic_seq.saturating_add(1);
 
         let id = TranscriptItemId::from(format!("optimistic-user-{}", self.next_optimistic_seq));
+        let created_at = now_ms();
 
         let next_turn = self
             .items
@@ -449,10 +455,11 @@ impl ChatView {
             text,
             attachments: Vec::new(),
             references: None,
-            created_at_ms: now_ms(),
+            created_at_ms: created_at,
         });
 
         self.pending_status_label = status_label;
+        self.optimistic_turn_started_at_ms = Some(created_at);
 
         if self.slots.phase == ChatPhase::Idle {
             self.slots.phase = ChatPhase::Starting;
@@ -464,6 +471,8 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+
+        self.sync_elapsed_ticker(cx);
 
         cx.notify();
 
@@ -483,9 +492,15 @@ impl ChatView {
 
         let cleared_status = self.pending_status_label.take().is_some();
 
-        if self.pending_user_messages.is_empty() && self.slots.phase == ChatPhase::Starting {
-            self.slots.phase = ChatPhase::Idle;
+        if self.pending_user_messages.is_empty() {
+            self.optimistic_turn_started_at_ms = None;
+
+            if self.slots.phase == ChatPhase::Starting {
+                self.slots.phase = ChatPhase::Idle;
+            }
         }
+
+        self.sync_elapsed_ticker(cx);
 
         if self.pending_user_messages.len() != before || cleared_status {
             let update = self.reconcile_rows();
@@ -496,17 +511,74 @@ impl ChatView {
         }
     }
 
+    fn effective_turn_started_at_ms(&self) -> Option<u64> {
+        self.slots
+            .active_turn_started_at_ms
+            .or(self.optimistic_turn_started_at_ms)
+            .or_else(|| self.items.last().map(TranscriptItem::created_at_ms))
+    }
+
+    fn active_pending_status(&self) -> Option<PendingStatusInput> {
+        if !self.is_turn_active() {
+            return None;
+        }
+
+        Some(PendingStatusInput {
+            label: self.pending_status_label.clone(),
+            started_at_ms: self.effective_turn_started_at_ms(),
+            stopping: self.slots.phase == ChatPhase::Cancelling,
+        })
+    }
+
+    fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
+        if !self.is_turn_active() {
+            self.elapsed_ticker = None;
+
+            return;
+        }
+
+        if self.elapsed_ticker.is_some() {
+            return;
+        }
+
+        self.elapsed_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+
+                let keep_running = this
+                    .update(cx, |this, cx| {
+                        if !this.is_turn_active() {
+                            this.elapsed_ticker = None;
+
+                            return false;
+                        }
+
+                        cx.notify();
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn reconcile_rows(&mut self) -> GrouperUpdate {
+        let pending_status = self.active_pending_status();
+
         self.grouper.reconcile_with_pending(
             &self.items,
             &self.pending_user_messages,
-            self.pending_status_label.as_ref(),
+            pending_status.as_ref(),
             &self.slots.plan,
             self.is_turn_active(),
         )
     }
 
-    fn clear_acknowledged_pending(&mut self, arrived_user_text: &str, working_label: SharedString) {
+    fn clear_acknowledged_pending(&mut self, arrived_user_text: &str) {
         if let Some(pos) = self
             .pending_user_messages
             .iter()
@@ -514,9 +586,7 @@ impl ChatView {
         {
             self.pending_user_messages.remove(pos);
 
-            if self.pending_status_label.is_some() {
-                self.pending_status_label = Some(working_label);
-            }
+            self.pending_status_label = None;
         }
     }
 
@@ -538,8 +608,6 @@ impl ChatView {
         }
 
         if !self.pending_user_messages.is_empty() {
-            let working = tr!(cx, "chat.working");
-
             let recent_texts: Vec<String> = self
                 .items
                 .iter()
@@ -552,7 +620,7 @@ impl ChatView {
                 .collect();
 
             for text in recent_texts {
-                self.clear_acknowledged_pending(&text, working.clone());
+                self.clear_acknowledged_pending(&text);
             }
         }
 
@@ -561,6 +629,7 @@ impl ChatView {
             ChatPhase::Idle | ChatPhase::Starting | ChatPhase::Prompting
         ) {
             self.pending_status_label = None;
+            self.optimistic_turn_started_at_ms = None;
         }
 
         let update = self.reconcile_rows();
@@ -569,6 +638,8 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+
+        self.sync_elapsed_ticker(cx);
 
         cx.emit(ChatViewEvent::SlotsChanged {
             chat_id: self.chat_id.clone(),
@@ -669,19 +740,15 @@ impl ChatView {
 
                             let local_end = (local_start + *delete_count).min(self.items.len());
 
-                            let working = tr!(cx, "chat.working");
-
                             for incoming in items {
                                 match incoming {
                                     TranscriptItem::TurnStatus(status) => {
                                         turn_settled_at = Some(status.ended_at_ms);
                                         self.pending_status_label = None;
+                                        self.optimistic_turn_started_at_ms = None;
                                     }
                                     TranscriptItem::UserMessage(user) => {
-                                        self.clear_acknowledged_pending(
-                                            &user.text,
-                                            working.clone(),
-                                        );
+                                        self.clear_acknowledged_pending(&user.text);
                                     }
                                     TranscriptItem::AssistantMessage(_)
                                     | TranscriptItem::Thought(_)
@@ -713,6 +780,7 @@ impl ChatView {
             let update = self.reconcile_rows();
 
             self.apply_list_update(update, false);
+            self.sync_elapsed_ticker(cx);
         }
 
         if summary.phase_changed || summary.title_changed || summary.composer_slots_changed {
@@ -779,6 +847,7 @@ impl ChatView {
 
                     if is_terminal_phase || is_idle_after_ack {
                         self.pending_status_label = None;
+                        self.optimistic_turn_started_at_ms = None;
                     }
 
                     if was_prompting && !still_prompting {
@@ -1246,21 +1315,38 @@ impl ChatView {
 
                 render_turn_footer(footer, &footer_ctx, cx)
             }
+            PreparedRow::TurnInterrupted(interrupted) => {
+                render_turn_interrupted_row(interrupted, cx)
+            }
             PreparedRow::Notice(notice) => render_notice_row(notice, cx),
             PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, cx),
             PreparedRow::SubagentGroup(group) => render_subagent_group_row(group, cx),
             PreparedRow::BackgroundTaskGroup(group) => render_background_task_group_row(group, cx),
-            PreparedRow::PendingStatus(status) => div()
-                .flex()
-                .items_center()
-                .min_h(px(24.0))
-                .my(px(6.0))
-                .child(
-                    ShimmerText::new(status.key.clone(), status.label.clone())
-                        .active(true)
-                        .font_size(px(13.0)),
-                )
-                .into_any_element(),
+            PreparedRow::PendingStatus(status) => {
+                let label = if status.stopping {
+                    tr!(cx, "chat.stopping")
+                } else if let Some(custom) = &status.label {
+                    custom.clone()
+                } else if let Some(started_at) = status.started_at_ms {
+                    let duration = format_elapsed_duration(now_ms().saturating_sub(started_at));
+
+                    tr!(cx, "chat.working_for", duration = duration)
+                } else {
+                    tr!(cx, "chat.working")
+                };
+
+                div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(24.0))
+                    .my(px(6.0))
+                    .child(
+                        ShimmerText::new(status.key.clone(), label)
+                            .active(true)
+                            .font_size(px(13.0)),
+                    )
+                    .into_any_element()
+            }
         };
 
         let mut column = div().w_full().mx_auto();
@@ -1655,12 +1741,43 @@ fn render_background_task_group_row(group: &BackgroundTaskGroupRow, cx: &App) ->
     col.into_any_element()
 }
 
+fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+
+    div()
+        .debug_selector({
+            let key = row.key.clone();
+
+            move || format!("turn-interrupted:{key}")
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .my(px(4.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(8.0))
+        .bg(theme.bg_control)
+        .text_size(px(12.5))
+        .line_height(px(18.0))
+        .text_color(theme.fg_muted)
+        .child(
+            Icon::new(IconName::Square)
+                .size(px(11.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.interrupted"))
+        .into_any_element()
+}
+
 fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
     for (idx, row) in rows.iter().enumerate().rev() {
         match row.as_ref() {
             PreparedRow::TurnFooter(_) | PreparedRow::UserMessage(_) => return Some(idx),
             PreparedRow::AssistantMarkdown(_) | PreparedRow::WorkGroup(_) => return None,
-            PreparedRow::Notice(_)
+            PreparedRow::TurnInterrupted(_)
+            | PreparedRow::Notice(_)
             | PreparedRow::QuestionAnswer(_)
             | PreparedRow::SubagentGroup(_)
             | PreparedRow::BackgroundTaskGroup(_)

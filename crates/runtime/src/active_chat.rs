@@ -833,6 +833,7 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::LastModelActivityAtMs(Some(ended_at_ms)));
 
             let turn = core.turn_counter;
+            let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
 
             let (turn_outcome, next_phase, pause_reason) = match result {
                 Ok(outcome) => {
@@ -841,13 +842,15 @@ impl ActiveChat {
                             .replace_slot(ViewSlotPatch::Usage(Some(usage)));
                     }
 
-                    match outcome.stop_reason {
-                        PromptStopReason::Cancelled => (
+                    if matches!(outcome.stop_reason, PromptStopReason::Cancelled) || was_cancelling
+                    {
+                        (
                             TurnOutcome::Cancelled,
                             ChatPhase::Ready,
                             Some(QueuePauseReason::Cancelled),
-                        ),
-                        _ => (TurnOutcome::Completed, ChatPhase::Ready, None),
+                        )
+                    } else {
+                        (TurnOutcome::Completed, ChatPhase::Ready, None)
                     }
                 }
                 Err(error) => {

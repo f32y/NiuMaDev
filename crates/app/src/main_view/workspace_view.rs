@@ -575,15 +575,13 @@ impl WorkspaceView {
                         | ChatPhase::Replaying
                 );
 
-                let status_label = if !is_live {
-                    Some(tr!(
+                let status_label = (!is_live).then(|| {
+                    tr!(
                         cx,
                         "chat.starting_provider",
                         provider = provider.name.as_str()
-                    ))
-                } else {
-                    Some(tr!(cx, "chat.working"))
-                };
+                    )
+                });
 
                 let optimistic_entry = if !is_running {
                     self.cached_views.get(&chat.chat_id).map(|entry| {

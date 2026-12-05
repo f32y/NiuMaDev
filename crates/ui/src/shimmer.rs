@@ -1,9 +1,12 @@
-use std::ops::Range;
+use std::panic::Location;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, ElementId, FontWeight, HighlightStyle, Hsla, IntoElement,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, StyledText, Window, div, px,
+    Animation, AnimationExt, App, Bounds, DecorationRun, Element, ElementId, FontFeatures,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement,
+    LayoutId, LineLayout, ParentElement, Pixels, RenderOnce, SharedString, Style, TextAlign,
+    TextRun, Window, div, px, size,
 };
 
 use crate::theme::{ActiveTheme, blend_hsla};
@@ -11,9 +14,14 @@ use crate::theme::{ActiveTheme, blend_hsla};
 const SHIMMER_DURATION_MS: u64 = 1800;
 const SHIMMER_MAX_FPS: f32 = 30.0;
 const SHIMMER_BAND_HALF_WIDTH: f32 = 0.24;
-const SHIMMER_QUANTIZE_LEVELS: f32 = 6.0;
+const SHIMMER_QUANTIZE_LEVELS: f32 = 12.0;
+
+static TABULAR_FEATURES: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_string(), 1)])));
 
 /// Muted status label with a low-power sweeping highlight band for active streaming states.
+/// Shapes the full label in one `TextRun` and varies per-character `DecorationRun` colors so
+/// kerning and glyph positions never shift during the shimmer sweep.
 /// Renders static muted text with zero frame scheduling when `active` is false or
 /// `App::reduce_motion` is enabled.
 #[derive(IntoElement)]
@@ -77,10 +85,15 @@ impl RenderOnce for ShimmerText {
 
         if !self.active || text.is_empty() || cx.reduce_motion() {
             return div()
-                .text_size(font_size)
-                .font_weight(font_weight)
-                .text_color(base_color)
-                .child(text)
+                .debug_selector(|| "shimmer-text".to_string())
+                .child(ShimmerLineElement {
+                    text,
+                    font_size,
+                    font_weight,
+                    base_color,
+                    highlight_color,
+                    phase: None,
+                })
                 .into_any_element();
         }
 
@@ -89,25 +102,146 @@ impl RenderOnce for ShimmerText {
             .with_max_fps(SHIMMER_MAX_FPS);
 
         div()
-            .text_size(font_size)
-            .font_weight(font_weight)
-            .text_color(base_color)
+            .debug_selector(|| "shimmer-text".to_string())
             .with_animation(self.id, anim, move |el, phase| {
-                let highlights =
-                    build_shimmer_highlights(&text, phase, base_color, highlight_color);
-
-                el.child(StyledText::new(text.clone()).with_highlights(highlights))
+                el.child(ShimmerLineElement {
+                    text: text.clone(),
+                    font_size,
+                    font_weight,
+                    base_color,
+                    highlight_color,
+                    phase: Some(phase),
+                })
             })
             .into_any_element()
     }
 }
 
-fn build_shimmer_highlights(
+struct ShimmerLineElement {
+    text: SharedString,
+    font_size: Pixels,
+    font_weight: FontWeight,
+    base_color: Hsla,
+    highlight_color: Hsla,
+    phase: Option<f32>,
+}
+
+impl Element for ShimmerLineElement {
+    type RequestLayoutState = (Arc<LineLayout>, Pixels);
+
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let text_style = window.text_style();
+
+        let mut font = text_style.font();
+
+        font.weight = self.font_weight;
+        font.features = TABULAR_FEATURES.clone();
+
+        // Shape the entire string in one single TextRun so moving shimmer color boundaries
+        // never break kerning pairs or subpixel glyph positioning.
+        let layout = window.text_system().layout_line(
+            self.text.clone(),
+            self.font_size,
+            &[TextRun {
+                len: self.text.len(),
+                font,
+                color: self.base_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        );
+
+        let line_height = text_style
+            .line_height
+            .to_pixels(self.font_size.into(), window.rem_size())
+            .max(layout.ascent + layout.descent)
+            .ceil();
+
+        let style = Style {
+            size: size(layout.width.ceil().into(), line_height.into()),
+            flex_shrink: 0.0,
+            ..Style::default()
+        };
+
+        let layout_id = window.request_layout(style, [], cx);
+
+        (layout_id, (layout, line_height))
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (layout, line_height): &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.text.is_empty() {
+            return;
+        }
+
+        let decoration_runs = match self.phase {
+            Some(phase) => {
+                build_shimmer_decorations(&self.text, phase, self.base_color, self.highlight_color)
+            }
+            None => vec![DecorationRun {
+                len: self.text.len() as u32,
+                color: self.base_color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+        };
+
+        let _ = layout.paint(
+            bounds.origin,
+            *line_height,
+            TextAlign::Left,
+            Some(bounds.size.width),
+            &decoration_runs,
+            window,
+            cx,
+        );
+    }
+}
+
+fn build_shimmer_decorations(
     text: &str,
     phase: f32,
     base_color: Hsla,
     highlight_color: Hsla,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+) -> Vec<DecorationRun> {
     let char_count = text.chars().count();
 
     if char_count == 0 {
@@ -117,11 +251,12 @@ fn build_shimmer_highlights(
     let center = -0.25 + phase * 1.5;
     let denom = (char_count.saturating_sub(1)).max(1) as f32;
 
-    let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-    let mut active_range: Option<(usize, usize, u8)> = None;
+    let mut runs: Vec<DecorationRun> = Vec::new();
+    let mut active_len: u32 = 0;
+    let mut active_level: Option<u8> = None;
 
-    for (idx, (byte_start, ch)) in text.char_indices().enumerate() {
-        let byte_end = byte_start + ch.len_utf8();
+    for (idx, ch) in text.chars().enumerate() {
+        let char_len = ch.len_utf8() as u32;
         let pos = idx as f32 / denom;
         let distance = (pos - center).abs();
 
@@ -134,71 +269,84 @@ fn build_shimmer_highlights(
             0
         };
 
-        if level == 0 {
-            if let Some((start, end, prev_level)) = active_range.take() {
-                push_shimmer_run(
-                    &mut runs,
-                    start..end,
+        match active_level {
+            Some(prev_level) if prev_level == level => {
+                active_len += char_len;
+            }
+            Some(prev_level) => {
+                runs.push(make_decoration_run(
+                    active_len,
                     prev_level,
                     base_color,
                     highlight_color,
-                );
-            }
+                ));
 
-            continue;
-        }
-
-        match active_range {
-            Some((start, ref mut end, prev_level)) if prev_level == level => {
-                *end = byte_end;
-
-                let _ = start;
-            }
-            Some((start, end, prev_level)) => {
-                push_shimmer_run(
-                    &mut runs,
-                    start..end,
-                    prev_level,
-                    base_color,
-                    highlight_color,
-                );
-
-                active_range = Some((byte_start, byte_end, level));
+                active_level = Some(level);
+                active_len = char_len;
             }
             None => {
-                active_range = Some((byte_start, byte_end, level));
+                active_level = Some(level);
+                active_len = char_len;
             }
         }
     }
 
-    if let Some((start, end, prev_level)) = active_range {
-        push_shimmer_run(
-            &mut runs,
-            start..end,
+    if let Some(prev_level) = active_level
+        && active_len > 0
+    {
+        runs.push(make_decoration_run(
+            active_len,
             prev_level,
             base_color,
             highlight_color,
-        );
+        ));
     }
 
     runs
 }
 
-fn push_shimmer_run(
-    runs: &mut Vec<(Range<usize>, HighlightStyle)>,
-    range: Range<usize>,
+fn make_decoration_run(
+    len: u32,
     level: u8,
     base_color: Hsla,
     highlight_color: Hsla,
-) {
-    let ratio = (f32::from(level) / SHIMMER_QUANTIZE_LEVELS).clamp(0.0, 1.0);
-    let color = blend_hsla(base_color, highlight_color, ratio * 0.85);
+) -> DecorationRun {
+    let color = if level == 0 {
+        base_color
+    } else {
+        let ratio = (f32::from(level) / SHIMMER_QUANTIZE_LEVELS).clamp(0.0, 1.0);
 
-    runs.push((
-        range,
-        HighlightStyle {
-            color: Some(color),
-            ..HighlightStyle::default()
-        },
-    ));
+        blend_hsla(base_color, highlight_color, ratio * 0.85)
+    };
+
+    DecorationRun {
+        len,
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::hsla;
+
+    use super::build_shimmer_decorations;
+
+    #[test]
+    fn shimmer_decorations_cover_full_utf8_length_without_gaps() {
+        let base = hsla(0.0, 0.0, 0.5, 1.0);
+        let highlight = hsla(0.0, 0.0, 0.9, 1.0);
+
+        for sample in ["Working for 12s", "处理中 12s", "W", ""] {
+            for step in 0..=10 {
+                let phase = step as f32 / 10.0;
+                let runs = build_shimmer_decorations(sample, phase, base, highlight);
+                let total_bytes: usize = runs.iter().map(|run| run.len as usize).sum();
+
+                assert_eq!(total_bytes, sample.len());
+            }
+        }
+    }
 }

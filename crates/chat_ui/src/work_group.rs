@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind};
+use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmt_ui::{ActiveTheme, Icon, IconName, ShimmerText, Spinner, Theme, tr};
 
 use crate::diff_summary::render_inline_diff_preview;
@@ -55,35 +55,25 @@ pub fn render_work_group(
     let elapsed_label = format_elapsed_duration(elapsed_ms);
 
     let header_title: AnyElement = if row.streaming {
-        let label = if row.focus_label.is_empty() {
-            tr!(cx, "chat.working")
-        } else {
-            row.focus_label.clone()
+        let label = tr!(cx, "chat.working_for", duration = elapsed_label);
+
+        ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
+            .active(true)
+            .font_size(px(13.0))
+            .into_any_element()
+    } else {
+        let settled_label = match row.outcome {
+            Some(TurnOutcome::Cancelled) => tr!(cx, "chat.stopped_after", duration = elapsed_label),
+            Some(TurnOutcome::Error) => tr!(cx, "chat.failed_after", duration = elapsed_label),
+            None | Some(TurnOutcome::Completed) => {
+                tr!(cx, "chat.worked_for", duration = elapsed_label)
+            }
         };
 
         div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .min_w_0()
-            .child(
-                ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
-                    .active(true)
-                    .font_size(px(13.0)),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(elapsed_label),
-            )
-            .into_any_element()
-    } else {
-        div()
             .text_size(px(13.0))
             .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat.worked_for", duration = elapsed_label))
+            .child(settled_label)
             .into_any_element()
     };
 

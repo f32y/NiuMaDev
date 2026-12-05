@@ -230,13 +230,7 @@ impl SidebarView {
                 .px(px(6.0))
                 .py(px(4.0))
                 .rounded(px(6.0))
-                .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
-                .on_click(move |_event, _window, cx| {
-                    store_toggle.update(cx, |store, cx| {
-                        store.toggle_workspace_collapsed(&ws_id_toggle, cx);
-                    });
-                })
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
@@ -254,10 +248,26 @@ impl SidebarView {
                 )
                 .child(
                     div()
+                        .id(SharedString::from(format!(
+                            "ws-toggle-{}",
+                            workspace.id.as_str()
+                        )))
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-toggle:{}", ws_id.as_str())
+                        })
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .flex_1()
                         .min_w_0()
+                        .cursor_pointer()
+                        .on_click(move |_event, _window, cx| {
+                            store_toggle.update(cx, |store, cx| {
+                                store.toggle_workspace_collapsed(&ws_id_toggle, cx);
+                            });
+                        })
                         .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted))
                         .child(
                             div()
@@ -272,15 +282,34 @@ impl SidebarView {
                         ),
                 )
                 .child(
-                    IconButton::new(
-                        SharedString::from(format!("ws-add-chat-{}", workspace.id.as_str())),
-                        IconName::Plus,
-                    )
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), cx);
-                    })),
+                    div()
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-add-chat:{}", ws_id.as_str())
+                        })
+                        .flex_shrink_0()
+                        .child(
+                            IconButton::new(
+                                SharedString::from(format!(
+                                    "ws-add-chat-{}",
+                                    workspace.id.as_str()
+                                )),
+                                IconName::Plus,
+                            )
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .on_click(cx.listener(
+                                move |this, _event, _window, cx| {
+                                    cx.stop_propagation();
+
+                                    this.create_chat_or_prompt_workspace(
+                                        Some(ws_id_new.clone()),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        ),
                 ),
         );
 

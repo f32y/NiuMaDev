@@ -95,6 +95,7 @@ pub struct WorkGroupRow {
     pub key: SharedString,
     pub turn: u32,
     pub streaming: bool,
+    pub outcome: Option<TurnOutcome>,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub focus_label: SharedString,
@@ -102,6 +103,13 @@ pub struct WorkGroupRow {
     pub semantic_groups: Vec<SemanticWorkGroup>,
     pub plan_completed: usize,
     pub plan_total: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TurnInterruptedRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -158,10 +166,19 @@ pub struct BackgroundTaskGroupRow {
     pub entries: Vec<BackgroundTaskEntry>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingStatusInput {
+    pub label: Option<SharedString>,
+    pub started_at_ms: Option<u64>,
+    pub stopping: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingStatusRow {
     pub key: SharedString,
-    pub label: SharedString,
+    pub label: Option<SharedString>,
+    pub started_at_ms: Option<u64>,
+    pub stopping: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +186,7 @@ pub enum PreparedRow {
     UserMessage(UserRow),
     AssistantMarkdown(AssistantRow),
     WorkGroup(WorkGroupRow),
+    TurnInterrupted(TurnInterruptedRow),
     TurnFooter(TurnFooterRow),
     Notice(NoticeRow),
     QuestionAnswer(QuestionAnswerRow),
@@ -183,6 +201,7 @@ impl PreparedRow {
             Self::UserMessage(row) => &row.key,
             Self::AssistantMarkdown(row) => &row.key,
             Self::WorkGroup(row) => &row.key,
+            Self::TurnInterrupted(row) => &row.key,
             Self::TurnFooter(row) => &row.key,
             Self::Notice(row) => &row.key,
             Self::QuestionAnswer(row) => &row.key,
@@ -265,7 +284,7 @@ impl TranscriptGrouper {
         &mut self,
         items: &[TranscriptItem],
         pending_users: &[UserMessageItem],
-        pending_status_label: Option<&SharedString>,
+        pending_status: Option<&PendingStatusInput>,
         plan: &[PlanStep],
         turn_active: bool,
     ) -> GrouperUpdate {
@@ -277,6 +296,14 @@ impl TranscriptGrouper {
                 entry.key.clone(),
                 (entry.fingerprint, Arc::clone(&entry.row)),
             );
+        }
+
+        let mut turn_outcomes: HashMap<u32, TurnOutcome> = HashMap::new();
+
+        for item in items {
+            if let TranscriptItem::TurnStatus(status) = item {
+                turn_outcomes.insert(status.turn, status.status);
+            }
         }
 
         let plan_total = plan.len();
@@ -511,10 +538,25 @@ impl TranscriptGrouper {
                         }
                     }
 
+                    let turn_outcome = turn_outcomes.get(&item_turn).copied();
+
+                    let has_following_content = items[index..].iter().any(|later| {
+                        later.turn() == item_turn && !matches!(later, TranscriptItem::TurnStatus(_))
+                    });
+
+                    let is_active_tail = turn_active
+                        && turn_outcome.is_none()
+                        && !has_following_content
+                        && pending_users.is_empty();
+
+                    let group_outcome = (!has_following_content).then_some(turn_outcome).flatten();
+
                     let cached = build_or_reuse_work_group(
                         slice,
                         item_turn,
                         next_item_ts,
+                        is_active_tail,
+                        group_outcome,
                         show_plan_done,
                         show_plan_total,
                         &prev_by_key,
@@ -573,6 +615,14 @@ impl TranscriptGrouper {
                     ));
                 }
                 TranscriptItem::TurnStatus(status) => {
+                    if status.status == TurnOutcome::Cancelled {
+                        next_cached.push(build_or_reuse_turn_interrupted(
+                            status.turn,
+                            status.duration_ms,
+                            &prev_by_key,
+                        ));
+                    }
+
                     flush_turn_footer(
                         &mut next_cached,
                         &prev_by_key,
@@ -617,12 +667,22 @@ impl TranscriptGrouper {
             next_cached.push(build_or_reuse_user_row(pending, &prev_by_key));
         }
 
-        if let Some(label) = pending_status_label {
+        let tail_is_streaming_work_group = pending_users.is_empty()
+            && matches!(
+                next_cached.last().map(|entry| entry.row.as_ref()),
+                Some(PreparedRow::WorkGroup(work)) if work.streaming
+            );
+
+        if let Some(status) = pending_status
+            && (!tail_is_streaming_work_group || status.stopping)
+        {
             let key = SharedString::from("pending-agent-status");
 
             let mut hasher = DefaultHasher::new();
 
-            label.hash(&mut hasher);
+            status.label.hash(&mut hasher);
+            status.started_at_ms.hash(&mut hasher);
+            status.stopping.hash(&mut hasher);
 
             let fp = hasher.finish();
 
@@ -633,7 +693,9 @@ impl TranscriptGrouper {
             } else {
                 Arc::new(PreparedRow::PendingStatus(PendingStatusRow {
                     key: key.clone(),
-                    label: label.clone(),
+                    label: status.label.clone(),
+                    started_at_ms: status.started_at_ms,
+                    stopping: status.stopping,
                 }))
             };
 
@@ -861,10 +923,50 @@ fn build_or_reuse_user_row(
     }
 }
 
+fn build_or_reuse_turn_interrupted(
+    turn: u32,
+    duration_ms: u64,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("turn-interrupted-{turn}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    turn.hash(&mut hasher);
+    duration_ms.hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::TurnInterrupted(TurnInterruptedRow {
+        key: key.clone(),
+        turn,
+        duration_ms,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_or_reuse_work_group(
     slice: &[TranscriptItem],
     turn: u32,
     next_item_ts: Option<u64>,
+    is_active_tail: bool,
+    outcome: Option<TurnOutcome>,
     plan_completed: usize,
     plan_total: usize,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
@@ -876,6 +978,8 @@ fn build_or_reuse_work_group(
 
     turn.hash(&mut hasher);
     next_item_ts.hash(&mut hasher);
+    is_active_tail.hash(&mut hasher);
+    outcome.map(|status| status as u8).hash(&mut hasher);
     plan_completed.hash(&mut hasher);
     plan_total.hash(&mut hasher);
     slice.len().hash(&mut hasher);
@@ -924,7 +1028,7 @@ fn build_or_reuse_work_group(
         .last()
         .map_or(started_at_ms, TranscriptItem::created_at_ms);
 
-    let streaming = slice.iter().any(|item| match item {
+    let has_streaming_item = slice.iter().any(|item| match item {
         TranscriptItem::Thought(thought) => thought.streaming,
         TranscriptItem::ToolCall(tool) => {
             matches!(
@@ -934,6 +1038,8 @@ fn build_or_reuse_work_group(
         }
         _ => false,
     });
+
+    let streaming = outcome.is_none() && (has_streaming_item || is_active_tail);
 
     let ended_at_ms = if streaming {
         None
@@ -948,6 +1054,7 @@ fn build_or_reuse_work_group(
         key: key.clone(),
         turn,
         streaming,
+        outcome,
         started_at_ms,
         ended_at_ms,
         focus_label,
