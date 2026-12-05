@@ -8,7 +8,10 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
-use nmt_ui::{ActiveTheme, Icon, IconName, ShimmerText, Spinner, Theme, tr};
+use nmt_ui::{
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, Spinner,
+    Theme, render_rotating_chevron, tr,
+};
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
@@ -22,9 +25,9 @@ pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub struct WorkGroupRenderContext<'a> {
     pub now_ms: u64,
-    pub expanded_groups: &'a HashSet<SharedString>,
-    pub collapsed_semantic_groups: &'a HashSet<SharedString>,
-    pub expanded_steps: &'a HashSet<SharedString>,
+    pub expanded_groups: &'a AnimatedDisclosureSet,
+    pub semantic_groups: &'a AnimatedDisclosureSet,
+    pub expanded_steps: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub on_toggle_group: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
@@ -44,14 +47,10 @@ pub fn render_work_group(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let is_expanded = ctx.expanded_groups.contains(&row.key);
+    let is_open = ctx.expanded_groups.is_open(&row.key);
+    let is_mounted = ctx.expanded_groups.is_mounted(&row.key);
+    let initial_open = ctx.expanded_groups.initial_open(&row.key);
     let hover_fg = theme.fg_primary;
-
-    let chevron = if is_expanded {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
 
     let elapsed_ms = row
         .ended_at_ms
@@ -125,6 +124,11 @@ pub fn render_work_group(
 
     let mut header = div()
         .id(SharedString::from(format!("{}-header", row.key)))
+        .debug_selector({
+            let key = row.key.clone();
+
+            move || format!("work-group-header:{key}")
+        })
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -133,7 +137,12 @@ pub fn render_work_group(
         .text_color(theme.fg_muted)
         .hover(move |s| s.text_color(hover_fg))
         .child(header_title)
-        .child(Icon::new(chevron).size(px(12.5)).color(theme.fg_muted));
+        .child(render_rotating_chevron(
+            SharedString::from(format!("{}-chevron", row.key)),
+            is_open,
+            px(12.5),
+            theme.fg_muted,
+        ));
 
     if let Some(on_toggle) = ctx.on_toggle_group.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
@@ -141,16 +150,16 @@ pub fn render_work_group(
         });
     }
 
-    let mut root = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .w_full()
-        .my(px(6.0))
-        .child(header);
+    let mut root = div().flex().flex_col().w_full().my(px(6.0)).child(header);
 
-    if is_expanded {
-        let mut tree = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(8.0));
+    if is_mounted {
+        let mut tree = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .pt(px(4.0))
+            .pl(px(8.0));
 
         for group in &row.semantic_groups {
             tree = tree.child(render_semantic_group(
@@ -162,7 +171,21 @@ pub fn render_work_group(
             ));
         }
 
-        root = root.child(tree);
+        let reveal_selector = row.key.clone();
+
+        root = root.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("work-group-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{}-reveal", row.key)),
+                        is_open,
+                        tree,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
     } else if row.streaming
         && let Some(preview) = &row.active_preview
     {
@@ -172,6 +195,7 @@ pub fn render_work_group(
                 .items_center()
                 .gap(px(6.0))
                 .h(px(22.0))
+                .mt(px(4.0))
                 .pl(px(12.0))
                 .min_w_0()
                 .child(Spinner::new().size(px(12.0)).color(theme.fg_muted))
@@ -205,13 +229,9 @@ fn render_semantic_group(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = !ctx.collapsed_semantic_groups.contains(&group.id);
-
-    let chevron = if is_open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
+    let is_open = ctx.semantic_groups.is_open(&group.id);
+    let is_mounted = ctx.semantic_groups.is_mounted(&group.id);
+    let initial_open = ctx.semantic_groups.initial_open(&group.id);
 
     let hover_fg = theme.fg_primary;
     let group_id = group.id.clone();
@@ -227,7 +247,12 @@ fn render_semantic_group(
         .text_color(theme.fg_muted)
         .hover(move |s| s.text_color(hover_fg))
         .child(group.summary.clone())
-        .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+        .child(render_rotating_chevron(
+            SharedString::from(format!("{}-sg-chevron", group.id)),
+            is_open,
+            px(12.0),
+            theme.fg_muted,
+        ));
 
     if let Some(on_toggle) = ctx.on_toggle_semantic_group.as_ref().map(Rc::clone) {
         header = header.on_click(move |_event: &ClickEvent, window, cx| {
@@ -235,16 +260,36 @@ fn render_semantic_group(
         });
     }
 
-    let mut container = div().flex().flex_col().gap(px(3.0)).w_full().child(header);
+    let mut container = div().flex().flex_col().w_full().child(header);
 
-    if is_open {
-        let mut steps_col = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(12.0));
+    if is_mounted {
+        let mut steps_col = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .pt(px(3.0))
+            .pl(px(12.0));
 
         for step in &group.steps {
             steps_col = steps_col.child(render_work_step(step, ctx, theme, pending_highlights, cx));
         }
 
-        container = container.child(steps_col);
+        let reveal_selector = group.id.clone();
+
+        container = container.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("semantic-group-reveal:{reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{}-sg-reveal", group.id)),
+                        is_open,
+                        steps_col,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
     }
 
     container.into_any_element()
@@ -278,7 +323,9 @@ fn render_work_step(
             exit_code,
             output,
         } => {
-            let is_open = ctx.expanded_steps.contains(id);
+            let is_open = ctx.expanded_steps.is_open(id);
+            let is_mounted = ctx.expanded_steps.is_mounted(id);
+            let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
 
             let status_icon: AnyElement = match status {
@@ -296,12 +343,6 @@ fn render_work_step(
                     .size(px(12.0))
                     .color(theme.fg_muted)
                     .into_any_element(),
-            };
-
-            let chevron = if is_open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
             };
 
             let mut row = div()
@@ -343,7 +384,12 @@ fn render_work_step(
                 );
             }
 
-            row = row.child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+            row = row.child(render_rotating_chevron(
+                SharedString::from(format!("{id}-cmd-chevron")),
+                is_open,
+                px(12.0),
+                theme.fg_muted,
+            ));
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                 row = row.on_click(move |_event: &ClickEvent, window, cx| {
@@ -351,16 +397,32 @@ fn render_work_step(
                 });
             }
 
-            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+            let mut col = div().flex().flex_col().w_full().child(row);
 
-            if is_open {
-                col = col.child(render_command_output_box(
+            if is_mounted {
+                let reveal_selector = id.clone();
+
+                let body = div().w_full().pt(px(4.0)).child(render_command_output_box(
                     id,
                     output.as_ref(),
                     ctx,
                     theme,
                     cx,
                 ));
+
+                col = col.child(
+                    div()
+                        .w_full()
+                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                        .child(
+                            CollapsibleReveal::new(
+                                SharedString::from(format!("{id}-cmd-reveal")),
+                                is_open,
+                                body,
+                            )
+                            .initial_open(initial_open),
+                        ),
+                );
             }
 
             col.into_any_element()
@@ -424,19 +486,15 @@ fn render_work_step(
             summary,
             status,
         } => {
-            let is_open = ctx.expanded_steps.contains(id);
+            let is_open = ctx.expanded_steps.is_open(id);
+            let is_mounted = ctx.expanded_steps.is_mounted(id);
+            let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
 
             let verb = match summary.change_kind {
                 ToolDiffChangeKind::Added => tr!(cx, "chat.created_file"),
                 ToolDiffChangeKind::Deleted => tr!(cx, "chat.deleted_file"),
                 ToolDiffChangeKind::Edited => tr!(cx, "chat.edited_file"),
-            };
-
-            let chevron = if is_open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
             };
 
             let mut row = div()
@@ -494,7 +552,12 @@ fn render_work_step(
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
             } else {
-                row = row.child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+                row = row.child(render_rotating_chevron(
+                    SharedString::from(format!("{id}-edit-chevron")),
+                    is_open,
+                    px(12.0),
+                    theme.fg_muted,
+                ));
             }
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
@@ -503,9 +566,9 @@ fn render_work_step(
                 });
             }
 
-            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+            let mut col = div().flex().flex_col().w_full().child(row);
 
-            if is_open {
+            if is_mounted {
                 let diff_ctx = DiffCardRenderContext {
                     card_key: id.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(id),
@@ -516,7 +579,7 @@ fn render_work_step(
                     on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
                 };
 
-                col = col.child(
+                let body = div().w_full().pt(px(4.0)).child(
                     div()
                         .w_full()
                         .rounded(px(8.0))
@@ -524,6 +587,22 @@ fn render_work_step(
                         .border_color(theme.border_subtle)
                         .overflow_hidden()
                         .child(render_diff_card(summary, &diff_ctx, pending_highlights, cx)),
+                );
+
+                let reveal_selector = id.clone();
+
+                col = col.child(
+                    div()
+                        .w_full()
+                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                        .child(
+                            CollapsibleReveal::new(
+                                SharedString::from(format!("{id}-edit-reveal")),
+                                is_open,
+                                body,
+                            )
+                            .initial_open(initial_open),
+                        ),
                 );
             }
 
@@ -537,7 +616,9 @@ fn render_work_step(
             output,
         } => {
             let has_output = output.is_some();
-            let is_open = has_output && ctx.expanded_steps.contains(id);
+            let is_open = has_output && ctx.expanded_steps.is_open(id);
+            let is_mounted = has_output && ctx.expanded_steps.is_mounted(id);
+            let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
 
             let verb = match kind {
@@ -579,15 +660,12 @@ fn render_work_step(
                         .color(theme.danger),
                 );
             } else if has_output {
-                let chevron = if is_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
-
-                row = row
-                    .cursor_pointer()
-                    .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+                row = row.cursor_pointer().child(render_rotating_chevron(
+                    SharedString::from(format!("{id}-gen-chevron")),
+                    is_open,
+                    px(12.0),
+                    theme.fg_muted,
+                ));
 
                 if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                     row = row.on_click(move |_event: &ClickEvent, window, cx| {
@@ -596,16 +674,32 @@ fn render_work_step(
                 }
             }
 
-            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+            let mut col = div().flex().flex_col().w_full().child(row);
 
-            if is_open {
-                col = col.child(render_command_output_box(
+            if is_mounted {
+                let reveal_selector = id.clone();
+
+                let body = div().w_full().pt(px(4.0)).child(render_command_output_box(
                     id,
                     output.as_ref(),
                     ctx,
                     theme,
                     cx,
                 ));
+
+                col = col.child(
+                    div()
+                        .w_full()
+                        .debug_selector(move || format!("tool-step-reveal:{reveal_selector}"))
+                        .child(
+                            CollapsibleReveal::new(
+                                SharedString::from(format!("{id}-gen-reveal")),
+                                is_open,
+                                body,
+                            )
+                            .initial_open(initial_open),
+                        ),
+                );
             }
 
             col.into_any_element()

@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, ParentElement, Render, Styled, TestAppContext, VisualTestContext, Window,
-    WindowAppearance, div, point, px, size,
+    MouseButton, ParentElement, Render, SharedString, Styled, TestAppContext, VisualTestContext,
+    Window, WindowAppearance, div, point, px, size,
 };
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    AnimatedPresence, Checkbox, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    Radio, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView, TextInputEvent,
-    TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal, MAX_TOASTS,
+    ModalDialog, OverlayHost, OverlayLayer, OverlayMotion, Radio, SegmentOption, SegmentedControl,
+    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone,
+    ToastViewport, ToggleSwitch, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -1074,5 +1075,320 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
         (f32::from(snapped_pill.size.width) - w0).abs() < 0.5,
         "reduce_motion must snap pill width back to {w0}, got {:?}",
         snapped_pill.size.width
+    );
+}
+
+#[gpui::test]
+fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    struct RevealHarness {
+        disclosure: AnimatedDisclosureSet,
+    }
+
+    impl Render for RevealHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let key = SharedString::from("section-1");
+            let is_open = self.disclosure.is_open(&key);
+            let is_mounted = self.disclosure.is_mounted(&key);
+            let initial_open = self.disclosure.initial_open(&key);
+
+            let mut root = div().flex().flex_col().w(px(360.0)).p(px(16.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(28.0))
+                    .child("Section")
+                    .child(render_rotating_chevron(
+                        "reveal-test-chevron",
+                        is_open,
+                        px(12.0),
+                        cx.theme().fg_muted,
+                    )),
+            );
+
+            if is_mounted {
+                let body = div()
+                    .debug_selector(|| "reveal-test-body".to_string())
+                    .w_full()
+                    .h(px(120.0));
+
+                root = root.child(
+                    div()
+                        .w_full()
+                        .debug_selector(|| "reveal-test-wrapper".to_string())
+                        .child(
+                            CollapsibleReveal::new("reveal-test", is_open, body)
+                                .initial_open(initial_open),
+                        ),
+                );
+            }
+
+            root
+        }
+    }
+
+    let window = cx.add_window(|_window, _cx| RevealHarness {
+        disclosure: AnimatedDisclosureSet::new(),
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("reveal-test-wrapper").is_none());
+
+    // Open: starts at 0px height and animates smoothly to 120px.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("open collapsible");
+
+    visual_cx.run_until_parked();
+
+    let h0 = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("frame 0 wrapper bounds")
+            .size
+            .height,
+    );
+
+    assert!(h0 <= 0.5, "open transition must start from 0px, got {h0}");
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(60));
+
+    let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        enter_callbacks > 0,
+        "opening collapsible must schedule spring frames"
+    );
+
+    let mid_h = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("mid-expand wrapper bounds")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_h > 5.0 && mid_h < 115.0,
+        "mid-expand height should be strictly between 0 and 120, got {mid_h}"
+    );
+    assert!(
+        visual_cx.debug_bounds("reveal-test-body").is_some(),
+        "body should be painted once reveal opens"
+    );
+
+    // Advance until settled open.
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let settled_h = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("settled wrapper bounds")
+            .size
+            .height,
+    );
+
+    assert!(
+        (settled_h - 120.0).abs() < 1.0,
+        "settled height must equal natural 120px, got {settled_h}"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled reveal must not schedule idle frames"
+    );
+
+    // Close: stays mounted mid-exit while height shrinks, then reverses smoothly on rapid reopen.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("close collapsible");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(48));
+
+    let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(exit_callbacks > 0);
+
+    let closing_h = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("closing wrapper bounds")
+            .size
+            .height,
+    );
+
+    assert!(
+        closing_h > 2.0 && closing_h < 115.0,
+        "mid-collapse height should shrink smoothly, got {closing_h}"
+    );
+
+    // Rapid reopen mid-collapse cancels unmount and restores full height.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("reopen mid-collapse");
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let reopened_h = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("reopened wrapper bounds")
+            .size
+            .height,
+    );
+
+    assert!(
+        (reopened_h - 120.0).abs() < 1.0,
+        "reopened height must return to 120px, got {reopened_h}"
+    );
+
+    // Close cleanly and wait past EXIT_DURATION so the body unmounts.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("close cleanly");
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert!(
+        visual_cx.debug_bounds("reveal-test-wrapper").is_none(),
+        "collapsed reveal subtree must unmount after EXIT_DURATION"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled collapsed reveal and chevron must not schedule idle frames"
+    );
+
+    // Under reduce_motion, open and close snap immediately without frames or exit timers.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("open under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    let snapped_h = f32::from(
+        visual_cx
+            .debug_bounds("reveal-test-wrapper")
+            .expect("snapped open bounds")
+            .size
+            .height,
+    );
+
+    assert!((snapped_h - 120.0).abs() < 1.0);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.disclosure.toggle(
+                SharedString::from("section-1"),
+                |v| &mut v.disclosure,
+                |_v, _key, _cx| {},
+                cx,
+            );
+
+            cx.notify();
+        })
+        .expect("close under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("reveal-test-wrapper").is_none(),
+        "reduce_motion close must unmount immediately"
     );
 }

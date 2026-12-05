@@ -9,7 +9,10 @@ use gpui::{
     IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
-use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
+use nmt_ui::{
+    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Theme,
+    render_rotating_chevron, tooltip_text, tr,
+};
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::TurnFooterRow;
@@ -27,8 +30,8 @@ pub type ForkTurnHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 pub struct TurnFooterRenderContext<'a> {
     pub now_ms: u64,
     pub show_actions: bool,
-    pub expanded_diff_footers: &'a HashSet<SharedString>,
-    pub expanded_diff_files: &'a HashSet<SharedString>,
+    pub expanded_diff_footers: &'a AnimatedDisclosureSet,
+    pub expanded_diff_files: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub on_toggle_footer: Option<KeyToggleHandler>,
     pub on_review_footer: Option<KeyToggleHandler>,
@@ -73,19 +76,15 @@ fn render_diff_summary_card(
     pending_highlights: &mut Vec<HighlightRequest>,
     cx: &App,
 ) -> AnyElement {
-    let is_open = ctx.expanded_diff_footers.contains(&row.key);
+    let is_open = ctx.expanded_diff_footers.is_open(&row.key);
+    let is_mounted = ctx.expanded_diff_footers.is_mounted(&row.key);
+    let initial_open = ctx.expanded_diff_footers.initial_open(&row.key);
     let file_count = row.diff_files.len();
 
     let files_label = if file_count == 1 {
         tr!(cx, "chat.files_changed_one")
     } else {
         tr!(cx, "chat.files_changed_many", count = file_count)
-    };
-
-    let chevron = if is_open {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
     };
 
     let header_hover = theme.bg_control;
@@ -125,7 +124,12 @@ fn render_diff_summary_card(
                         .child(format!("-{}", row.total_deleted)),
                 ),
         )
-        .child(Icon::new(chevron).size(px(14.0)).color(theme.fg_muted));
+        .child(render_rotating_chevron(
+            SharedString::from(format!("{}-summary-chevron", row.key)),
+            is_open,
+            px(14.0),
+            theme.fg_muted,
+        ));
 
     if let Some(on_toggle) = ctx.on_toggle_footer.as_ref().map(Rc::clone) {
         left_summary = left_summary.on_click(move |_event: &ClickEvent, window, cx| {
@@ -189,7 +193,7 @@ fn render_diff_summary_card(
                 .child(review_btn),
         );
 
-    if is_open {
+    if is_mounted {
         let mut file_list = div()
             .flex()
             .flex_col()
@@ -199,13 +203,9 @@ fn render_diff_summary_card(
 
         for (file_idx, file) in row.diff_files.iter().enumerate() {
             let file_key = SharedString::from(format!("{}-file-{file_idx}", row.key));
-            let file_open = ctx.expanded_diff_files.contains(&file_key);
-
-            let file_chevron = if file_open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            };
+            let file_open = ctx.expanded_diff_files.is_open(&file_key);
+            let file_mounted = ctx.expanded_diff_files.is_mounted(&file_key);
+            let file_initial_open = ctx.expanded_diff_files.initial_open(&file_key);
 
             let toggle_key = file_key.clone();
 
@@ -269,7 +269,12 @@ fn render_diff_summary_card(
                                         .child(format!("-{}", file.deleted)),
                                 ),
                         )
-                        .child(Icon::new(file_chevron).size(px(13.0)).color(theme.fg_muted)),
+                        .child(render_rotating_chevron(
+                            SharedString::from(format!("{file_key}-chevron")),
+                            file_open,
+                            px(13.0),
+                            theme.fg_muted,
+                        )),
                 );
 
             if file_idx > 0 {
@@ -284,7 +289,7 @@ fn render_diff_summary_card(
 
             file_list = file_list.child(file_header);
 
-            if file_open {
+            if file_mounted {
                 let diff_ctx = DiffCardRenderContext {
                     card_key: file_key.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(&file_key),
@@ -295,12 +300,39 @@ fn render_diff_summary_card(
                     on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
                 };
 
-                file_list =
-                    file_list.child(render_diff_card(file, &diff_ctx, pending_highlights, cx));
+                let diff_selector = file_key.clone();
+
+                file_list = file_list.child(
+                    div()
+                        .w_full()
+                        .debug_selector(move || format!("diff-file-reveal:{diff_selector}"))
+                        .child(
+                            CollapsibleReveal::new(
+                                SharedString::from(format!("{file_key}-reveal")),
+                                file_open,
+                                render_diff_card(file, &diff_ctx, pending_highlights, cx),
+                            )
+                            .initial_open(file_initial_open),
+                        ),
+                );
             }
         }
 
-        card = card.child(file_list);
+        let footer_selector = row.key.clone();
+
+        card = card.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("diff-footer-reveal:{footer_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{}-footer-reveal", row.key)),
+                        is_open,
+                        file_list,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
     }
 
     card.into_any_element()

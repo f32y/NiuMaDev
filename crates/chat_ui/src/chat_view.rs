@@ -20,7 +20,10 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 use nmt_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
-use nmt_ui::{ActiveTheme, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme, UiLocale, tr};
+use nmt_ui::{
+    ActiveTheme, AnimatedDisclosureSet, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme,
+    UiLocale, tr,
+};
 
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::grouper::{
@@ -174,11 +177,11 @@ pub struct ChatView {
     cursor: ViewCursor,
     slots: ViewSlots,
     chat_width: ChatWidthPreference,
-    expanded_work_groups: HashSet<SharedString>,
-    collapsed_semantic_groups: HashSet<SharedString>,
-    expanded_tool_steps: HashSet<SharedString>,
-    expanded_diff_footers: HashSet<SharedString>,
-    expanded_diff_files: HashSet<SharedString>,
+    expanded_work_groups: AnimatedDisclosureSet,
+    semantic_groups: AnimatedDisclosureSet,
+    expanded_tool_steps: AnimatedDisclosureSet,
+    expanded_diff_footers: AnimatedDisclosureSet,
+    expanded_diff_files: AnimatedDisclosureSet,
     expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
@@ -274,11 +277,11 @@ impl ChatView {
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
             chat_width,
-            expanded_work_groups: HashSet::new(),
-            collapsed_semantic_groups: HashSet::new(),
-            expanded_tool_steps: HashSet::new(),
-            expanded_diff_footers: HashSet::new(),
-            expanded_diff_files: HashSet::new(),
+            expanded_work_groups: AnimatedDisclosureSet::new(),
+            semantic_groups: AnimatedDisclosureSet::default_open(),
+            expanded_tool_steps: AnimatedDisclosureSet::new(),
+            expanded_diff_footers: AnimatedDisclosureSet::new(),
+            expanded_diff_files: AnimatedDisclosureSet::new(),
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
             hovered_message_row: None,
@@ -1126,9 +1129,12 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        if !self.expanded_work_groups.remove(&key) {
-            self.expanded_work_groups.insert(key.clone());
-        }
+        self.expanded_work_groups.toggle(
+            key.clone(),
+            |this| &mut this.expanded_work_groups,
+            |this, key, _cx| this.remeasure_row_by_key(key),
+            cx,
+        );
 
         self.remeasure_row_by_key(&key);
 
@@ -1140,9 +1146,12 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        if !self.collapsed_semantic_groups.remove(&group_id) {
-            self.collapsed_semantic_groups.insert(group_id.clone());
-        }
+        self.semantic_groups.toggle(
+            group_id.clone(),
+            |this| &mut this.semantic_groups,
+            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            cx,
+        );
 
         self.remeasure_row_by_prefix(&group_id);
 
@@ -1154,9 +1163,12 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        if !self.expanded_tool_steps.remove(&step_id) {
-            self.expanded_tool_steps.insert(step_id.clone());
-        }
+        self.expanded_tool_steps.toggle(
+            step_id.clone(),
+            |this| &mut this.expanded_tool_steps,
+            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            cx,
+        );
 
         self.remeasure_row_by_prefix(&step_id);
 
@@ -1168,9 +1180,12 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        if !self.expanded_diff_footers.remove(&key) {
-            self.expanded_diff_footers.insert(key.clone());
-        }
+        self.expanded_diff_footers.toggle(
+            key.clone(),
+            |this| &mut this.expanded_diff_footers,
+            |this, key, _cx| this.remeasure_row_by_key(key),
+            cx,
+        );
 
         self.remeasure_row_by_key(&key);
 
@@ -1182,14 +1197,38 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        self.expanded_diff_footers.insert(key.clone());
+        let footer_was_open = self.expanded_diff_footers.is_open(&key);
 
-        if let Some(row) = self.grouper.rows().iter().find(|row| row.key() == &key)
-            && let PreparedRow::TurnFooter(footer) = row.as_ref()
-        {
-            for file_idx in 0..footer.diff_files.len() {
-                self.expanded_diff_files
-                    .insert(SharedString::from(format!("{key}-file-{file_idx}")));
+        self.expanded_diff_footers.open(
+            key.clone(),
+            |this| &mut this.expanded_diff_footers,
+            |this, key, _cx| this.remeasure_row_by_key(key),
+            cx,
+        );
+
+        let file_count = self
+            .grouper
+            .rows()
+            .iter()
+            .find(|row| row.key() == &key)
+            .and_then(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => Some(footer.diff_files.len()),
+                _ => None,
+            })
+            .unwrap_or(0);
+
+        for file_idx in 0..file_count {
+            let file_key = SharedString::from(format!("{key}-file-{file_idx}"));
+
+            if footer_was_open {
+                self.expanded_diff_files.open(
+                    file_key,
+                    |this| &mut this.expanded_diff_files,
+                    |this, id, _cx| this.remeasure_row_by_prefix(id),
+                    cx,
+                );
+            } else {
+                self.expanded_diff_files.open_immediately(file_key);
             }
         }
 
@@ -1203,9 +1242,12 @@ impl ChatView {
             self.list_state.pause_following_tail();
         }
 
-        if !self.expanded_diff_files.remove(&file_key) {
-            self.expanded_diff_files.insert(file_key.clone());
-        }
+        self.expanded_diff_files.toggle(
+            file_key.clone(),
+            |this| &mut this.expanded_diff_files,
+            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            cx,
+        );
 
         self.remeasure_row_by_prefix(&file_key);
 
@@ -1408,7 +1450,7 @@ impl ChatView {
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: now_ms(),
                     expanded_groups: &self.expanded_work_groups,
-                    collapsed_semantic_groups: &self.collapsed_semantic_groups,
+                    semantic_groups: &self.semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
                     on_toggle_group: Some(Rc::new(move |key, _window, cx| {

@@ -25,7 +25,7 @@ use nmt_runtime::agent_client::{
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
-use nmt_ui::{ActiveLocale, ActiveTheme, OverlayMotion};
+use nmt_ui::{ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -2181,13 +2181,23 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         "PlanBar step list must be unmounted while collapsed"
     );
 
-    // Toggle docked PlanBar open and closed.
+    // Toggle docked PlanBar open and closed with spring reveal transition.
     let plan_toggle = visual_cx
         .debug_bounds("composer-plan-toggle")
         .expect("plan toggle bounds");
 
     visual_cx.simulate_click(plan_toggle.center(), Modifiers::none());
     visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
 
     assert!(visual_cx.debug_bounds("composer-plan-steps").is_some());
 
@@ -2196,6 +2206,19 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         .expect("plan toggle open bounds");
 
     visual_cx.simulate_click(plan_toggle_open.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("composer-plan-reveal").is_some(),
+        "PlanBar step list should remain mounted while its collapse transition plays"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
     visual_cx.run_until_parked();
 
     assert!(visual_cx.debug_bounds("composer-plan-steps").is_none());

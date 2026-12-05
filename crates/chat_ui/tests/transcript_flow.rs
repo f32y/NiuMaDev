@@ -22,7 +22,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmt_protocol::state::{ChatWidthPreference, ResolvedLocale};
-use nmt_ui::Theme;
+use nmt_ui::{CollapsibleMotion, Theme};
 use parking_lot::Mutex;
 
 fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
@@ -1405,6 +1405,17 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
 
     visual_cx.run_until_parked();
 
+    // Advance the CollapsibleReveal spring to settled open height.
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
     assert_eq!(INITIAL_VISIBLE_DIFF_LINES, 160);
     assert!(
         visual_cx
@@ -1959,5 +1970,230 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
         docked_events.lock().as_slice() == [true, false],
         "expected PlanDockedChanged transitions [true, false], got {:?}",
         docked_events.lock().as_slice()
+    );
+}
+
+#[gpui::test]
+async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount_on_collapse(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-collapsible-anim");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let diff = ToolDiff {
+        path: "src/lib.rs".to_string(),
+        old_text: Some("fn before() {}\n".to_string()),
+        new_text: "fn after() {}\n".to_string(),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+    };
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                items: vec![
+                    user_item("u1", 1, "Run checks and edit lib.rs", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Execute,
+                        ToolCallStatus::Completed,
+                        "cargo test",
+                        None,
+                        1_750_000_001_000,
+                    ),
+                    tool_item(
+                        "t2",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Edit src/lib.rs",
+                        Some(vec![diff]),
+                        1_750_000_002_000,
+                    ),
+                    assistant_item("a1", 1, "All checks passed.", false, 1_750_000_003_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Collapsibles".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let (work_key, footer_key) = pane.read_with(visual_cx, |pane, _| {
+        let work = pane
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) => Some(wg.key.clone()),
+                _ => None,
+            })
+            .expect("work group key");
+
+        let footer = pane
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(tf) => Some(tf.key.clone()),
+                _ => None,
+            })
+            .expect("turn footer key");
+
+        (work, footer)
+    });
+
+    let work_reveal_selector: &'static str =
+        Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
+
+    let footer_reveal_selector: &'static str =
+        Box::leak(format!("diff-footer-reveal:{footer_key}").into_boxed_str());
+
+    assert!(visual_cx.debug_bounds(work_reveal_selector).is_none());
+    assert!(visual_cx.debug_bounds(footer_reveal_selector).is_none());
+
+    // Expand WorkGroup and verify intermediate animated height before settling.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        frames > 0,
+        "WorkGroup expand must schedule animation frames"
+    );
+
+    let mid_work_h = f32::from(
+        visual_cx
+            .debug_bounds(work_reveal_selector)
+            .expect("mid-expand work group reveal bounds")
+            .size
+            .height,
+    );
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let full_work_h = f32::from(
+        visual_cx
+            .debug_bounds(work_reveal_selector)
+            .expect("settled work group reveal bounds")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_work_h > 1.0 && mid_work_h < full_work_h,
+        "WorkGroup height must animate smoothly: mid={mid_work_h}, full={full_work_h}"
+    );
+
+    // Collapse WorkGroup: stays mounted mid-exit and unmounts after EXIT_DURATION.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(work_reveal_selector).is_some(),
+        "WorkGroup must stay mounted while collapsing"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(work_reveal_selector).is_none(),
+        "WorkGroup subtree must unmount after collapse finishes"
+    );
+
+    // Expand and collapse TurnFooter diff summary smoothly.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_diff_footer(footer_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let full_footer_h = f32::from(
+        visual_cx
+            .debug_bounds(footer_reveal_selector)
+            .expect("settled diff footer reveal bounds")
+            .size
+            .height,
+    );
+
+    assert!(full_footer_h > 20.0);
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_diff_footer(footer_key, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(footer_reveal_selector).is_none(),
+        "TurnFooter file list must unmount after collapse finishes"
     );
 }

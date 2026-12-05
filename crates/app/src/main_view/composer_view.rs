@@ -33,10 +33,10 @@ use nmt_storage::blob_store::{
     sniff_image_media_type,
 };
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, Badge, Button, ContextUsageRing, Icon, IconName,
-    OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, Select, SelectAlign,
-    SelectOption, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiLocale,
-    UiSize, UiTone, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, ContextUsageRing, Icon,
+    IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, Select,
+    SelectAlign, SelectOption, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme,
+    UiLocale, UiSize, UiTone, tooltip_text, tr,
 };
 
 use super::completion_popup::{
@@ -154,6 +154,8 @@ enum ActiveDropdown {
     Mode,
 }
 
+const PLAN_DISCLOSURE_KEY: &str = "composer-plan";
+
 /// Independent floating composer pane isolated from streaming text updates.
 pub(crate) struct ComposerView {
     bridge: RuntimeBridge,
@@ -166,7 +168,8 @@ pub(crate) struct ComposerView {
     mention_search_gen: u64,
     dropdown: AnimatedPresence<ActiveDropdown>,
     question_draft: Option<QuestionDraftState>,
-    plan_expanded: bool,
+    plan_disclosure: AnimatedDisclosureSet,
+    plan_steps_height_px: f32,
     last_reported_height: Pixels,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
@@ -276,7 +279,7 @@ impl ComposerView {
         let initial_height = compute_composer_height(
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
-            false,
+            0.0,
             0,
             0,
         );
@@ -292,7 +295,8 @@ impl ComposerView {
             mention_search_gen: 0,
             dropdown: AnimatedPresence::closed(),
             question_draft: None,
-            plan_expanded: false,
+            plan_disclosure: AnimatedDisclosureSet::new(),
+            plan_steps_height_px: 0.0,
             last_reported_height: initial_height,
             render_count: Cell::new(0),
             _subscriptions: vec![input_sub, area_sub, store_sub, theme_sub, locale_sub],
@@ -303,7 +307,7 @@ impl ComposerView {
         compute_composer_height(
             self.input.read(cx).desired_height(),
             &self.session,
-            self.plan_expanded,
+            self.plan_steps_height_px,
             self.attachments.len(),
             self.references.len(),
         )
@@ -412,7 +416,9 @@ impl ComposerView {
             self.sync_question_draft(cx);
 
             if self.session.plan.is_empty() || !self.session.plan_docked {
-                self.plan_expanded = false;
+                self.plan_disclosure.clear();
+
+                self.plan_steps_height_px = 0.0;
             }
 
             if workspace_changed {
@@ -437,7 +443,9 @@ impl ComposerView {
             self.session.plan_docked = docked;
 
             if !docked {
-                self.plan_expanded = false;
+                self.plan_disclosure.clear();
+
+                self.plan_steps_height_px = 0.0;
             }
 
             self.report_height_if_changed(cx);
@@ -1003,11 +1011,39 @@ impl ComposerView {
     }
 
     fn toggle_plan_expanded(&mut self, cx: &mut Context<Self>) {
-        self.plan_expanded = !self.plan_expanded;
+        let key = SharedString::from(PLAN_DISCLOSURE_KEY);
+
+        self.plan_disclosure.toggle(
+            key,
+            |this| &mut this.plan_disclosure,
+            |this, _key, cx| {
+                this.plan_steps_height_px = 0.0;
+
+                this.report_height_if_changed(cx);
+            },
+            cx,
+        );
+
+        if !self
+            .plan_disclosure
+            .is_mounted(&SharedString::from(PLAN_DISCLOSURE_KEY))
+        {
+            self.plan_steps_height_px = 0.0;
+        }
 
         self.report_height_if_changed(cx);
 
         cx.notify();
+    }
+
+    fn update_plan_steps_height(&mut self, height: Pixels, cx: &mut Context<Self>) {
+        let next = f32::from(height).max(0.0);
+
+        if (self.plan_steps_height_px - next).abs() > 0.5 {
+            self.plan_steps_height_px = next;
+
+            self.report_height_if_changed(cx);
+        }
     }
 
     fn render_active_prompt_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1667,17 +1703,34 @@ impl Render for ComposerView {
             column = column.child(prompt_card);
         }
 
+        let plan_key = SharedString::from(PLAN_DISCLOSURE_KEY);
+
         if self.session.plan_docked
             && let Some(plan_bar) = render_plan_bar(
                 &self.session.plan,
                 running,
-                self.plan_expanded,
+                self.plan_disclosure.is_open(&plan_key),
+                self.plan_disclosure.is_mounted(&plan_key),
+                self.plan_disclosure.initial_open(&plan_key),
                 {
                     let entity = cx.entity().clone();
 
                     Rc::new(move |_window, cx| {
                         entity.update(cx, |this, cx| {
                             this.toggle_plan_expanded(cx);
+                        });
+                    })
+                },
+                {
+                    let weak_self = cx.weak_entity();
+
+                    Rc::new(move |height, _window, cx| {
+                        let weak = weak_self.clone();
+
+                        cx.defer(move |cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.update_plan_steps_height(height, cx);
+                            });
                         });
                     })
                 },
@@ -1749,7 +1802,10 @@ impl Render for ComposerView {
         }
 
         div()
-            .w_full()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .size_full()
             .px(px(24.0))
             .pt(px(6.0))
             .child(column.child(card))
@@ -1808,7 +1864,7 @@ fn find_config_option<'a>(
 fn compute_composer_height(
     textarea_height: Pixels,
     session: &ComposerSessionState,
-    plan_expanded: bool,
+    plan_steps_height_px: f32,
     attachment_count: usize,
     reference_count: usize,
 ) -> Pixels {
@@ -1827,7 +1883,7 @@ fn compute_composer_height(
         &session.pending_url_elicitations,
         &session.plan,
         session.plan_docked,
-        plan_expanded,
+        plan_steps_height_px,
     );
 
     if session

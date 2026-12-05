@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, px,
 };
 use nmt_chat_ui::{ChatView, render_plan_dots_indicator};
 use nmt_protocol::chat::{
@@ -20,9 +20,9 @@ use nmt_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoS
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_ui::{
-    ActiveTheme, Badge, Button, Checkbox, Disableable, Icon, IconName, ModalDialog,
-    OVERLAY_PRIORITY_DIALOG, Radio, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiSize,
-    UiTone, tr,
+    ActiveTheme, Badge, Button, Checkbox, CollapsibleReveal, Disableable, Icon, IconName,
+    ModalDialog, OVERLAY_PRIORITY_DIALOG, Radio, TextInputEvent, TextInputView, Theme,
+    ToggleSwitch, UiSize, UiTone, render_rotating_chevron, tr,
 };
 use serde_json::{Number, Value};
 
@@ -36,6 +36,8 @@ pub(crate) type QuestionRespondFn = Rc<dyn Fn(String, QuestionDecision, &mut Win
 pub(crate) type UrlRespondFn = Rc<dyn Fn(String, UrlDecision, &mut Window, &mut App)>;
 
 pub(crate) type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) type PlanHeightChangeFn = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
 pub(crate) type SelectSingleFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 
@@ -1119,12 +1121,16 @@ pub(crate) fn render_url_card(
 }
 
 /// Renders a compact collapsible `PlanBar` directly above the floating composer card.
-/// Unmounts the step list subtree when collapsed.
+/// Smoothly reveals and collapses the step list, unmounting it once collapsed.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_plan_bar(
     steps: &[PlanStep],
     active: bool,
-    expanded: bool,
+    open: bool,
+    mounted: bool,
+    initial_open: bool,
     on_toggle: PlanToggleFn,
+    on_height_change: PlanHeightChangeFn,
     cx: &App,
 ) -> Option<AnyElement> {
     if steps.is_empty() {
@@ -1142,12 +1148,6 @@ pub(crate) fn render_plan_bar(
     let active_step = steps
         .iter()
         .find(|step| step.status == PlanStepStatus::InProgress);
-
-    let chevron = if expanded {
-        IconName::ChevronDown
-    } else {
-        IconName::ChevronRight
-    };
 
     let hover_bg = theme.bg_control_hover;
 
@@ -1187,7 +1187,7 @@ pub(crate) fn render_plan_bar(
             }),
         );
 
-    if !expanded && let Some(step) = active_step {
+    if !open && let Some(step) = active_step {
         header_left = header_left.child(
             div()
                 .min_w_0()
@@ -1217,7 +1217,12 @@ pub(crate) fn render_plan_bar(
             on_toggle(window, cx);
         })
         .child(header_left)
-        .child(Icon::new(chevron).size(px(12.5)).color(theme.fg_muted));
+        .child(render_rotating_chevron(
+            "composer-plan-chevron",
+            open,
+            px(12.5),
+            theme.fg_muted,
+        ));
 
     let mut bar = div()
         .debug_selector(|| "composer-plan-bar".to_string())
@@ -1229,9 +1234,10 @@ pub(crate) fn render_plan_bar(
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_control)
+        .overflow_hidden()
         .child(header);
 
-    if expanded {
+    if mounted {
         let mut list = div()
             .id("composer-plan-steps")
             .debug_selector(|| "composer-plan-steps".to_string())
@@ -1295,7 +1301,20 @@ pub(crate) fn render_plan_bar(
             );
         }
 
-        bar = bar.child(list);
+        let height_cb = Rc::clone(&on_height_change);
+
+        bar = bar.child(
+            div()
+                .w_full()
+                .debug_selector(|| "composer-plan-reveal".to_string())
+                .child(
+                    CollapsibleReveal::new("composer-plan-reveal", open, list)
+                        .initial_open(initial_open)
+                        .on_height_change(move |height, window, cx| {
+                            height_cb(height, window, cx);
+                        }),
+                ),
+        );
     }
 
     Some(bar.into_any_element())
@@ -1496,7 +1515,7 @@ pub(crate) fn estimate_prompt_stack_height(
     pending_urls: &[UrlPrompt],
     plan: &[PlanStep],
     plan_docked: bool,
-    plan_expanded: bool,
+    plan_steps_height_px: f32,
 ) -> f32 {
     let mut extra = 0.0f32;
 
@@ -1523,13 +1542,7 @@ pub(crate) fn estimate_prompt_stack_height(
     }
 
     if plan_docked && !plan.is_empty() {
-        extra += 40.0;
-
-        if plan_expanded {
-            let rows = plan.len().min(6) as f32;
-
-            extra += (rows * 24.0 + 16.0).min(158.0);
-        }
+        extra += 40.0 + plan_steps_height_px.max(0.0);
     }
 
     extra

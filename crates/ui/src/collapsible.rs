@@ -1,13 +1,621 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
+use std::panic::Location;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt, AnimationPhase, AnyElement, App, Bounds, ClickEvent, ContentMask, Context,
+    Display, Element, ElementId, FlexDirection, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, Overflow, ParentElement, Pixels,
+    RenderOnce, SharedString, SpringAnimation, SpringConfig, SpringState,
+    StatefulInteractiveElement, Style, Styled, Transformation, Window, div, point, px, radians,
+    relative, svg,
 };
 
 use crate::assets::IconName;
-use crate::icon::Icon;
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+type HeightChangeHandler = Box<dyn FnOnce(Pixels, &mut Window, &mut App) + 'static>;
+
+/// Critically damped physical spring curves shared across transcript and plan collapsibles.
+pub struct CollapsibleMotion;
+
+impl CollapsibleMotion {
+    /// Snappy critically damped spring for expanding disclosure bodies (~130ms).
+    pub const EXPAND_SPRING: SpringConfig = SpringConfig::new(1150.0, 67.8, 1.0);
+
+    /// Crisp critically damped spring for collapsing disclosure bodies (~100ms).
+    pub const COLLAPSE_SPRING: SpringConfig = SpringConfig::new(1650.0, 81.2, 1.0);
+
+    /// Tactile critically damped spring for rotating disclosure chevrons (`0deg <-> 90deg`).
+    pub const CHEVRON_SPRING: SpringConfig = SpringConfig::new(1400.0, 74.8, 1.0);
+
+    /// Settling tolerance for spring progress (`0.0..=1.0`).
+    pub const EPSILON: f32 = 0.01;
+
+    /// Subtle upward offset faded out as a collapsible body enters (`-4px -> 0px`).
+    pub const SLIDE_OFFSET_Y_PX: f32 = -4.0;
+
+    /// Time to keep a collapsing subtree mounted before unmounting at zero height.
+    pub const EXIT_DURATION: Duration = Duration::from_millis(125);
+
+    /// Duration after which a freshly opened item is marked settled so virtualized scroll-in
+    /// does not replay its open transition.
+    pub const ENTER_SETTLE_DURATION: Duration = Duration::from_millis(180);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisclosureEntry {
+    open: bool,
+    mounted: bool,
+    animate_enter: bool,
+    generation: u64,
+}
+
+/// Multi-key disclosure presence tracker supporting animated collapse unmount and scroll-safe
+/// enter settlement for both default-closed and default-open collapsible groups.
+#[derive(Clone, Debug, Default)]
+pub struct AnimatedDisclosureSet {
+    default_open: bool,
+    entries: HashMap<SharedString, DisclosureEntry>,
+}
+
+impl AnimatedDisclosureSet {
+    /// Creates a disclosure set where unknown keys start collapsed and unmounted.
+    pub fn new() -> Self {
+        Self {
+            default_open: false,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Creates a disclosure set where unknown keys start expanded without replaying an enter
+    /// animation when first mounted.
+    pub fn default_open() -> Self {
+        Self {
+            default_open: true,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Returns the logical open state (`true` immediately on open, `false` immediately on close).
+    pub fn is_open(&self, key: &SharedString) -> bool {
+        self.entries
+            .get(key)
+            .map_or(self.default_open, |entry| entry.open)
+    }
+
+    /// Returns whether the collapsible subtree should currently be mounted (open or exiting).
+    pub fn is_mounted(&self, key: &SharedString) -> bool {
+        self.entries
+            .get(key)
+            .map_or(self.default_open, |entry| entry.mounted)
+    }
+
+    /// Returns whether a freshly mounted `CollapsibleReveal` for `key` should begin settled open.
+    /// Freshly user-opened entries return `false` so they glide from `0 -> 1`, while settled or
+    /// default-open entries return `true` so virtualized list scrolling never replays enter motion.
+    pub fn initial_open(&self, key: &SharedString) -> bool {
+        self.entries
+            .get(key)
+            .map_or(self.default_open, |entry| !entry.animate_enter)
+    }
+
+    /// Toggles `key`, animating open/close and unmounting after [`CollapsibleMotion::EXIT_DURATION`].
+    /// Returns the new logical open state.
+    pub fn toggle<E: 'static>(
+        &mut self,
+        key: SharedString,
+        accessor: fn(&mut E) -> &mut Self,
+        on_unmount: fn(&mut E, &SharedString, &mut Context<E>),
+        cx: &mut Context<E>,
+    ) -> bool {
+        let next_open = !self.is_open(&key);
+
+        self.set_open(key, next_open, accessor, on_unmount, cx);
+
+        next_open
+    }
+
+    /// Opens `key` with an enter transition unless it is already mounted or `reduce_motion` is on.
+    pub fn open<E: 'static>(
+        &mut self,
+        key: SharedString,
+        accessor: fn(&mut E) -> &mut Self,
+        on_unmount: fn(&mut E, &SharedString, &mut Context<E>),
+        cx: &mut Context<E>,
+    ) {
+        self.set_open(key, true, accessor, on_unmount, cx);
+    }
+
+    /// Marks `key` open immediately without playing a nested enter transition.
+    pub fn open_immediately(&mut self, key: SharedString) {
+        if self.default_open {
+            self.entries.remove(&key);
+        } else {
+            let generation = self
+                .entries
+                .get(&key)
+                .map_or(0, |entry| entry.generation)
+                .wrapping_add(1);
+
+            self.entries.insert(
+                key,
+                DisclosureEntry {
+                    open: true,
+                    mounted: true,
+                    animate_enter: false,
+                    generation,
+                },
+            );
+        }
+    }
+
+    /// Transitions `key` to closed, unmounting immediately under `reduce_motion` or after the exit
+    /// animation completes.
+    pub fn close<E: 'static>(
+        &mut self,
+        key: SharedString,
+        accessor: fn(&mut E) -> &mut Self,
+        on_unmount: fn(&mut E, &SharedString, &mut Context<E>),
+        cx: &mut Context<E>,
+    ) {
+        self.set_open(key, false, accessor, on_unmount, cx);
+    }
+
+    /// Transitions `key` to `target_open`, handling mid-flight reversals, unmount timers, and
+    /// `reduce_motion`.
+    pub fn set_open<E: 'static>(
+        &mut self,
+        key: SharedString,
+        target_open: bool,
+        accessor: fn(&mut E) -> &mut Self,
+        on_unmount: fn(&mut E, &SharedString, &mut Context<E>),
+        cx: &mut Context<E>,
+    ) {
+        let was_mounted = self.is_mounted(&key);
+
+        let next_generation = self
+            .entries
+            .get(&key)
+            .map_or(0, |entry| entry.generation)
+            .wrapping_add(1);
+
+        if target_open {
+            let animate_enter = !was_mounted && !cx.reduce_motion();
+
+            if self.default_open && !animate_enter {
+                self.entries.remove(&key);
+
+                return;
+            }
+
+            self.entries.insert(
+                key.clone(),
+                DisclosureEntry {
+                    open: true,
+                    mounted: true,
+                    animate_enter,
+                    generation: next_generation,
+                },
+            );
+
+            if animate_enter {
+                cx.spawn(async move |entity, cx| {
+                    cx.background_executor()
+                        .timer(CollapsibleMotion::ENTER_SETTLE_DURATION)
+                        .await;
+
+                    let _ = entity.update(cx, |this, _cx| {
+                        let set = accessor(this);
+
+                        if let Some(entry) = set.entries.get_mut(&key)
+                            && entry.generation == next_generation
+                            && entry.open
+                        {
+                            if set.default_open {
+                                set.entries.remove(&key);
+                            } else {
+                                entry.animate_enter = false;
+                            }
+                        }
+                    });
+                })
+                .detach();
+            }
+
+            return;
+        }
+
+        if !was_mounted || cx.reduce_motion() {
+            if self.default_open {
+                self.entries.insert(
+                    key,
+                    DisclosureEntry {
+                        open: false,
+                        mounted: false,
+                        animate_enter: false,
+                        generation: next_generation,
+                    },
+                );
+            } else {
+                self.entries.remove(&key);
+            }
+
+            return;
+        }
+
+        self.entries.insert(
+            key.clone(),
+            DisclosureEntry {
+                open: false,
+                mounted: true,
+                animate_enter: false,
+                generation: next_generation,
+            },
+        );
+
+        cx.spawn(async move |entity, cx| {
+            cx.background_executor()
+                .timer(CollapsibleMotion::EXIT_DURATION)
+                .await;
+
+            let _ = entity.update(cx, |this, cx| {
+                let set = accessor(this);
+
+                let should_unmount = set
+                    .entries
+                    .get(&key)
+                    .is_some_and(|entry| entry.generation == next_generation && !entry.open);
+
+                if should_unmount {
+                    if set.default_open {
+                        if let Some(entry) = set.entries.get_mut(&key) {
+                            entry.mounted = false;
+                        }
+                    } else {
+                        set.entries.remove(&key);
+                    }
+
+                    on_unmount(this, &key, cx);
+
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Immediately resets `key` to closed and unmounted without running an exit transition.
+    pub fn close_immediately(&mut self, key: &SharedString) {
+        if self.default_open {
+            let generation = self
+                .entries
+                .get(key)
+                .map_or(0, |entry| entry.generation)
+                .wrapping_add(1);
+
+            self.entries.insert(
+                key.clone(),
+                DisclosureEntry {
+                    open: false,
+                    mounted: false,
+                    animate_enter: false,
+                    generation,
+                },
+            );
+        } else {
+            self.entries.remove(key);
+        }
+    }
+
+    /// Clears all tracked disclosure states back to their default state.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Renders a single `ChevronRight` SVG that smoothly rotates clockwise from `0deg` (closed) to
+/// `90deg` (open) on a critically damped spring, snapping instantly under `reduce_motion`.
+pub fn render_rotating_chevron(
+    id: impl Into<ElementId>,
+    open: bool,
+    size: Pixels,
+    color: Hsla,
+) -> AnyElement {
+    let target = if open { 1.0 } else { 0.0 };
+
+    svg()
+        .path(IconName::ChevronRight.path())
+        .size(size)
+        .flex_shrink_0()
+        .text_color(color)
+        .with_spring(
+            id,
+            SpringAnimation::new(CollapsibleMotion::CHEVRON_SPRING)
+                .to(AnimationPhase(target))
+                .with_epsilon(CollapsibleMotion::EPSILON),
+            |icon, phase: AnimationPhase| {
+                let angle = phase.0.clamp(0.0, 1.0) * FRAC_PI_2;
+
+                icon.with_transformation(Transformation::rotate(radians(angle)))
+            },
+        )
+        .into_any_element()
+}
+
+struct CollapsibleRevealState {
+    spring: SpringState,
+    target: f32,
+    updated_at: Instant,
+    measured_height: Rc<Cell<Option<Pixels>>>,
+}
+
+/// Spring-driven vertical height clip, opacity fade, and subtle slide container for collapsible
+/// transcript sections. Passes through with `height: auto` and zero clipping once settled open.
+pub struct CollapsibleReveal {
+    id: ElementId,
+    open: bool,
+    initial_open: bool,
+    child: Option<AnyElement>,
+    on_height_change: Option<HeightChangeHandler>,
+}
+
+impl CollapsibleReveal {
+    pub fn new(id: impl Into<ElementId>, open: bool, child: impl IntoElement) -> Self {
+        Self {
+            id: id.into(),
+            open,
+            initial_open: false,
+            child: Some(child.into_any_element()),
+            on_height_change: None,
+        }
+    }
+
+    /// Sets whether a freshly mounted reveal element starts settled open (`true`) or collapsed at
+    /// zero height (`false`).
+    pub fn initial_open(mut self, initial_open: bool) -> Self {
+        self.initial_open = initial_open;
+
+        self
+    }
+
+    /// Invoked during `prepaint` with the reveal container's current animated pixel height.
+    pub fn on_height_change(
+        mut self,
+        handler: impl FnOnce(Pixels, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_height_change = Some(Box::new(handler));
+
+        self
+    }
+}
+
+pub struct CollapsibleRevealLayoutState {
+    child_layout_id: LayoutId,
+    child: AnyElement,
+    measured_height: Rc<Cell<Option<Pixels>>>,
+    progress: f32,
+    settled_open: bool,
+    on_height_change: Option<HeightChangeHandler>,
+}
+
+impl Element for CollapsibleReveal {
+    type RequestLayoutState = CollapsibleRevealLayoutState;
+
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let open = self.open;
+        let initial_open = self.initial_open;
+        let reduce_motion = cx.reduce_motion();
+
+        let (progress, done, measured_height_cell, known_height) = window.with_element_state(
+            global_id.expect("CollapsibleReveal requires an ElementId"),
+            |state: Option<CollapsibleRevealState>, _window| {
+                let now = cx.background_executor().now();
+
+                let target = if open { 1.0 } else { 0.0 };
+
+                let initial = if initial_open { 1.0 } else { 0.0 };
+
+                let mut state = state.unwrap_or_else(|| CollapsibleRevealState {
+                    spring: SpringState {
+                        position: initial,
+                        velocity: 0.0,
+                    },
+                    target,
+                    updated_at: now,
+                    measured_height: Rc::new(Cell::new(None)),
+                });
+
+                let elapsed = now.duration_since(state.updated_at).as_secs_f32();
+
+                let config = if open {
+                    CollapsibleMotion::EXPAND_SPRING
+                } else {
+                    CollapsibleMotion::COLLAPSE_SPRING
+                };
+
+                if reduce_motion {
+                    state.spring = SpringState {
+                        position: target,
+                        velocity: 0.0,
+                    };
+                } else if elapsed > 0.0 {
+                    state.spring = config.step(state.spring, state.target, elapsed);
+                }
+
+                state.target = target;
+                state.updated_at = now;
+
+                let done = if reduce_motion {
+                    true
+                } else {
+                    let settled =
+                        config.is_settled(state.spring, target, CollapsibleMotion::EPSILON);
+
+                    if settled {
+                        state.spring = SpringState {
+                            position: target,
+                            velocity: 0.0,
+                        };
+                    }
+
+                    settled
+                };
+
+                let progress = state.spring.position.clamp(0.0, 1.0);
+                let cell = Rc::clone(&state.measured_height);
+                let known_height = cell.get();
+
+                ((progress, done, cell, known_height), state)
+            },
+        );
+
+        if !done {
+            window.request_animation_frame();
+        }
+
+        let settled_open = done && open;
+
+        let inner = self
+            .child
+            .take()
+            .expect("CollapsibleReveal child should exist during layout");
+
+        let mut wrapped = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_shrink_0()
+            .child(inner)
+            .into_any_element();
+
+        let child_layout_id = wrapped.request_layout(window, cx);
+
+        let mut style = Style {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            ..Style::default()
+        };
+
+        style.size.width = relative(1.0).into();
+
+        if !settled_open {
+            let height = known_height.map_or(px(0.0), |natural| natural * progress);
+
+            style.size.height = height.into();
+            style.overflow.y = Overflow::Hidden;
+        }
+
+        let layout_id = window.request_layout(style, [child_layout_id], cx);
+
+        (
+            layout_id,
+            CollapsibleRevealLayoutState {
+                child_layout_id,
+                child: wrapped,
+                measured_height: measured_height_cell,
+                progress,
+                settled_open,
+                on_height_change: self.on_height_change.take(),
+            },
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let natural_height = window
+            .layout_bounds(layout.child_layout_id)
+            .size
+            .height
+            .max(px(0.0));
+
+        layout.measured_height.set(Some(natural_height));
+
+        if let Some(callback) = layout.on_height_change.take() {
+            let effective_height = if layout.settled_open {
+                natural_height
+            } else {
+                bounds.size.height.max(px(0.0))
+            };
+
+            callback(effective_height, window, cx);
+        }
+
+        if layout.settled_open {
+            layout.child.prepaint(window, cx);
+        } else {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                layout.child.prepaint(window, cx);
+            });
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if layout.settled_open {
+            layout.child.paint(window, cx);
+
+            return;
+        }
+
+        let opacity = layout.progress.clamp(0.0, 1.0);
+
+        if opacity <= 0.001 || bounds.size.height <= px(0.5) {
+            return;
+        }
+
+        let slide_y = px(CollapsibleMotion::SLIDE_OFFSET_Y_PX * (1.0 - opacity));
+        let pivot = point(bounds.origin.x, bounds.origin.y);
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.with_paint_transform(
+                1.0,
+                pivot,
+                point(px(0.0), slide_y),
+                Some(opacity),
+                |window| {
+                    layout.child.paint(window, cx);
+                },
+            );
+        });
+    }
+}
 
 /// Minimalist collapsible section whose closed body is omitted from the element tree
 /// so collapsed thought/tool/diff subtrees do not inflate layout or memory.
@@ -61,12 +669,7 @@ impl RenderOnce for Collapsible {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let hover_fg = theme.fg_primary;
-
-        let chevron = if self.open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
+        let chevron_id = (self.id.clone(), "chevron");
 
         let mut header = div()
             .id(self.id)
@@ -80,7 +683,12 @@ impl RenderOnce for Collapsible {
             .cursor_pointer()
             .hover(move |s| s.text_color(hover_fg))
             .child(self.summary)
-            .child(Icon::new(chevron).size(px(13.0)).color(theme.fg_muted));
+            .child(render_rotating_chevron(
+                chevron_id,
+                self.open,
+                px(13.0),
+                theme.fg_muted,
+            ));
 
         if let Some(handler) = self.on_toggle {
             header = header.on_click(move |event, window, cx| handler(event, window, cx));
