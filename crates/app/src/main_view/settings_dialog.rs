@@ -670,6 +670,7 @@ impl Render for SettingsDialog {
             .w(px(196.0))
             .flex_shrink_0()
             .h_full()
+            .rounded_l(px(15.0))
             .bg(theme.bg_frame)
             .border_r_1()
             .border_color(theme.border_subtle)
@@ -719,7 +720,6 @@ impl Render for SettingsDialog {
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(theme.bg_panel)
             .child(
                 div()
                     .flex()
