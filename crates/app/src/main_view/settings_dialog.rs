@@ -642,12 +642,6 @@ impl Render for SettingsDialog {
         for &section in SettingsSection::ALL {
             let active = self.section == section;
 
-            let bg = if active {
-                theme.bg_control
-            } else {
-                theme.bg_frame
-            };
-
             let fg = if active {
                 theme.fg_primary
             } else {
@@ -660,43 +654,46 @@ impl Render for SettingsDialog {
                 theme.fg_muted
             };
 
-            nav_list = nav_list.child(
-                div()
-                    .id(("settings-nav-item", section as usize))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .w_full()
-                    .h(px(32.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(bg)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        if this.section != section {
-                            this.section = section;
+            let mut item = div()
+                .id(("settings-nav-item", section as usize))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .w_full()
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg))
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.section != section {
+                        this.section = section;
 
-                            cx.notify();
-                        }
-                    }))
-                    .child(Icon::new(section.icon()).size(px(15.0)).color(icon_fg))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(13.0))
-                            .font_weight(if active {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(fg)
-                            .child(section.label(cx)),
-                    ),
-            );
+                        cx.notify();
+                    }
+                }))
+                .child(Icon::new(section.icon()).size(px(15.0)).color(icon_fg))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(13.0))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(fg)
+                        .child(section.label(cx)),
+                );
+
+            if active {
+                item = item.bg(theme.bg_control);
+            }
+
+            nav_list = nav_list.child(item);
         }
 
         let section_body = match self.section {
@@ -763,6 +760,8 @@ impl Render for SettingsDialog {
             .flex_1()
             .min_w_0()
             .h_full()
+            .rounded_r(px(15.0))
+            .bg(theme.bg_panel)
             .child(
                 div()
                     .flex()

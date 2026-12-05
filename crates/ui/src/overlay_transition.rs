@@ -354,7 +354,17 @@ pub fn overlay_surface_transition(
                     start_offset.y * (1.0 - progress),
                 );
 
-                surface.scale(scale).offset(offset).opacity(progress)
+                // Reach full surface opacity ahead of the spring scale tail on enter so cards
+                // become crisp immediately while the subtle scale settle finishes smoothly.
+                let opacity = if open {
+                    let t = (progress / 0.55).clamp(0.0, 1.0);
+
+                    1.0 - (1.0 - t) * (1.0 - t)
+                } else {
+                    progress
+                };
+
+                surface.scale(scale).offset(offset).opacity(opacity)
             },
         )
 }
