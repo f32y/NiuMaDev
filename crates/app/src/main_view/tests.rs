@@ -357,3 +357,88 @@ fn main_window_options_use_expected_geometry(cx: &mut TestAppContext) {
     assert_eq!(f32::from(traffic_light.x), MACOS_TRAFFIC_LIGHT_X);
     assert_eq!(f32::from(traffic_light.y), MACOS_TRAFFIC_LIGHT_Y);
 }
+
+#[gpui::test]
+async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, quick_search) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.quick_search().clone(),
+        )
+    });
+
+    let (chat_alpha, _chat_beta) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/search-repo".to_string(),
+                Some("SearchRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let c1 = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Refactor Renderer".to_string()),
+                cx,
+            )
+            .expect("create alpha chat");
+
+        let c2 = store
+            .create_chat(Some(ws.id), None, Some("Audit Storage".to_string()), cx)
+            .expect("create beta chat");
+
+        (c1, c2)
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_quick_search(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let modal_bounds = visual_cx
+        .debug_bounds("modal-card:quick-search-modal")
+        .expect("quick search modal should render");
+
+    assert!(
+        f32::from(modal_bounds.size.width) >= 500.0,
+        "quick search modal must render at full width, got {modal_bounds:?}"
+    );
+    assert!(
+        f32::from(modal_bounds.origin.x) > 100.0,
+        "quick search modal must be centered, got {modal_bounds:?}"
+    );
+
+    quick_search.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Renderer", window, cx);
+
+        assert_eq!(dialog.match_count(cx), 1);
+
+        dialog.activate_selected(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
+        Some(chat_alpha.chat_id)
+    );
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.quick_search_open));
+}

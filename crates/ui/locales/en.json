@@ -7,7 +7,6 @@
     "back": "Back",
     "forward": "Forward",
     "quick_search": "Quick search",
-    "quick_search_hint": "Search across workspaces and conversations.",
     "toggle_sidebar": "Toggle sidebar",
     "toggle_appearance": "Toggle appearance",
     "more_options": "More options"
@@ -58,6 +57,12 @@
     "cancel": "Cancel",
     "confirm": "Confirm",
     "delete": "Delete"
+  },
+  "search": {
+    "placeholder": "Search workspaces and conversations...",
+    "workspaces": "Workspaces",
+    "conversations": "Conversations",
+    "no_results": "No matching workspaces or conversations"
   },
   "confirm": {
     "delete_chat_title": "Delete conversation?",

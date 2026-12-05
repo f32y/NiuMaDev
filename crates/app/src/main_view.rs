@@ -2,6 +2,7 @@
 //! and a centralized root `OverlayHost`.
 
 mod content_pane;
+mod quick_search_dialog;
 mod sidebar_pane;
 mod topbar_pane;
 mod workspace_pane;
@@ -13,8 +14,8 @@ use std::env;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
-    Render, SharedString, Styled, Subscription, Window, div, px,
+    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
@@ -24,6 +25,7 @@ use nmt_ui::{
 };
 
 use self::content_pane::ContentPane;
+use self::quick_search_dialog::QuickSearchDialog;
 use self::sidebar_pane::SidebarPane;
 use self::topbar_pane::TopbarPane;
 use self::workspace_pane::WorkspacePane;
@@ -39,6 +41,7 @@ pub(crate) const INSET_MARGIN: f32 = 8.0;
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
     pub add_workspace_open: bool,
+    pub quick_search_open: bool,
     pub pending_delete_chat: Option<(ChatId, String)>,
     pub pending_delete_workspace: Option<(WorkspaceId, String)>,
     pub toasts: Entity<ToastQueue>,
@@ -50,6 +53,7 @@ impl ShellOverlayState {
 
         Self {
             add_workspace_open: false,
+            quick_search_open: false,
             pending_delete_chat: None,
             pending_delete_workspace: None,
             toasts,
@@ -57,6 +61,7 @@ impl ShellOverlayState {
     }
 
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
+        self.quick_search_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = None;
         self.add_workspace_open = true;
@@ -64,8 +69,18 @@ impl ShellOverlayState {
         cx.notify();
     }
 
+    pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
+        self.add_workspace_open = false;
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = None;
+        self.quick_search_open = true;
+
+        cx.notify();
+    }
+
     pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
         self.add_workspace_open = false;
+        self.quick_search_open = false;
         self.pending_delete_workspace = None;
         self.pending_delete_chat = Some((chat_id, title));
 
@@ -79,6 +94,7 @@ impl ShellOverlayState {
         cx: &mut Context<Self>,
     ) {
         self.add_workspace_open = false;
+        self.quick_search_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = Some((workspace_id, name));
 
@@ -87,10 +103,12 @@ impl ShellOverlayState {
 
     pub fn dismiss_dialogs(&mut self, cx: &mut Context<Self>) {
         let changed = self.add_workspace_open
+            || self.quick_search_open
             || self.pending_delete_chat.is_some()
             || self.pending_delete_workspace.is_some();
 
         self.add_workspace_open = false;
+        self.quick_search_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = None;
 
@@ -121,9 +139,11 @@ pub struct MainView {
     sidebar: Entity<SidebarPane>,
     workspace_pane: Entity<WorkspacePane>,
     preview_pane: Entity<ContentPane>,
+    quick_search: Entity<QuickSearchDialog>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
     add_workspace_was_open: bool,
+    quick_search_was_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,6 +181,7 @@ impl MainView {
         let sidebar = cx.new(|cx| SidebarPane::new(store.clone(), overlays.clone(), cx));
         let workspace_pane = cx.new(|cx| WorkspacePane::new(store.clone(), overlays.clone(), cx));
         let preview_pane = cx.new(|cx| ContentPane::new(started_at, store.clone(), cx));
+        let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
 
         let ws_path_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
@@ -187,7 +208,11 @@ impl MainView {
         });
 
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
-            let add_ws_open = overlays.read(cx).add_workspace_open;
+            let (add_ws_open, search_open) = {
+                let state = overlays.read(cx);
+
+                (state.add_workspace_open, state.quick_search_open)
+            };
 
             if add_ws_open && !this.add_workspace_was_open {
                 let handle = this.ws_path_input.focus_handle(cx);
@@ -195,7 +220,14 @@ impl MainView {
                 window.focus(&handle, cx);
             }
 
+            if search_open && !this.quick_search_was_open {
+                this.quick_search.update(cx, |dialog, cx| {
+                    dialog.reset_and_focus(window, cx);
+                });
+            }
+
             this.add_workspace_was_open = add_ws_open;
+            this.quick_search_was_open = search_open;
 
             cx.notify();
         });
@@ -203,19 +235,33 @@ impl MainView {
         let toast_queue = overlays.read(cx).toasts.clone();
         let toast_sub = cx.observe(&toast_queue, |_this, _toasts, cx| cx.notify());
 
-        let ws_submit_sub =
-            cx.subscribe_in(&ws_path_input, window, |this, _input, event, window, cx| {
-                if matches!(event, TextInputEvent::Submit(_)) {
-                    this.submit_add_workspace(window, cx);
+        let ws_submit_sub = cx.subscribe_in(
+            &ws_path_input,
+            window,
+            |this, _input, event, window, cx| match event {
+                TextInputEvent::Submit(_) => this.submit_add_workspace(window, cx),
+                TextInputEvent::Escape => {
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+                    });
                 }
-            });
+                TextInputEvent::Changed(_) => {}
+            },
+        );
 
-        let ws_name_submit_sub =
-            cx.subscribe_in(&ws_name_input, window, |this, _input, event, window, cx| {
-                if matches!(event, TextInputEvent::Submit(_)) {
-                    this.submit_add_workspace(window, cx);
+        let ws_name_submit_sub = cx.subscribe_in(
+            &ws_name_input,
+            window,
+            |this, _input, event, window, cx| match event {
+                TextInputEvent::Submit(_) => this.submit_add_workspace(window, cx),
+                TextInputEvent::Escape => {
+                    this.overlays.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+                    });
                 }
-            });
+                TextInputEvent::Changed(_) => {}
+            },
+        );
 
         let store_for_appearance = store.clone();
 
@@ -235,9 +281,11 @@ impl MainView {
             sidebar,
             workspace_pane,
             preview_pane,
+            quick_search,
             ws_path_input,
             ws_name_input,
             add_workspace_was_open: false,
+            quick_search_was_open: false,
             _subscriptions: vec![
                 store_sub,
                 overlay_sub,
@@ -292,6 +340,16 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn workspace_render_count(&self, cx: &App) -> usize {
         self.workspace_pane.read(cx).render_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn overlays(&self) -> &Entity<ShellOverlayState> {
+        &self.overlays
+    }
+
+    #[cfg(test)]
+    pub(crate) fn quick_search(&self) -> &Entity<QuickSearchDialog> {
+        &self.quick_search
     }
 
     fn browse_workspace_directory(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -376,12 +434,15 @@ impl MainView {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
         let add_workspace_open = overlays_ref.add_workspace_open;
+        let quick_search_open = overlays_ref.quick_search_open;
         let pending_delete_chat = overlays_ref.pending_delete_chat.clone();
         let pending_delete_ws = overlays_ref.pending_delete_workspace.clone();
 
         let mut host = OverlayHost::new();
 
-        if add_workspace_open {
+        if quick_search_open {
+            host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
+        } else if add_workspace_open {
             let overlays_close = self.overlays.clone();
             let overlays_cancel = self.overlays.clone();
             let this_submit = cx.entity().clone();
@@ -616,6 +677,21 @@ impl Render for MainView {
             .size_full()
             .bg(theme.bg_frame)
             .text_color(theme.fg_primary)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.modifiers.secondary(cx)
+                    && event.keystroke.key.eq_ignore_ascii_case("k")
+                {
+                    cx.stop_propagation();
+
+                    this.overlays.update(cx, |overlays, cx| {
+                        if overlays.quick_search_open {
+                            overlays.dismiss_dialogs(cx);
+                        } else {
+                            overlays.open_quick_search(cx);
+                        }
+                    });
+                }
+            }))
             .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
             .child(body)
             .child(self.render_overlays(cx))

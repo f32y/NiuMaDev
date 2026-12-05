@@ -251,12 +251,7 @@ impl Render for TopbarPane {
                             .tooltip(tooltip_with_shortcut(tr!(cx, "nav.quick_search"), "Cmd+K"))
                             .on_click(move |_event, _window, cx| {
                                 overlays_search.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Info,
-                                        tr!(cx, "nav.quick_search"),
-                                        Some(tr!(cx, "nav.quick_search_hint")),
-                                        cx,
-                                    );
+                                    overlays.open_quick_search(cx);
                                 });
                             }),
                     ),

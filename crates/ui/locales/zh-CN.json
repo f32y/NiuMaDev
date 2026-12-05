@@ -7,7 +7,6 @@
     "back": "后退",
     "forward": "前进",
     "quick_search": "快速搜索",
-    "quick_search_hint": "搜索工作区与对话。",
     "toggle_sidebar": "切换侧边栏",
     "toggle_appearance": "切换明暗外观",
     "more_options": "更多选项"
@@ -58,6 +57,12 @@
     "cancel": "取消",
     "confirm": "确认",
     "delete": "删除"
+  },
+  "search": {
+    "placeholder": "搜索工作区与对话...",
+    "workspaces": "工作区",
+    "conversations": "对话",
+    "no_results": "没有找到匹配的工作区或对话"
   },
   "confirm": {
     "delete_chat_title": "删除此对话？",

@@ -66,6 +66,16 @@ impl TextInputView {
         self
     }
 
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+
+        cx.notify();
+    }
+
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
         self.buffer.set_text(initial);
 
