@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/app",
+    "crates/chat_ui",
     "crates/profiling",
     "crates/protocol",
     "crates/runtime",
@@ -41,6 +42,7 @@ agent-client-protocol = { version = "=5.5.1", features = ["unstable"] }
 anyhow = "1.0"
 base64 = "0.23"
 bytes = "1.12"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
 getrandom = "0.4"
 gpui = { path = "../zed/crates/gpui" }
@@ -50,12 +52,14 @@ hex = "0.4"
 libc = "0.2"
 mach2 = "0.6"
 mimalloc = "0.1.48"
+nmt_chat_ui = { path = "crates/chat_ui" }
 nmt_profiling = { path = "crates/profiling" }
 nmt_protocol = { path = "crates/protocol" }
 nmt_runtime = { path = "crates/runtime" }
 nmt_storage = { path = "crates/storage" }
 nmt_ui = { path = "crates/ui" }
 parking_lot = "0.12"
+pulldown-cmark = { version = "0.13", default-features = false }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 rust-i18n = "4"

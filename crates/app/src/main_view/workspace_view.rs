@@ -1,0 +1,1102 @@
+//! Primary workspace surface inside the inset canvas: renders `WelcomeEmptyView`,
+//! `HibernatedChatView`, or the active chat layout (`ChatView` + `ComposerView` + `StatusBar`)
+//! mounted as flat parallel `PaneSlot` islands.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
+};
+use nmt_chat_ui::{ChatView, ChatViewEvent};
+use nmt_protocol::chat::{ChatPatch, ChatPhase};
+use nmt_protocol::id::{ChatId, ProviderId};
+use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_ui::{
+    ActiveTheme, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas, PaneSlot,
+    Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
+};
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+
+use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
+use super::status_bar::StatusBar;
+use super::{INSET_MARGIN, ShellOverlayState};
+use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary};
+use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE};
+
+const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
+
+struct CachedChatEntry {
+    pane: Entity<ChatView>,
+    attached_live: bool,
+    _pane_sub: Subscription,
+    _patch_task: Option<Task<()>>,
+}
+
+pub(crate) struct WorkspaceView {
+    store: Entity<AppStore>,
+    overlays: Entity<ShellOverlayState>,
+    last_slice: ActiveContentSlice,
+    selected_provider_id: Option<ProviderId>,
+    composer: Entity<ComposerView>,
+    status_bar: Entity<StatusBar>,
+    composer_height: Pixels,
+    cached_views: HashMap<ChatId, CachedChatEntry>,
+    active_chat_id: Option<ChatId>,
+    last_git_cwd: Option<String>,
+    render_count: Cell<usize>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WorkspaceView {
+    pub fn new(
+        store: Entity<AppStore>,
+        overlays: Entity<ShellOverlayState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let last_slice = store.read(cx).active_content_slice();
+        let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
+        let composer = cx.new(|cx| ComposerView::new(store.clone(), cx));
+        let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
+        let composer_height = composer.read(cx).desired_height(cx);
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            let next = store.read(cx).active_content_slice();
+
+            if this.last_slice != next {
+                this.last_slice = next;
+
+                this.sync_active_chat(cx);
+
+                cx.notify();
+            }
+        });
+
+        let composer_sub =
+            cx.subscribe_in(&composer, window, |this, _composer, event, window, cx| {
+                this.handle_composer_event(event, window, cx);
+            });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        let mut pane = Self {
+            store,
+            overlays,
+            last_slice,
+            selected_provider_id,
+            composer,
+            status_bar,
+            composer_height,
+            cached_views: HashMap::new(),
+            active_chat_id: None,
+            last_git_cwd: None,
+            render_count: Cell::new(0),
+            _subscriptions: vec![store_sub, composer_sub, theme_sub, locale_sub],
+        };
+
+        pane.sync_active_chat(cx);
+
+        pane
+    }
+
+    pub fn refresh_active_git_branch(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.last_slice.active_chat.clone() {
+            self.fetch_git_branch(chat.cwd, cx);
+        }
+    }
+
+    pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
+        self.composer.read(cx).input_focus_handle(cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_chat_view(&self) -> Option<Entity<ChatView>> {
+        let id = self.active_chat_id.as_ref()?;
+
+        self.cached_views.get(id).map(|entry| entry.pane.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_chat_count(&self) -> usize {
+        self.cached_views.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn composer_view(&self) -> &Entity<ComposerView> {
+        &self.composer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_bar(&self) -> &Entity<StatusBar> {
+        &self.status_bar
+    }
+
+    fn sync_active_chat(&mut self, cx: &mut Context<Self>) {
+        self.prune_cached_views(cx);
+
+        let Some(chat) = self.last_slice.active_chat.clone() else {
+            self.active_chat_id = None;
+            self.last_git_cwd = None;
+
+            self.status_bar.update(cx, |bar, cx| {
+                bar.set_git_branch(None, cx);
+                bar.set_metrics(None, cx);
+            });
+
+            return;
+        };
+
+        if chat.hibernated {
+            self.active_chat_id = None;
+
+            return;
+        }
+
+        let chat_id = chat.chat_id.clone();
+        let runtime_ready = self.last_slice.runtime_ready;
+        let chat_width = self.last_slice.chat_width;
+
+        let needs_attach = match self.cached_views.get(&chat_id) {
+            None => true,
+            Some(entry) => runtime_ready && !entry.attached_live,
+        };
+
+        if needs_attach {
+            self.attach_chat_entry(&chat, cx);
+        }
+
+        self.active_chat_id = Some(chat_id.clone());
+
+        if let Some(entry) = self.cached_views.get(&chat_id) {
+            let pane = entry.pane.clone();
+
+            pane.update(cx, |pane, cx| {
+                pane.set_chat_width(chat_width, cx);
+            });
+
+            let (slots, metrics) = {
+                let pane_ref = pane.read(cx);
+
+                (pane_ref.slots().clone(), pane_ref.latest_metrics().cloned())
+            };
+
+            let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
+
+            let composer_state = ComposerSessionState::from_slots(
+                chat.provider_id.clone(),
+                chat.provider_kind,
+                is_live,
+                &slots,
+            );
+
+            self.composer.update(cx, |composer, cx| {
+                composer.sync_session(composer_state, cx);
+            });
+
+            self.status_bar.update(cx, |bar, cx| {
+                bar.set_metrics(metrics, cx);
+            });
+        }
+
+        if self.last_git_cwd.as_deref() != Some(chat.cwd.as_str()) {
+            self.last_git_cwd = Some(chat.cwd.clone());
+
+            self.fetch_git_branch(chat.cwd, cx);
+        }
+    }
+
+    fn prune_cached_views(&mut self, cx: &App) {
+        let store = self.store.read(cx);
+        let bg_lru = store.background_views();
+        let chats = store.chats();
+
+        self.cached_views.retain(|chat_id, _| {
+            let still_open = chats
+                .iter()
+                .find(|chat| &chat.chat_id == chat_id)
+                .is_some_and(|chat| !chat.hibernated);
+
+            still_open && bg_lru.contains(chat_id)
+        });
+    }
+
+    fn attach_chat_entry(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
+        let chat_id = chat.chat_id.clone();
+        let bridge = self.store.read(cx).bridge().clone();
+        let chat_width = self.last_slice.chat_width;
+
+        let workspace_name = self
+            .last_slice
+            .active_workspace
+            .as_ref()
+            .map(|ws| ws.name.clone())
+            .unwrap_or_else(|| chat.cwd.clone());
+
+        let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
+            (existing.pane, existing._pane_sub)
+        } else {
+            let pane = cx.new(|cx| ChatView::new(chat_id.clone(), workspace_name, chat_width, cx));
+
+            let sub = cx.subscribe(&pane, |this, _pane, event, cx| {
+                this.handle_chat_view_event(event, cx);
+            });
+
+            (pane, sub)
+        };
+
+        let attached = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE);
+
+        let (attached_live, patch_task) = match attached {
+            Ok(AttachedChat::Live {
+                snapshot,
+                patches_rx,
+            }) => {
+                pane.update(cx, |pane, cx| {
+                    pane.apply_snapshot(snapshot, cx);
+                });
+
+                let task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
+
+                (true, Some(task))
+            }
+            Ok(AttachedChat::OfflineSnapshot(snapshot)) => {
+                pane.update(cx, |pane, cx| {
+                    pane.apply_snapshot(snapshot, cx);
+                });
+
+                (false, None)
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Failed to load conversation",
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+
+                (false, None)
+            }
+        };
+
+        self.cached_views.insert(
+            chat_id,
+            CachedChatEntry {
+                pane,
+                attached_live,
+                _pane_sub: pane_sub,
+                _patch_task: patch_task,
+            },
+        );
+    }
+
+    fn spawn_patch_pump(
+        &self,
+        chat_id: ChatId,
+        pane: Entity<ChatView>,
+        mut patches_rx: broadcast::Receiver<ChatPatch>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let pane_weak = pane.downgrade();
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                match patches_rx.recv().await {
+                    Ok(first) => {
+                        let mut batch = vec![first];
+                        let mut lagged = false;
+
+                        loop {
+                            match patches_rx.try_recv() {
+                                Ok(next) => batch.push(next),
+                                Err(TryRecvError::Empty) | Err(TryRecvError::Closed) => break,
+                                Err(TryRecvError::Lagged(_)) => {
+                                    lagged = true;
+
+                                    break;
+                                }
+                            }
+                        }
+
+                        let apply_res =
+                            pane_weak.update(cx, |pane, cx| pane.apply_patches_batch(&batch, cx));
+
+                        let Ok(summary) = apply_res else {
+                            break;
+                        };
+
+                        if lagged || summary.revision_gap {
+                            let _ = this.update(cx, |this, cx| {
+                                this.recover_chat_stream(&chat_id, cx);
+                            });
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.recover_chat_stream(&chat_id, cx);
+                        });
+                    }
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        })
+    }
+
+    fn recover_chat_stream(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let Some(entry) = self.cached_views.get(chat_id) else {
+            return;
+        };
+
+        let pane = entry.pane.clone();
+        let revision = pane.read(cx).cursor().revision;
+        let bridge = self.store.read(cx).bridge().clone();
+
+        if let Some(missed) = bridge.patches_since(chat_id, revision)
+            && !missed.is_empty()
+        {
+            pane.update(cx, |pane, cx| {
+                pane.apply_patches_batch(&missed, cx);
+            });
+
+            return;
+        }
+
+        if let Ok(AttachedChat::Live {
+            snapshot,
+            patches_rx,
+        }) = bridge.attach_chat(chat_id, DEFAULT_HISTORY_TAIL_SIZE)
+        {
+            pane.update(cx, |pane, cx| {
+                pane.apply_snapshot(snapshot, cx);
+            });
+
+            let task = self.spawn_patch_pump(chat_id.clone(), pane, patches_rx, cx);
+
+            if let Some(entry) = self.cached_views.get_mut(chat_id) {
+                entry.attached_live = true;
+                entry._patch_task = Some(task);
+            }
+        }
+    }
+
+    fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
+        match event {
+            ChatViewEvent::CopyText(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
+                });
+            }
+            ChatViewEvent::ForkTurn { chat_id, .. } => {
+                let result = self
+                    .store
+                    .update(cx, |store, cx| store.fork_chat(chat_id, cx));
+
+                if let Err(err) = result {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Fork failed",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ChatViewEvent::LoadOlderHistory {
+                chat_id,
+                before_index,
+            } => {
+                let bridge = self.store.read(cx).bridge().clone();
+                let target_chat = chat_id.clone();
+                let before = *before_index;
+
+                let pane_weak = self
+                    .cached_views
+                    .get(&target_chat)
+                    .map(|entry| entry.pane.downgrade());
+
+                let Some(pane_weak) = pane_weak else {
+                    return;
+                };
+
+                let bg_task = cx.background_spawn(async move {
+                    bridge.load_history_page(&target_chat, before, HISTORY_PAGE_SIZE)
+                });
+
+                cx.spawn(async move |_this, cx| match bg_task.await {
+                    Ok(page) => {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.prepend_history_page(
+                                page.items,
+                                page.start_index,
+                                page.total_items,
+                                cx,
+                            );
+                        });
+                    }
+                    Err(_) => {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.mark_history_load_failed(cx);
+                        });
+                    }
+                })
+                .detach();
+            }
+            ChatViewEvent::SlotsChanged {
+                chat_id,
+                phase_changed,
+                title_changed,
+                composer_slots_changed,
+            } => {
+                let Some(entry) = self.cached_views.get(chat_id) else {
+                    return;
+                };
+
+                let slots = entry.pane.read(cx).slots().clone();
+
+                if *phase_changed {
+                    let phase = slots.phase;
+
+                    self.store.update(cx, |store, cx| {
+                        store.update_chat_phase(chat_id, phase, cx);
+                    });
+
+                    if phase == ChatPhase::Ready
+                        && self.active_chat_id.as_ref() == Some(chat_id)
+                        && let Some(chat) = self.last_slice.active_chat.clone()
+                    {
+                        self.fetch_git_branch(chat.cwd, cx);
+                    }
+                }
+
+                if *title_changed {
+                    let title = slots.title.clone();
+
+                    self.store.update(cx, |store, cx| {
+                        store.sync_chat_title(chat_id, title, cx);
+                    });
+                }
+
+                if *composer_slots_changed
+                    && self.active_chat_id.as_ref() == Some(chat_id)
+                    && let Some(chat) = self.last_slice.active_chat.as_ref()
+                {
+                    let is_live = self.store.read(cx).bridge().is_chat_live(chat_id);
+
+                    let next_state = ComposerSessionState::from_slots(
+                        chat.provider_id.clone(),
+                        chat.provider_kind,
+                        is_live,
+                        &slots,
+                    );
+
+                    self.composer.update(cx, |composer, cx| {
+                        composer.sync_session(next_state, cx);
+                    });
+                }
+            }
+            ChatViewEvent::MetricsChanged { chat_id, metrics } => {
+                if self.active_chat_id.as_ref() == Some(chat_id) {
+                    let next = metrics.clone();
+
+                    self.status_bar.update(cx, |bar, cx| {
+                        bar.set_metrics(next, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_composer_event(
+        &mut self,
+        event: &ComposerEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ComposerEvent::HeightChanged(next_height) => {
+                if (f32::from(self.composer_height) - f32::from(*next_height)).abs() > 0.5 {
+                    self.composer_height = *next_height;
+
+                    cx.notify();
+                }
+            }
+            ComposerEvent::SubmitPrompt { text, steer } => {
+                let Some(chat) = self.last_slice.active_chat.clone() else {
+                    return;
+                };
+
+                let (bridge, provider) = {
+                    let store = self.store.read(cx);
+
+                    let provider = store
+                        .provider_by_id(&chat.provider_id)
+                        .or_else(|| store.default_provider())
+                        .cloned();
+
+                    (store.bridge().clone(), provider)
+                };
+
+                let Some(provider) = provider else {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
+                    });
+
+                    return;
+                };
+
+                // Ensure the chat has an active patch subscription before starting the turn.
+                if self
+                    .cached_views
+                    .get(&chat.chat_id)
+                    .is_none_or(|entry| !entry.attached_live)
+                    && bridge.runtime().is_some()
+                {
+                    self.attach_chat_entry(&chat, cx);
+                }
+
+                let is_live = bridge.is_chat_live(&chat.chat_id);
+
+                let is_running = matches!(
+                    chat.phase,
+                    ChatPhase::Prompting
+                        | ChatPhase::AwaitingPermission
+                        | ChatPhase::Cancelling
+                        | ChatPhase::Starting
+                        | ChatPhase::Replaying
+                );
+
+                let status_label = if !is_live {
+                    Some(tr!(
+                        cx,
+                        "chat.starting_provider",
+                        provider = provider.name.as_str()
+                    ))
+                } else {
+                    Some(tr!(cx, "chat.working"))
+                };
+
+                let optimistic_entry = if !is_running {
+                    self.cached_views.get(&chat.chat_id).map(|entry| {
+                        let pane = entry.pane.clone();
+
+                        let optimistic_id = pane.update(cx, |pane, cx| {
+                            pane.push_optimistic_user_message(text.clone(), status_label, cx)
+                        });
+
+                        (pane.downgrade(), optimistic_id)
+                    })
+                } else {
+                    None
+                };
+
+                if !is_live {
+                    let chat_id = chat.chat_id.clone();
+
+                    self.store.update(cx, |store, cx| {
+                        store.update_chat_phase(&chat_id, ChatPhase::Starting, cx);
+                    });
+
+                    if let Some(entry) = self.cached_views.get(&chat.chat_id) {
+                        let mut slots = entry.pane.read(cx).slots().clone();
+
+                        slots.phase = ChatPhase::Starting;
+
+                        let next_state = ComposerSessionState::from_slots(
+                            chat.provider_id.clone(),
+                            chat.provider_kind,
+                            false,
+                            &slots,
+                        );
+
+                        self.composer.update(cx, |composer, cx| {
+                            composer.sync_session(next_state, cx);
+                        });
+                    }
+                }
+
+                self.composer.update(cx, |composer, cx| {
+                    composer.clear_draft(window, cx);
+                });
+
+                let overlays = self.overlays.downgrade();
+                let store_weak = self.store.downgrade();
+                let chat_id_for_err = chat.chat_id.clone();
+                let prompt_text = text.clone();
+
+                bridge.submit_prompt(
+                    chat.chat_id,
+                    chat.workspace_id,
+                    provider,
+                    prompt_text,
+                    *steer,
+                    cx,
+                    move |result, async_cx| {
+                        if let Err(err) = result {
+                            if let Some((pane_weak, optimistic_id)) = optimistic_entry {
+                                let _ = pane_weak.update(async_cx, |pane, cx| {
+                                    pane.rollback_optimistic_user_message(&optimistic_id, cx);
+                                });
+                            }
+
+                            let _ = store_weak.update(async_cx, |store, cx| {
+                                store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
+                            });
+
+                            let _ = overlays.update(async_cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Failed to send message",
+                                    Some(SharedString::from(err)),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                );
+            }
+            ComposerEvent::CancelTurn => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let overlays = self.overlays.downgrade();
+
+                bridge.cancel_turn(chat_id, cx, move |result, async_cx| {
+                    if let Err(err) = result {
+                        let _ = overlays.update(async_cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to stop turn",
+                                Some(SharedString::from(err)),
+                                cx,
+                            );
+                        });
+                    }
+                });
+            }
+            ComposerEvent::SelectProvider(provider_id) => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let result = self.store.update(cx, |store, cx| {
+                    store.switch_chat_provider(&chat_id, provider_id, cx)
+                });
+
+                if let Err(err) = result {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Could not switch provider",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ComposerEvent::SetConfigOption { config_id, value } => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let overlays = self.overlays.downgrade();
+
+                bridge.set_config_option(
+                    chat_id,
+                    config_id.clone(),
+                    value.clone(),
+                    cx,
+                    move |result, async_cx| {
+                        if let Err(err) = result {
+                            let _ = overlays.update(async_cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Failed to update option",
+                                    Some(SharedString::from(err)),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                );
+            }
+            ComposerEvent::SetMode(mode_id) => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let overlays = self.overlays.downgrade();
+
+                bridge.set_mode(chat_id, mode_id.clone(), cx, move |result, async_cx| {
+                    if let Err(err) = result {
+                        let _ = overlays.update(async_cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to switch mode",
+                                Some(SharedString::from(err)),
+                                cx,
+                            );
+                        });
+                    }
+                });
+            }
+            ComposerEvent::RemoveQueuedPrompt(item_id) => {
+                if let Some(chat_id) = &self.active_chat_id {
+                    self.store
+                        .read(cx)
+                        .bridge()
+                        .remove_queued_prompt(chat_id, item_id);
+                }
+            }
+            ComposerEvent::ResumeQueue => {
+                if let Some(chat_id) = &self.active_chat_id
+                    && let Err(err) = self.store.read(cx).bridge().resume_queue(chat_id)
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to resume queue",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge().clone();
+        let status_bar = self.status_bar.downgrade();
+
+        bridge.read_git_branch(PathBuf::from(cwd), cx, move |branch, async_cx| {
+            let _ = status_bar.update(async_cx, |bar, cx| {
+                bar.set_git_branch(Some(branch), cx);
+            });
+        });
+    }
+
+    fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let store_ref = self.store.read(cx);
+        let workspaces = store_ref.workspaces().to_vec();
+        let providers = store_ref.providers().to_vec();
+        let active_ws = self.last_slice.active_workspace.clone();
+
+        let chosen_provider = self
+            .selected_provider_id
+            .clone()
+            .or_else(|| store_ref.default_provider().map(|p| p.id.clone()));
+
+        let overlays_add = self.overlays.clone();
+        let store_start = self.store.clone();
+        let overlays_start = self.overlays.clone();
+        let active_ws_id = active_ws.as_ref().map(|ws| ws.id.clone());
+        let provider_for_start = chosen_provider.clone();
+
+        let mut provider_grid = div().flex().flex_wrap().gap(px(10.0)).w_full();
+
+        for provider in providers.iter().filter(|p| p.enabled) {
+            let is_selected = chosen_provider.as_ref() == Some(&provider.id);
+            let provider_id = provider.id.clone();
+
+            provider_grid = provider_grid.child(
+                div().w(px(210.0)).child(
+                    ChoiceCard::new(
+                        SharedString::from(format!("welcome-provider-{}", provider.id.as_str())),
+                        provider.name.clone(),
+                        provider.kind().as_str(),
+                    )
+                    .selected(is_selected)
+                    .icon(IconName::Bot)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.selected_provider_id = Some(provider_id.clone());
+
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
+
+        let mut actions = div().flex().items_center().gap(px(10.0)).pt(px(8.0));
+
+        if active_ws_id.is_some() {
+            actions = actions
+                .child(
+                    Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(move |_event, _window, cx| {
+                            let result = store_start.update(cx, |store, cx| {
+                                store.create_chat(
+                                    active_ws_id.clone(),
+                                    provider_for_start.clone(),
+                                    None,
+                                    cx,
+                                )
+                            });
+
+                            if let Err(err) = result {
+                                overlays_start.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Could not start conversation",
+                                        Some(err.to_string().into()),
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
+                        .secondary()
+                        .icon(IconName::Folder)
+                        .on_click(move |_event, _window, cx| {
+                            overlays_add.update(cx, |overlays, cx| {
+                                overlays.open_add_workspace(cx);
+                            });
+                        }),
+                );
+        } else {
+            actions = actions.child(
+                Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
+                    .primary()
+                    .icon(IconName::Folder)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_add.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
+                    }),
+            );
+        }
+
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .w_full()
+            .max_w(px(560.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "chat.welcome_title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "chat.welcome_subtitle")),
+                    ),
+            );
+
+        if let Some(ws) = &active_ws {
+            content = content.child(
+                Card::new().padding(14.0).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(px(15.0))
+                                        .color(theme.fg_muted),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(13.0))
+                                        .text_color(theme.fg_secondary)
+                                        .child(format!("{}  ({})", ws.name, ws.root_path)),
+                                ),
+                        )
+                        .child(
+                            Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
+                                .tone(UiTone::Neutral),
+                        ),
+                ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .p(px(28.0))
+            .child(content.child(provider_grid).child(actions))
+    }
+
+    fn render_hibernated(
+        &self,
+        chat: &ChatSummary,
+        workspace: Option<&WorkspaceConfig>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let chat_id = chat.chat_id.clone();
+        let store_resume = self.store.clone();
+
+        let provider_label = self
+            .last_slice
+            .provider_name
+            .clone()
+            .unwrap_or_else(|| chat.provider_kind.as_str().to_string());
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .p(px(28.0))
+            .child(
+                div().w_full().max_w(px(460.0)).child(
+                    Card::new().padding(24.0).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(14.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(44.0))
+                                    .rounded_full()
+                                    .bg(theme.bg_control)
+                                    .child(
+                                        Icon::new(IconName::Moon)
+                                            .size(px(20.0))
+                                            .color(theme.fg_secondary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.fg_primary)
+                                            .child(tr!(cx, "chat.hibernated_title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .text_color(theme.fg_secondary)
+                                            .child(chat.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.fg_muted)
+                                            .child(tr!(cx, "chat.hibernated_subtitle")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(Badge::new(provider_label).tone(UiTone::Neutral))
+                                    .when_some(workspace, |row, ws| {
+                                        row.child(Badge::new(ws.name.clone()).tone(UiTone::Neutral))
+                                    }),
+                            )
+                            .child(
+                                Button::new("hibernated-resume-btn", tr!(cx, "chat.resume"))
+                                    .primary()
+                                    .icon(IconName::Play)
+                                    .on_click(move |_event, _window, cx| {
+                                        store_resume.update(cx, |store, cx| {
+                                            store.resume_chat(&chat_id, cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+                ),
+            )
+    }
+
+    fn render_active_chat(&self, chat: &ChatSummary) -> impl IntoElement {
+        let chat_view = self
+            .cached_views
+            .get(&chat.chat_id)
+            .map(|entry| entry.pane.clone());
+
+        let mut column = div().flex().flex_col().size_full().overflow_hidden();
+
+        if let Some(pane) = chat_view {
+            column = column.child(PaneSlot::fill(pane));
+        } else {
+            column = column.child(div().flex_1().min_h_0());
+        }
+
+        column
+            .child(PaneSlot::height(
+                self.composer.clone(),
+                self.composer_height,
+            ))
+            .child(PaneSlot::height(
+                self.status_bar.clone(),
+                px(STATUS_BAR_SLOT_HEIGHT),
+            ))
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_count.set(self.render_count.get() + 1);
+
+        let body = match &self.last_slice.active_chat {
+            None => self.render_welcome(cx).into_any_element(),
+            Some(chat) if chat.hibernated => self
+                .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
+                .into_any_element(),
+            Some(chat) => self.render_active_chat(chat).into_any_element(),
+        };
+
+        div()
+            .size_full()
+            .pr(px(INSET_MARGIN))
+            .pb(px(INSET_MARGIN))
+            .bg(cx.theme().bg_frame)
+            .child(InsetCanvas::new().child(body))
+    }
+}

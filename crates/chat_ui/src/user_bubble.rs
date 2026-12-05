@@ -1,0 +1,236 @@
+//! Right-aligned floating user message bubble with file chips and a bottom copy action.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
+    Window, div, px, relative, svg,
+};
+use nmt_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
+
+use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
+use crate::grouper::UserRow;
+
+pub type UserCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+pub type UserHoverHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// Renders a right-aligned adaptive-width user message bubble (`20px` radius, `max_w 75%`)
+/// with a compact timestamp and copy button aligned directly below the bubble.
+///
+/// The bottom action row fades smoothly in and out according to `show_actions` without shifting
+/// layout height.
+pub fn render_user_bubble(
+    row: &UserRow,
+    now_ms: u64,
+    show_actions: bool,
+    on_hover: Option<UserHoverHandler>,
+    on_copy: Option<UserCopyHandler>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+
+    let surface = if theme.is_dark() {
+        theme.bg_popover
+    } else {
+        theme.bg_panel
+    };
+
+    let chat_size = theme.typography.chat_font_size;
+    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+    let hover_bg = theme.bg_control;
+    let hover_fg = theme.fg_primary;
+    let fg_muted = theme.fg_muted;
+    let copy_text = row.text.clone();
+    let row_key = row.key.clone();
+
+    let mut bubble_body = div().flex().flex_col().min_w_0().gap(px(8.0));
+
+    if !row.references.is_empty() || !row.attachments.is_empty() {
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+
+        for file_ref in &row.references {
+            chips = chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(theme.bg_inline_code)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .child(format!("@{}", file_ref.relative_path)),
+            );
+        }
+
+        if !row.attachments.is_empty() {
+            let count = row.attachments.len();
+
+            let label = if count == 1 {
+                "1 attachment".to_string()
+            } else {
+                format!("{count} attachments")
+            };
+
+            chips = chips.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(6.0))
+                    .bg(theme.bg_inline_code)
+                    .text_size(px(11.5))
+                    .text_color(theme.fg_secondary)
+                    .child(
+                        Icon::new(IconName::Paperclip)
+                            .size(px(11.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(label),
+            );
+        }
+
+        bubble_body = bubble_body.child(chips);
+    }
+
+    if !row.text.is_empty() {
+        bubble_body = bubble_body.child(
+            div()
+                .text_size(px(chat_size))
+                .line_height(chat_line_height)
+                .text_color(theme.fg_primary)
+                .child(row.text.clone()),
+        );
+    }
+
+    let bubble = div()
+        .max_w_full()
+        .min_w_0()
+        .px(px(16.0))
+        .py(px(10.0))
+        .rounded(px(20.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(surface)
+        .shadow(theme.shadow_card.clone())
+        .child(bubble_body);
+
+    let mut column = div()
+        .id(SharedString::from(format!("user-hover-{row_key}")))
+        .flex()
+        .flex_col()
+        .items_end()
+        .min_w_0()
+        .gap(px(4.0))
+        .max_w(relative(0.75))
+        .child(bubble);
+
+    let has_copy = !row.text.is_empty();
+    let timestamp = format_exact_timestamp(row.created_at_ms, now_ms);
+
+    if has_copy || timestamp.is_some() {
+        if let Some(on_hover) = on_hover {
+            column = column.on_hover(move |hovered, window, cx| {
+                on_hover(*hovered, window, cx);
+            });
+        }
+
+        let copy_tooltip = tr!(cx, "chat.copy");
+
+        let action_row = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .h(px(22.0))
+            .pr(px(6.0))
+            .with_spring(
+                SharedString::from(format!("{row_key}-action-fade")),
+                SpringAnimation::new(ACTION_FADE_SPRING)
+                    .to(show_actions)
+                    .with_epsilon(0.01),
+                move |slot, phase: AnimationPhase| {
+                    let alpha = phase.0.clamp(0.0, 1.0);
+
+                    if !show_actions && alpha <= 0.01 {
+                        return slot;
+                    }
+
+                    let mut actions = div()
+                        .debug_selector({
+                            let key = row_key.clone();
+
+                            move || format!("user-actions:{key}")
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .h_full()
+                        .opacity(alpha);
+
+                    if let Some(timestamp) = timestamp {
+                        actions = actions.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(fg_muted)
+                                .opacity(0.65)
+                                .whitespace_nowrap()
+                                .child(timestamp),
+                        );
+                    }
+
+                    if has_copy {
+                        let btn_group = SharedString::from(format!("{row_key}-copy-btn"));
+
+                        let mut copy_button = div()
+                            .id(SharedString::from(format!("{row_key}-copy")))
+                            .group(btn_group.clone())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .opacity(0.55)
+                            .hover(move |s| s.bg(hover_bg).opacity(1.0))
+                            .cursor_pointer()
+                            .tooltip(tooltip_text(copy_tooltip))
+                            .child(
+                                svg()
+                                    .path(IconName::Copy.path())
+                                    .size(px(13.5))
+                                    .flex_shrink_0()
+                                    .text_color(fg_muted)
+                                    .group_hover(btn_group, move |s| s.text_color(hover_fg)),
+                            );
+
+                        if let Some(handler) = on_copy {
+                            copy_button =
+                                copy_button.on_click(move |_event: &ClickEvent, window, cx| {
+                                    handler(copy_text.clone(), window, cx);
+                                });
+                        }
+
+                        actions = actions.child(copy_button);
+                    }
+
+                    slot.child(actions)
+                },
+            );
+
+        column = column.child(action_row);
+    }
+
+    div()
+        .flex()
+        .justify_end()
+        .w_full()
+        .mt(px(20.0))
+        .mb(px(10.0))
+        .child(column)
+        .into_any_element()
+}

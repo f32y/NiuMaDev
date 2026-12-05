@@ -1,0 +1,681 @@
+//! Frameless 3-state WorkGroup and 2-level indented tool call tree.
+
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind};
+use nmt_ui::{ActiveTheme, Icon, IconName, ShimmerText, Spinner, Theme, tr};
+
+use crate::diff_summary::render_inline_diff_preview;
+use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
+
+const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
+
+pub type WorkToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+pub struct WorkGroupRenderContext<'a> {
+    pub now_ms: u64,
+    pub expanded_groups: &'a HashSet<SharedString>,
+    pub collapsed_semantic_groups: &'a HashSet<SharedString>,
+    pub expanded_steps: &'a HashSet<SharedString>,
+    pub on_toggle_group: Option<WorkToggleHandler>,
+    pub on_toggle_semantic_group: Option<WorkToggleHandler>,
+    pub on_toggle_step: Option<WorkToggleHandler>,
+    pub on_copy_output: Option<WorkCopyHandler>,
+}
+
+/// Renders a frameless 3-state WorkGroup (Streaming shimmer + 1 live line, Settled collapsed
+/// single line with unmounted children, or Expanded 2-level indented borderless tree).
+pub fn render_work_group(
+    row: &WorkGroupRow,
+    ctx: &WorkGroupRenderContext<'_>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let is_expanded = ctx.expanded_groups.contains(&row.key);
+    let hover_fg = theme.fg_primary;
+
+    let chevron = if is_expanded {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+
+    let elapsed_ms = row
+        .ended_at_ms
+        .unwrap_or(ctx.now_ms)
+        .saturating_sub(row.started_at_ms);
+
+    let elapsed_label = format_elapsed_duration(elapsed_ms);
+
+    let header_title: AnyElement = if row.streaming {
+        let label = if row.focus_label.is_empty() {
+            tr!(cx, "chat.working")
+        } else {
+            row.focus_label.clone()
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .child(
+                ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
+                    .active(true)
+                    .font_size(px(13.0)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(elapsed_label),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .text_size(px(13.0))
+            .text_color(theme.fg_muted)
+            .child(tr!(cx, "chat.worked_for", duration = elapsed_label))
+            .into_any_element()
+    };
+
+    let group_key = row.key.clone();
+
+    let mut header = div()
+        .id(SharedString::from(format!("{}-header", row.key)))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_h(px(24.0))
+        .cursor_pointer()
+        .text_color(theme.fg_muted)
+        .hover(move |s| s.text_color(hover_fg))
+        .child(header_title)
+        .child(Icon::new(chevron).size(px(12.5)).color(theme.fg_muted));
+
+    if row.plan_total > 0 {
+        header = header.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .pl(px(6.0))
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child("○")
+                .child(tr!(
+                    cx,
+                    "chat.steps_progress",
+                    done = row.plan_completed,
+                    total = row.plan_total
+                )),
+        );
+    }
+
+    if let Some(on_toggle) = ctx.on_toggle_group.as_ref().map(Rc::clone) {
+        header = header.on_click(move |_event: &ClickEvent, window, cx| {
+            on_toggle(group_key.clone(), window, cx);
+        });
+    }
+
+    let mut root = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .w_full()
+        .my(px(6.0))
+        .child(header);
+
+    if is_expanded {
+        let mut tree = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(8.0));
+
+        for group in &row.semantic_groups {
+            tree = tree.child(render_semantic_group(group, ctx, theme, cx));
+        }
+
+        root = root.child(tree);
+    } else if row.streaming
+        && let Some(preview) = &row.active_preview
+    {
+        root = root.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(22.0))
+                .pl(px(12.0))
+                .min_w_0()
+                .child(Spinner::new().size(px(12.0)).color(theme.fg_muted))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_muted)
+                        .child(preview.verb.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_secondary)
+                        .child(preview.label.clone()),
+                ),
+        );
+    }
+
+    root.into_any_element()
+}
+
+fn render_semantic_group(
+    group: &SemanticWorkGroup,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let is_open = !ctx.collapsed_semantic_groups.contains(&group.id);
+
+    let chevron = if is_open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+
+    let hover_fg = theme.fg_primary;
+    let group_id = group.id.clone();
+
+    let mut header = div()
+        .id(SharedString::from(format!("{}-sg-hdr", group.id)))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .min_h(px(24.0))
+        .cursor_pointer()
+        .text_size(px(13.0))
+        .text_color(theme.fg_muted)
+        .hover(move |s| s.text_color(hover_fg))
+        .child(group.summary.clone())
+        .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+
+    if let Some(on_toggle) = ctx.on_toggle_semantic_group.as_ref().map(Rc::clone) {
+        header = header.on_click(move |_event: &ClickEvent, window, cx| {
+            on_toggle(group_id.clone(), window, cx);
+        });
+    }
+
+    let mut container = div().flex().flex_col().gap(px(3.0)).w_full().child(header);
+
+    if is_open {
+        let mut steps_col = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(12.0));
+
+        for step in &group.steps {
+            steps_col = steps_col.child(render_work_step(step, ctx, theme, cx));
+        }
+
+        container = container.child(steps_col);
+    }
+
+    container.into_any_element()
+}
+
+fn render_work_step(
+    step: &WorkStep,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let hover_fg = theme.fg_primary;
+
+    match step {
+        WorkStep::Thought { text, .. } => div()
+            .w_full()
+            .pl(px(10.0))
+            .py(px(2.0))
+            .border_l_2()
+            .border_color(theme.border_subtle)
+            .text_size(px(13.0))
+            .line_height(px(20.0))
+            .text_color(theme.fg_muted)
+            .child(text.clone())
+            .into_any_element(),
+        WorkStep::Command {
+            id,
+            summary,
+            status,
+            exit_code,
+            output,
+        } => {
+            let is_open = ctx.expanded_steps.contains(id);
+            let step_key = id.clone();
+
+            let status_icon: AnyElement = match status {
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => Spinner::new()
+                    .size(px(12.0))
+                    .color(theme.fg_muted)
+                    .into_any_element(),
+                ToolCallStatus::Failed | ToolCallStatus::Cancelled => {
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(12.0))
+                        .color(theme.danger)
+                        .into_any_element()
+                }
+                ToolCallStatus::Completed => Icon::new(IconName::Shield)
+                    .size(px(12.0))
+                    .color(theme.fg_muted)
+                    .into_any_element(),
+            };
+
+            let chevron = if is_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+
+            let mut row = div()
+                .id(SharedString::from(format!("{id}-row")))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(24.0))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(hover_fg))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "chat.ran_command")),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_secondary)
+                        .child(summary.clone()),
+                )
+                .child(status_icon);
+
+            if let Some(code) = exit_code
+                && *code != 0
+            {
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.5))
+                        .text_color(theme.danger)
+                        .child(format!("exit {code}")),
+                );
+            }
+
+            row = row.child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+
+            if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+                row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                    on_toggle(step_key.clone(), window, cx);
+                });
+            }
+
+            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+
+            if is_open {
+                col = col.child(render_command_output_box(
+                    id,
+                    output.as_ref(),
+                    ctx,
+                    theme,
+                    cx,
+                ));
+            }
+
+            col.into_any_element()
+        }
+        WorkStep::Read {
+            display_name,
+            line_hint,
+            badge,
+            status,
+            ..
+        } => {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(24.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "chat.analyzed_file")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(badge.color(theme))
+                        .child(badge.label),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_secondary)
+                        .child(display_name.clone()),
+                );
+
+            if let Some(hint) = line_hint {
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.0))
+                        .text_color(theme.fg_muted)
+                        .child(hint.clone()),
+                );
+            }
+
+            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+            }
+
+            row.into_any_element()
+        }
+        WorkStep::Edit {
+            id,
+            summary,
+            status,
+        } => {
+            let is_open = ctx.expanded_steps.contains(id);
+            let step_key = id.clone();
+
+            let verb = match summary.change_kind {
+                ToolDiffChangeKind::Added => tr!(cx, "chat.created_file"),
+                ToolDiffChangeKind::Deleted => tr!(cx, "chat.deleted_file"),
+                ToolDiffChangeKind::Edited => tr!(cx, "chat.edited_file"),
+            };
+
+            let chevron = if is_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+
+            let mut row = div()
+                .id(SharedString::from(format!("{id}-edit-row")))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(24.0))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_muted)
+                        .child(verb),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(summary.badge.color(theme))
+                        .child(summary.badge.label),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_secondary)
+                        .child(summary.display_name.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .flex_shrink_0()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(
+                            div()
+                                .text_color(theme.diff.add_fg)
+                                .child(format!("+{}", summary.added)),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.diff.del_fg)
+                                .child(format!("-{}", summary.deleted)),
+                        ),
+                );
+
+            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+            } else {
+                row = row.child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+            }
+
+            if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+                row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                    on_toggle(step_key.clone(), window, cx);
+                });
+            }
+
+            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+
+            if is_open {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .overflow_hidden()
+                        .child(render_inline_diff_preview(summary, theme)),
+                );
+            }
+
+            col.into_any_element()
+        }
+        WorkStep::GenericTool {
+            id,
+            kind,
+            label,
+            status,
+            output,
+        } => {
+            let has_output = output.is_some();
+            let is_open = has_output && ctx.expanded_steps.contains(id);
+            let step_key = id.clone();
+
+            let verb = match kind {
+                ToolCallKind::Search => tr!(cx, "chat.searched"),
+                ToolCallKind::Fetch => tr!(cx, "chat.fetched"),
+                _ => tr!(cx, "chat.called_tool"),
+            };
+
+            let mut row = div()
+                .id(SharedString::from(format!("{id}-gen-row")))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_h(px(24.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_muted)
+                        .child(verb),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_secondary)
+                        .child(label.clone()),
+                );
+
+            if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                row = row.child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(12.0))
+                        .color(theme.danger),
+                );
+            } else if has_output {
+                let chevron = if is_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+
+                row = row
+                    .cursor_pointer()
+                    .child(Icon::new(chevron).size(px(12.0)).color(theme.fg_muted));
+
+                if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
+                    row = row.on_click(move |_event: &ClickEvent, window, cx| {
+                        on_toggle(step_key.clone(), window, cx);
+                    });
+                }
+            }
+
+            let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
+
+            if is_open {
+                col = col.child(render_command_output_box(
+                    id,
+                    output.as_ref(),
+                    ctx,
+                    theme,
+                    cx,
+                ));
+            }
+
+            col.into_any_element()
+        }
+    }
+}
+
+fn render_command_output_box(
+    id: &SharedString,
+    output: Option<&SharedString>,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let Some(text) = output else {
+        return div()
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .text_size(px(12.0))
+            .text_color(theme.fg_muted)
+            .child(tr!(cx, "chat.no_output"))
+            .into_any_element();
+    };
+
+    let all_lines: Vec<&str> = text.lines().collect();
+    let truncated = all_lines.len() > INITIAL_OUTPUT_PREVIEW_LINES;
+
+    let display_text = if truncated {
+        let mut head = all_lines[..INITIAL_OUTPUT_PREVIEW_LINES].join("\n");
+
+        head.push_str(&format!(
+            "\n... ({} more lines)",
+            all_lines.len() - INITIAL_OUTPUT_PREVIEW_LINES
+        ));
+
+        SharedString::from(head)
+    } else {
+        text.clone()
+    };
+
+    let hover_bg = theme.bg_control_hover;
+    let copy_payload = text.clone();
+
+    let mut copy_btn = div()
+        .id(SharedString::from(format!("{id}-out-copy")))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(20.0))
+        .px(px(6.0))
+        .rounded(px(5.0))
+        .text_size(px(11.0))
+        .text_color(theme.fg_muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .child(
+            Icon::new(IconName::Copy)
+                .size(px(11.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.copy"));
+
+    if let Some(on_copy) = ctx.on_copy_output.as_ref().map(Rc::clone) {
+        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
+            on_copy(copy_payload.clone(), window, cx);
+        });
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code)
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .h(px(26.0))
+                .px(px(8.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .child(copy_btn),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .font_family("Menlo")
+                .text_size(px(11.5))
+                .line_height(px(17.0))
+                .text_color(theme.fg_secondary)
+                .child(display_text),
+        )
+        .into_any_element()
+}

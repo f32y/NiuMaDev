@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    Anchor, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, anchored, deferred, div,
     point, px,
 };
@@ -59,6 +59,9 @@ pub struct Select {
     mounted: Option<bool>,
     disabled: bool,
     align: SelectAlign,
+    compact: bool,
+    open_upward: bool,
+    leading_icon: Option<IconName>,
     min_width: Pixels,
     menu_width: Option<Pixels>,
     priority: usize,
@@ -81,6 +84,9 @@ impl Select {
             mounted: None,
             disabled: false,
             align: SelectAlign::Right,
+            compact: false,
+            open_upward: false,
+            leading_icon: None,
             min_width: px(144.0),
             menu_width: None,
             priority: OVERLAY_PRIORITY_SELECT,
@@ -91,6 +97,24 @@ impl Select {
 
     pub fn align(mut self, align: SelectAlign) -> Self {
         self.align = align;
+
+        self
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+
+        self
+    }
+
+    pub fn open_upward(mut self, open_upward: bool) -> Self {
+        self.open_upward = open_upward;
+
+        self
+    }
+
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading_icon = Some(icon);
 
         self
     }
@@ -154,33 +178,61 @@ impl RenderOnce for Select {
             .map(|opt| opt.label.clone())
             .unwrap_or_default();
 
-        let hover_bg = theme.bg_control_hover;
+        let hover_bg = if self.compact {
+            theme.bg_control
+        } else {
+            theme.bg_control_hover
+        };
+
+        let trigger_bg = if self.compact {
+            if self.open {
+                theme.bg_control
+            } else {
+                Hsla::transparent_black()
+            }
+        } else if self.open {
+            theme.bg_control_hover
+        } else {
+            theme.bg_control
+        };
 
         let mut trigger = div()
             .id(self.id.clone())
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
-            .min_w(self.min_width)
-            .h(px(32.0))
-            .pl(px(14.0))
-            .pr(px(11.0))
             .rounded_full()
-            .bg(if self.open {
-                theme.bg_control_hover
-            } else {
-                theme.bg_control
-            })
-            .text_size(px(13.0))
-            .text_color(theme.fg_primary)
-            .flex_shrink_0()
-            .child(div().truncate().child(selected_label))
-            .child(
-                Icon::new(IconName::ChevronDown)
-                    .size(px(12.0))
-                    .color(theme.fg_muted),
-            );
+            .bg(trigger_bg)
+            .flex_shrink_0();
+
+        if self.compact {
+            trigger = trigger
+                .gap(px(5.0))
+                .h(px(28.0))
+                .px(px(9.0))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_secondary);
+        } else {
+            trigger = trigger
+                .gap(px(10.0))
+                .min_w(self.min_width)
+                .h(px(32.0))
+                .pl(px(14.0))
+                .pr(px(11.0))
+                .text_size(px(13.0))
+                .text_color(theme.fg_primary);
+        }
+
+        if let Some(icon) = self.leading_icon {
+            trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(theme.fg_muted));
+        }
+
+        trigger = trigger.child(div().truncate().child(selected_label)).child(
+            Icon::new(IconName::ChevronDown)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        );
 
         if self.disabled {
             trigger = trigger.opacity(0.45);
@@ -315,15 +367,23 @@ impl RenderOnce for Select {
                 menu = menu.child(item);
             }
 
-            let (corner, pivot) = match self.align {
-                SelectAlign::Left => (Anchor::TopLeft, point(0.0, 0.0)),
-                SelectAlign::Right => (Anchor::TopRight, point(1.0, 0.0)),
+            let (corner, pivot, offset_y, anim_offset_y) = match (self.align, self.open_upward) {
+                (SelectAlign::Left, false) => (Anchor::TopLeft, point(0.0, 0.0), px(6.0), px(-4.0)),
+                (SelectAlign::Right, false) => {
+                    (Anchor::TopRight, point(1.0, 0.0), px(6.0), px(-4.0))
+                }
+                (SelectAlign::Left, true) => {
+                    (Anchor::BottomLeft, point(0.0, 1.0), px(-34.0), px(4.0))
+                }
+                (SelectAlign::Right, true) => {
+                    (Anchor::BottomRight, point(1.0, 1.0), px(-34.0), px(4.0))
+                }
             };
 
             let animated_menu = overlay_surface_transition(
                 (ElementId::from(self.id), "select-sheet"),
                 self.open,
-                OverlayMotion::popover(pivot, px(-4.0)),
+                OverlayMotion::popover(pivot, anim_offset_y),
                 menu,
             );
 
@@ -332,7 +392,7 @@ impl RenderOnce for Select {
                     deferred(
                         anchored()
                             .anchor(corner)
-                            .offset(point(px(0.0), px(6.0)))
+                            .offset(point(px(0.0), offset_y))
                             .snap_to_window_with_margin(px(8.0))
                             .child(animated_menu),
                     )

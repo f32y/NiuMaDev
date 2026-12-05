@@ -31,6 +31,7 @@ macro_rules! define_svg_enum {
 define_svg_enum!(
     IconName,
     "icons/lucide/",
+    ArrowDown => "arrow-down",
     ArrowLeft => "arrow-left",
     ArrowRight => "arrow-right",
     ArrowUp => "arrow-up",

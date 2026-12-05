@@ -40,9 +40,11 @@ pub struct TextAreaView {
     submit_shortcut: SubmitShortcut,
     min_lines: usize,
     max_lines: usize,
+    frameless: bool,
     disabled: bool,
     last_paragraphs: Vec<ParagraphLayout>,
     last_bounds: Option<Bounds<Pixels>>,
+    measured_content_height: Pixels,
     is_selecting: bool,
 }
 
@@ -64,9 +66,11 @@ impl TextAreaView {
             submit_shortcut: SubmitShortcut::Enter,
             min_lines: 2,
             max_lines: 8,
+            frameless: false,
             disabled: false,
             last_paragraphs: Vec::new(),
             last_bounds: None,
+            measured_content_height: px(2.0 * LINE_HEIGHT),
             is_selecting: false,
         }
     }
@@ -75,6 +79,30 @@ impl TextAreaView {
         self.placeholder = placeholder.into();
 
         self
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = placeholder.into();
+
+        if self.placeholder != next {
+            self.placeholder = next;
+
+            cx.notify();
+        }
+    }
+
+    pub fn frameless(mut self, frameless: bool) -> Self {
+        self.frameless = frameless;
+
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
     }
 
     pub fn value(mut self, initial: impl AsRef<str>) -> Self {
@@ -97,8 +125,19 @@ impl TextAreaView {
 
     pub fn min_lines(mut self, min_lines: usize) -> Self {
         self.min_lines = min_lines.max(1);
+        self.measured_content_height = px(self.min_lines as f32 * LINE_HEIGHT);
 
         self
+    }
+
+    pub fn desired_height(&self) -> Pixels {
+        let pad = if self.frameless { 18.0 } else { 20.0 };
+
+        let min_h = self.min_lines as f32 * LINE_HEIGHT;
+        let max_h = self.max_lines as f32 * LINE_HEIGHT;
+        let content = f32::from(self.measured_content_height).clamp(min_h, max_h);
+
+        px(content + pad)
     }
 
     pub fn max_lines(mut self, max_lines: usize) -> Self {
@@ -812,9 +851,23 @@ impl Element for MultiLineTextElement {
 
         let stored = mem::take(&mut prepaint.paragraphs);
 
-        self.input.update(cx, |input, _cx| {
+        let content_height = stored
+            .last()
+            .map_or(px(LINE_HEIGHT), |p| p.y_offset + p.height);
+
+        self.input.update(cx, |input, cx| {
             input.last_paragraphs = stored;
             input.last_bounds = Some(bounds);
+
+            let min_h = input.min_lines as f32 * LINE_HEIGHT;
+            let max_h = input.max_lines as f32 * LINE_HEIGHT;
+            let clamped = px(f32::from(content_height).clamp(min_h, max_h));
+
+            if (f32::from(input.measured_content_height) - f32::from(clamped)).abs() > 0.5 {
+                input.measured_content_height = clamped;
+
+                cx.emit(TextInputEvent::Changed(input.buffer.shared_text()));
+            }
         });
     }
 }
@@ -836,10 +889,6 @@ impl Render for TextAreaView {
             .relative()
             .flex()
             .w_full()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(border)
-            .bg(theme.bg_panel)
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .key_context("NmtTextInput")
@@ -871,13 +920,27 @@ impl Render for TextAreaView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move));
 
-        if is_focused {
-            container = container.shadow(theme.focus_ring());
+        if !self.frameless {
+            container = container
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(border)
+                .bg(theme.bg_panel);
+
+            if is_focused {
+                container = container.shadow(theme.focus_ring());
+            }
         }
 
         if self.disabled {
             container = container.opacity(0.5);
         }
+
+        let (pad_x, pad_top, pad_bottom) = if self.frameless {
+            (px(16.0), px(12.0), px(6.0))
+        } else {
+            (px(14.0), px(10.0), px(10.0))
+        };
 
         container
             .child(
@@ -885,10 +948,11 @@ impl Render for TextAreaView {
                     .id("nmt-textarea-scroll")
                     .track_scroll(&self.scroll_handle)
                     .w_full()
-                    .max_h(max_height + px(20.0))
+                    .max_h(max_height + pad_top + pad_bottom)
                     .overflow_y_scroll()
-                    .px(px(14.0))
-                    .py(px(10.0))
+                    .px(pad_x)
+                    .pt(pad_top)
+                    .pb(pad_bottom)
                     .child(MultiLineTextElement {
                         input: cx.entity(),
                         min_height,

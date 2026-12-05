@@ -807,6 +807,8 @@ impl AppRuntime {
                 events_rx,
             );
 
+            dormant.apply_session_start_slots(session_start.config_options, session_start.commands);
+
             return Ok(dormant);
         }
 

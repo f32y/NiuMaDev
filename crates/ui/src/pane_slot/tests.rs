@@ -8,13 +8,13 @@ use gpui::{
 
 use super::PaneSlot;
 
-struct CountingPane {
+struct CountingView {
     label: &'static str,
     counter: usize,
     render_count: Arc<AtomicUsize>,
 }
 
-impl CountingPane {
+impl CountingView {
     fn new(label: &'static str, render_count: Arc<AtomicUsize>) -> Self {
         Self {
             label,
@@ -30,7 +30,7 @@ impl CountingPane {
     }
 }
 
-impl Render for CountingPane {
+impl Render for CountingView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.fetch_add(1, Ordering::SeqCst);
 
@@ -41,8 +41,8 @@ impl Render for CountingPane {
 }
 
 struct ParallelHost {
-    sidebar: Entity<CountingPane>,
-    content: Entity<CountingPane>,
+    sidebar: Entity<CountingView>,
+    content: Entity<CountingView>,
 }
 
 impl Render for ParallelHost {
@@ -61,8 +61,8 @@ fn notifying_one_pane_slot_does_not_rerender_sibling_slot(cx: &mut TestAppContex
     let content_renders = Arc::new(AtomicUsize::new(0));
 
     let (host, visual_cx) = cx.add_window_view(|_window, cx| {
-        let sidebar = cx.new(|_| CountingPane::new("sidebar", Arc::clone(&sidebar_renders)));
-        let content = cx.new(|_| CountingPane::new("content", Arc::clone(&content_renders)));
+        let sidebar = cx.new(|_| CountingView::new("sidebar", Arc::clone(&sidebar_renders)));
+        let content = cx.new(|_| CountingView::new("content", Arc::clone(&content_renders)));
 
         ParallelHost { sidebar, content }
     });

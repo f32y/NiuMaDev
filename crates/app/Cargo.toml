@@ -22,6 +22,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui_tokio.workspace = true
 mimalloc.workspace = true
+nmt_chat_ui.workspace = true
 nmt_profiling.workspace = true
 nmt_protocol.workspace = true
 nmt_runtime.workspace = true
@@ -29,6 +30,7 @@ nmt_storage.workspace = true
 nmt_ui.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 

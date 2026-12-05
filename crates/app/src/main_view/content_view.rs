@@ -37,7 +37,7 @@ enum ActiveDialog {
     DeleteConfirm,
 }
 
-pub(crate) struct ContentPane {
+pub(crate) struct ContentView {
     scroll_handle: ScrollHandle,
     toasts: Entity<ToastQueue>,
     search_input: Entity<TextInputView>,
@@ -60,7 +60,7 @@ pub(crate) struct ContentPane {
     _subscriptions: Vec<Subscription>,
 }
 
-impl ContentPane {
+impl ContentView {
     pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
         let probe_task = Tokio::spawn(cx, async {});
 
@@ -889,7 +889,7 @@ impl ContentPane {
     }
 }
 
-impl Render for ContentPane {
+impl Render for ContentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inner = self.render_gallery(cx).into_any_element();
 

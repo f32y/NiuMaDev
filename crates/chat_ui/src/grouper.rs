@@ -1,0 +1,1524 @@
+//! Incremental transcript grouping and reference reconciliation for `ListState`.
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui::SharedString;
+use nmt_protocol::chat::{
+    AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, FileReference,
+    NoticeItem, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, SubagentItem, SubagentStatus, ThoughtItem, ToolCallItem,
+    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
+};
+use nmt_protocol::id::TranscriptItemId;
+
+use crate::diff_stats::{
+    FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,
+};
+use crate::markdown::{MarkdownBlock, find_stable_markdown_split, parse_markdown_blocks};
+
+#[derive(Clone, Debug)]
+pub struct UserRow {
+    pub key: SharedString,
+    pub item_id: TranscriptItemId,
+    pub turn: u32,
+    pub text: SharedString,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct AssistantRow {
+    pub key: SharedString,
+    pub item_id: TranscriptItemId,
+    pub turn: u32,
+    pub raw_text: SharedString,
+    pub blocks: Arc<Vec<MarkdownBlock>>,
+    pub streaming: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkPreviewLine {
+    pub verb: SharedString,
+    pub label: SharedString,
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkStep {
+    Thought {
+        id: SharedString,
+        text: SharedString,
+    },
+    Command {
+        id: SharedString,
+        summary: SharedString,
+        status: ToolCallStatus,
+        exit_code: Option<i32>,
+        output: Option<SharedString>,
+    },
+    Read {
+        id: SharedString,
+        path: SharedString,
+        display_name: SharedString,
+        line_hint: Option<SharedString>,
+        badge: FileExtBadge,
+        status: ToolCallStatus,
+    },
+    Edit {
+        id: SharedString,
+        summary: FileDiffSummary,
+        status: ToolCallStatus,
+    },
+    GenericTool {
+        id: SharedString,
+        kind: ToolCallKind,
+        label: SharedString,
+        status: ToolCallStatus,
+        output: Option<SharedString>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct SemanticWorkGroup {
+    pub id: SharedString,
+    pub summary: SharedString,
+    pub steps: Vec<WorkStep>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WorkGroupRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub streaming: bool,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub focus_label: SharedString,
+    pub active_preview: Option<WorkPreviewLine>,
+    pub semantic_groups: Vec<SemanticWorkGroup>,
+    pub plan_completed: usize,
+    pub plan_total: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct TurnFooterRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub copy_text: SharedString,
+    pub diff_files: Vec<FileDiffSummary>,
+    pub total_added: usize,
+    pub total_deleted: usize,
+    pub ended_at_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub outcome: Option<TurnOutcome>,
+}
+
+#[derive(Clone, Debug)]
+pub struct NoticeRow {
+    pub key: SharedString,
+    pub level: NoticeLevel,
+    pub message: SharedString,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuestionAnswerRow {
+    pub key: SharedString,
+    pub title: Option<SharedString>,
+    pub outcome: QuestionAnswerOutcome,
+    pub entries: Vec<QuestionAnswerReceiptEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubagentEntry {
+    pub label: SharedString,
+    pub status: SubagentStatus,
+    pub detail: Option<SharedString>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubagentGroupRow {
+    pub key: SharedString,
+    pub entries: Vec<SubagentEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BackgroundTaskEntry {
+    pub label: SharedString,
+    pub status: BackgroundTaskStatus,
+    pub detail: Option<SharedString>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BackgroundTaskGroupRow {
+    pub key: SharedString,
+    pub entries: Vec<BackgroundTaskEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingStatusRow {
+    pub key: SharedString,
+    pub label: SharedString,
+}
+
+#[derive(Clone, Debug)]
+pub enum PreparedRow {
+    UserMessage(UserRow),
+    AssistantMarkdown(AssistantRow),
+    WorkGroup(WorkGroupRow),
+    TurnFooter(TurnFooterRow),
+    Notice(NoticeRow),
+    QuestionAnswer(QuestionAnswerRow),
+    SubagentGroup(SubagentGroupRow),
+    BackgroundTaskGroup(BackgroundTaskGroupRow),
+    PendingStatus(PendingStatusRow),
+}
+
+impl PreparedRow {
+    pub fn key(&self) -> &SharedString {
+        match self {
+            Self::UserMessage(row) => &row.key,
+            Self::AssistantMarkdown(row) => &row.key,
+            Self::WorkGroup(row) => &row.key,
+            Self::TurnFooter(row) => &row.key,
+            Self::Notice(row) => &row.key,
+            Self::QuestionAnswer(row) => &row.key,
+            Self::SubagentGroup(row) => &row.key,
+            Self::BackgroundTaskGroup(row) => &row.key,
+            Self::PendingStatus(row) => &row.key,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrouperUpdate {
+    NoChange,
+    Remeasure(Range<usize>),
+    Splice {
+        old_range: Range<usize>,
+        new_count: usize,
+    },
+}
+
+struct CachedRow {
+    key: SharedString,
+    fingerprint: u64,
+    row: Arc<PreparedRow>,
+}
+
+struct AssistantStreamCache {
+    item_id: TranscriptItemId,
+    stable_prefix_len: usize,
+    prefix_blocks: Vec<MarkdownBlock>,
+}
+
+/// Groups raw `TranscriptItem` records into immutable `Arc<PreparedRow>` entries while keeping
+/// pointer identity for untouched historical rows across streaming updates and history pagination.
+#[derive(Default)]
+pub struct TranscriptGrouper {
+    cached: Vec<CachedRow>,
+    rows: Vec<Arc<PreparedRow>>,
+    stream_cache: Option<AssistantStreamCache>,
+}
+
+impl TranscriptGrouper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn rows(&self) -> &[Arc<PreparedRow>] {
+        &self.rows
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn get(&self, index: usize) -> Option<&Arc<PreparedRow>> {
+        self.rows.get(index)
+    }
+
+    pub fn clear(&mut self) {
+        self.cached.clear();
+        self.rows.clear();
+
+        self.stream_cache = None;
+    }
+
+    pub fn reconcile(
+        &mut self,
+        items: &[TranscriptItem],
+        plan: &[PlanStep],
+        turn_active: bool,
+    ) -> GrouperUpdate {
+        self.reconcile_with_pending(items, &[], None, plan, turn_active)
+    }
+
+    pub fn reconcile_with_pending(
+        &mut self,
+        items: &[TranscriptItem],
+        pending_users: &[UserMessageItem],
+        pending_status_label: Option<&SharedString>,
+        plan: &[PlanStep],
+        turn_active: bool,
+    ) -> GrouperUpdate {
+        let mut prev_by_key: HashMap<SharedString, (u64, Arc<PreparedRow>)> =
+            HashMap::with_capacity(self.cached.len());
+
+        for entry in &self.cached {
+            prev_by_key.insert(
+                entry.key.clone(),
+                (entry.fingerprint, Arc::clone(&entry.row)),
+            );
+        }
+
+        let plan_total = plan.len();
+
+        let plan_completed = plan
+            .iter()
+            .filter(|step| step.status == PlanStepStatus::Completed)
+            .count();
+
+        let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len());
+        let mut index = 0usize;
+        let mut current_turn: Option<u32> = None;
+        let mut turn_copy_parts: Vec<String> = Vec::new();
+        let mut turn_diffs: Vec<(String, usize, usize, Option<FileDiffSummary>)> = Vec::new();
+        let mut turn_diff_indices: HashMap<String, usize> = HashMap::new();
+        let mut turn_last_ts: u64 = 0;
+        let mut turn_has_streaming = false;
+        let mut turn_footer_emitted = false;
+        let mut active_stream_item_id: Option<TranscriptItemId> = None;
+
+        let flush_turn_footer =
+            |next_cached: &mut Vec<CachedRow>,
+             prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+             turn: u32,
+             copy_parts: &mut Vec<String>,
+             diffs: &mut Vec<(String, usize, usize, Option<FileDiffSummary>)>,
+             diff_indices: &mut HashMap<String, usize>,
+             ended_at_ms: u64,
+             duration_ms: Option<u64>,
+             outcome: Option<TurnOutcome>| {
+                if copy_parts.is_empty() && diffs.is_empty() {
+                    return;
+                }
+
+                let key = SharedString::from(format!("turn-footer-{turn}"));
+
+                let mut hasher = DefaultHasher::new();
+
+                turn.hash(&mut hasher);
+                ended_at_ms.hash(&mut hasher);
+                duration_ms.hash(&mut hasher);
+                outcome.hash(&mut hasher);
+
+                for part in copy_parts.iter() {
+                    part.hash(&mut hasher);
+                }
+
+                for (path, added, deleted, _) in diffs.iter() {
+                    path.hash(&mut hasher);
+                    added.hash(&mut hasher);
+                    deleted.hash(&mut hasher);
+                }
+
+                let fp = hasher.finish();
+
+                let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+                    && *prev_fp == fp
+                {
+                    Arc::clone(prev_row)
+                } else {
+                    let mut total_added = 0usize;
+                    let mut total_deleted = 0usize;
+                    let mut files = Vec::with_capacity(diffs.len());
+
+                    for (_, added, deleted, summary) in diffs.drain(..) {
+                        total_added += added;
+                        total_deleted += deleted;
+
+                        if let Some(summary) = summary {
+                            files.push(summary);
+                        }
+                    }
+
+                    Arc::new(PreparedRow::TurnFooter(TurnFooterRow {
+                        key: key.clone(),
+                        turn,
+                        copy_text: SharedString::from(copy_parts.join("\n\n")),
+                        diff_files: files,
+                        total_added,
+                        total_deleted,
+                        ended_at_ms,
+                        duration_ms,
+                        outcome,
+                    }))
+                };
+
+                copy_parts.clear();
+                diffs.clear();
+                diff_indices.clear();
+
+                next_cached.push(CachedRow {
+                    key,
+                    fingerprint: fp,
+                    row,
+                });
+            };
+
+        while index < items.len() {
+            let item = &items[index];
+            let item_turn = item.turn();
+
+            if let Some(prev_turn) = current_turn
+                && prev_turn != item_turn
+            {
+                if !turn_footer_emitted && !turn_has_streaming {
+                    flush_turn_footer(
+                        &mut next_cached,
+                        &prev_by_key,
+                        prev_turn,
+                        &mut turn_copy_parts,
+                        &mut turn_diffs,
+                        &mut turn_diff_indices,
+                        turn_last_ts,
+                        None,
+                        None,
+                    );
+                } else {
+                    turn_copy_parts.clear();
+                    turn_diffs.clear();
+                    turn_diff_indices.clear();
+                }
+
+                turn_has_streaming = false;
+                turn_footer_emitted = false;
+                turn_last_ts = 0;
+            }
+
+            current_turn = Some(item_turn);
+            turn_last_ts = turn_last_ts.max(item.created_at_ms());
+
+            match item {
+                TranscriptItem::UserMessage(user) => {
+                    let cached = build_or_reuse_user_row(user, &prev_by_key);
+
+                    next_cached.push(cached);
+
+                    index += 1;
+                }
+                TranscriptItem::AssistantMessage(msg) => {
+                    if msg.streaming {
+                        turn_has_streaming = true;
+                        active_stream_item_id = Some(msg.id.clone());
+                    }
+
+                    if !msg.text.is_empty() {
+                        turn_copy_parts.push(msg.text.clone());
+                    }
+
+                    if !msg.text.is_empty() || msg.streaming {
+                        let cached = self.build_or_reuse_assistant_row(msg, &prev_by_key);
+
+                        next_cached.push(cached);
+                    }
+
+                    index += 1;
+                }
+                TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_) => {
+                    let start = index;
+
+                    while index < items.len()
+                        && items[index].turn() == item_turn
+                        && matches!(
+                            items[index],
+                            TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_)
+                        )
+                    {
+                        index += 1;
+                    }
+
+                    let slice = &items[start..index];
+
+                    let next_item_ts = items
+                        .get(index)
+                        .filter(|next| next.turn() == item_turn)
+                        .map(TranscriptItem::created_at_ms);
+
+                    let is_last_work_in_turn = !items[index..].iter().any(|later| {
+                        later.turn() == item_turn
+                            && matches!(
+                                later,
+                                TranscriptItem::Thought(_) | TranscriptItem::ToolCall(_)
+                            )
+                    });
+
+                    let (show_plan_done, show_plan_total) = if is_last_work_in_turn {
+                        (plan_completed, plan_total)
+                    } else {
+                        (0, 0)
+                    };
+
+                    for entry in slice {
+                        match entry {
+                            TranscriptItem::Thought(thought) if thought.streaming => {
+                                turn_has_streaming = true;
+                            }
+                            TranscriptItem::ToolCall(tool) => {
+                                if matches!(
+                                    tool.status,
+                                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                                ) {
+                                    turn_has_streaming = true;
+                                }
+
+                                if let Some(diffs) = &tool.diffs {
+                                    for diff in diffs {
+                                        let summary = compute_tool_diff_summary(diff);
+                                        let path_key = diff.path.clone();
+
+                                        if let Some(&pos) = turn_diff_indices.get(&path_key) {
+                                            turn_diffs[pos] = (
+                                                path_key,
+                                                summary.added,
+                                                summary.deleted,
+                                                Some(summary),
+                                            );
+                                        } else {
+                                            let pos = turn_diffs.len();
+
+                                            turn_diff_indices.insert(path_key.clone(), pos);
+
+                                            turn_diffs.push((
+                                                path_key,
+                                                summary.added,
+                                                summary.deleted,
+                                                Some(summary),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    let cached = build_or_reuse_work_group(
+                        slice,
+                        item_turn,
+                        next_item_ts,
+                        show_plan_done,
+                        show_plan_total,
+                        &prev_by_key,
+                    );
+
+                    next_cached.push(cached);
+                }
+                TranscriptItem::Notice(notice) => {
+                    next_cached.push(build_or_reuse_notice(notice, &prev_by_key));
+
+                    index += 1;
+                }
+                TranscriptItem::QuestionAnswer(qa) => {
+                    next_cached.push(build_or_reuse_question_answer(qa, &prev_by_key));
+
+                    index += 1;
+                }
+                TranscriptItem::Subagent(first) => {
+                    let group_id = first.group_id.clone();
+                    let start = index;
+
+                    while index < items.len() {
+                        if let TranscriptItem::Subagent(sub) = &items[index]
+                            && sub.group_id == group_id
+                        {
+                            index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    next_cached.push(build_or_reuse_subagent_group(
+                        &items[start..index],
+                        &group_id,
+                        &prev_by_key,
+                    ));
+                }
+                TranscriptItem::BackgroundTask(first) => {
+                    let group_id = first.group_id.clone();
+                    let start = index;
+
+                    while index < items.len() {
+                        if let TranscriptItem::BackgroundTask(task) = &items[index]
+                            && task.group_id == group_id
+                        {
+                            index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    next_cached.push(build_or_reuse_background_group(
+                        &items[start..index],
+                        &group_id,
+                        &prev_by_key,
+                    ));
+                }
+                TranscriptItem::TurnStatus(status) => {
+                    flush_turn_footer(
+                        &mut next_cached,
+                        &prev_by_key,
+                        status.turn,
+                        &mut turn_copy_parts,
+                        &mut turn_diffs,
+                        &mut turn_diff_indices,
+                        status.ended_at_ms,
+                        Some(status.duration_ms),
+                        Some(status.status),
+                    );
+
+                    turn_footer_emitted = true;
+                    index += 1;
+                }
+            }
+        }
+
+        if let Some(last_turn) = current_turn
+            && !turn_footer_emitted
+            && !turn_has_streaming
+            && !turn_active
+        {
+            flush_turn_footer(
+                &mut next_cached,
+                &prev_by_key,
+                last_turn,
+                &mut turn_copy_parts,
+                &mut turn_diffs,
+                &mut turn_diff_indices,
+                turn_last_ts,
+                None,
+                None,
+            );
+        }
+
+        if active_stream_item_id.is_none() {
+            self.stream_cache = None;
+        }
+
+        for pending in pending_users {
+            next_cached.push(build_or_reuse_user_row(pending, &prev_by_key));
+        }
+
+        if let Some(label) = pending_status_label {
+            let key = SharedString::from("pending-agent-status");
+
+            let mut hasher = DefaultHasher::new();
+
+            label.hash(&mut hasher);
+
+            let fp = hasher.finish();
+
+            let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+                && *prev_fp == fp
+            {
+                Arc::clone(prev_row)
+            } else {
+                Arc::new(PreparedRow::PendingStatus(PendingStatusRow {
+                    key: key.clone(),
+                    label: label.clone(),
+                }))
+            };
+
+            next_cached.push(CachedRow {
+                key,
+                fingerprint: fp,
+                row,
+            });
+        }
+
+        let next_rows: Vec<Arc<PreparedRow>> = next_cached
+            .iter()
+            .map(|entry| Arc::clone(&entry.row))
+            .collect();
+
+        let update = diff_row_lists(&self.rows, &next_rows);
+
+        self.cached = next_cached;
+        self.rows = next_rows;
+
+        update
+    }
+
+    fn build_or_reuse_assistant_row(
+        &mut self,
+        msg: &AssistantMessageItem,
+        prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+    ) -> CachedRow {
+        let key = SharedString::from(format!("assistant-{}", msg.id.as_str()));
+
+        let mut hasher = DefaultHasher::new();
+
+        msg.id.hash(&mut hasher);
+        msg.text.hash(&mut hasher);
+        msg.streaming.hash(&mut hasher);
+
+        let fp = hasher.finish();
+
+        if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+            && *prev_fp == fp
+        {
+            return CachedRow {
+                key,
+                fingerprint: fp,
+                row: Arc::clone(prev_row),
+            };
+        }
+
+        let blocks = if msg.streaming {
+            self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
+        } else {
+            if self
+                .stream_cache
+                .as_ref()
+                .is_some_and(|cache| cache.item_id == msg.id)
+            {
+                self.stream_cache = None;
+            }
+
+            parse_markdown_blocks(&msg.text, false)
+        };
+
+        let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+            key: key.clone(),
+            item_id: msg.id.clone(),
+            turn: msg.turn,
+            raw_text: SharedString::from(msg.text.clone()),
+            blocks: Arc::new(blocks),
+            streaming: msg.streaming,
+            created_at_ms: msg.created_at_ms,
+        }));
+
+        CachedRow {
+            key,
+            fingerprint: fp,
+            row,
+        }
+    }
+
+    fn parse_streaming_assistant_blocks(
+        &mut self,
+        item_id: &TranscriptItemId,
+        text: &str,
+    ) -> Vec<MarkdownBlock> {
+        let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
+            cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
+        });
+
+        if !reuse {
+            let split = find_stable_markdown_split(text);
+
+            let prefix_blocks = if split > 0 {
+                parse_markdown_blocks(&text[..split], false)
+            } else {
+                Vec::new()
+            };
+
+            let tail_blocks = parse_markdown_blocks(&text[split..], true);
+
+            let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
+
+            combined.extend(prefix_blocks.iter().cloned());
+            combined.extend(tail_blocks);
+
+            self.stream_cache = Some(AssistantStreamCache {
+                item_id: item_id.clone(),
+                stable_prefix_len: split,
+                prefix_blocks,
+            });
+
+            return combined;
+        }
+
+        let cache = self
+            .stream_cache
+            .as_mut()
+            .expect("stream cache present when reuse is true");
+
+        let unparsed = &text[cache.stable_prefix_len..];
+        let additional_split = find_stable_markdown_split(unparsed);
+
+        if additional_split > 0 {
+            let newly_closed = &unparsed[..additional_split];
+
+            cache
+                .prefix_blocks
+                .extend(parse_markdown_blocks(newly_closed, false));
+
+            cache.stable_prefix_len += additional_split;
+        }
+
+        let tail = &text[cache.stable_prefix_len..];
+        let tail_blocks = parse_markdown_blocks(tail, true);
+
+        let mut combined = Vec::with_capacity(cache.prefix_blocks.len() + tail_blocks.len());
+
+        combined.extend(cache.prefix_blocks.iter().cloned());
+        combined.extend(tail_blocks);
+
+        combined
+    }
+}
+
+fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> GrouperUpdate {
+    let old_len = old.len();
+    let new_len = new.len();
+
+    let mut prefix = 0usize;
+
+    while prefix < old_len && prefix < new_len && Arc::ptr_eq(&old[prefix], &new[prefix]) {
+        prefix += 1;
+    }
+
+    if prefix == old_len && prefix == new_len {
+        return GrouperUpdate::NoChange;
+    }
+
+    let mut suffix = 0usize;
+
+    while suffix + prefix < old_len
+        && suffix + prefix < new_len
+        && Arc::ptr_eq(&old[old_len - 1 - suffix], &new[new_len - 1 - suffix])
+    {
+        suffix += 1;
+    }
+
+    let old_range = prefix..(old_len - suffix);
+    let new_count = new_len - prefix - suffix;
+
+    if old_range.len() == new_count {
+        GrouperUpdate::Remeasure(old_range)
+    } else {
+        GrouperUpdate::Splice {
+            old_range,
+            new_count,
+        }
+    }
+}
+
+fn build_or_reuse_user_row(
+    user: &UserMessageItem,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("user-{}", user.id.as_str()));
+
+    let mut hasher = DefaultHasher::new();
+
+    user.id.hash(&mut hasher);
+    user.text.hash(&mut hasher);
+    user.attachments.len().hash(&mut hasher);
+
+    user.references
+        .as_ref()
+        .map_or(0, Vec::len)
+        .hash(&mut hasher);
+
+    user.created_at_ms.hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::UserMessage(UserRow {
+        key: key.clone(),
+        item_id: user.id.clone(),
+        turn: user.turn,
+        text: SharedString::from(user.text.clone()),
+        attachments: user.attachments.clone(),
+        references: user.references.clone().unwrap_or_default(),
+        created_at_ms: user.created_at_ms,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn build_or_reuse_work_group(
+    slice: &[TranscriptItem],
+    turn: u32,
+    next_item_ts: Option<u64>,
+    plan_completed: usize,
+    plan_total: usize,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let first_id = slice.first().map_or("empty", |item| item.id().as_str());
+    let key = SharedString::from(format!("work-{turn}-{first_id}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    turn.hash(&mut hasher);
+    next_item_ts.hash(&mut hasher);
+    plan_completed.hash(&mut hasher);
+    plan_total.hash(&mut hasher);
+    slice.len().hash(&mut hasher);
+
+    for item in slice {
+        match item {
+            TranscriptItem::Thought(thought) => {
+                1u8.hash(&mut hasher);
+                thought.id.hash(&mut hasher);
+                thought.text.hash(&mut hasher);
+                thought.streaming.hash(&mut hasher);
+                thought.created_at_ms.hash(&mut hasher);
+            }
+            TranscriptItem::ToolCall(tool) => {
+                2u8.hash(&mut hasher);
+                tool.id.hash(&mut hasher);
+                tool.title.hash(&mut hasher);
+                tool.name.hash(&mut hasher);
+                tool.tool_kind.hash(&mut hasher);
+                tool.status.hash(&mut hasher);
+                tool.exit_code.hash(&mut hasher);
+                tool.output_text.hash(&mut hasher);
+                tool.locations.len().hash(&mut hasher);
+                tool.diffs.as_ref().map_or(0, Vec::len).hash(&mut hasher);
+                tool.created_at_ms.hash(&mut hasher);
+            }
+            _ => {}
+        }
+    }
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let started_at_ms = slice.first().map_or(0, TranscriptItem::created_at_ms);
+
+    let last_item_ts = slice
+        .last()
+        .map_or(started_at_ms, TranscriptItem::created_at_ms);
+
+    let streaming = slice.iter().any(|item| match item {
+        TranscriptItem::Thought(thought) => thought.streaming,
+        TranscriptItem::ToolCall(tool) => {
+            matches!(
+                tool.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            )
+        }
+        _ => false,
+    });
+
+    let ended_at_ms = if streaming {
+        None
+    } else {
+        Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
+    };
+
+    let (focus_label, active_preview) = derive_focus_and_preview(slice, streaming);
+    let semantic_groups = build_semantic_groups(&key, slice);
+
+    let row = Arc::new(PreparedRow::WorkGroup(WorkGroupRow {
+        key: key.clone(),
+        turn,
+        streaming,
+        started_at_ms,
+        ended_at_ms,
+        focus_label,
+        active_preview,
+        semantic_groups,
+        plan_completed,
+        plan_total,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn derive_focus_and_preview(
+    slice: &[TranscriptItem],
+    streaming: bool,
+) -> (SharedString, Option<WorkPreviewLine>) {
+    let mut latest_active_tool: Option<&ToolCallItem> = None;
+    let mut latest_thought: Option<&ThoughtItem> = None;
+    let mut latest_tool: Option<&ToolCallItem> = None;
+
+    for item in slice.iter().rev() {
+        match item {
+            TranscriptItem::ToolCall(tool) => {
+                if latest_tool.is_none() {
+                    latest_tool = Some(tool);
+                }
+
+                if latest_active_tool.is_none()
+                    && matches!(
+                        tool.status,
+                        ToolCallStatus::Pending | ToolCallStatus::InProgress
+                    )
+                {
+                    latest_active_tool = Some(tool);
+                }
+            }
+            TranscriptItem::Thought(thought) if latest_thought.is_none() => {
+                latest_thought = Some(thought);
+            }
+            _ => {}
+        }
+    }
+
+    if !streaming {
+        return (SharedString::default(), None);
+    }
+
+    let thought_headline =
+        latest_thought.and_then(|thought| extract_thought_headline(&thought.text));
+
+    if let Some(tool) = latest_active_tool {
+        let preview_verb = tool_verb_label(tool.tool_kind);
+        let preview_label = compact_tool_label(tool);
+
+        let focus = thought_headline.unwrap_or_else(|| format!("{preview_verb} {preview_label}"));
+
+        let preview = if focus != format!("{preview_verb} {preview_label}") {
+            Some(WorkPreviewLine {
+                verb: SharedString::from(preview_verb),
+                label: SharedString::from(preview_label),
+            })
+        } else {
+            None
+        };
+
+        return (SharedString::from(focus), preview);
+    }
+
+    if let Some(headline) = thought_headline {
+        let preview = latest_tool.map(|tool| WorkPreviewLine {
+            verb: SharedString::from(tool_verb_label(tool.tool_kind)),
+            label: SharedString::from(compact_tool_label(tool)),
+        });
+
+        return (SharedString::from(headline), preview);
+    }
+
+    (SharedString::from("Working..."), None)
+}
+
+fn extract_thought_headline(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
+
+        if trimmed.len() >= 4 {
+            let clipped: String = trimmed.chars().take(72).collect();
+
+            return Some(clipped);
+        }
+    }
+
+    None
+}
+
+fn tool_verb_label(kind: ToolCallKind) -> &'static str {
+    match kind {
+        ToolCallKind::Execute => "Ran",
+        ToolCallKind::Read => "Analyzed",
+        ToolCallKind::Edit => "Edited",
+        ToolCallKind::Delete => "Deleted",
+        ToolCallKind::Move => "Moved",
+        ToolCallKind::Search => "Searched",
+        ToolCallKind::Fetch => "Fetched",
+        ToolCallKind::Think => "Thought",
+        ToolCallKind::SwitchMode => "Switched",
+        ToolCallKind::Other => "Called",
+    }
+}
+
+fn compact_tool_label(tool: &ToolCallItem) -> String {
+    let title = tool.title.trim();
+
+    if !title.is_empty() {
+        return title.chars().take(80).collect();
+    }
+
+    if let Some(loc) = tool.locations.first() {
+        return short_display_path(&loc.path).to_string();
+    }
+
+    tool.name.clone()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SemanticCategory {
+    Explore,
+    Edit,
+    Think,
+}
+
+fn step_category(step: &WorkStep) -> SemanticCategory {
+    match step {
+        WorkStep::Thought { .. } => SemanticCategory::Think,
+        WorkStep::Edit { .. } => SemanticCategory::Edit,
+        WorkStep::Command { .. } | WorkStep::Read { .. } | WorkStep::GenericTool { .. } => {
+            SemanticCategory::Explore
+        }
+    }
+}
+
+fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<SemanticWorkGroup> {
+    let mut flat_steps: Vec<WorkStep> = Vec::with_capacity(slice.len());
+
+    for item in slice {
+        match item {
+            TranscriptItem::Thought(thought) => {
+                if !thought.text.trim().is_empty() {
+                    flat_steps.push(WorkStep::Thought {
+                        id: SharedString::from(format!(
+                            "{group_key}-thought-{}",
+                            thought.id.as_str()
+                        )),
+                        text: SharedString::from(thought.text.trim().to_string()),
+                    });
+                }
+            }
+            TranscriptItem::ToolCall(tool) => {
+                push_tool_steps(group_key, tool, &mut flat_steps);
+            }
+            _ => {}
+        }
+    }
+
+    let mut groups: Vec<(SemanticCategory, Vec<WorkStep>)> = Vec::new();
+
+    for step in flat_steps {
+        let cat = step_category(&step);
+
+        if let Some((last_cat, steps)) = groups.last_mut()
+            && *last_cat == cat
+        {
+            steps.push(step);
+        } else {
+            groups.push((cat, vec![step]));
+        }
+    }
+
+    groups
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (cat, steps))| {
+            let summary = summarize_semantic_group(cat, &steps);
+
+            SemanticWorkGroup {
+                id: SharedString::from(format!("{group_key}-sg-{idx}")),
+                summary: SharedString::from(summary),
+                steps,
+            }
+        })
+        .collect()
+}
+
+fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>) {
+    let base_id = format!("{group_key}-tool-{}", tool.id.as_str());
+
+    if let Some(diffs) = &tool.diffs
+        && !diffs.is_empty()
+    {
+        for (idx, diff) in diffs.iter().enumerate() {
+            out.push(WorkStep::Edit {
+                id: SharedString::from(format!("{base_id}-diff-{idx}")),
+                summary: compute_tool_diff_summary(diff),
+                status: tool.status,
+            });
+        }
+
+        return;
+    }
+
+    match tool.tool_kind {
+        ToolCallKind::Execute => {
+            out.push(WorkStep::Command {
+                id: SharedString::from(base_id),
+                summary: SharedString::from(compact_tool_label(tool)),
+                status: tool.status,
+                exit_code: tool.exit_code,
+                output: tool
+                    .output_text
+                    .as_ref()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| SharedString::from(text.clone())),
+            });
+        }
+        ToolCallKind::Read => {
+            if tool.locations.is_empty() {
+                out.push(WorkStep::GenericTool {
+                    id: SharedString::from(base_id),
+                    kind: tool.tool_kind,
+                    label: SharedString::from(compact_tool_label(tool)),
+                    status: tool.status,
+                    output: tool
+                        .output_text
+                        .as_ref()
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| SharedString::from(text.clone())),
+                });
+            } else {
+                for (idx, loc) in tool.locations.iter().enumerate() {
+                    out.push(WorkStep::Read {
+                        id: SharedString::from(format!("{base_id}-read-{idx}")),
+                        path: SharedString::from(loc.path.clone()),
+                        display_name: short_display_path(&loc.path),
+                        line_hint: loc.line.map(|line| SharedString::from(format!("#L{line}"))),
+                        badge: FileExtBadge::from_path(&loc.path),
+                        status: tool.status,
+                    });
+                }
+            }
+        }
+        _ => {
+            out.push(WorkStep::GenericTool {
+                id: SharedString::from(base_id),
+                kind: tool.tool_kind,
+                label: SharedString::from(compact_tool_label(tool)),
+                status: tool.status,
+                output: tool
+                    .output_text
+                    .as_ref()
+                    .filter(|text| !text.trim().is_empty())
+                    .map(|text| SharedString::from(text.clone())),
+            });
+        }
+    }
+}
+
+fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> String {
+    match category {
+        SemanticCategory::Think => {
+            if steps.len() == 1 {
+                "Thought process".to_string()
+            } else {
+                format!("{} reasoning notes", steps.len())
+            }
+        }
+        SemanticCategory::Edit => {
+            if steps.len() == 1 {
+                "Edited 1 file".to_string()
+            } else {
+                format!("Edited {} files", steps.len())
+            }
+        }
+        SemanticCategory::Explore => {
+            let mut reads = 0usize;
+            let mut commands = 0usize;
+            let mut others = 0usize;
+
+            for step in steps {
+                match step {
+                    WorkStep::Read { .. } => reads += 1,
+                    WorkStep::Command { .. } => commands += 1,
+                    _ => others += 1,
+                }
+            }
+
+            let mut parts = Vec::new();
+
+            if reads > 0 {
+                parts.push(if reads == 1 {
+                    "Analyzed 1 file".to_string()
+                } else {
+                    format!("Analyzed {reads} files")
+                });
+            }
+
+            if commands > 0 {
+                parts.push(if commands == 1 {
+                    "ran 1 command".to_string()
+                } else {
+                    format!("ran {commands} commands")
+                });
+            }
+
+            if others > 0 {
+                parts.push(if others == 1 {
+                    "1 tool step".to_string()
+                } else {
+                    format!("{others} tool steps")
+                });
+            }
+
+            if parts.is_empty() {
+                "Explored workspace".to_string()
+            } else {
+                let mut joined = parts.join(", ");
+
+                if let Some(first) = joined.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+
+                joined
+            }
+        }
+    }
+}
+
+fn build_or_reuse_notice(
+    notice: &NoticeItem,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("notice-{}", notice.id.as_str()));
+
+    let mut hasher = DefaultHasher::new();
+
+    notice.id.hash(&mut hasher);
+    notice.level.hash(&mut hasher);
+    notice.message.hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::Notice(NoticeRow {
+        key: key.clone(),
+        level: notice.level,
+        message: SharedString::from(notice.message.clone()),
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn build_or_reuse_question_answer(
+    qa: &QuestionAnswerItem,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("qa-{}", qa.id.as_str()));
+
+    let mut hasher = DefaultHasher::new();
+
+    qa.id.hash(&mut hasher);
+    qa.title.hash(&mut hasher);
+    qa.outcome.hash(&mut hasher);
+    qa.entries.len().hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::QuestionAnswer(QuestionAnswerRow {
+        key: key.clone(),
+        title: qa.title.clone().map(SharedString::from),
+        outcome: qa.outcome,
+        entries: qa.entries.clone(),
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn build_or_reuse_subagent_group(
+    slice: &[TranscriptItem],
+    group_id: &str,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("subagent-{group_id}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    group_id.hash(&mut hasher);
+
+    for item in slice {
+        if let TranscriptItem::Subagent(sub) = item {
+            sub.id.hash(&mut hasher);
+            sub.label.hash(&mut hasher);
+            sub.status.hash(&mut hasher);
+            sub.last_message.hash(&mut hasher);
+        }
+    }
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let entries = slice
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Subagent(sub) => Some(subagent_entry(sub)),
+            _ => None,
+        })
+        .collect();
+
+    let row = Arc::new(PreparedRow::SubagentGroup(SubagentGroupRow {
+        key: key.clone(),
+        entries,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
+    let detail = sub
+        .current_operation
+        .as_ref()
+        .and_then(|op| op.summary.clone().or_else(|| Some(op.tool_name.clone())))
+        .or_else(|| sub.last_message.clone())
+        .map(SharedString::from);
+
+    SubagentEntry {
+        label: SharedString::from(sub.label.clone()),
+        status: sub.status,
+        detail,
+    }
+}
+
+fn build_or_reuse_background_group(
+    slice: &[TranscriptItem],
+    group_id: &str,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("bgtask-{group_id}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    group_id.hash(&mut hasher);
+
+    for item in slice {
+        if let TranscriptItem::BackgroundTask(task) = item {
+            task.id.hash(&mut hasher);
+            task.label.hash(&mut hasher);
+            task.status.hash(&mut hasher);
+            task.summary.hash(&mut hasher);
+            task.progress.hash(&mut hasher);
+        }
+    }
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let entries = slice
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::BackgroundTask(task) => Some(background_task_entry(task)),
+            _ => None,
+        })
+        .collect();
+
+    let row = Arc::new(PreparedRow::BackgroundTaskGroup(BackgroundTaskGroupRow {
+        key: key.clone(),
+        entries,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
+    let detail = task
+        .progress
+        .clone()
+        .or_else(|| task.summary.clone())
+        .or_else(|| task.error.clone())
+        .map(SharedString::from);
+
+    BackgroundTaskEntry {
+        label: SharedString::from(task.label.clone()),
+        status: task.status,
+        detail,
+    }
+}
+
+/// Formats an elapsed duration in compact human form (`<1s`, `14s`, `3m`, `1h 12m`).
+pub fn format_elapsed_duration(duration_ms: u64) -> SharedString {
+    let secs = duration_ms / 1000;
+
+    if secs == 0 {
+        SharedString::from("<1s")
+    } else if secs < 60 {
+        SharedString::from(format!("{secs}s"))
+    } else if secs < 3600 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+
+        if rem == 0 || mins >= 5 {
+            SharedString::from(format!("{mins}m"))
+        } else {
+            SharedString::from(format!("{mins}m {rem}s"))
+        }
+    } else {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+
+        SharedString::from(format!("{hours}h {mins}m"))
+    }
+}

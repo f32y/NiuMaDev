@@ -1,0 +1,1269 @@
+//! Streaming-tolerant GFM Markdown block parser and GPUI block renderer.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::mem;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle,
+    Styled, StyledText, UnderlineStyle, Window, div, px,
+};
+use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tr};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineSpanKind {
+    Bold,
+    Italic,
+    BoldItalic,
+    Code,
+    Strikethrough,
+    Link(SharedString),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineStyleRun {
+    pub range: Range<usize>,
+    pub kind: InlineSpanKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyledSpans {
+    pub text: SharedString,
+    pub runs: Vec<InlineStyleRun>,
+}
+
+impl StyledSpans {
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            runs: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListItemBlock {
+    pub checked: Option<bool>,
+    pub spans: StyledSpans,
+    pub children: Vec<MarkdownBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarkdownBlock {
+    Heading {
+        level: u8,
+        spans: StyledSpans,
+    },
+    Paragraph(StyledSpans),
+    CodeBlock {
+        language: Option<SharedString>,
+        code: SharedString,
+        line_count: usize,
+        is_closed: bool,
+    },
+    List {
+        ordered_start: Option<u64>,
+        items: Vec<ListItemBlock>,
+    },
+    BlockQuote(Vec<MarkdownBlock>),
+    Table {
+        headers: Vec<StyledSpans>,
+        rows: Vec<Vec<StyledSpans>>,
+    },
+    ThematicBreak,
+}
+
+/// Stable boundary byte offset outside fenced code blocks where preceding Markdown blocks are
+/// complete and can be cached across streaming appends.
+pub fn find_stable_markdown_split(source: &str) -> usize {
+    let mut in_fence = false;
+    let mut fence_char = '\0';
+    let mut fence_len = 0usize;
+    let mut last_stable = 0usize;
+    let mut offset = 0usize;
+    let mut prev_blank = false;
+
+    for raw_line in source.split_inclusive('\n') {
+        let line_end = offset + raw_line.len();
+        let trimmed = raw_line.trim();
+
+        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+            if !in_fence {
+                in_fence = true;
+                fence_char = ch;
+                fence_len = count;
+            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
+                in_fence = false;
+                fence_char = '\0';
+                fence_len = 0;
+
+                if raw_line.ends_with('\n') {
+                    last_stable = line_end;
+                }
+            }
+
+            prev_blank = false;
+            offset = line_end;
+
+            continue;
+        }
+
+        if !in_fence && trimmed.is_empty() {
+            if !prev_blank && raw_line.ends_with('\n') {
+                last_stable = line_end;
+            }
+
+            prev_blank = true;
+        } else {
+            prev_blank = false;
+        }
+
+        offset = line_end;
+    }
+
+    last_stable
+}
+
+/// Parses GFM Markdown into precomputed `MarkdownBlock` nodes.
+/// When `streaming` is true, an unclosed trailing code fence is emitted with `is_closed = false`
+/// and dangling inline markers on the active tail are closed so rendering stays stable.
+pub fn parse_markdown_blocks(source: &str, streaming: bool) -> Vec<MarkdownBlock> {
+    if source.is_empty() {
+        return Vec::new();
+    }
+
+    if streaming && let Some(split) = split_unclosed_trailing_fence(source) {
+        let mut blocks = if split.prefix.trim().is_empty() {
+            Vec::new()
+        } else {
+            parse_complete_gfm(split.prefix)
+        };
+
+        let code = SharedString::from(split.code.to_string());
+        let line_count = count_code_lines(split.code);
+
+        blocks.push(MarkdownBlock::CodeBlock {
+            language: split.language,
+            code,
+            line_count,
+            is_closed: false,
+        });
+
+        return blocks;
+    }
+
+    let prepared = if streaming {
+        close_dangling_inline_syntax(source)
+    } else {
+        Cow::Borrowed(source)
+    };
+
+    parse_complete_gfm(&prepared)
+}
+
+struct UnclosedFenceSplit<'a> {
+    prefix: &'a str,
+    language: Option<SharedString>,
+    code: &'a str,
+}
+
+fn detect_fence_marker(trimmed: &str) -> Option<(char, usize, &str)> {
+    let first = trimmed.chars().next()?;
+
+    if first != '`' && first != '~' {
+        return None;
+    }
+
+    let count = trimmed.chars().take_while(|&ch| ch == first).count();
+
+    if count < 3 {
+        return None;
+    }
+
+    Some((first, count, &trimmed[count..]))
+}
+
+fn split_unclosed_trailing_fence(source: &str) -> Option<UnclosedFenceSplit<'_>> {
+    let mut in_fence = false;
+    let mut fence_char = '\0';
+    let mut fence_len = 0usize;
+    let mut fence_start = 0usize;
+    let mut body_start = 0usize;
+    let mut fence_lang: Option<SharedString> = None;
+    let mut offset = 0usize;
+
+    for raw_line in source.split_inclusive('\n') {
+        let line_end = offset + raw_line.len();
+        let trimmed = raw_line.trim();
+
+        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+            if !in_fence {
+                in_fence = true;
+                fence_char = ch;
+                fence_len = count;
+                fence_start = offset;
+                body_start = line_end;
+
+                let lang_token = rest.split_whitespace().next().unwrap_or("");
+
+                fence_lang =
+                    (!lang_token.is_empty()).then(|| SharedString::from(lang_token.to_string()));
+            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
+                in_fence = false;
+                fence_char = '\0';
+                fence_len = 0;
+                fence_lang = None;
+            }
+        }
+
+        offset = line_end;
+    }
+
+    if !in_fence {
+        return None;
+    }
+
+    let code = source.get(body_start..).unwrap_or("");
+
+    Some(UnclosedFenceSplit {
+        prefix: &source[..fence_start],
+        language: fence_lang,
+        code,
+    })
+}
+
+fn close_dangling_inline_syntax(source: &str) -> Cow<'_, str> {
+    let tail_start = source.rfind("\n\n").map_or(0, |idx| idx + 2);
+    let tail = &source[tail_start..];
+
+    let mut backticks = 0usize;
+    let mut double_stars = 0usize;
+    let mut double_tildes = 0usize;
+
+    let bytes = tail.as_bytes();
+
+    let mut idx = 0usize;
+
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'`' => {
+                backticks += 1;
+                idx += 1;
+            }
+            b'*' if backticks.is_multiple_of(2)
+                && idx + 1 < bytes.len()
+                && bytes[idx + 1] == b'*' =>
+            {
+                double_stars += 1;
+                idx += 2;
+            }
+            b'~' if backticks.is_multiple_of(2)
+                && idx + 1 < bytes.len()
+                && bytes[idx + 1] == b'~' =>
+            {
+                double_tildes += 1;
+                idx += 2;
+            }
+            _ => {
+                idx += 1;
+            }
+        }
+    }
+
+    if backticks.is_multiple_of(2)
+        && double_stars.is_multiple_of(2)
+        && double_tildes.is_multiple_of(2)
+    {
+        return Cow::Borrowed(source);
+    }
+
+    let mut owned = String::with_capacity(source.len() + 6);
+
+    owned.push_str(source);
+
+    if !backticks.is_multiple_of(2) {
+        owned.push('`');
+    }
+
+    if !double_stars.is_multiple_of(2) {
+        owned.push_str("**");
+    }
+
+    if !double_tildes.is_multiple_of(2) {
+        owned.push_str("~~");
+    }
+
+    Cow::Owned(owned)
+}
+
+fn count_code_lines(code: &str) -> usize {
+    if code.is_empty() {
+        0
+    } else {
+        code.lines().count().max(1)
+    }
+}
+
+struct InlineBuilder {
+    text: String,
+    runs: Vec<InlineStyleRun>,
+    bold_depth: usize,
+    italic_depth: usize,
+    strike_depth: usize,
+    link_stack: Vec<SharedString>,
+}
+
+impl InlineBuilder {
+    fn new() -> Self {
+        Self {
+            text: String::new(),
+            runs: Vec::new(),
+            bold_depth: 0,
+            italic_depth: 0,
+            strike_depth: 0,
+            link_stack: Vec::new(),
+        }
+    }
+
+    fn push_text(&mut self, fragment: &str) {
+        if fragment.is_empty() {
+            return;
+        }
+
+        let start = self.text.len();
+
+        self.text.push_str(fragment);
+
+        let end = self.text.len();
+
+        if self.bold_depth > 0 && self.italic_depth > 0 {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::BoldItalic,
+            });
+        } else if self.bold_depth > 0 {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Bold,
+            });
+        } else if self.italic_depth > 0 {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Italic,
+            });
+        }
+
+        if self.strike_depth > 0 {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Strikethrough,
+            });
+        }
+
+        if let Some(url) = self.link_stack.last() {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Link(url.clone()),
+            });
+        }
+    }
+
+    fn push_inline_code(&mut self, code: &str) {
+        if code.is_empty() {
+            return;
+        }
+
+        let start = self.text.len();
+
+        self.text.push_str(code);
+
+        let end = self.text.len();
+
+        self.runs.push(InlineStyleRun {
+            range: start..end,
+            kind: InlineSpanKind::Code,
+        });
+    }
+
+    fn finish(self) -> StyledSpans {
+        StyledSpans {
+            text: SharedString::from(self.text),
+            runs: self.runs,
+        }
+    }
+}
+
+enum ContainerFrame {
+    Root(Vec<MarkdownBlock>),
+    Heading {
+        level: u8,
+        inline: InlineBuilder,
+    },
+    Paragraph(InlineBuilder),
+    CodeBlock {
+        language: Option<SharedString>,
+        code: String,
+    },
+    BlockQuote(Vec<MarkdownBlock>),
+    List {
+        ordered_start: Option<u64>,
+        items: Vec<ListItemBlock>,
+    },
+    ListItem {
+        checked: Option<bool>,
+        inline: InlineBuilder,
+        children: Vec<MarkdownBlock>,
+    },
+    Table {
+        headers: Vec<StyledSpans>,
+        rows: Vec<Vec<StyledSpans>>,
+        in_head: bool,
+        current_row: Vec<StyledSpans>,
+        current_cell: Option<InlineBuilder>,
+    },
+}
+
+fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+
+    let parser = Parser::new_ext(source, options);
+
+    let mut stack: Vec<ContainerFrame> = vec![ContainerFrame::Root(Vec::new())];
+
+    for event in parser {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Heading { level, .. } => {
+                    stack.push(ContainerFrame::Heading {
+                        level: heading_level_u8(level),
+                        inline: InlineBuilder::new(),
+                    });
+                }
+                Tag::Paragraph => {
+                    if !matches!(stack.last(), Some(ContainerFrame::ListItem { .. })) {
+                        stack.push(ContainerFrame::Paragraph(InlineBuilder::new()));
+                    } else if let Some(ContainerFrame::ListItem { inline, .. }) = stack.last_mut()
+                        && !inline.text.is_empty()
+                    {
+                        inline.push_text("\n");
+                    }
+                }
+                Tag::CodeBlock(kind) => {
+                    let language = match kind {
+                        CodeBlockKind::Fenced(info) => {
+                            let token = info.split_whitespace().next().unwrap_or("");
+
+                            (!token.is_empty()).then(|| SharedString::from(token.to_string()))
+                        }
+                        CodeBlockKind::Indented => None,
+                    };
+
+                    stack.push(ContainerFrame::CodeBlock {
+                        language,
+                        code: String::new(),
+                    });
+                }
+                Tag::BlockQuote(_) => {
+                    stack.push(ContainerFrame::BlockQuote(Vec::new()));
+                }
+                Tag::List(start) => {
+                    stack.push(ContainerFrame::List {
+                        ordered_start: start,
+                        items: Vec::new(),
+                    });
+                }
+                Tag::Item => {
+                    stack.push(ContainerFrame::ListItem {
+                        checked: None,
+                        inline: InlineBuilder::new(),
+                        children: Vec::new(),
+                    });
+                }
+                Tag::Table(_) => {
+                    stack.push(ContainerFrame::Table {
+                        headers: Vec::new(),
+                        rows: Vec::new(),
+                        in_head: false,
+                        current_row: Vec::new(),
+                        current_cell: None,
+                    });
+                }
+                Tag::TableHead => {
+                    if let Some(ContainerFrame::Table {
+                        in_head,
+                        current_row,
+                        ..
+                    }) = stack.last_mut()
+                    {
+                        *in_head = true;
+
+                        current_row.clear();
+                    }
+                }
+                Tag::TableRow => {
+                    if let Some(ContainerFrame::Table { current_row, .. }) = stack.last_mut() {
+                        current_row.clear();
+                    }
+                }
+                Tag::TableCell => {
+                    if let Some(ContainerFrame::Table { current_cell, .. }) = stack.last_mut() {
+                        *current_cell = Some(InlineBuilder::new());
+                    }
+                }
+                Tag::Strong => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.bold_depth += 1;
+                    }
+                }
+                Tag::Emphasis => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.italic_depth += 1;
+                    }
+                }
+                Tag::Strikethrough => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.strike_depth += 1;
+                    }
+                }
+                Tag::Link { dest_url, .. } => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline
+                            .link_stack
+                            .push(SharedString::from(dest_url.to_string()));
+                    }
+                }
+                _ => {}
+            },
+            Event::End(tag_end) => match tag_end {
+                TagEnd::Heading(_) => {
+                    if let Some(ContainerFrame::Heading { level, inline }) = stack.pop() {
+                        let spans = inline.finish();
+
+                        if !spans.is_empty() {
+                            push_block(&mut stack, MarkdownBlock::Heading { level, spans });
+                        }
+                    }
+                }
+                TagEnd::Paragraph => {
+                    if matches!(stack.last(), Some(ContainerFrame::Paragraph(_)))
+                        && let Some(ContainerFrame::Paragraph(inline)) = stack.pop()
+                    {
+                        let spans = inline.finish();
+
+                        if !spans.is_empty() {
+                            push_block(&mut stack, MarkdownBlock::Paragraph(spans));
+                        }
+                    }
+                }
+                TagEnd::CodeBlock => {
+                    if let Some(ContainerFrame::CodeBlock { language, mut code }) = stack.pop() {
+                        if code.ends_with('\n') {
+                            code.pop();
+                        }
+
+                        let line_count = count_code_lines(&code);
+
+                        push_block(
+                            &mut stack,
+                            MarkdownBlock::CodeBlock {
+                                language,
+                                code: SharedString::from(code),
+                                line_count,
+                                is_closed: true,
+                            },
+                        );
+                    }
+                }
+                TagEnd::BlockQuote(_) => {
+                    if let Some(ContainerFrame::BlockQuote(children)) = stack.pop()
+                        && !children.is_empty()
+                    {
+                        push_block(&mut stack, MarkdownBlock::BlockQuote(children));
+                    }
+                }
+                TagEnd::List(_) => {
+                    if let Some(ContainerFrame::List {
+                        ordered_start,
+                        items,
+                    }) = stack.pop()
+                        && !items.is_empty()
+                    {
+                        push_block(
+                            &mut stack,
+                            MarkdownBlock::List {
+                                ordered_start,
+                                items,
+                            },
+                        );
+                    }
+                }
+                TagEnd::Item => {
+                    if let Some(ContainerFrame::ListItem {
+                        checked,
+                        inline,
+                        children,
+                    }) = stack.pop()
+                    {
+                        let item = ListItemBlock {
+                            checked,
+                            spans: inline.finish(),
+                            children,
+                        };
+
+                        if let Some(ContainerFrame::List { items, .. }) = stack.last_mut() {
+                            items.push(item);
+                        }
+                    }
+                }
+                TagEnd::TableCell => {
+                    if let Some(ContainerFrame::Table {
+                        current_row,
+                        current_cell,
+                        ..
+                    }) = stack.last_mut()
+                        && let Some(cell) = current_cell.take()
+                    {
+                        current_row.push(cell.finish());
+                    }
+                }
+                TagEnd::TableHead => {
+                    if let Some(ContainerFrame::Table {
+                        headers,
+                        in_head,
+                        current_row,
+                        ..
+                    }) = stack.last_mut()
+                    {
+                        *headers = mem::take(current_row);
+                        *in_head = false;
+                    }
+                }
+                TagEnd::TableRow => {
+                    if let Some(ContainerFrame::Table {
+                        headers,
+                        rows,
+                        in_head,
+                        current_row,
+                        ..
+                    }) = stack.last_mut()
+                    {
+                        let row = mem::take(current_row);
+
+                        if !row.is_empty() {
+                            if *in_head {
+                                *headers = row;
+                            } else {
+                                rows.push(row);
+                            }
+                        }
+                    }
+                }
+                TagEnd::Table => {
+                    if let Some(ContainerFrame::Table { headers, rows, .. }) = stack.pop()
+                        && (!headers.is_empty() || !rows.is_empty())
+                    {
+                        push_block(&mut stack, MarkdownBlock::Table { headers, rows });
+                    }
+                }
+                TagEnd::Strong => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.bold_depth = inline.bold_depth.saturating_sub(1);
+                    }
+                }
+                TagEnd::Emphasis => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.italic_depth = inline.italic_depth.saturating_sub(1);
+                    }
+                }
+                TagEnd::Strikethrough => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.strike_depth = inline.strike_depth.saturating_sub(1);
+                    }
+                }
+                TagEnd::Link => {
+                    if let Some(inline) = active_inline_mut(&mut stack) {
+                        inline.link_stack.pop();
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) => {
+                if let Some(ContainerFrame::CodeBlock { code, .. }) = stack.last_mut() {
+                    code.push_str(&text);
+                } else if let Some(inline) = active_inline_mut(&mut stack) {
+                    inline.push_text(&text);
+                }
+            }
+            Event::Code(code) => {
+                if let Some(inline) = active_inline_mut(&mut stack) {
+                    inline.push_inline_code(&code);
+                }
+            }
+            Event::SoftBreak => {
+                if let Some(inline) = active_inline_mut(&mut stack) {
+                    inline.push_text(" ");
+                }
+            }
+            Event::HardBreak => {
+                if let Some(inline) = active_inline_mut(&mut stack) {
+                    inline.push_text("\n");
+                }
+            }
+            Event::Rule => {
+                push_block(&mut stack, MarkdownBlock::ThematicBreak);
+            }
+            Event::TaskListMarker(is_checked) => {
+                if let Some(ContainerFrame::ListItem { checked, .. }) = stack.last_mut() {
+                    *checked = Some(is_checked);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    while stack.len() > 1 {
+        let Some(frame) = stack.pop() else {
+            break;
+        };
+
+        match frame {
+            ContainerFrame::Paragraph(inline) => {
+                let spans = inline.finish();
+
+                if !spans.is_empty() {
+                    push_block(&mut stack, MarkdownBlock::Paragraph(spans));
+                }
+            }
+            ContainerFrame::Heading { level, inline } => {
+                let spans = inline.finish();
+
+                if !spans.is_empty() {
+                    push_block(&mut stack, MarkdownBlock::Heading { level, spans });
+                }
+            }
+            ContainerFrame::CodeBlock { language, code } => {
+                let line_count = count_code_lines(&code);
+
+                push_block(
+                    &mut stack,
+                    MarkdownBlock::CodeBlock {
+                        language,
+                        code: SharedString::from(code),
+                        line_count,
+                        is_closed: false,
+                    },
+                );
+            }
+            ContainerFrame::BlockQuote(children) if !children.is_empty() => {
+                push_block(&mut stack, MarkdownBlock::BlockQuote(children));
+            }
+            ContainerFrame::List {
+                ordered_start,
+                items,
+            } if !items.is_empty() => {
+                push_block(
+                    &mut stack,
+                    MarkdownBlock::List {
+                        ordered_start,
+                        items,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    match stack.pop() {
+        Some(ContainerFrame::Root(blocks)) => blocks,
+        _ => Vec::new(),
+    }
+}
+
+fn active_inline_mut(stack: &mut [ContainerFrame]) -> Option<&mut InlineBuilder> {
+    match stack.last_mut()? {
+        ContainerFrame::Heading { inline, .. }
+        | ContainerFrame::Paragraph(inline)
+        | ContainerFrame::ListItem { inline, .. } => Some(inline),
+        ContainerFrame::Table { current_cell, .. } => current_cell.as_mut(),
+        _ => None,
+    }
+}
+
+fn push_block(stack: &mut [ContainerFrame], block: MarkdownBlock) {
+    match stack.last_mut() {
+        Some(ContainerFrame::Root(blocks)) | Some(ContainerFrame::BlockQuote(blocks)) => {
+            blocks.push(block);
+        }
+        Some(ContainerFrame::ListItem { children, .. }) => {
+            children.push(block);
+        }
+        _ => {}
+    }
+}
+
+const fn heading_level_u8(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
+
+pub struct MarkdownRenderContext<'a> {
+    pub row_key: &'a str,
+    pub expanded_code_blocks: &'a HashSet<SharedString>,
+    pub on_copy_code: Option<CodeBlockActionHandler>,
+    pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
+}
+
+/// Renders precomputed Markdown blocks into flat GPUI elements without re-parsing text.
+pub fn render_markdown_blocks(
+    blocks: &[MarkdownBlock],
+    ctx: &MarkdownRenderContext<'_>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+
+    let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
+
+    for (idx, block) in blocks.iter().enumerate() {
+        column = column.child(render_markdown_block(block, idx, ctx, theme, cx));
+    }
+
+    column.into_any_element()
+}
+
+fn render_markdown_block(
+    block: &MarkdownBlock,
+    block_idx: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let chat_size = theme.typography.chat_font_size;
+    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+
+    match block {
+        MarkdownBlock::Heading { level, spans } => {
+            let (font_size, top_pad) = match level {
+                1 => (chat_size + 5.0, 8.0),
+                2 => (chat_size + 3.0, 6.0),
+                3 => (chat_size + 1.5, 4.0),
+                _ => (chat_size + 0.5, 2.0),
+            };
+
+            div()
+                .w_full()
+                .pt(px(top_pad))
+                .text_size(px(font_size))
+                .line_height(px(font_size * 1.4))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .child(render_styled_spans(spans, theme))
+                .into_any_element()
+        }
+        MarkdownBlock::Paragraph(spans) => div()
+            .w_full()
+            .text_size(px(chat_size))
+            .line_height(chat_line_height)
+            .text_color(theme.fg_primary)
+            .child(render_styled_spans(spans, theme))
+            .into_any_element(),
+        MarkdownBlock::CodeBlock {
+            language,
+            code,
+            line_count,
+            is_closed,
+        } => render_code_block(
+            language.as_ref(),
+            code,
+            *line_count,
+            *is_closed,
+            block_idx,
+            ctx,
+            theme,
+            cx,
+        ),
+        MarkdownBlock::List {
+            ordered_start,
+            items,
+        } => {
+            let mut list_col = div().flex().flex_col().gap(px(4.0)).w_full().pl(px(4.0));
+
+            for (item_idx, item) in items.iter().enumerate() {
+                let marker: AnyElement = if let Some(checked) = item.checked {
+                    let icon = if checked {
+                        IconName::CircleCheck
+                    } else {
+                        IconName::Minus
+                    };
+
+                    let color = if checked { theme.ok } else { theme.fg_muted };
+
+                    div()
+                        .pt(px(3.0))
+                        .flex_shrink_0()
+                        .child(Icon::new(icon).size(px(14.0)).color(color))
+                        .into_any_element()
+                } else if let Some(start) = ordered_start {
+                    div()
+                        .min_w(px(20.0))
+                        .flex_shrink_0()
+                        .text_size(px(chat_size))
+                        .line_height(chat_line_height)
+                        .text_color(theme.fg_muted)
+                        .child(format!("{}.", start + item_idx as u64))
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(14.0))
+                        .flex_shrink_0()
+                        .text_size(px(chat_size))
+                        .line_height(chat_line_height)
+                        .text_color(theme.fg_muted)
+                        .child("•")
+                        .into_any_element()
+                };
+
+                let mut body = div().flex().flex_col().gap(px(4.0)).flex_1().min_w_0();
+
+                if !item.spans.is_empty() {
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .text_size(px(chat_size))
+                            .line_height(chat_line_height)
+                            .text_color(theme.fg_primary)
+                            .child(render_styled_spans(&item.spans, theme)),
+                    );
+                }
+
+                for (child_idx, child) in item.children.iter().enumerate() {
+                    body = body.child(render_markdown_block(
+                        child,
+                        block_idx * 31 + item_idx * 7 + child_idx + 1,
+                        ctx,
+                        theme,
+                        cx,
+                    ));
+                }
+
+                list_col = list_col.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.0))
+                        .w_full()
+                        .child(marker)
+                        .child(body),
+                );
+            }
+
+            list_col.into_any_element()
+        }
+        MarkdownBlock::BlockQuote(children) => {
+            let mut inner = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .w_full()
+                .pl(px(12.0))
+                .border_l_2()
+                .border_color(theme.border_strong)
+                .text_color(theme.fg_secondary);
+
+            for (idx, child) in children.iter().enumerate() {
+                inner = inner.child(render_markdown_block(
+                    child,
+                    block_idx * 17 + idx + 1,
+                    ctx,
+                    theme,
+                    cx,
+                ));
+            }
+
+            inner.into_any_element()
+        }
+        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, theme),
+        MarkdownBlock::ThematicBreak => div()
+            .w_full()
+            .h(px(1.0))
+            .my(px(4.0))
+            .bg(theme.border_subtle)
+            .into_any_element(),
+    }
+}
+
+fn render_styled_spans(spans: &StyledSpans, theme: &Theme) -> StyledText {
+    if spans.runs.is_empty() {
+        return StyledText::new(spans.text.clone());
+    }
+
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = spans
+        .runs
+        .iter()
+        .map(|run| {
+            let style = match &run.kind {
+                InlineSpanKind::Bold => HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..HighlightStyle::default()
+                },
+                InlineSpanKind::Italic => HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..HighlightStyle::default()
+                },
+                InlineSpanKind::BoldItalic => HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    font_style: Some(FontStyle::Italic),
+                    ..HighlightStyle::default()
+                },
+                InlineSpanKind::Code => HighlightStyle {
+                    color: Some(theme.fg_primary),
+                    background_color: Some(theme.bg_inline_code),
+                    ..HighlightStyle::default()
+                },
+                InlineSpanKind::Strikethrough => HighlightStyle {
+                    color: Some(theme.fg_muted),
+                    strikethrough: Some(StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.fg_muted),
+                    }),
+                    ..HighlightStyle::default()
+                },
+                InlineSpanKind::Link(_) => HighlightStyle {
+                    color: Some(theme.accent),
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.accent.opacity(0.6)),
+                        wavy: false,
+                        dashed: false,
+                    }),
+                    ..HighlightStyle::default()
+                },
+            };
+
+            (run.range.clone(), style)
+        })
+        .collect();
+
+    StyledText::new(spans.text.clone()).with_highlights(highlights)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_code_block(
+    language: Option<&SharedString>,
+    code: &SharedString,
+    line_count: usize,
+    is_closed: bool,
+    block_idx: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
+    let is_expanded = ctx.expanded_code_blocks.contains(&block_key);
+    let code_font_size = theme.typography.code_font_size;
+
+    let lang_label = language
+        .cloned()
+        .unwrap_or_else(|| SharedString::from("text"));
+
+    let hidden_lines = if is_closed && !is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES {
+        line_count - INITIAL_VISIBLE_CODE_LINES
+    } else {
+        0
+    };
+
+    let visible_code: SharedString = if hidden_lines > 0 {
+        let truncated: String = code
+            .lines()
+            .take(INITIAL_VISIBLE_CODE_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        SharedString::from(truncated)
+    } else {
+        code.clone()
+    };
+
+    let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+    let copy_code_text = code.clone();
+
+    let mut copy_btn = div()
+        .id(SharedString::from(format!("{block_key}-copy")))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(11.5))
+        .text_color(theme.fg_muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(
+            Icon::new(IconName::Copy)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.copy"));
+
+    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
+        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
+            on_copy(copy_code_text.clone(), window, cx);
+        });
+    }
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code)
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(32.0))
+                .px(px(12.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(lang_label),
+                )
+                .child(copy_btn),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .font_family("Menlo")
+                .text_size(px(code_font_size))
+                .line_height(px(code_font_size * 1.55))
+                .text_color(theme.fg_primary)
+                .child(visible_code),
+        );
+
+    if hidden_lines > 0 || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES) {
+        let toggle_label = if hidden_lines > 0 {
+            tr!(cx, "chat.show_more_lines", count = hidden_lines)
+        } else {
+            tr!(cx, "chat.collapse_output")
+        };
+
+        let toggle_key = block_key.clone();
+        let footer_hover_bg = theme.bg_control;
+
+        let mut footer = div()
+            .id(SharedString::from(format!("{block_key}-expand")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(30.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(footer_hover_bg))
+            .child(toggle_label);
+
+        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
+            footer = footer.on_click(move |_event: &ClickEvent, window, cx| {
+                on_toggle(toggle_key.clone(), window, cx);
+            });
+        }
+
+        card = card.child(footer);
+    }
+
+    card.into_any_element()
+}
+
+fn render_table(headers: &[StyledSpans], rows: &[Vec<StyledSpans>], theme: &Theme) -> AnyElement {
+    let mut table = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .overflow_hidden();
+
+    if !headers.is_empty() {
+        let mut header_row = div()
+            .flex()
+            .w_full()
+            .bg(theme.bg_code)
+            .border_b_1()
+            .border_color(theme.border_subtle);
+
+        for cell in headers {
+            header_row = header_row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(render_styled_spans(cell, theme)),
+            );
+        }
+
+        table = table.child(header_row);
+    }
+
+    for (row_idx, row) in rows.iter().enumerate() {
+        let mut row_el = div().flex().w_full();
+
+        if row_idx > 0 {
+            row_el = row_el.border_t_1().border_color(theme.border_subtle);
+        }
+
+        for cell in row {
+            row_el = row_el.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.fg_primary)
+                    .child(render_styled_spans(cell, theme)),
+            );
+        }
+
+        table = table.child(row_el);
+    }
+
+    table.into_any_element()
+}

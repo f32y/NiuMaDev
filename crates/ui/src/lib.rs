@@ -30,6 +30,7 @@ pub use crate::scrollbar::Scrollbar;
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
 pub use crate::setting_group::{SettingFooterLink, SettingGroup, SettingRow};
+pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
 pub use crate::text_area::TextAreaView;
@@ -68,6 +69,7 @@ pub mod scrollbar;
 pub mod segmented_control;
 pub mod select;
 pub mod setting_group;
+pub mod shimmer;
 pub mod slider;
 pub mod styled_ext;
 pub mod text_area;
@@ -81,6 +83,10 @@ pub mod tooltip;
 use gpui::{App, WindowAppearance};
 use nmt_protocol::state::ResolvedLocale;
 use rust_i18n::i18n;
+
+// Register locale JSON files in rustc dep-info so every build profile re-expands `i18n!` on edit.
+const _LOCALE_EN_DEP: &str = include_str!("../locales/en.json");
+const _LOCALE_ZH_CN_DEP: &str = include_str!("../locales/zh-CN.json");
 
 i18n!("locales", fallback = "en");
 

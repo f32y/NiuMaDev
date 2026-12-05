@@ -8,14 +8,17 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{App, AsyncApp};
+use nmt_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, ViewCursor, ViewSlots};
 use nmt_protocol::id::{ChatId, ExternalChatId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
-use nmt_runtime::app_runtime::{AppRuntime, AppRuntimeConfig, default_builtin_providers};
-use nmt_runtime::workspace::{GitBranchReader, WorkspaceFileIndex};
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig, WorkspaceGitBranch};
+use nmt_runtime::app_runtime::{
+    AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
+};
+use nmt_runtime::workspace::{GitBranchReader, WorkspaceFileIndex, read_git_branch_for_dir};
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
@@ -24,9 +27,21 @@ use nmt_storage::records::{
 };
 use parking_lot::Mutex;
 use serde_json::Map;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
+pub const HISTORY_PAGE_SIZE: usize = 200;
+
+/// Result of attaching a conversation view to either a live `AppRuntime` broadcast stream or an
+/// immediate SQLite snapshot before runtime startup finishes.
+pub enum AttachedChat {
+    Live {
+        snapshot: ChatSnapshot,
+        patches_rx: broadcast::Receiver<ChatPatch>,
+    },
+    OfflineSnapshot(ChatSnapshot),
+}
 
 /// Initial persisted desktop state hydrated synchronously on startup before the first frame.
 #[derive(Clone, Debug)]
@@ -44,6 +59,7 @@ struct RuntimeBridgeInner {
     html_renders: Arc<HtmlRenderStore>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
+    client_factory: Option<Arc<dyn AgentClientFactory>>,
     runtime: Mutex<Option<Arc<AppRuntime>>>,
     runtime_error: Mutex<Option<String>>,
 }
@@ -78,18 +94,26 @@ impl RuntimeBridge {
         let html_renders = HtmlRenderStore::open(data_dir.join("html-renders"))
             .context("failed to open html render store directory")?;
 
-        Self::from_parts(Some(data_dir), db, blobs, html_renders)
+        Self::from_parts(Some(data_dir), db, blobs, html_renders, None)
     }
 
     /// Opens an in-memory SQLite database backed by `scratch_dir` for fast isolated tests.
     pub fn open_in_memory(scratch_dir: &Path) -> Result<Self> {
+        Self::open_in_memory_with_factory(scratch_dir, None)
+    }
+
+    /// Opens an in-memory SQLite database with a custom `AgentClientFactory` for end-to-end tests.
+    pub fn open_in_memory_with_factory(
+        scratch_dir: &Path,
+        client_factory: Option<Arc<dyn AgentClientFactory>>,
+    ) -> Result<Self> {
         fs::create_dir_all(scratch_dir)?;
 
         let db = SqliteDatabase::open_in_memory().context("failed to open in-memory SQLite")?;
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
 
-        Self::from_parts(None, db, blobs, html_renders)
+        Self::from_parts(None, db, blobs, html_renders, client_factory)
     }
 
     fn from_parts(
@@ -97,6 +121,7 @@ impl RuntimeBridge {
         db: SqliteDatabase,
         blobs: BlobStore,
         html_renders: HtmlRenderStore,
+        client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
         seed_default_providers_if_empty(&db)?;
 
@@ -108,6 +133,7 @@ impl RuntimeBridge {
                 html_renders: Arc::new(html_renders),
                 file_index: WorkspaceFileIndex::default(),
                 git_branch: GitBranchReader::new(),
+                client_factory,
                 runtime: Mutex::new(None),
                 runtime_error: Mutex::new(None),
             }),
@@ -142,11 +168,13 @@ impl RuntimeBridge {
     ) {
         let bridge = self.clone();
 
-        let config = AppRuntimeConfig::new(
+        let mut config = AppRuntimeConfig::new(
             Arc::clone(&self.inner.db),
             Arc::clone(&self.inner.blobs),
             Arc::clone(&self.inner.html_renders),
         );
+
+        config.client_factory = self.inner.client_factory.clone();
 
         let tokio_task =
             gpui_tokio::Tokio::spawn(cx, async move { AppRuntime::start(config).await });
@@ -282,6 +310,10 @@ impl RuntimeBridge {
         title: Option<String>,
     ) -> Result<ChatRecord> {
         if let Some(runtime) = self.runtime() {
+            if let Some(active) = runtime.get_active_chat(source_chat_id) {
+                active.checkpoint_to_storage();
+            }
+
             return Ok(runtime.fork_local_chat(source_chat_id, title)?);
         }
 
@@ -349,14 +381,34 @@ impl RuntimeBridge {
         Ok(self.inner.db.lock().update_chat(chat_id, &patch)?)
     }
 
+    pub fn update_chat_provider(
+        &self,
+        chat_id: &ChatId,
+        provider: &ProviderConfig,
+    ) -> Result<Option<ChatRecord>> {
+        let db = self.inner.db.lock();
+
+        let Some(mut record) = db.get_chat(chat_id)? else {
+            return Ok(None);
+        };
+
+        record.provider_id = provider.id.clone();
+        record.provider_kind = provider.kind();
+        record.backend_id = provider.id.as_str().to_string();
+        record.updated_at_ms = now_ms();
+
+        db.upsert_chat(&record)?;
+
+        Ok(Some(record))
+    }
+
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) -> Result<bool> {
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
-            gpui_tokio::Tokio::spawn(cx, async move {
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
                 let _ = runtime.delete_chat(&target).await;
-            })
-            .detach();
+            });
         }
 
         Ok(self
@@ -370,11 +422,253 @@ impl RuntimeBridge {
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
-            gpui_tokio::Tokio::spawn(cx, async move {
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
                 runtime.hibernate_chat(&target).await;
-            })
-            .detach();
+            });
         }
+    }
+
+    pub fn attach_chat(&self, chat_id: &ChatId, page_size: usize) -> Result<AttachedChat> {
+        if let Some(runtime) = self.runtime() {
+            let (snapshot, patches_rx) = runtime.attach_chat(chat_id, Some(page_size))?;
+
+            return Ok(AttachedChat::Live {
+                snapshot,
+                patches_rx,
+            });
+        }
+
+        let db = self.inner.db.lock();
+        let record = db.get_chat(chat_id)?.context("conversation not found")?;
+        let page = db.get_transcript_tail(chat_id, page_size)?;
+        let end_index = page.start_index + page.items.len();
+
+        let snapshot = ChatSnapshot {
+            chat_id: record.chat_id,
+            cursor: ViewCursor {
+                revision: 0,
+                start_index: page.start_index,
+                end_index,
+                total_items: page.total_items,
+            },
+            items: page.items,
+            slots: ViewSlots {
+                phase: ChatPhase::Idle,
+                title: record.title,
+                plan: record.plan,
+                usage: record.usage,
+                ..ViewSlots::default()
+            },
+        };
+
+        Ok(AttachedChat::OfflineSnapshot(snapshot))
+    }
+
+    pub fn patches_since(&self, chat_id: &ChatId, from_revision: u64) -> Option<Vec<ChatPatch>> {
+        let runtime = self.runtime()?;
+        let active = runtime.get_active_chat(chat_id)?;
+
+        active.patches_since(from_revision)
+    }
+
+    pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {
+        self.runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+            .is_some_and(|active| active.is_live())
+    }
+
+    /// Ensures the chat has a live agent process attached, then submits the prompt (or steers).
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_prompt(
+        &self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        provider: ProviderConfig,
+        text: String,
+        steer: bool,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Err("Runtime is still starting".to_string());
+            };
+
+            let active = match runtime.get_active_chat(&chat_id) {
+                Some(existing) if existing.is_live() => existing,
+                _ => {
+                    let mcp_servers = runtime
+                        .effective_mcp_servers(&workspace_id)
+                        .unwrap_or_default();
+
+                    runtime
+                        .resume_chat(ResumeChatRequest {
+                            chat_id: chat_id.clone(),
+                            provider,
+                            mcp_servers,
+                            allow_html_file_read: false,
+                        })
+                        .await
+                        .map_err(|err| err.to_string())?
+                }
+            };
+
+            if steer
+                && matches!(
+                    active.phase(),
+                    ChatPhase::Prompting | ChatPhase::AwaitingPermission
+                )
+            {
+                let _ = active.cancel_turn().await;
+            }
+
+            active
+                .submit_prompt(text, Vec::new(), Vec::new())
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Prompt task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn cancel_turn(
+        &self,
+        chat_id: ChatId,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Ok(());
+            };
+
+            runtime
+                .cancel_turn(&chat_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Cancel task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn set_mode(
+        &self,
+        chat_id: ChatId,
+        mode_id: String,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Err("Runtime is still starting".to_string());
+            };
+
+            runtime
+                .set_mode(&chat_id, mode_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Set mode task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn set_config_option(
+        &self,
+        chat_id: ChatId,
+        config_id: String,
+        value: String,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Err("Runtime is still starting".to_string());
+            };
+
+            runtime
+                .set_config_option(&chat_id, config_id, value)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Set config option task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str) -> bool {
+        self.runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+            .is_some_and(|active| active.remove_queued_prompt(item_id))
+    }
+
+    pub fn resume_queue(&self, chat_id: &ChatId) -> Result<()> {
+        let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        else {
+            return Ok(());
+        };
+
+        active.resume_queue()?;
+
+        Ok(())
+    }
+
+    /// Reads the Git branch for `cwd` once on GPUI's background executor without spawning a subprocess.
+    pub fn read_git_branch(
+        &self,
+        cwd: PathBuf,
+        cx: &mut App,
+        on_result: impl FnOnce(WorkspaceGitBranch, &mut AsyncApp) + 'static,
+    ) {
+        let bg_task = cx
+            .background_executor()
+            .spawn(async move { read_git_branch_for_dir(&cwd) });
+
+        cx.spawn(async move |cx| {
+            let branch = bg_task.await;
+
+            on_result(branch, cx);
+        })
+        .detach();
     }
 
     pub fn patch_app_state(

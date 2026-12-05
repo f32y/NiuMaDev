@@ -36,7 +36,7 @@ enum SidebarContextMenu {
     },
 }
 
-pub(crate) struct SidebarPane {
+pub(crate) struct SidebarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
@@ -48,7 +48,7 @@ pub(crate) struct SidebarPane {
     _subscriptions: Vec<Subscription>,
 }
 
-impl SidebarPane {
+impl SidebarView {
     pub fn new(
         store: Entity<AppStore>,
         overlays: Entity<ShellOverlayState>,
@@ -601,7 +601,7 @@ impl SidebarPane {
     }
 }
 
-impl Render for SidebarPane {
+impl Render for SidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
@@ -754,7 +754,7 @@ impl Render for SidebarPane {
     }
 }
 
-fn render_chat_indicator(chat: &ChatSummary, fg: Hsla, cx: &Context<SidebarPane>) -> AnyElement {
+fn render_chat_indicator(chat: &ChatSummary, fg: Hsla, cx: &Context<SidebarView>) -> AnyElement {
     if chat.hibernated {
         return StatusDot::new(UiTone::Neutral).into_any_element();
     }

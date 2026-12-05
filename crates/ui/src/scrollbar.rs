@@ -1,7 +1,7 @@
 use gpui::{
-    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, ScrollHandle, Styled, Window,
-    canvas, point, px, quad, size,
+    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Hsla, IntoElement, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, ScrollHandle,
+    Styled, Window, canvas, point, px, quad, size,
 };
 
 use crate::theme::ActiveTheme;
@@ -17,16 +17,82 @@ struct ScrollbarState {
     drag_grab_offset_y: Option<Pixels>,
 }
 
-/// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle`.
+#[derive(Clone)]
+enum ScrollTarget {
+    Handle(ScrollHandle),
+    List(ListState),
+}
+
+impl ScrollTarget {
+    fn max_scroll_y(&self) -> f32 {
+        match self {
+            Self::Handle(handle) => f32::from(handle.max_offset().y),
+            Self::List(list) => f32::from(list.max_offset_for_scrollbar().y),
+        }
+    }
+
+    fn current_scroll_y(&self, max_scroll_y: f32) -> f32 {
+        let raw_y = match self {
+            Self::Handle(handle) => f32::from(handle.offset().y),
+            Self::List(list) => f32::from(list.scroll_px_offset_for_scrollbar().y),
+        };
+
+        (-raw_y).clamp(0.0, max_scroll_y)
+    }
+
+    fn viewport_height(&self, fallback: f32) -> f32 {
+        let measured = match self {
+            Self::Handle(handle) => f32::from(handle.bounds().size.height),
+            Self::List(list) => f32::from(list.viewport_bounds().size.height),
+        };
+
+        measured.max(fallback)
+    }
+
+    fn set_scroll_y(&self, scroll_y: f32) {
+        match self {
+            Self::Handle(handle) => {
+                let current_x = handle.offset().x;
+
+                handle.set_offset(point(current_x, px(-scroll_y)));
+            }
+            Self::List(list) => {
+                list.set_offset_from_scrollbar(point(px(0.0), px(-scroll_y)));
+            }
+        }
+    }
+
+    fn drag_started(&self) {
+        if let Self::List(list) = self {
+            list.scrollbar_drag_started();
+        }
+    }
+
+    fn drag_ended(&self) {
+        if let Self::List(list) = self {
+            list.scrollbar_drag_ended();
+        }
+    }
+}
+
+/// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle` or `ListState`.
 /// Automatically hides when content fits within the viewport and supports track click and thumb drag.
 #[derive(IntoElement)]
 pub struct Scrollbar {
-    handle: ScrollHandle,
+    target: ScrollTarget,
 }
 
 impl Scrollbar {
     pub fn vertical(handle: ScrollHandle) -> Self {
-        Self { handle }
+        Self {
+            target: ScrollTarget::Handle(handle),
+        }
+    }
+
+    pub fn for_list(list_state: ListState) -> Self {
+        Self {
+            target: ScrollTarget::List(list_state),
+        }
     }
 }
 
@@ -42,12 +108,12 @@ impl RenderOnce for Scrollbar {
             drag_grab_offset_y: None,
         });
 
-        let handle = self.handle;
+        let target = self.target;
 
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _prepaint, window, cx| {
-                let max_scroll_y = f32::from(handle.max_offset().y);
+                let max_scroll_y = target.max_scroll_y();
 
                 if max_scroll_y <= 0.5 {
                     return;
@@ -59,14 +125,14 @@ impl RenderOnce for Scrollbar {
                     (bounds.size.height - px(TRACK_VERTICAL_INSET * 2.0)).max(px(1.0));
 
                 let track_height_f32 = f32::from(track_height);
-                let viewport_height = f32::from(handle.bounds().size.height).max(track_height_f32);
+                let viewport_height = target.viewport_height(track_height_f32);
                 let content_height = viewport_height + max_scroll_y;
 
                 let thumb_height_f32 = ((viewport_height / content_height) * track_height_f32)
                     .clamp(MIN_THUMB_HEIGHT, track_height_f32);
 
                 let scrollable_track = (track_height_f32 - thumb_height_f32).max(1.0);
-                let current_scroll_y = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y);
+                let current_scroll_y = target.current_scroll_y(max_scroll_y);
                 let scroll_ratio = (current_scroll_y / max_scroll_y).clamp(0.0, 1.0);
                 let thumb_y = track_top + px(scrollable_track * scroll_ratio);
 
@@ -102,22 +168,22 @@ impl RenderOnce for Scrollbar {
                 ));
 
                 let scroll_to_thumb_top = {
-                    let handle = handle.clone();
+                    let target = target.clone();
 
                     move |desired_thumb_top: f32, window: &mut Window| {
                         let rel =
                             (desired_thumb_top - f32::from(track_top)).clamp(0.0, scrollable_track);
 
                         let ratio = rel / scrollable_track;
-                        let current_x = handle.offset().x;
 
-                        handle.set_offset(point(current_x, px(-(ratio * max_scroll_y))));
+                        target.set_scroll_y(ratio * max_scroll_y);
 
                         window.refresh();
                     }
                 };
 
                 let state_down = state.clone();
+                let target_down = target.clone();
                 let scroll_down = scroll_to_thumb_top.clone();
 
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -129,6 +195,8 @@ impl RenderOnce for Scrollbar {
                     }
 
                     cx.stop_propagation();
+
+                    target_down.drag_started();
 
                     if event.position.y >= thumb_bounds.top()
                         && event.position.y <= thumb_bounds.bottom()
@@ -175,12 +243,15 @@ impl RenderOnce for Scrollbar {
                 });
 
                 let state_up = state.clone();
+                let target_up = target.clone();
 
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
                         && state_up.read(cx).drag_grab_offset_y.is_some()
                     {
+                        target_up.drag_ended();
+
                         state_up.update(cx, |s, _| s.drag_grab_offset_y = None);
 
                         window.refresh();

@@ -1,12 +1,29 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Keystroke, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance};
-use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::ChatId;
-use nmt_protocol::state::{LocalePreference, ResolvedLocale, ThemePreference};
+use gpui_tokio::Tokio;
+use nmt_chat_ui::PreparedRow;
+use nmt_protocol::chat::{
+    AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UserMessageItem,
+    ViewCursor, ViewOp, ViewSlots,
+};
+use nmt_protocol::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
+use nmt_protocol::mcp::McpServerConfig;
+use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
+use nmt_runtime::agent_client::{
+    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    ListedExternalChat, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
+    ToolCallUpdateData,
+};
+use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
+use nmt_runtime::error::RuntimeError;
 use nmt_ui::{ActiveLocale, ActiveTheme, OverlayMotion};
 use tempfile::TempDir;
+use tokio::sync::mpsc;
+use tokio::time::sleep;
 
 use crate::app_store::{
     ActiveSurface, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
@@ -26,15 +43,21 @@ use crate::window::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
 };
 
-#[gpui::test]
-async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
-    let temp_dir = TempDir::new().expect("temp data dir");
-    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+fn init_test_app(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
 
     cx.update(|cx| {
         gpui_tokio::init(cx);
         nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
+}
+
+#[gpui::test]
+async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -86,10 +109,7 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -230,16 +250,13 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn background_chat_phase_update_isolates_topbar_and_active_workspace_pane(
+async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     cx: &mut TestAppContext,
 ) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -277,13 +294,22 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_pane(
         Some(active_chat.chat_id)
     );
 
-    let (topbar_before, workspace_before, sidebar_before) = view.read_with(visual_cx, |v, cx| {
-        (
-            v.topbar_render_count(cx),
-            v.workspace_render_count(cx),
-            v.sidebar_render_count(cx),
-        )
-    });
+    let (topbar_before, chat_before, composer_before, status_before, sidebar_before) = view
+        .read_with(visual_cx, |v, cx| {
+            let ws_view = v.workspace_view().read(cx);
+
+            let chat_view = ws_view
+                .active_chat_view()
+                .expect("active chat pane mounted");
+
+            (
+                v.topbar_render_count(cx),
+                chat_view.read(cx).render_count(),
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+                v.sidebar_render_count(cx),
+            )
+        });
 
     // Mutate only the background chat's status multiple times.
     store.update(visual_cx, |store, cx| {
@@ -298,25 +324,42 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_pane(
 
     visual_cx.run_until_parked();
 
-    let (topbar_after, workspace_after, sidebar_after) = view.read_with(visual_cx, |v, cx| {
-        (
-            v.topbar_render_count(cx),
-            v.workspace_render_count(cx),
-            v.sidebar_render_count(cx),
-        )
-    });
+    let (topbar_after, chat_after, composer_after, status_after, sidebar_after) =
+        view.read_with(visual_cx, |v, cx| {
+            let ws_view = v.workspace_view().read(cx);
+
+            let chat_view = ws_view
+                .active_chat_view()
+                .expect("active chat pane mounted");
+
+            (
+                v.topbar_render_count(cx),
+                chat_view.read(cx).render_count(),
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+                v.sidebar_render_count(cx),
+            )
+        });
 
     assert_eq!(
         topbar_after, topbar_before,
-        "TopbarPane must not rerender on background chat phase changes"
+        "TopbarView must not rerender on background chat phase changes"
     );
     assert_eq!(
-        workspace_after, workspace_before,
-        "WorkspacePane must not rerender on background chat phase changes"
+        chat_after, chat_before,
+        "Active ChatView must not rerender on background chat phase changes"
+    );
+    assert_eq!(
+        composer_after, composer_before,
+        "ComposerView must not rerender on background chat phase changes"
+    );
+    assert_eq!(
+        status_after, status_before,
+        "StatusBar must not rerender on background chat phase changes"
     );
     assert!(
         sidebar_after > sidebar_before,
-        "SidebarPane should update its status dot for background chat phase changes"
+        "SidebarView should update its status dot for background chat phase changes"
     );
 }
 
@@ -371,10 +414,7 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -475,10 +515,7 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -592,10 +629,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -714,10 +748,7 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -921,10 +952,7 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
     let temp_dir = TempDir::new().expect("temp data dir");
     let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
 
-    cx.update(|cx| {
-        gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
-    });
+    init_test_app(cx);
 
     let (view, visual_cx) = cx.add_window_view(|window, cx| {
         MainView::new_with_bridge(Instant::now(), bridge, window, cx)
@@ -1025,4 +1053,506 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
     assert!(dispatch(visual_cx, "secondary-p"));
     assert!(overlays.read_with(visual_cx, |o, _| o.is_quick_search_open()));
+}
+
+#[gpui::test]
+async fn streaming_append_text_isolates_topbar_sidebar_composer_and_status_bar(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/stream-repo".to_string(),
+                Some("Stream".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Live Stream".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat pane exists")
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-1"),
+                        turn: 1,
+                        text: "Stream tokens".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-1"),
+                        turn: 1,
+                        text: "Starting".to_string(),
+                        images: None,
+                        streaming: true,
+                        created_at_ms: 1100,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Live Stream".to_string(),
+                    active_turn_started_at_ms: Some(1000),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let (topbar_before, sidebar_before, composer_before, status_before, chat_before) = view
+        .read_with(visual_cx, |v, cx| {
+            let ws = v.workspace_view().read(cx);
+
+            (
+                v.topbar_render_count(cx),
+                v.sidebar_render_count(cx),
+                ws.composer_view().read(cx).render_count(),
+                ws.status_bar().read(cx).render_count(),
+                chat_view.read(cx).render_count(),
+            )
+        });
+
+    for rev in 2..=6 {
+        chat_view.update(visual_cx, |pane, cx| {
+            pane.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat.chat_id.clone(),
+                    from_revision: rev - 1,
+                    to_revision: rev,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a-1"),
+                        delta: format!(" chunk-{rev}"),
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        visual_cx.run_until_parked();
+    }
+
+    let (topbar_after, sidebar_after, composer_after, status_after, chat_after) =
+        view.read_with(visual_cx, |v, cx| {
+            let ws = v.workspace_view().read(cx);
+
+            (
+                v.topbar_render_count(cx),
+                v.sidebar_render_count(cx),
+                ws.composer_view().read(cx).render_count(),
+                ws.status_bar().read(cx).render_count(),
+                chat_view.read(cx).render_count(),
+            )
+        });
+
+    assert_eq!(
+        topbar_after, topbar_before,
+        "TopbarView must not redraw during append_text"
+    );
+    assert_eq!(
+        sidebar_after, sidebar_before,
+        "SidebarView must not redraw during append_text"
+    );
+    assert_eq!(
+        composer_after, composer_before,
+        "ComposerView must not redraw during append_text"
+    );
+    assert_eq!(
+        status_after, status_before,
+        "StatusBar must not redraw during append_text"
+    );
+    assert!(
+        chat_after > chat_before,
+        "ChatView should render streamed chunks"
+    );
+}
+
+struct MockStreamingClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+}
+
+impl AgentClient for MockStreamingClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                agent_name: Some("MockAgent".to_string()),
+                agent_version: Some("1.0".to_string()),
+                capabilities: ClientCapabilities::default(),
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("mock-ext-1"),
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let tx = self.events_tx.clone();
+
+        Box::pin(async move {
+            let _ = tx.send(ClientEvent::ThoughtTextDelta {
+                delta: "Analyzing repository layout".to_string(),
+            });
+
+            let tool_id = ToolCallId::from("tc-edit-1");
+
+            let _ = tx.send(ClientEvent::ToolCallStarted {
+                tool_call_id: tool_id.clone(),
+                name: "edit_file".to_string(),
+                title: "Edit src/lib.rs".to_string(),
+                tool_kind: ToolCallKind::Edit,
+                status: ToolCallStatus::InProgress,
+                locations: vec![ToolLocation {
+                    path: "src/lib.rs".to_string(),
+                    line: Some(1),
+                }],
+            });
+
+            let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: tool_id,
+                name: None,
+                title: None,
+                tool_kind: None,
+                status: Some(ToolCallStatus::Completed),
+                locations: Vec::new(),
+                diffs: vec![ToolDiff {
+                    path: "src/lib.rs".to_string(),
+                    old_text: Some("pub fn old() {}\n".to_string()),
+                    new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
+                    change_kind: Some(ToolDiffChangeKind::Edited),
+                    truncated: None,
+                }],
+                output_text: Some("Applied edit".to_string()),
+                exit_code: Some(0),
+            }));
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                delta: "Done updating `src/lib.rs`.".to_string(),
+            });
+
+            sleep(Duration::from_millis(15)).await;
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _config_id: String,
+        _value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct MockStreamingFactory;
+
+impl AgentClientFactory for MockStreamingFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        Box::pin(async {
+            let (tx, rx) = mpsc::unbounded_channel();
+
+            Ok((
+                Arc::new(MockStreamingClient { events_tx: tx }) as SharedAgentClient,
+                rx,
+            ))
+        })
+    }
+}
+
+#[gpui::test]
+async fn live_runtime_streaming_turn_and_lru_view_eviction(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        temp_dir.path(),
+        Some(Arc::new(MockStreamingFactory)),
+    )
+    .expect("open mock runtime bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    // Wait for Tokio AppRuntime boot to settle on real wall time.
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if view.read_with(visual_cx, |v, cx| v.store().read(cx).runtime_ready()) {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(10)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
+
+    let ws_id = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace("/tmp/e2e-repo".to_string(), Some("E2E".to_string()), cx)
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Live Turn".to_string()), cx)
+            .expect("create chat");
+
+        ws.id
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    visual_cx.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.set_draft_text("Please update lib.rs", window, cx);
+            composer.submit_current(window, cx);
+        });
+    });
+
+    // Wait for mock turn stream + TurnFooter diff summary to arrive in ChatView.
+    for _ in 0..50 {
+        visual_cx.run_until_parked();
+
+        let settled = view.read_with(visual_cx, |v, cx| {
+            let Some(pane) = v.workspace_view().read(cx).active_chat_view() else {
+                return false;
+            };
+
+            pane.read(cx)
+                .rows()
+                .iter()
+                .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+        });
+
+        if settled {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(15)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    let has_expected_rows = view.read_with(visual_cx, |v, cx| {
+        let pane = v
+            .workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("chat pane");
+
+        let rows = pane.read(cx).rows();
+
+        let has_user = rows
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)));
+
+        let has_work = rows
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(_)));
+
+        let has_assistant = rows
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::AssistantMarkdown(_)));
+
+        let has_diff_footer = rows.iter().any(|row| {
+            matches!(
+                row.as_ref(),
+                PreparedRow::TurnFooter(footer) if footer.diff_files.len() == 1 && footer.total_added == 2
+            )
+        });
+
+        has_user && has_work && has_assistant && has_diff_footer
+    });
+
+    assert!(
+        has_expected_rows,
+        "expected UserMessage, WorkGroup, AssistantMarkdown, and TurnFooter with diff counts"
+    );
+
+    // Toggle status bar preference item and verify store state updates cleanly.
+    store.update(visual_cx, |store, cx| {
+        store.toggle_status_bar_item(StatusBarItemId::Ttft, cx);
+
+        let ttft_visible = store
+            .preferences()
+            .status_bar_items
+            .iter()
+            .find(|item| item.id == StatusBarItemId::Ttft)
+            .is_some_and(|item| item.visible);
+
+        assert!(!ttft_visible);
+    });
+
+    // Creating more than MAX_CACHED_BACKGROUND_VIEWS chats evicts oldest cached panes.
+    for idx in 0..8 {
+        store.update(visual_cx, |store, cx| {
+            store
+                .create_chat(
+                    Some(ws_id.clone()),
+                    None,
+                    Some(format!("Extra Chat {idx}")),
+                    cx,
+                )
+                .expect("create extra chat");
+        });
+
+        visual_cx.run_until_parked();
+    }
+
+    let cached_count = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).cached_chat_count()
+    });
+
+    assert!(
+        cached_count <= MAX_CACHED_BACKGROUND_VIEWS,
+        "cached chat panes ({cached_count}) must not exceed MAX_CACHED_BACKGROUND_VIEWS"
+    );
 }

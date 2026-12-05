@@ -1,0 +1,27 @@
+pub use crate::chat_view::{
+    ChatView, ChatViewEvent, HISTORY_PREFETCH_THRESHOLD_PX, MessageActionTarget, PatchApplySummary,
+};
+pub use crate::diff_stats::{
+    DiffLineKind, DiffPreviewLine, FileBadgeTone, FileDiffSummary, FileExtBadge,
+    INITIAL_VISIBLE_DIFF_LINES, compute_tool_diff_summary, short_display_path,
+};
+pub use crate::diff_summary::format_exact_timestamp;
+pub use crate::grouper::{
+    AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, GrouperUpdate, NoticeRow,
+    PendingStatusRow, PreparedRow, QuestionAnswerRow, SemanticWorkGroup, SubagentEntry,
+    SubagentGroupRow, TranscriptGrouper, TurnFooterRow, UserRow, WorkGroupRow, WorkPreviewLine,
+    WorkStep, format_elapsed_duration,
+};
+pub use crate::markdown::{
+    INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,
+    MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
+    render_markdown_blocks,
+};
+
+pub mod chat_view;
+pub mod diff_stats;
+pub mod diff_summary;
+pub mod grouper;
+pub mod markdown;
+pub mod user_bubble;
+pub mod work_group;

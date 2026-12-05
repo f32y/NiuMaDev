@@ -25,7 +25,7 @@ use crate::shortcuts::{
 };
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 
-pub(crate) struct TopbarPane {
+pub(crate) struct TopbarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: TopbarSlice,
@@ -37,7 +37,7 @@ pub(crate) struct TopbarPane {
     _subscriptions: Vec<Subscription>,
 }
 
-impl TopbarPane {
+impl TopbarView {
     pub fn new(
         store: Entity<AppStore>,
         overlays: Entity<ShellOverlayState>,
@@ -162,7 +162,7 @@ impl TopbarPane {
     }
 }
 
-impl Render for TopbarPane {
+impl Render for TopbarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
@@ -409,7 +409,7 @@ impl Render for TopbarPane {
     }
 }
 
-impl TopbarPane {
+impl TopbarView {
     fn render_breadcrumb(&self, slice: &TopbarSlice, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 

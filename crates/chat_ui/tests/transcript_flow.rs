@@ -1,0 +1,921 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TouchPhase,
+    WindowAppearance, point, px,
+};
+use nmt_chat_ui::{
+    ChatView, ChatViewEvent, GrouperUpdate, MarkdownBlock, MessageActionTarget, PreparedRow,
+    TranscriptGrouper, compute_tool_diff_summary, format_exact_timestamp, parse_markdown_blocks,
+};
+use nmt_protocol::chat::{
+    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
+    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
+    ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem, ViewCursor, ViewOp,
+    ViewSlotPatch, ViewSlots,
+};
+use nmt_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
+use nmt_protocol::state::{ChatWidthPreference, ResolvedLocale};
+use parking_lot::Mutex;
+
+fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
+    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: ts,
+    }))
+}
+
+fn assistant_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
+    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        images: None,
+        streaming,
+        created_at_ms: ts,
+    }))
+}
+
+fn thought_item(id: &str, turn: u32, text: &str, streaming: bool, ts: u64) -> TranscriptItem {
+    TranscriptItem::Thought(Box::new(ThoughtItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        text: text.to_string(),
+        streaming,
+        created_at_ms: ts,
+    }))
+}
+
+fn tool_item(
+    id: &str,
+    turn: u32,
+    kind: ToolCallKind,
+    status: ToolCallStatus,
+    title: &str,
+    diffs: Option<Vec<ToolDiff>>,
+    ts: u64,
+) -> TranscriptItem {
+    TranscriptItem::ToolCall(Box::new(ToolCallItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        tool_call_id: ToolCallId::from(format!("tc-{id}")),
+        name: title.to_string(),
+        title: title.to_string(),
+        tool_kind: kind,
+        status,
+        locations: vec![ToolLocation {
+            path: "src/main.rs".to_string(),
+            line: Some(12),
+        }],
+        diffs,
+        images: None,
+        html_render: None,
+        output_text: Some("ok\n".to_string()),
+        exit_code: Some(0),
+        created_at_ms: ts,
+    }))
+}
+
+#[test]
+fn streaming_markdown_handles_unclosed_code_fences_and_inline_markers() {
+    let blocks = parse_markdown_blocks(
+        "Here is a **partial bold\n\n```rust\nfn main() {\n    println!(\"hi\");",
+        true,
+    );
+
+    assert_eq!(blocks.len(), 2);
+
+    assert!(matches!(blocks[0], MarkdownBlock::Paragraph(_)));
+
+    match &blocks[1] {
+        MarkdownBlock::CodeBlock {
+            language,
+            code,
+            line_count,
+            is_closed,
+        } => {
+            assert_eq!(language.as_deref(), Some("rust"));
+            assert!(!*is_closed);
+            assert_eq!(*line_count, 2);
+            assert!(code.contains("fn main()"));
+        }
+        other => panic!("expected unclosed code block, got {other:?}"),
+    }
+
+    let closed_blocks = parse_markdown_blocks("```rust\nfn ok() {}\n```\n", false);
+
+    assert_eq!(closed_blocks.len(), 1);
+
+    match &closed_blocks[0] {
+        MarkdownBlock::CodeBlock { is_closed, .. } => assert!(*is_closed),
+        other => panic!("expected closed code block, got {other:?}"),
+    }
+}
+
+#[test]
+fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
+    let mut grouper = TranscriptGrouper::new();
+
+    let mut items = vec![
+        user_item("u1", 1, "First question", 1000),
+        assistant_item("a1", 1, "First answer", false, 1500),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts1"),
+            turn: 1,
+            status: TurnOutcome::Completed,
+            started_at_ms: 1000,
+            ended_at_ms: 2000,
+            duration_ms: 1000,
+            created_at_ms: 2000,
+        })),
+        user_item("u2", 2, "Second question", 3000),
+        assistant_item("a2", 2, "Streaming start", true, 3200),
+    ];
+
+    grouper.reconcile(&items, &[], true);
+
+    assert_eq!(grouper.len(), 5);
+
+    let before_ptrs: Vec<Arc<PreparedRow>> = grouper.rows().to_vec();
+
+    if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
+        msg.text.push_str(" and more streamed tokens");
+    }
+
+    let update = grouper.reconcile(&items, &[], true);
+
+    assert_eq!(update, GrouperUpdate::Remeasure(4..5));
+
+    for (idx, prev_row) in before_ptrs.iter().enumerate().take(4) {
+        assert!(
+            Arc::ptr_eq(prev_row, &grouper.rows()[idx]),
+            "historical row {idx} should retain identical Arc pointer"
+        );
+    }
+
+    assert!(!Arc::ptr_eq(&before_ptrs[4], &grouper.rows()[4]));
+}
+
+#[test]
+fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
+    let mut grouper = TranscriptGrouper::new();
+
+    let diff = ToolDiff {
+        path: "crates/app/src/lib.rs".to_string(),
+        old_text: Some("line1\nline2\n".to_string()),
+        new_text: "line1\nline2_updated\nline3\n".to_string(),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+    };
+
+    let stats = compute_tool_diff_summary(&diff);
+
+    assert_eq!(stats.added, 2);
+    assert_eq!(stats.deleted, 1);
+
+    let plan = vec![
+        PlanStep {
+            content: "Inspect files".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Apply patch".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+    ];
+
+    let items = vec![
+        user_item("u1", 1, "Update lib.rs", 1000),
+        thought_item("th1", 1, "Inspecting workspace structure", false, 1100),
+        tool_item(
+            "t1",
+            1,
+            ToolCallKind::Read,
+            ToolCallStatus::Completed,
+            "Read src/main.rs",
+            None,
+            1200,
+        ),
+        tool_item(
+            "t2",
+            1,
+            ToolCallKind::Edit,
+            ToolCallStatus::Completed,
+            "Edit lib.rs",
+            Some(vec![diff]),
+            1500,
+        ),
+        assistant_item("a1", 1, "Updated `lib.rs` cleanly.", false, 2000),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts1"),
+            turn: 1,
+            status: TurnOutcome::Completed,
+            started_at_ms: 1000,
+            ended_at_ms: 2100,
+            duration_ms: 1100,
+            created_at_ms: 2100,
+        })),
+    ];
+
+    grouper.reconcile(&items, &plan, false);
+
+    assert_eq!(grouper.len(), 4);
+
+    match grouper.rows()[1].as_ref() {
+        PreparedRow::WorkGroup(work) => {
+            assert!(!work.streaming);
+            assert_eq!(work.plan_completed, 1);
+            assert_eq!(work.plan_total, 2);
+            assert_eq!(work.semantic_groups.len(), 3);
+        }
+        other => panic!("expected WorkGroup at row 1, got {other:?}"),
+    }
+
+    match grouper.rows()[3].as_ref() {
+        PreparedRow::TurnFooter(footer) => {
+            assert_eq!(footer.diff_files.len(), 1);
+            assert_eq!(footer.total_added, 2);
+            assert_eq!(footer.total_deleted, 1);
+            assert!(footer.copy_text.contains("Updated"));
+        }
+        other => panic!("expected TurnFooter at row 3, got {other:?}"),
+    }
+}
+
+#[gpui::test]
+async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-stream-1");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let metrics_events = Arc::new(Mutex::new(Vec::new()));
+    let metrics_sink = Arc::clone(&metrics_events);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::MetricsChanged { metrics, .. } = event {
+                metrics_sink.lock().push(metrics.clone());
+            }
+        })
+        .detach();
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 2,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                items: vec![
+                    user_item("u2", 2, "Hello", 5000),
+                    assistant_item("a2", 2, "Hi", true, 5100),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Stream".to_string(),
+                    active_turn_started_at_ms: Some(5000),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let summary = pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![ViewOp::AppendText {
+                    item_id: TranscriptItemId::from("a2"),
+                    delta: " there!".to_string(),
+                }],
+            }],
+            cx,
+        )
+    });
+
+    assert!(summary.items_changed);
+    assert!(!summary.phase_changed);
+    assert!(!summary.composer_slots_changed);
+
+    // Prepend an older history page and verify total rows increase while cursor start drops to 0.
+    pane.update(visual_cx, |pane, cx| {
+        pane.prepend_history_page(
+            vec![
+                user_item("u1", 1, "Earlier prompt", 1000),
+                assistant_item("a1", 1, "Earlier reply", false, 1500),
+            ],
+            0,
+            4,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert!(!pane.has_more_history());
+        assert_eq!(pane.cursor().start_index, 0);
+        assert!(pane.row_count() >= 4);
+    });
+
+    // Finish turn and verify metrics event fires once.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![
+                    ViewOp::SetStreaming {
+                        item_id: TranscriptItemId::from("a2"),
+                        streaming: false,
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(metrics_events.lock().len(), 1);
+}
+
+#[gpui::test]
+async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-scroll-reborrow");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let mut items = Vec::new();
+
+    for turn in 1..=25u32 {
+        items.push(user_item(
+            &format!("u-{turn}"),
+            turn,
+            "Scrollable user turn prompt",
+            u64::from(turn) * 1000,
+        ));
+
+        items.push(assistant_item(
+            &format!("a-{turn}"),
+            turn,
+            "Scrollable assistant reply paragraph with enough vertical height to overflow viewport.",
+            false,
+            u64::from(turn) * 1000 + 500,
+        ));
+    }
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 20,
+                    end_index: 20 + items.len(),
+                    total_items: 20 + items.len(),
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Scroll".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(120.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+}
+
+#[gpui::test]
+async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-optimistic");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    // Frame 0: optimistic bubble + starting shimmer appear immediately before runtime responds.
+    let pending_id = pane.update(visual_cx, |pane, cx| {
+        pane.push_optimistic_user_message(
+            "Hello immediately".to_string(),
+            Some("Starting Claude...".into()),
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.row_count(), 2);
+        assert!(matches!(
+            pane.rows()[0].as_ref(),
+            PreparedRow::UserMessage(_)
+        ));
+        assert!(matches!(
+            pane.rows()[1].as_ref(),
+            PreparedRow::PendingStatus(_)
+        ));
+    });
+
+    // Intermediate Ready slot from attach_client does not drop the pending status while waiting.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 0,
+                to_revision: 1,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.row_count(), 2);
+    });
+
+    // Real UserMessage arrives and replaces the optimistic bubble with zero duplicates.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 0,
+                        delete_count: 0,
+                        items: vec![user_item("real-u1", 1, "Hello immediately", 1000)],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        let user_rows = pane
+            .rows()
+            .iter()
+            .filter(|row| matches!(row.as_ref(), PreparedRow::UserMessage(_)))
+            .count();
+
+        assert_eq!(
+            user_rows, 1,
+            "optimistic and real user bubbles must deduplicate"
+        );
+        assert!(matches!(
+            pane.rows()[1].as_ref(),
+            PreparedRow::PendingStatus(_)
+        ));
+    });
+
+    // Rollback on another failed prompt removes it cleanly.
+    let failed_id = pane.update(visual_cx, |pane, cx| {
+        pane.push_optimistic_user_message("Will fail".to_string(), Some("Working...".into()), cx)
+    });
+
+    assert_ne!(pending_id, failed_id);
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.rollback_optimistic_user_message(&failed_id, cx);
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.row_count(), 1);
+    });
+}
+
+#[test]
+fn exact_timestamp_formats_same_day_same_year_and_prior_year() {
+    assert_eq!(format_exact_timestamp(0, 1_700_000_000_000), None);
+
+    // Mid-year anchor avoids timezone date-boundary edge cases across UTC-12..UTC+14.
+    let now_ms: u64 = 1_750_000_000_000;
+
+    let same_day = format_exact_timestamp(now_ms, now_ms).expect("same-day timestamp");
+
+    assert_eq!(same_day.len(), 5, "expected HH:MM, got {same_day}");
+    assert_eq!(same_day.matches(':').count(), 1);
+    assert!(!same_day.contains('-'));
+
+    // 10 days earlier in June -> guaranteed same local year and different local date everywhere.
+    let earlier_same_year_ms = now_ms - 10 * 86_400 * 1000;
+
+    let same_year =
+        format_exact_timestamp(earlier_same_year_ms, now_ms).expect("same-year timestamp");
+
+    assert_eq!(same_year.len(), 11, "expected MM-DD HH:MM, got {same_year}");
+    assert_eq!(same_year.matches('-').count(), 1);
+    assert_eq!(same_year.matches(':').count(), 1);
+
+    // 400 days earlier -> guaranteed previous local year everywhere.
+    let prior_year_ms = now_ms - 400 * 86_400 * 1000;
+    let prior_year = format_exact_timestamp(prior_year_ms, now_ms).expect("prior-year timestamp");
+
+    assert_eq!(
+        prior_year.len(),
+        16,
+        "expected YYYY-MM-DD HH:MM, got {prior_year}"
+    );
+    assert_eq!(prior_year.matches('-').count(), 2);
+    assert_eq!(prior_year.matches(':').count(), 1);
+}
+
+#[gpui::test]
+async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-hover-actions");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 6,
+                    total_items: 6,
+                },
+                items: vec![
+                    user_item("u1", 1, "First question", 1_750_000_000_000),
+                    assistant_item("a1", 1, "First answer", false, 1_750_000_001_000),
+                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from("ts1"),
+                        turn: 1,
+                        status: TurnOutcome::Completed,
+                        started_at_ms: 1_750_000_000_000,
+                        ended_at_ms: 1_750_000_002_000,
+                        duration_ms: 2_000,
+                        created_at_ms: 1_750_000_002_000,
+                    })),
+                    user_item("u2", 2, "Second question", 1_750_000_010_000),
+                    assistant_item("a2", 2, "Second answer", false, 1_750_000_011_000),
+                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from("ts2"),
+                        turn: 2,
+                        status: TurnOutcome::Completed,
+                        started_at_ms: 1_750_000_010_000,
+                        ended_at_ms: 1_750_000_012_000,
+                        duration_ms: 2_000,
+                        created_at_ms: 1_750_000_012_000,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Hover".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Idle state: only the latest message (turn 2 footer) shows its quick-action bar.
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.row_count(), 6);
+        assert_eq!(pane.latest_action_row_index(), Some(5));
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::AgentTurn(2))
+        );
+    });
+
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-1")
+            .is_none()
+    );
+    assert!(visual_cx.debug_bounds("user-actions:user-u1").is_none());
+
+    // Hovering the latest turn triggers zero extra redraws since it already owns the action bar.
+    let renders_before_latest_hover = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "assistant-a2".into(),
+            MessageActionTarget::AgentTurn(2),
+            true,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::AgentTurn(2))
+        );
+        assert_eq!(pane.render_count(), renders_before_latest_hover);
+    });
+
+    // Hovering a historical agent message transfers the exclusive action bar to turn 1
+    // and cross-fades turn 1 in while fading the latest turn (turn 2) out.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "assistant-a1".into(),
+            MessageActionTarget::AgentTurn(1),
+            true,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::AgentTurn(1))
+        );
+    });
+
+    // Mid-flight: spring fade schedules frames and both rows are mounted during cross-fade.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let mid_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        mid_callbacks > 0,
+        "action bar fade spring should schedule frames mid-flight"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-1")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_some()
+    );
+
+    // Once settled, turn 1 is visible, latest turn 2 is hidden, and no idle frames remain.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        settled_callbacks, 0,
+        "settled action fade spring must not schedule idle frames"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-1")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_none()
+    );
+
+    // Moving from assistant body to footer within turn 1 survives out-of-order leave with 0 redraws.
+    let renders_before_same_turn_move = pane.read_with(visual_cx, |pane, _| pane.render_count());
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "turn-footer-1".into(),
+            MessageActionTarget::AgentTurn(1),
+            true,
+            cx,
+        );
+
+        pane.set_message_row_hover(
+            "assistant-a1".into(),
+            MessageActionTarget::AgentTurn(1),
+            false,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::AgentTurn(1))
+        );
+        assert_eq!(pane.render_count(), renders_before_same_turn_move);
+    });
+
+    // Leaving historical turn 1 restores the latest message's action bar.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "turn-footer-1".into(),
+            MessageActionTarget::AgentTurn(1),
+            false,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::AgentTurn(2))
+        );
+    });
+
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-1")
+            .is_none()
+    );
+
+    // Hovering a historical user bubble also hides the latest agent footer while fading in copy.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "user-u1".into(),
+            MessageActionTarget::User("user-u1".into()),
+            true,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::User("user-u1".into()))
+        );
+    });
+
+    assert!(visual_cx.debug_bounds("user-actions:user-u1").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_none()
+    );
+
+    // Leaving the historical user bubble restores the latest agent footer.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            "user-u1".into(),
+            MessageActionTarget::User("user-u1".into()),
+            false,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("user-actions:user-u1").is_none());
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_some()
+    );
+
+    // Sending a new optimistic user prompt shifts the latest action bar to that user bubble.
+    pane.update(visual_cx, |pane, cx| {
+        pane.push_optimistic_user_message(
+            "Third question".to_string(),
+            Some("Working...".into()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.latest_action_row_index(), Some(6));
+        assert!(matches!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::User(_))
+        ));
+    });
+}

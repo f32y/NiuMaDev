@@ -5,12 +5,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmt_protocol::chat::{
-    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatPatch, ChatPhase,
-    ChatSnapshot, ConversationOutline, FileReference, NoticeItem, NoticeLevel, PermissionPrompt,
-    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, SubagentItem, SubagentSummary,
-    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
-    TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
+    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatConfigOption, ChatPatch,
+    ChatPhase, ChatSnapshot, ConversationOutline, FileReference, NoticeItem, NoticeLevel,
+    PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, SlashCommand, SubagentItem,
+    SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
+    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
     extract_html_render_ref_from_tool_output, is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
@@ -368,6 +368,26 @@ impl ActiveChat {
         }
 
         self.attach_event_stream(events_rx);
+    }
+
+    pub fn apply_session_start_slots(
+        &self,
+        config_options: Vec<ChatConfigOption>,
+        commands: Vec<SlashCommand>,
+    ) {
+        let mut core = self.core.lock();
+
+        if !config_options.is_empty() {
+            core.publisher
+                .replace_slot(ViewSlotPatch::ConfigOptions(config_options));
+        }
+
+        if !commands.is_empty() {
+            core.publisher
+                .replace_slot(ViewSlotPatch::Commands(commands));
+        }
+
+        core.publisher.flush();
     }
 
     /// Submits a prompt immediately if idle/ready, or queues it when a turn is already active.

@@ -10,8 +10,9 @@ use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, ProviderId, ThemeId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
-    AppPreferences, AppPreferencesPatch, BusySubmitBehavior, DesktopUiStatePatch, LocalePreference,
-    ResolvedLocale, SendShortcut, ThemePreference,
+    AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
+    DesktopUiStatePatch, LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig,
+    StatusBarItemId, ThemePreference, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
 use nmt_protocol::workspace::WorkspaceConfig;
@@ -236,7 +237,7 @@ pub struct ShellLayoutSlice {
     pub active_surface: ActiveSurface,
 }
 
-/// Narrow projection observed by `TopbarPane` so background chat updates cause zero topbar redraws.
+/// Narrow projection observed by `TopbarView` so background chat updates cause zero topbar redraws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopbarSlice {
     pub sidebar_open: bool,
@@ -252,7 +253,7 @@ pub struct TopbarSlice {
     pub locale: ResolvedLocale,
 }
 
-/// Narrow projection observed by `SidebarPane`.
+/// Narrow projection observed by `SidebarView`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SidebarSlice {
     pub workspaces: Vec<WorkspaceConfig>,
@@ -263,16 +264,33 @@ pub struct SidebarSlice {
     pub active_surface: ActiveSurface,
 }
 
-/// Narrow projection observed by `WorkspacePane` so background chat status updates cause zero redraws.
+/// Narrow projection observed by `WorkspaceView` so background chat status updates cause zero redraws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveContentSlice {
     pub active_surface: ActiveSurface,
     pub active_workspace: Option<WorkspaceConfig>,
     pub active_chat: Option<ChatSummary>,
     pub provider_name: Option<String>,
+    pub chat_width: ChatWidthPreference,
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
     pub cached_background_views: usize,
+}
+
+/// Narrow projection observed by `ComposerView` for user input preferences and provider list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerPrefsSlice {
+    pub send_shortcut: SendShortcut,
+    pub busy_submit_behavior: BusySubmitBehavior,
+    pub chat_width: ChatWidthPreference,
+    pub providers: Vec<ProviderConfig>,
+}
+
+/// Narrow projection observed by `StatusBar` for metric visibility toggles and column width.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusBarPrefsSlice {
+    pub items: Vec<StatusBarItemConfig>,
+    pub chat_width: ChatWidthPreference,
 }
 
 /// Top-level GPUI metadata store backing the desktop shell.
@@ -538,9 +556,26 @@ impl AppStore {
             active_workspace: self.active_workspace().cloned(),
             active_chat,
             provider_name,
+            chat_width: self.preferences.chat_width,
             runtime_ready: self.runtime_ready,
             runtime_error: self.runtime_error.clone(),
             cached_background_views: self.background_views.len(),
+        }
+    }
+
+    pub fn composer_prefs_slice(&self) -> ComposerPrefsSlice {
+        ComposerPrefsSlice {
+            send_shortcut: self.preferences.send_shortcut,
+            busy_submit_behavior: self.preferences.busy_submit_behavior,
+            chat_width: self.preferences.chat_width,
+            providers: self.providers.clone(),
+        }
+    }
+
+    pub fn status_bar_prefs_slice(&self) -> StatusBarPrefsSlice {
+        StatusBarPrefsSlice {
+            items: normalize_status_bar_items(&self.preferences.status_bar_items),
+            chat_width: self.preferences.chat_width,
         }
     }
 
@@ -1087,6 +1122,51 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
+        let trimmed = title.trim();
+
+        if trimmed.is_empty() {
+            return;
+        }
+
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if chat.title == trimmed {
+            return;
+        }
+
+        chat.title = trimmed.to_string();
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn switch_chat_provider(
+        &mut self,
+        chat_id: &ChatId,
+        provider_id: &ProviderId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(provider) = self.provider_by_id(provider_id).cloned() else {
+            bail!("provider not found");
+        };
+
+        self.bridge.update_chat_provider(chat_id, &provider)?;
+
+        let provider_kind = provider.kind();
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
+            chat.provider_id = provider.id;
+            chat.provider_kind = provider_kind;
+            chat.updated_at_ms = now_ms();
+        }
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(target) = self.nav_history.go_back() else {
             return false;
@@ -1304,6 +1384,52 @@ impl AppStore {
         });
 
         self.notify_if_visible(cx);
+    }
+
+    pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
+        if self.preferences.chat_width == width {
+            return;
+        }
+
+        self.preferences.chat_width = width;
+
+        self.persist_preferences(AppPreferencesPatch {
+            chat_width: Some(width),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_status_bar_items(
+        &mut self,
+        items: Vec<StatusBarItemConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = normalize_status_bar_items(&items);
+
+        if self.preferences.status_bar_items == normalized {
+            return;
+        }
+
+        self.preferences.status_bar_items = normalized.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            status_bar_items: Some(normalized),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn toggle_status_bar_item(&mut self, id: StatusBarItemId, cx: &mut Context<Self>) {
+        let mut items = normalize_status_bar_items(&self.preferences.status_bar_items);
+
+        if let Some(entry) = items.iter_mut().find(|entry| entry.id == id) {
+            entry.visible = !entry.visible;
+        }
+
+        self.set_status_bar_items(items, cx);
     }
 
     fn apply_nav_target(&mut self, target: NavTarget, cx: &mut Context<Self>) {

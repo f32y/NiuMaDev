@@ -1,12 +1,14 @@
 //! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
 //! and a centralized root `OverlayHost`.
 
-mod content_pane;
+mod composer_view;
+mod content_view;
 mod quick_search_dialog;
 mod settings_dialog;
-mod sidebar_pane;
-mod topbar_pane;
-mod workspace_pane;
+mod sidebar_view;
+mod status_bar;
+mod topbar_view;
+mod workspace_view;
 
 #[cfg(test)]
 mod tests;
@@ -26,12 +28,12 @@ use nmt_ui::{
     ToastQueue, ToastTone, ToastViewport, UiSize, tr,
 };
 
-use self::content_pane::ContentPane;
+use self::content_view::ContentView;
 use self::quick_search_dialog::QuickSearchDialog;
 use self::settings_dialog::SettingsDialog;
-use self::sidebar_pane::SidebarPane;
-use self::topbar_pane::TopbarPane;
-use self::workspace_pane::WorkspacePane;
+use self::sidebar_view::SidebarView;
+use self::topbar_view::TopbarView;
+use self::workspace_view::WorkspaceView;
 use crate::app_store::{
     ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     ShellLayoutSlice,
@@ -197,10 +199,10 @@ pub struct MainView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     layout_slice: ShellLayoutSlice,
-    topbar: Entity<TopbarPane>,
-    sidebar: Entity<SidebarPane>,
-    workspace_pane: Entity<WorkspacePane>,
-    preview_pane: Entity<ContentPane>,
+    topbar: Entity<TopbarView>,
+    sidebar: Entity<SidebarView>,
+    workspace_view: Entity<WorkspaceView>,
+    preview_view: Entity<ContentView>,
     quick_search: Entity<QuickSearchDialog>,
     settings_dialog: Entity<SettingsDialog>,
     ws_path_input: Entity<TextInputView>,
@@ -242,10 +244,13 @@ impl MainView {
         let overlays = cx.new(ShellOverlayState::new);
         let layout_slice = store.read(cx).shell_layout_slice();
 
-        let topbar = cx.new(|cx| TopbarPane::new(store.clone(), overlays.clone(), cx));
-        let sidebar = cx.new(|cx| SidebarPane::new(store.clone(), overlays.clone(), cx));
-        let workspace_pane = cx.new(|cx| WorkspacePane::new(store.clone(), overlays.clone(), cx));
-        let preview_pane = cx.new(|cx| ContentPane::new(store.clone(), cx));
+        let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), cx));
+        let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), cx));
+
+        let workspace_view =
+            cx.new(|cx| WorkspaceView::new(store.clone(), overlays.clone(), window, cx));
+
+        let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
 
         let settings_dialog =
@@ -367,6 +372,14 @@ impl MainView {
             });
         });
 
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.workspace_view.update(cx, |pane, cx| {
+                    pane.refresh_active_git_branch(cx);
+                });
+            }
+        });
+
         let focus_handle = cx.focus_handle();
 
         window.focus(&focus_handle, cx);
@@ -378,8 +391,8 @@ impl MainView {
             layout_slice,
             topbar,
             sidebar,
-            workspace_pane,
-            preview_pane,
+            workspace_view,
+            preview_view,
             quick_search,
             settings_dialog,
             ws_path_input,
@@ -395,6 +408,7 @@ impl MainView {
                 ws_submit_sub,
                 ws_name_submit_sub,
                 appearance_sub,
+                activation_sub,
             ],
         }
     }
@@ -426,7 +440,7 @@ impl MainView {
     }
 
     pub fn tokio_ready(&self, cx: &App) -> bool {
-        self.preview_pane.read(cx).tokio_ready()
+        self.preview_view.read(cx).tokio_ready()
     }
 
     #[cfg(test)]
@@ -440,8 +454,8 @@ impl MainView {
     }
 
     #[cfg(test)]
-    pub(crate) fn workspace_render_count(&self, cx: &App) -> usize {
-        self.workspace_pane.read(cx).render_count()
+    pub(crate) fn workspace_view(&self) -> &Entity<WorkspaceView> {
+        &self.workspace_view
     }
 
     #[cfg(test)]
@@ -459,7 +473,7 @@ impl MainView {
         &self.settings_dialog
     }
 
-    fn create_chat_or_prompt_workspace(&self, cx: &mut Context<Self>) {
+    fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.read(cx).workspaces().is_empty() {
             self.overlays.update(cx, |overlays, cx| {
                 overlays.open_add_workspace(cx);
@@ -472,15 +486,22 @@ impl MainView {
             .store
             .update(cx, |store, cx| store.create_chat(None, None, None, cx));
 
-        if let Err(err) = result {
-            self.overlays.update(cx, |overlays, cx| {
-                overlays.push_toast(
-                    ToastTone::Error,
-                    "Failed to create conversation",
-                    Some(err.to_string().into()),
-                    cx,
-                );
-            });
+        match result {
+            Ok(_) => {
+                let handle = self.workspace_view.read(cx).composer_focus_handle(cx);
+
+                window.focus(&handle, cx);
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Failed to create conversation",
+                        Some(err.to_string().into()),
+                        cx,
+                    );
+                });
+            }
         }
     }
 
@@ -856,10 +877,14 @@ impl Render for MainView {
         }
 
         let main_slot = match active_surface {
-            ActiveSurface::Workspace => {
-                PaneSlot::fill(self.workspace_pane.clone()).into_any_element()
-            }
-            ActiveSurface::Gallery => PaneSlot::fill(self.preview_pane.clone()).into_any_element(),
+            ActiveSurface::Workspace => div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .size_full()
+                .child(self.workspace_view.clone())
+                .into_any_element(),
+            ActiveSurface::Gallery => PaneSlot::fill(self.preview_view.clone()).into_any_element(),
         };
 
         body = body.child(main_slot);
@@ -901,8 +926,8 @@ impl Render for MainView {
                     store.toggle_quick_appearance(cx);
                 });
             }))
-            .on_action(cx.listener(|this, _: &NewChat, _window, cx| {
-                this.create_chat_or_prompt_workspace(cx);
+            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                this.create_chat_or_prompt_workspace(window, cx);
             }))
             .on_action(cx.listener(|this, _: &AddWorkspace, _window, cx| {
                 this.overlays.update(cx, |overlays, cx| {
