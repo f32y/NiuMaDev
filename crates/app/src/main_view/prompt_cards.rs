@@ -11,8 +11,8 @@ use gpui::{
 };
 use nmt_chat_ui::ChatView;
 use nmt_protocol::chat::{
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionPrompt, UrlPrompt,
+    BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionField, QuestionFieldKind, QuestionPrompt, UrlPrompt,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
@@ -1292,6 +1292,8 @@ pub(crate) struct PendingTrustApproval {
     pub workspace_id: WorkspaceId,
     pub provider: ProviderConfig,
     pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
     pub steer: bool,
     pub optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
     pub bundle_hash: String,

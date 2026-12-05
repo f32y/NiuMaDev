@@ -14,7 +14,7 @@ use gpui::{
     div, px,
 };
 use nmt_chat_ui::{ChatView, ChatViewEvent};
-use nmt_protocol::chat::{ChatPatch, ChatPhase};
+use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_protocol::trust::{
@@ -69,7 +69,7 @@ impl WorkspaceView {
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
-        let composer = cx.new(|cx| ComposerView::new(store.clone(), cx));
+        let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let composer_height = composer.read(cx).desired_height(cx);
 
@@ -189,20 +189,22 @@ impl WorkspaceView {
                 pane.set_chat_width(chat_width, cx);
             });
 
-            let (slots, metrics) = {
+            let (composer_state, metrics) = {
                 let pane_ref = pane.read(cx);
+                let slots = pane_ref.slots();
+                let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
 
-                (pane_ref.slots().clone(), pane_ref.latest_metrics().cloned())
+                (
+                    ComposerSessionState::from_slots(
+                        self.last_slice.active_workspace.clone(),
+                        chat.provider_id.clone(),
+                        chat.provider_kind,
+                        is_live,
+                        slots,
+                    ),
+                    pane_ref.latest_metrics().cloned(),
+                )
             };
-
-            let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
-
-            let composer_state = ComposerSessionState::from_slots(
-                chat.provider_id.clone(),
-                chat.provider_kind,
-                is_live,
-                &slots,
-            );
 
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(composer_state, cx);
@@ -502,6 +504,7 @@ impl WorkspaceView {
                     let is_live = self.store.read(cx).bridge().is_chat_live(chat_id);
 
                     let next_state = ComposerSessionState::from_slots(
+                        self.last_slice.active_workspace.clone(),
                         chat.provider_id.clone(),
                         chat.provider_kind,
                         is_live,
@@ -539,7 +542,12 @@ impl WorkspaceView {
                     cx.notify();
                 }
             }
-            ComposerEvent::SubmitPrompt { text, steer } => {
+            ComposerEvent::SubmitPrompt {
+                text,
+                attachments,
+                references,
+                steer,
+            } => {
                 let Some(chat) = self.last_slice.active_chat.clone() else {
                     return;
                 };
@@ -597,7 +605,13 @@ impl WorkspaceView {
                         let pane = entry.pane.clone();
 
                         let optimistic_id = pane.update(cx, |pane, cx| {
-                            pane.push_optimistic_user_message(text.clone(), status_label, cx)
+                            pane.push_optimistic_user_message_with_extras(
+                                text.clone(),
+                                attachments.clone(),
+                                references.clone(),
+                                status_label,
+                                cx,
+                            )
                         });
 
                         (pane.downgrade(), optimistic_id)
@@ -619,6 +633,7 @@ impl WorkspaceView {
                         slots.phase = ChatPhase::Starting;
 
                         let next_state = ComposerSessionState::from_slots(
+                            self.last_slice.active_workspace.clone(),
                             chat.provider_id.clone(),
                             chat.provider_kind,
                             false,
@@ -654,6 +669,8 @@ impl WorkspaceView {
                                 workspace_id: chat.workspace_id,
                                 provider,
                                 text: text.clone(),
+                                attachments: attachments.clone(),
+                                references: references.clone(),
                                 steer: *steer,
                                 optimistic_entry,
                                 bundle_hash,
@@ -674,10 +691,17 @@ impl WorkspaceView {
                     chat.workspace_id,
                     provider,
                     text.clone(),
+                    attachments.clone(),
+                    references.clone(),
                     *steer,
                     optimistic_entry,
                     cx,
                 );
+            }
+            ComposerEvent::AttachmentError { title, detail } => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(ToastTone::Warning, title.clone(), detail.clone(), cx);
+                });
             }
             ComposerEvent::CancelTurn => {
                 let Some(chat_id) = self.active_chat_id.clone() else {
@@ -863,6 +887,8 @@ impl WorkspaceView {
         workspace_id: WorkspaceId,
         provider: ProviderConfig,
         text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
         steer: bool,
         optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
         cx: &mut Context<Self>,
@@ -877,6 +903,8 @@ impl WorkspaceView {
             workspace_id,
             provider,
             text,
+            attachments,
+            references,
             steer,
             cx,
             move |result, async_cx| {
@@ -942,6 +970,7 @@ impl WorkspaceView {
                 let slots = entry.pane.read(cx).slots().clone();
 
                 let next_state = ComposerSessionState::from_slots(
+                    Some(pending.workspace.clone()),
                     pending.provider.id.clone(),
                     pending.provider.kind(),
                     false,
@@ -984,6 +1013,8 @@ impl WorkspaceView {
             pending.workspace_id,
             pending.provider,
             pending.text,
+            pending.attachments,
+            pending.references,
             pending.steer,
             pending.optimistic_entry,
             cx,

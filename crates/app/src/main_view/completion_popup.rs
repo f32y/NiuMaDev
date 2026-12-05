@@ -1,0 +1,481 @@
+//! Upward floating `@` file reference and `/` slash command completion popup for `ComposerView`.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
+    div, point, px,
+};
+use nmt_protocol::chat::{FileReference, FileReferenceKind, SlashCommand};
+use nmt_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, tr};
+
+pub(crate) const MAX_COMPLETION_ITEMS: usize = 12;
+
+pub(crate) type CompletionSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub(crate) type CompletionHoverFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+pub(crate) type CompletionDismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Active inline completion trigger detected around the composer cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CompletionTrigger {
+    Mention { range: Range<usize>, query: String },
+    Slash { range: Range<usize>, query: String },
+}
+
+impl CompletionTrigger {
+    pub fn range(&self) -> Range<usize> {
+        match self {
+            Self::Mention { range, .. } | Self::Slash { range, .. } => range.clone(),
+        }
+    }
+
+    pub fn is_mention(&self) -> bool {
+        matches!(self, Self::Mention { .. })
+    }
+}
+
+/// One candidate row inside the completion popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CompletionItem {
+    File(FileReference),
+    Command(SlashCommand),
+}
+
+/// Live state for the currently open `@` or `/` completion popup.
+#[derive(Clone, Debug)]
+pub(crate) struct CompletionPopupState {
+    pub trigger: CompletionTrigger,
+    pub items: Vec<CompletionItem>,
+    pub selected_index: usize,
+    pub loading: bool,
+}
+
+impl CompletionPopupState {
+    pub fn new(trigger: CompletionTrigger, items: Vec<CompletionItem>, loading: bool) -> Self {
+        Self {
+            trigger,
+            items,
+            selected_index: 0,
+            loading,
+        }
+    }
+
+    pub fn select_prev(&mut self) {
+        if self.items.is_empty() {
+            self.selected_index = 0;
+
+            return;
+        }
+
+        if self.selected_index == 0 {
+            self.selected_index = self.items.len() - 1;
+        } else {
+            self.selected_index -= 1;
+        }
+    }
+
+    pub fn select_next(&mut self) {
+        if self.items.is_empty() {
+            self.selected_index = 0;
+
+            return;
+        }
+
+        self.selected_index = (self.selected_index + 1) % self.items.len();
+    }
+
+    pub fn clamp_selection(&mut self) {
+        if self.items.is_empty() {
+            self.selected_index = 0;
+        } else if self.selected_index >= self.items.len() {
+            self.selected_index = self.items.len() - 1;
+        }
+    }
+}
+
+/// Detects an active `/` slash command or `@` file mention trigger ending at `cursor_byte`.
+pub(crate) fn detect_completion_trigger(
+    text: &str,
+    cursor_byte: usize,
+) -> Option<CompletionTrigger> {
+    let cursor = clamp_char_boundary(text, cursor_byte);
+    let before = &text[..cursor];
+
+    // Slash commands only trigger on the first line before any whitespace after `/`.
+    if !before.contains('\n') {
+        let leading_ws = before.len() - before.trim_start_matches([' ', '\t']).len();
+        let trimmed = &before[leading_ws..];
+
+        if let Some(after_slash) = trimmed.strip_prefix('/')
+            && !after_slash.chars().any(char::is_whitespace)
+        {
+            return Some(CompletionTrigger::Slash {
+                range: leading_ws..cursor,
+                query: after_slash.to_string(),
+            });
+        }
+    }
+
+    // File mentions trigger after `@` preceded by line start, whitespace, or opening punctuation.
+    let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
+    let line_prefix = &before[line_start..];
+    let at_rel = line_prefix.rfind('@')?;
+    let at_abs = line_start + at_rel;
+    let after_at = &before[at_abs + 1..];
+
+    if after_at.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    if at_rel > 0 {
+        let prev_char = line_prefix[..at_rel].chars().next_back()?;
+
+        if !is_valid_mention_boundary(prev_char) {
+            return None;
+        }
+    }
+
+    Some(CompletionTrigger::Mention {
+        range: at_abs..cursor,
+        query: after_at.to_string(),
+    })
+}
+
+/// Filters and ranks slash commands by prefix, name substring, and description substring.
+pub(crate) fn filter_slash_commands(
+    commands: &[SlashCommand],
+    query: &str,
+    limit: usize,
+) -> Vec<SlashCommand> {
+    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
+
+    if needle.is_empty() {
+        return commands.iter().take(limit).cloned().collect();
+    }
+
+    let mut ranked: Vec<(u8, usize, &SlashCommand)> = Vec::new();
+
+    for (idx, cmd) in commands.iter().enumerate() {
+        let name_lower = cmd.name.trim_start_matches('/').to_ascii_lowercase();
+
+        if name_lower.starts_with(&needle) {
+            ranked.push((0, idx, cmd));
+        } else if name_lower.contains(&needle) {
+            ranked.push((1, idx, cmd));
+        } else if cmd.description.to_ascii_lowercase().contains(&needle) {
+            ranked.push((2, idx, cmd));
+        }
+    }
+
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, cmd)| cmd.clone())
+        .collect()
+}
+
+/// Renders an upward-anchored floating completion sheet directly above the composer card.
+pub(crate) fn render_completion_popup(
+    state: &CompletionPopupState,
+    on_select: CompletionSelectFn,
+    on_hover: CompletionHoverFn,
+    on_dismiss: CompletionDismissFn,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let is_mention = state.trigger.is_mention();
+
+    let heading = if is_mention {
+        tr!(cx, "composer.mention_heading")
+    } else {
+        tr!(cx, "composer.slash_heading")
+    };
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_secondary)
+                .child(heading),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child("↑↓  ↵ / Tab  Esc"),
+        );
+
+    let mut list = div()
+        .id("composer-completion-list")
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .p(px(5.0))
+        .max_h(px(248.0))
+        .overflow_y_scroll();
+
+    if state.items.is_empty() {
+        let empty_text = if state.loading && is_mention {
+            tr!(cx, "composer.mention_searching")
+        } else if is_mention {
+            tr!(cx, "composer.mention_empty")
+        } else {
+            tr!(cx, "composer.slash_empty")
+        };
+
+        list = list.child(
+            div()
+                .px(px(10.0))
+                .py(px(10.0))
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child(empty_text),
+        );
+    } else {
+        let active_bg = theme.bg_control_hover;
+        let hover_bg = theme.bg_control;
+
+        for (idx, item) in state.items.iter().enumerate() {
+            let selected = idx == state.selected_index;
+            let select_cb = Rc::clone(&on_select);
+            let hover_cb = Rc::clone(&on_hover);
+
+            let row_content = match item {
+                CompletionItem::File(file_ref) => render_file_row(file_ref, selected, cx),
+                CompletionItem::Command(cmd) => render_command_row(cmd, selected, cx),
+            };
+
+            let mut row = div()
+                .id(SharedString::from(format!("completion-row-{idx}")))
+                .debug_selector(move || format!("completion-item:{idx}"))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .w_full()
+                .px(px(9.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                    cx.stop_propagation();
+
+                    select_cb(idx, window, cx);
+                })
+                .on_hover(move |hovered, window, cx| {
+                    if *hovered {
+                        hover_cb(idx, window, cx);
+                    }
+                })
+                .child(row_content);
+
+            if selected {
+                row = row.bg(active_bg);
+            } else {
+                row = row.hover(move |s| s.bg(hover_bg));
+            }
+
+            list = list.child(row);
+        }
+    }
+
+    let sheet = div()
+        .debug_selector(|| "composer-completion-popup".to_string())
+        .flex()
+        .flex_col()
+        .w(px(440.0))
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(theme.bg_popover)
+        .shadow(theme.shadow_popover.clone())
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down_out(move |_event, window, cx| {
+            on_dismiss(window, cx);
+        })
+        .child(header)
+        .child(list);
+
+    div()
+        .relative()
+        .size_0()
+        .child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .offset(point(px(0.0), px(-8.0)))
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(sheet),
+            )
+            .with_priority(OVERLAY_PRIORITY_POPOVER),
+        )
+        .into_any_element()
+}
+
+fn render_file_row(file_ref: &FileReference, selected: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+
+    let icon = match file_ref.kind {
+        FileReferenceKind::Directory => IconName::Folder,
+        FileReferenceKind::File => {
+            if is_code_path(&file_ref.relative_path) {
+                IconName::FileCode
+            } else {
+                IconName::FileText
+            }
+        }
+    };
+
+    let (base, dir) = split_display_path(&file_ref.relative_path);
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .flex_1()
+        .min_w_0()
+        .child(Icon::new(icon).size(px(13.5)).color(if selected {
+            theme.accent
+        } else {
+            theme.fg_muted
+        }))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(base.to_string()),
+        );
+
+    if !dir.is_empty() {
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted)
+                .child(dir.to_string()),
+        );
+    }
+
+    row.into_any_element()
+}
+
+fn render_command_row(cmd: &SlashCommand, selected: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let command_label = format!("/{}", cmd.name.trim_start_matches('/'));
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family("Menlo")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if selected {
+                    theme.accent
+                } else {
+                    theme.fg_primary
+                })
+                .child(command_label),
+        );
+
+    if !cmd.description.trim().is_empty() {
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .text_color(theme.fg_muted)
+                .child(cmd.description.clone()),
+        );
+    }
+
+    row.into_any_element()
+}
+
+fn split_display_path(relative: &str) -> (&str, &str) {
+    match relative.rsplit_once('/') {
+        Some((dir, base)) if !base.is_empty() => (base, dir),
+        _ => (relative, ""),
+    }
+}
+
+fn is_code_path(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+
+    matches!(
+        ext.as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "py"
+            | "go"
+            | "c"
+            | "cc"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "java"
+            | "kt"
+            | "swift"
+            | "rb"
+            | "sh"
+            | "zsh"
+            | "toml"
+            | "json"
+            | "yaml"
+            | "yml"
+            | "html"
+            | "css"
+            | "sql"
+    )
+}
+
+fn is_valid_mention_boundary(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '(' | '[' | '{' | '"' | '\'' | ':' | ',' | '，' | '、' | '（' | '：'
+        )
+}
+
+fn clamp_char_boundary(text: &str, offset: usize) -> usize {
+    let mut index = offset.min(text.len());
+
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+
+    index
+}

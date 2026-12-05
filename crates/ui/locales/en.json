@@ -90,7 +90,17 @@
     "queue_paused": "Queue paused",
     "resume_queue": "Resume",
     "remove_queued": "Remove",
-    "context_usage": "Context window: %{used} / %{window} tokens (%{percent}%)"
+    "context_usage": "Context window: %{used} / %{window} tokens (%{percent}%)",
+    "mention_heading": "Files",
+    "mention_empty": "No matching files",
+    "mention_searching": "Searching files...",
+    "slash_heading": "Commands",
+    "slash_empty": "No matching commands",
+    "drop_files_hint": "Drop images or files to attach",
+    "attachment_limit": "Up to %{max} images per message",
+    "attachment_error": "Could not attach file",
+    "remove_attachment": "Remove attachment",
+    "remove_reference": "Remove reference"
   },
   "prompt": {
     "permission_title": "Approval required",

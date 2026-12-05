@@ -1,6 +1,7 @@
 //! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
 //! and a centralized root `OverlayHost`.
 
+mod completion_popup;
 mod composer_view;
 mod content_view;
 mod prompt_cards;

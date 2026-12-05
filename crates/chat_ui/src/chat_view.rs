@@ -13,9 +13,9 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, list, px,
 };
 use nmt_protocol::chat::{
-    BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, NoticeLevel,
-    QuestionAnswerOutcome, SubagentStatus, TranscriptItem, UserMessageItem, ViewCursor, ViewOp,
-    ViewSlotPatch, ViewSlots,
+    BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
+    FileReference, NoticeLevel, QuestionAnswerOutcome, SubagentStatus, TranscriptItem,
+    UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 use nmt_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
@@ -439,6 +439,24 @@ impl ChatView {
         status_label: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> TranscriptItemId {
+        self.push_optimistic_user_message_with_extras(
+            text,
+            Vec::new(),
+            Vec::new(),
+            status_label,
+            cx,
+        )
+    }
+
+    /// Appends an optimistic user bubble with optional image attachments and `@file` references.
+    pub fn push_optimistic_user_message_with_extras(
+        &mut self,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        status_label: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> TranscriptItemId {
         self.next_optimistic_seq = self.next_optimistic_seq.saturating_add(1);
 
         let id = TranscriptItemId::from(format!("optimistic-user-{}", self.next_optimistic_seq));
@@ -449,12 +467,14 @@ impl ChatView {
             .last()
             .map_or(1, |item| item.turn().saturating_add(1));
 
+        let references_opt = (!references.is_empty()).then_some(references);
+
         self.pending_user_messages.push(UserMessageItem {
             id: id.clone(),
             turn: next_turn,
             text,
-            attachments: Vec::new(),
-            references: None,
+            attachments,
+            references: references_opt,
             created_at_ms: created_at,
         });
 

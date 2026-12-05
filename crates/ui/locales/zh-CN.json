@@ -90,7 +90,17 @@
     "queue_paused": "队列已暂停",
     "resume_queue": "继续发送",
     "remove_queued": "移除",
-    "context_usage": "上下文用量：%{used} / %{window} tokens (%{percent}%)"
+    "context_usage": "上下文用量：%{used} / %{window} tokens (%{percent}%)",
+    "mention_heading": "引用文件",
+    "mention_empty": "未找到匹配文件",
+    "mention_searching": "正在搜索文件...",
+    "slash_heading": "斜杠命令",
+    "slash_empty": "未找到匹配命令",
+    "drop_files_hint": "松开以添加图片或文件",
+    "attachment_limit": "每条消息最多附加 %{max} 张图片",
+    "attachment_error": "无法添加附件",
+    "remove_attachment": "移除附件",
+    "remove_reference": "移除引用"
   },
   "prompt": {
     "permission_title": "需要权限审批",

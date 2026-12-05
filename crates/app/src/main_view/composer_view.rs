@@ -1,17 +1,24 @@
-//! Floating composer card with frameless auto-growing IME textarea, live model/effort/mode
-//! selectors, context usage ring, send/stop circular button, and queued prompts stack.
+//! Floating composer card with frameless auto-growing IME textarea, `@` file mention and `/`
+//! slash command completion popups, image/file attachments, live selectors, and queued prompts.
 
 use std::cell::Cell;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
+    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
+    px,
 };
 use nmt_protocol::chat::{
-    ChatConfigOption, ChatPhase, ContextUsage, PermissionPrompt, PlanStep, QuestionPrompt,
-    QueuePauseReason, QueuedPromptItem, UrlPrompt, ViewSlots,
+    BlobRef, ChatConfigOption, ChatPhase, ContextUsage, FileReference, FileReferenceKind,
+    PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason, QueuedPromptItem, SlashCommand,
+    UrlPrompt, ViewSlots,
 };
 use nmt_protocol::id::ProviderId;
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
@@ -19,26 +26,42 @@ use nmt_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
     SendShortcut,
 };
+use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmt_storage::blob_store::{
+    MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
+    sniff_image_media_type,
+};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, ContextUsageRing, Icon, IconName,
     OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, Select, SelectAlign,
-    SelectOption, SubmitShortcut, TextAreaView, TextInputEvent, Theme, UiLocale, UiSize, UiTone,
-    tooltip_text, tr,
+    SelectOption, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme, UiLocale,
+    UiSize, UiTone, tooltip_text, tr,
 };
 
+use super::completion_popup::{
+    CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
+    detect_completion_trigger, filter_slash_commands, render_completion_popup,
+};
 use super::prompt_cards::{
     QuestionCardHandlers, QuestionDraftState, estimate_prompt_stack_height, render_permission_card,
     render_plan_bar, render_question_card, render_url_card,
 };
 use crate::app_store::{AppStore, ComposerPrefsSlice};
+use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::send_shortcut_label;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
     SubmitPrompt {
         text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
         steer: bool,
+    },
+    AttachmentError {
+        title: SharedString,
+        detail: Option<SharedString>,
     },
     CancelTurn,
     SelectProvider(ProviderId),
@@ -66,11 +89,14 @@ pub enum ComposerEvent {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerSessionState {
+    pub workspace: Option<WorkspaceConfig>,
     pub provider_id: Option<ProviderId>,
     pub provider_kind: Option<ProviderKind>,
     pub is_live: bool,
     pub phase: ChatPhase,
     pub config_options: Vec<ChatConfigOption>,
+    pub commands: Vec<SlashCommand>,
+    pub supports_images: Option<bool>,
     pub usage: Option<ContextUsage>,
     pub queued_prompts: Vec<QueuedPromptItem>,
     pub queue_paused_reason: Option<QueuePauseReason>,
@@ -83,17 +109,21 @@ pub struct ComposerSessionState {
 
 impl ComposerSessionState {
     pub fn from_slots(
+        workspace: Option<WorkspaceConfig>,
         provider_id: ProviderId,
         provider_kind: ProviderKind,
         is_live: bool,
         slots: &ViewSlots,
     ) -> Self {
         Self {
+            workspace,
             provider_id: Some(provider_id),
             provider_kind: Some(provider_kind),
             is_live,
             phase: slots.phase,
             config_options: slots.config_options.clone(),
+            commands: slots.commands.clone(),
+            supports_images: slots.supports_images,
             usage: slots.usage,
             queued_prompts: slots.queued_prompts.clone().unwrap_or_default(),
             queue_paused_reason: slots.queue_paused_reason,
@@ -106,6 +136,13 @@ impl ComposerSessionState {
     }
 }
 
+#[derive(Clone)]
+struct DraftAttachment {
+    blob: BlobRef,
+    preview: Arc<Image>,
+    label: SharedString,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDropdown {
     Provider,
@@ -116,9 +153,14 @@ enum ActiveDropdown {
 
 /// Independent floating composer pane isolated from streaming text updates.
 pub(crate) struct ComposerView {
+    bridge: RuntimeBridge,
     prefs: ComposerPrefsSlice,
     session: ComposerSessionState,
     input: Entity<TextAreaView>,
+    attachments: Vec<DraftAttachment>,
+    references: Vec<FileReference>,
+    completion: Option<CompletionPopupState>,
+    mention_search_gen: u64,
     dropdown: AnimatedPresence<ActiveDropdown>,
     question_draft: Option<QuestionDraftState>,
     plan_expanded: bool,
@@ -130,7 +172,8 @@ pub(crate) struct ComposerView {
 impl EventEmitter<ComposerEvent> for ComposerView {}
 
 impl ComposerView {
-    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let bridge = store.read(cx).bridge().clone();
         let prefs = store.read(cx).composer_prefs_slice();
         let placeholder = composer_placeholder(prefs.send_shortcut, cx);
         let shortcut = map_submit_shortcut(prefs.send_shortcut);
@@ -141,26 +184,57 @@ impl ComposerView {
                 .min_lines(2)
                 .max_lines(8)
                 .submit_shortcut(shortcut)
+                .intercept_clipboard_media(true)
                 .placeholder(placeholder)
         });
 
-        let input_sub = cx.subscribe(&input, |this, _input, event, cx| match event {
-            TextInputEvent::Submit(text) => {
-                this.handle_submit_text(text.as_ref(), cx);
-            }
-            TextInputEvent::Changed(_) => {
-                this.report_height_if_changed(cx);
+        let input_sub =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _input, event, _window, cx| match event {
+                    TextInputEvent::Submit(text) => {
+                        this.handle_submit_text(text.as_ref(), cx);
+                    }
+                    TextInputEvent::Changed(_) => {
+                        this.refresh_completion_trigger(cx);
+                        this.report_height_if_changed(cx);
 
-                cx.notify();
-            }
-            TextInputEvent::Escape => {
-                if this.dropdown.is_open() {
-                    this.close_dropdown(cx);
-                } else if this.is_running() {
-                    cx.emit(ComposerEvent::CancelTurn);
+                        cx.notify();
+                    }
+                    TextInputEvent::Escape => {
+                        if this.completion.is_some() {
+                            this.dismiss_completion(cx);
+                        } else if this.dropdown.is_open() {
+                            this.close_dropdown(cx);
+                        } else if this.is_running() {
+                            cx.emit(ComposerEvent::CancelTurn);
+                        }
+                    }
+                },
+            );
+
+        let area_sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, event: &TextAreaEvent, window, cx| match event {
+                TextAreaEvent::CompletionUp => {
+                    this.move_completion_selection(-1, cx);
                 }
-            }
-        });
+                TextAreaEvent::CompletionDown => {
+                    this.move_completion_selection(1, cx);
+                }
+                TextAreaEvent::CompletionConfirm => {
+                    this.confirm_active_completion(window, cx);
+                }
+                TextAreaEvent::CursorMoved(_) => {
+                    this.refresh_completion_trigger(cx);
+                }
+                TextAreaEvent::PasteClipboard(item) => {
+                    this.handle_clipboard_media(item, cx);
+                }
+            },
+        );
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let next = store.read(cx).composer_prefs_slice();
@@ -200,18 +274,25 @@ impl ComposerView {
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
             false,
+            0,
+            0,
         );
 
         Self {
+            bridge,
             prefs,
             session: ComposerSessionState::default(),
             input,
+            attachments: Vec::new(),
+            references: Vec::new(),
+            completion: None,
+            mention_search_gen: 0,
             dropdown: AnimatedPresence::closed(),
             question_draft: None,
             plan_expanded: false,
             last_reported_height: initial_height,
             render_count: Cell::new(0),
-            _subscriptions: vec![input_sub, store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![input_sub, area_sub, store_sub, theme_sub, locale_sub],
         }
     }
 
@@ -220,6 +301,8 @@ impl ComposerView {
             self.input.read(cx).desired_height(),
             &self.session,
             self.plan_expanded,
+            self.attachments.len(),
+            self.references.len(),
         )
     }
 
@@ -248,7 +331,59 @@ impl ComposerView {
             input.set_text(text, window, cx);
         });
 
+        self.refresh_completion_trigger(cx);
+        self.report_height_if_changed(cx);
+
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_text(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attachments_len(&self) -> usize {
+        self.attachments.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn references(&self) -> &[FileReference] {
+        &self.references
+    }
+
+    #[cfg(test)]
+    pub(crate) fn completion_item_count(&self) -> usize {
+        self.completion.as_ref().map_or(0, |c| c.items.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_image_for_test(
+        &mut self,
+        bytes: Vec<u8>,
+        media_type: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.attach_image_bytes(bytes, media_type, "test-image.png", cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_paths_for_test(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.attach_paths(paths, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn confirm_completion_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_active_completion(window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn move_completion_for_test(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.move_completion_selection(delta, cx);
     }
 
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -256,11 +391,19 @@ impl ComposerView {
             input.clear(window, cx);
         });
 
+        self.attachments.clear();
+        self.references.clear();
+        self.dismiss_completion(cx);
+        self.report_height_if_changed(cx);
+
         cx.notify();
     }
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
         if self.session != next {
+            let workspace_changed = self.session.workspace != next.workspace;
+            let commands_changed = self.session.commands != next.commands;
+
             self.session = next;
 
             self.sync_question_draft(cx);
@@ -269,10 +412,559 @@ impl ComposerView {
                 self.plan_expanded = false;
             }
 
+            if workspace_changed {
+                self.dismiss_completion(cx);
+            } else if commands_changed
+                && self
+                    .completion
+                    .as_ref()
+                    .is_some_and(|popup| !popup.trigger.is_mention())
+            {
+                self.refresh_completion_trigger(cx);
+            }
+
             self.report_height_if_changed(cx);
 
             cx.notify();
         }
+    }
+
+    fn set_input_completion_active(&self, active: bool, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, _| {
+            input.set_completion_active(active);
+        });
+    }
+
+    fn dismiss_completion(&mut self, cx: &mut Context<Self>) {
+        self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+
+        self.set_input_completion_active(false, cx);
+
+        if self.completion.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let input = self.input.read(cx);
+
+            (input.text().to_string(), input.cursor_offset())
+        };
+
+        let Some(trigger) = detect_completion_trigger(&text, cursor) else {
+            self.dismiss_completion(cx);
+
+            return;
+        };
+
+        match trigger {
+            CompletionTrigger::Slash { ref query, .. } => {
+                if self.session.commands.is_empty() {
+                    self.dismiss_completion(cx);
+
+                    return;
+                }
+
+                let matches: Vec<CompletionItem> =
+                    filter_slash_commands(&self.session.commands, query, MAX_COMPLETION_ITEMS)
+                        .into_iter()
+                        .map(CompletionItem::Command)
+                        .collect();
+
+                let prev_selected = self
+                    .completion
+                    .as_ref()
+                    .filter(|c| !c.trigger.is_mention())
+                    .map_or(0, |c| c.selected_index);
+
+                let mut popup = CompletionPopupState::new(trigger, matches, false);
+
+                popup.selected_index = prev_selected;
+
+                popup.clamp_selection();
+
+                self.completion = Some(popup);
+
+                self.set_input_completion_active(true, cx);
+
+                cx.notify();
+            }
+            CompletionTrigger::Mention { ref query, .. } => {
+                let Some(workspace) = self.session.workspace.clone() else {
+                    self.dismiss_completion(cx);
+
+                    return;
+                };
+
+                let query_owned = query.clone();
+
+                let prev_items = self
+                    .completion
+                    .as_ref()
+                    .filter(|c| c.trigger.is_mention())
+                    .map(|c| c.items.clone())
+                    .unwrap_or_default();
+
+                self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+
+                let expected_gen = self.mention_search_gen;
+
+                self.completion = Some(CompletionPopupState::new(trigger, prev_items, true));
+
+                self.set_input_completion_active(true, cx);
+
+                cx.notify();
+
+                let weak_self = cx.weak_entity();
+
+                self.bridge.search_workspace_files(
+                    workspace,
+                    query_owned,
+                    MAX_COMPLETION_ITEMS,
+                    cx,
+                    move |result, async_cx| {
+                        let _ = weak_self.update(async_cx, |this, cx| {
+                            if this.mention_search_gen != expected_gen {
+                                return;
+                            }
+
+                            if let Some(popup) = this.completion.as_mut()
+                                && popup.trigger.is_mention()
+                            {
+                                popup.items =
+                                    result.files.into_iter().map(CompletionItem::File).collect();
+
+                                popup.loading = false;
+
+                                popup.clamp_selection();
+
+                                cx.notify();
+                            }
+                        });
+                    },
+                );
+            }
+        }
+    }
+
+    fn move_completion_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(popup) = self.completion.as_mut() else {
+            return;
+        };
+
+        if delta < 0 {
+            popup.select_prev();
+        } else {
+            popup.select_next();
+        }
+
+        cx.notify();
+    }
+
+    fn confirm_active_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(idx) = self.completion.as_ref().map(|c| c.selected_index) else {
+            return;
+        };
+
+        self.confirm_completion_at(idx, window, cx);
+    }
+
+    fn confirm_completion_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = self.completion.take() else {
+            return;
+        };
+
+        self.mention_search_gen = self.mention_search_gen.wrapping_add(1);
+
+        self.set_input_completion_active(false, cx);
+
+        let Some(item) = popup.items.get(index).cloned() else {
+            cx.notify();
+
+            return;
+        };
+
+        let range = popup.trigger.range();
+
+        match item {
+            CompletionItem::File(file_ref) => {
+                self.input.update(cx, |input, cx| {
+                    input.replace_byte_range(range, "", window, cx);
+                });
+
+                self.push_file_reference(file_ref, cx);
+            }
+            CompletionItem::Command(cmd) => {
+                let replacement = format!("/{} ", cmd.name.trim_start_matches('/'));
+
+                self.input.update(cx, |input, cx| {
+                    input.replace_byte_range(range, &replacement, window, cx);
+                });
+            }
+        }
+
+        window.focus(&self.input.focus_handle(cx), cx);
+
+        cx.notify();
+    }
+
+    fn push_file_reference(&mut self, file_ref: FileReference, cx: &mut Context<Self>) {
+        if self
+            .references
+            .iter()
+            .any(|existing| existing.absolute_path == file_ref.absolute_path)
+        {
+            return;
+        }
+
+        self.references.push(file_ref);
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+    }
+
+    fn remove_file_reference(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.references.len() {
+            self.references.remove(index);
+            self.report_height_if_changed(cx);
+
+            cx.notify();
+        }
+    }
+
+    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.attachments.len() {
+            self.attachments.remove(index);
+            self.report_height_if_changed(cx);
+
+            cx.notify();
+        }
+    }
+
+    fn open_attachment_picker(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some(tr!(cx, "composer.attach")),
+            file_types: Vec::new(),
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                this.attach_paths(paths, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn handle_clipboard_media(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
+        for entry in &item.entries {
+            match entry {
+                ClipboardEntry::Image(clipboard_img) => {
+                    let media_type = sniff_image_media_type(&clipboard_img.bytes)
+                        .unwrap_or_else(|| clipboard_img.format.mime_type());
+
+                    self.attach_image_bytes(
+                        clipboard_img.bytes.clone(),
+                        media_type,
+                        "clipboard-image",
+                        cx,
+                    );
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    self.attach_paths(paths.0.to_vec(), cx);
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+    }
+
+    fn attach_image_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        media_type: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.attachments.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
+            cx.emit(ComposerEvent::AttachmentError {
+                title: tr!(
+                    cx,
+                    "composer.attachment_limit",
+                    max = MAX_ATTACHMENTS_PER_MESSAGE
+                ),
+                detail: None,
+            });
+
+            return;
+        }
+
+        let normalized = normalize_image_media_type(media_type);
+
+        let blob = match self.bridge.store_image_blob(&bytes, &normalized) {
+            Ok(blob) => blob,
+            Err(err) => {
+                cx.emit(ComposerEvent::AttachmentError {
+                    title: tr!(cx, "composer.attachment_error"),
+                    detail: Some(SharedString::from(err.to_string())),
+                });
+
+                return;
+            }
+        };
+
+        if self
+            .attachments
+            .iter()
+            .any(|existing| existing.blob.blob_id == blob.blob_id)
+        {
+            return;
+        }
+
+        let format = image_format_from_media_type(&blob.media_type).unwrap_or(ImageFormat::Png);
+        let preview = Arc::new(Image::from_bytes(format, bytes));
+
+        self.attachments.push(DraftAttachment {
+            blob,
+            preview,
+            label: SharedString::from(label.to_string()),
+        });
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+    }
+
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+
+        let workspace = self.session.workspace.clone();
+        let bridge = self.bridge.clone();
+
+        cx.spawn(async move |this, cx| {
+            for path in paths {
+                let probe_path = path.clone();
+
+                let probe = cx
+                    .background_executor()
+                    .spawn(async move { inspect_dropped_path(&probe_path) })
+                    .await;
+
+                match probe {
+                    DroppedPathOutcome::Image {
+                        bytes,
+                        media_type,
+                        label,
+                    } => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.attach_image_bytes(bytes, media_type, &label, cx);
+                        });
+                    }
+                    DroppedPathOutcome::TooLarge { label } => {
+                        let _ = this.update(cx, |_this, cx| {
+                            cx.emit(ComposerEvent::AttachmentError {
+                                title: tr!(cx, "composer.attachment_error"),
+                                detail: Some(SharedString::from(format!(
+                                    "{label} exceeds the {} MB limit",
+                                    MAX_IMAGE_BLOB_BYTES / (1024 * 1024)
+                                ))),
+                            });
+                        });
+                    }
+                    DroppedPathOutcome::FileOrDir { is_dir } => {
+                        let raw_path = path.to_string_lossy().to_string();
+
+                        if let Some(ws) = workspace.clone() {
+                            let weak_target = this.clone();
+
+                            cx.update(|cx| {
+                                bridge.resolve_workspace_file_ref(
+                                    ws,
+                                    raw_path,
+                                    cx,
+                                    move |resolved, async_cx| {
+                                        if let Some(file_ref) = resolved {
+                                            let _ = weak_target.update(async_cx, |this, cx| {
+                                                this.push_file_reference(file_ref, cx);
+                                            });
+                                        }
+                                    },
+                                );
+                            });
+                        } else {
+                            let fallback_ref = FileReference {
+                                relative_path: path
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or(&raw_path)
+                                    .to_string(),
+                                absolute_path: raw_path,
+                                kind: if is_dir {
+                                    FileReferenceKind::Directory
+                                } else {
+                                    FileReferenceKind::File
+                                },
+                            };
+
+                            let _ = this.update(cx, |this, cx| {
+                                this.push_file_reference(fallback_ref, cx);
+                            });
+                        }
+                    }
+                    DroppedPathOutcome::Error(err) => {
+                        let _ = this.update(cx, |_this, cx| {
+                            cx.emit(ComposerEvent::AttachmentError {
+                                title: tr!(cx, "composer.attachment_error"),
+                                detail: Some(SharedString::from(err)),
+                            });
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_attachment_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.attachments.is_empty() && self.references.is_empty() {
+            return None;
+        }
+
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control_hover;
+        let remove_att_tip = tr!(cx, "composer.remove_attachment");
+        let remove_ref_tip = tr!(cx, "composer.remove_reference");
+
+        let mut strip = div()
+            .debug_selector(|| "composer-attachment-strip".to_string())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(14.0))
+            .pt(px(12.0))
+            .pb(px(2.0));
+
+        for (idx, attachment) in self.attachments.iter().enumerate() {
+            let tip = remove_att_tip.clone();
+            let thumb_label = attachment.label.clone();
+
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("composer-att-thumb-{idx}")))
+                    .relative()
+                    .debug_selector(move || format!("composer-att-thumb:{idx}"))
+                    .size(px(48.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .overflow_hidden()
+                    .tooltip(tooltip_text(thumb_label))
+                    .child(
+                        img(Arc::clone(&attachment.preview))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("composer-remove-att-{idx}")))
+                            .debug_selector(move || format!("composer-remove-att:{idx}"))
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .bg(theme.bg_popover.opacity(0.9))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(tooltip_text(tip))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+
+                                this.remove_attachment(idx, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::X)
+                                    .size(px(10.0))
+                                    .color(theme.fg_primary),
+                            ),
+                    ),
+            );
+        }
+
+        for (idx, file_ref) in self.references.iter().enumerate() {
+            let icon = match file_ref.kind {
+                FileReferenceKind::Directory => IconName::Folder,
+                FileReferenceKind::File => IconName::FileCode,
+            };
+
+            let tip = remove_ref_tip.clone();
+
+            strip = strip.child(
+                div()
+                    .debug_selector(move || format!("composer-ref-chip:{idx}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .max_w(px(240.0))
+                    .h(px(26.0))
+                    .pl(px(8.0))
+                    .pr(px(5.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_secondary)
+                            .child(format!("@{}", file_ref.relative_path)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("composer-remove-ref-{idx}")))
+                            .debug_selector(move || format!("composer-remove-ref:{idx}"))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .tooltip(tooltip_text(tip))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+
+                                this.remove_file_reference(idx, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(px(10.5)).color(theme.fg_muted)),
+                    ),
+            );
+        }
+
+        Some(strip.into_any_element())
     }
 
     fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
@@ -400,24 +1092,34 @@ impl ComposerView {
         let text = self.input.read(cx).text().to_string();
 
         if self.handle_submit_text(&text, cx) {
-            self.input.update(cx, |input, cx| {
-                input.clear(window, cx);
-            });
+            self.clear_draft(window, cx);
         }
     }
 
     fn handle_submit_text(&mut self, raw: &str, cx: &mut Context<Self>) -> bool {
         let trimmed = raw.trim();
 
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
             return false;
         }
 
         let steer =
             self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer;
 
+        let attachments: Vec<BlobRef> = self
+            .attachments
+            .iter()
+            .map(|entry| entry.blob.clone())
+            .collect();
+
+        let references = self.references.clone();
+
+        self.dismiss_completion(cx);
+
         cx.emit(ComposerEvent::SubmitPrompt {
             text: trimmed.to_string(),
+            attachments,
+            references,
             steer,
         });
 
@@ -722,6 +1424,7 @@ impl Render for ComposerView {
         let theme = cx.theme();
         let is_focused = self.input.focus_handle(cx).is_focused(window);
         let has_text = !self.input.read(cx).text().trim().is_empty();
+        let has_content = has_text || !self.attachments.is_empty() || !self.references.is_empty();
         let running = self.is_running();
 
         let surface = if theme.is_dark() {
@@ -746,7 +1449,34 @@ impl Render for ComposerView {
 
         let mode_opt = find_config_option(&self.session.config_options, &["mode"], &["mode"]);
 
-        let mut left_toolbar = div().flex().items_center().gap(px(4.0)).min_w_0();
+        let attach_hover = theme.bg_control;
+
+        let attach_btn = div()
+            .id("composer-attach-btn")
+            .debug_selector(|| "composer-attach-btn".to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |s| s.bg(attach_hover))
+            .tooltip(tooltip_text(tr!(cx, "composer.attach")))
+            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                this.open_attachment_picker(cx);
+            }))
+            .child(
+                Icon::new(IconName::Plus)
+                    .size(px(14.5))
+                    .color(theme.fg_secondary),
+            );
+
+        let mut left_toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .min_w_0()
+            .child(attach_btn);
 
         if let Some(provider_pill) = self.render_provider_selector(cx) {
             left_toolbar = left_toolbar.child(provider_pill);
@@ -806,7 +1536,7 @@ impl Render for ComposerView {
             );
         }
 
-        let action_btn = if running && !has_text {
+        let action_btn = if running && !has_content {
             let stop_hover = theme.bg_control_active;
 
             div()
@@ -852,7 +1582,7 @@ impl Render for ComposerView {
                         .color(theme.accent_fg),
                 );
 
-            if has_text {
+            if has_content {
                 send_btn = send_btn
                     .cursor_pointer()
                     .hover(move |s| s.bg(accent_hover))
@@ -868,7 +1598,10 @@ impl Render for ComposerView {
 
         right_toolbar = right_toolbar.child(action_btn);
 
-        let card = div()
+        let drop_border = theme.accent;
+        let drop_bg = theme.accent_soft;
+
+        let mut card = div()
             .flex()
             .flex_col()
             .w_full()
@@ -877,19 +1610,29 @@ impl Render for ComposerView {
             .border_color(border_color)
             .bg(surface)
             .shadow(theme.shadow_card.clone())
-            .child(self.input.clone())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .min_h(px(36.0))
-                    .px(px(10.0))
-                    .pb(px(8.0))
-                    .child(left_toolbar)
-                    .child(right_toolbar),
-            );
+            .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
+                style.border_color(drop_border).bg(drop_bg)
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                this.attach_paths(paths.0.to_vec(), cx);
+            }));
+
+        if let Some(strip) = self.render_attachment_strip(cx) {
+            card = card.child(strip);
+        }
+
+        card = card.child(self.input.clone()).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .min_h(px(36.0))
+                .px(px(10.0))
+                .pb(px(8.0))
+                .child(left_toolbar)
+                .child(right_toolbar),
+        );
 
         let mut column = div().flex().flex_col().w_full().mx_auto();
 
@@ -953,6 +1696,38 @@ impl Render for ComposerView {
             column = column.child(queued_panel);
         }
 
+        if let Some(completion) = &self.completion {
+            let entity_select = cx.entity().clone();
+            let entity_hover = cx.entity().clone();
+            let entity_dismiss = cx.entity().clone();
+
+            column = column.child(render_completion_popup(
+                completion,
+                Rc::new(move |idx, window, cx| {
+                    entity_select.update(cx, |this, cx| {
+                        this.confirm_completion_at(idx, window, cx);
+                    });
+                }),
+                Rc::new(move |idx, _window, cx| {
+                    entity_hover.update(cx, |this, cx| {
+                        if let Some(popup) = this.completion.as_mut()
+                            && popup.selected_index != idx
+                        {
+                            popup.selected_index = idx;
+
+                            cx.notify();
+                        }
+                    });
+                }),
+                Rc::new(move |_window, cx| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.dismiss_completion(cx);
+                    });
+                }),
+                cx,
+            ));
+        }
+
         div()
             .w_full()
             .px(px(24.0))
@@ -1014,9 +1789,17 @@ fn compute_composer_height(
     textarea_height: Pixels,
     session: &ComposerSessionState,
     plan_expanded: bool,
+    attachment_count: usize,
+    reference_count: usize,
 ) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
     let mut height = 52.0 + f32::from(textarea_height);
+
+    if attachment_count > 0 {
+        height += 62.0;
+    } else if reference_count > 0 {
+        height += 40.0;
+    }
 
     height += estimate_prompt_stack_height(
         &session.pending_permissions,
@@ -1041,6 +1824,78 @@ fn compute_composer_height(
     }
 
     px(height.ceil())
+}
+
+enum DroppedPathOutcome {
+    Image {
+        bytes: Vec<u8>,
+        media_type: &'static str,
+        label: String,
+    },
+    TooLarge {
+        label: String,
+    },
+    FileOrDir {
+        is_dir: bool,
+    },
+    Error(String),
+}
+
+fn inspect_dropped_path(path: &Path) -> DroppedPathOutcome {
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file")
+        .to_string();
+
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) => return DroppedPathOutcome::Error(err.to_string()),
+    };
+
+    if meta.is_dir() {
+        return DroppedPathOutcome::FileOrDir { is_dir: true };
+    }
+
+    if !meta.is_file() {
+        return DroppedPathOutcome::Error(format!("{label} is not a regular file"));
+    }
+
+    let mut header = [0u8; 16];
+
+    let read_len = match File::open(path).and_then(|mut file| file.read(&mut header)) {
+        Ok(n) => n,
+        Err(err) => return DroppedPathOutcome::Error(err.to_string()),
+    };
+
+    let sniffed = sniff_image_media_type(&header[..read_len]);
+
+    if let Some(media_type) = sniffed {
+        if meta.len() as usize > MAX_IMAGE_BLOB_BYTES {
+            return DroppedPathOutcome::TooLarge { label };
+        }
+
+        match fs::read(path) {
+            Ok(bytes) => DroppedPathOutcome::Image {
+                bytes,
+                media_type,
+                label,
+            },
+            Err(err) => DroppedPathOutcome::Error(err.to_string()),
+        }
+    } else {
+        DroppedPathOutcome::FileOrDir { is_dir: false }
+    }
+}
+
+fn image_format_from_media_type(media_type: &str) -> Option<ImageFormat> {
+    match normalize_image_media_type(media_type).as_str() {
+        "image/png" => Some(ImageFormat::Png),
+        "image/jpeg" => Some(ImageFormat::Jpeg),
+        "image/webp" => Some(ImageFormat::Webp),
+        "image/gif" => Some(ImageFormat::Gif),
+        _ => None,
+    }
 }
 
 fn format_token_count(tokens: u64) -> String {

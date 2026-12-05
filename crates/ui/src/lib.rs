@@ -33,7 +33,7 @@ pub use crate::setting_group::{SettingFooterLink, SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
-pub use crate::text_area::TextAreaView;
+pub use crate::text_area::{TextAreaEvent, TextAreaView};
 pub use crate::text_buffer::{
     Copy as EditCopy, Cut as EditCut, Paste as EditPaste, Redo as EditRedo,
     SelectAll as EditSelectAll, SubmitShortcut, TextInputEvent, Undo as EditUndo, bind_input_keys,

@@ -3,19 +3,19 @@ use std::ops::Range;
 use std::panic::Location;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Style, Styled, TextAlign, TextRun,
-    UTF16Selection, Window, WrappedLine, div, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Style, Styled,
+    TextAlign, TextRun, UTF16Selection, Window, WrappedLine, div, fill, point, px, relative, size,
 };
 
 use crate::scrollbar::Scrollbar;
 use crate::text_buffer::{
     Backspace, CmdEnterKey, Copy, Cut, Delete, Down, End, EnterKey, EscapeKey, Home, Left, Paste,
     Redo, Right, SelectAll, SelectLeft, SelectRight, ShiftEnterKey, ShowCharacterPalette,
-    SubmitShortcut, TextBuffer, TextInputEvent, Undo, Up, build_text_runs,
+    SubmitShortcut, TabKey, TextBuffer, TextInputEvent, Undo, Up, build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -30,6 +30,17 @@ struct ParagraphLayout {
     wrapped: WrappedLine,
 }
 
+/// Extra rich-composer events emitted by `TextAreaView` when completion navigation or media
+/// clipboard interception is enabled.
+#[derive(Clone, Debug)]
+pub enum TextAreaEvent {
+    CompletionUp,
+    CompletionDown,
+    CompletionConfirm,
+    CursorMoved(usize),
+    PasteClipboard(ClipboardItem),
+}
+
 /// Multi-line auto-growing wrapped text input with full IME composition,
 /// Enter / Cmd+Enter submit modes, and vertical overflow scrolling.
 pub struct TextAreaView {
@@ -42,6 +53,8 @@ pub struct TextAreaView {
     max_lines: usize,
     frameless: bool,
     disabled: bool,
+    completion_active: bool,
+    intercept_clipboard_media: bool,
     last_paragraphs: Vec<ParagraphLayout>,
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
@@ -49,6 +62,8 @@ pub struct TextAreaView {
 }
 
 impl EventEmitter<TextInputEvent> for TextAreaView {}
+
+impl EventEmitter<TextAreaEvent> for TextAreaView {}
 
 impl Focusable for TextAreaView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -68,6 +83,8 @@ impl TextAreaView {
             max_lines: 8,
             frameless: false,
             disabled: false,
+            completion_active: false,
+            intercept_clipboard_media: false,
             last_paragraphs: Vec::new(),
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
@@ -152,6 +169,37 @@ impl TextAreaView {
         self
     }
 
+    pub fn intercept_clipboard_media(mut self, enabled: bool) -> Self {
+        self.intercept_clipboard_media = enabled;
+
+        self
+    }
+
+    pub fn set_completion_active(&mut self, active: bool) {
+        self.completion_active = active;
+    }
+
+    pub fn cursor_offset(&self) -> usize {
+        self.buffer.cursor_offset()
+    }
+
+    pub fn replace_byte_range(
+        &mut self,
+        range: Range<usize>,
+        replacement: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let utf16_range = self.buffer.range_to_utf16(&range);
+
+        if self
+            .buffer
+            .replace_text_in_range(Some(utf16_range), replacement)
+        {
+            self.emit_change(window, cx);
+        }
+    }
+
     pub fn text(&self) -> &str {
         self.buffer.text()
     }
@@ -192,6 +240,12 @@ impl TextAreaView {
             return;
         }
 
+        if self.completion_active {
+            cx.emit(TextAreaEvent::CompletionConfirm);
+
+            return;
+        }
+
         match self.submit_shortcut {
             SubmitShortcut::Enter => {
                 cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
@@ -199,6 +253,14 @@ impl TextAreaView {
             SubmitShortcut::CmdEnter => {
                 self.insert_newline(window, cx);
             }
+        }
+    }
+
+    fn tab_key(&mut self, _: &TabKey, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled && self.completion_active {
+            cx.emit(TextAreaEvent::CompletionConfirm);
+        } else {
+            cx.propagate();
         }
     }
 
@@ -233,6 +295,8 @@ impl TextAreaView {
 
         window.notify_text_selection_changed(&self.focus_handle);
 
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+
         cx.notify();
     }
 
@@ -247,14 +311,28 @@ impl TextAreaView {
 
         window.notify_text_selection_changed(&self.focus_handle);
 
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
+
         cx.notify();
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_active {
+            cx.emit(TextAreaEvent::CompletionUp);
+
+            return;
+        }
+
         self.move_vertically(-1, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_active {
+            cx.emit(TextAreaEvent::CompletionDown);
+
+            return;
+        }
+
         self.move_vertically(1, window, cx);
     }
 
@@ -390,7 +468,17 @@ impl TextAreaView {
             return;
         }
 
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+
+        if self.intercept_clipboard_media && clipboard_has_attachable_media(&item) {
+            cx.emit(TextAreaEvent::PasteClipboard(item));
+
+            return;
+        }
+
+        if let Some(text) = item.text()
             && self.buffer.replace_text_in_range(None, &text)
         {
             self.emit_change(window, cx);
@@ -434,6 +522,8 @@ impl TextAreaView {
         }
 
         window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.emit(TextAreaEvent::CursorMoved(self.buffer.cursor_offset()));
 
         cx.notify();
     }
@@ -913,6 +1003,7 @@ impl Render for TextAreaView {
             .on_action(cx.listener(Self::enter_key))
             .on_action(cx.listener(Self::shift_enter_key))
             .on_action(cx.listener(Self::cmd_enter_key))
+            .on_action(cx.listener(Self::tab_key))
             .on_action(cx.listener(Self::escape_key))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -1085,4 +1176,22 @@ fn index_for_local_point(
     }
 
     content_len
+}
+
+fn clipboard_has_attachable_media(item: &ClipboardItem) -> bool {
+    let has_image = item
+        .entries
+        .iter()
+        .any(|entry| matches!(entry, ClipboardEntry::Image(_)));
+
+    if has_image {
+        return true;
+    }
+
+    let has_paths = item
+        .entries
+        .iter()
+        .any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)));
+
+    has_paths && item.text().is_none()
 }

@@ -32,6 +32,7 @@ actions!(
         EnterKey,
         ShiftEnterKey,
         CmdEnterKey,
+        TabKey,
         EscapeKey,
         ShowCharacterPalette,
     ]
@@ -504,6 +505,7 @@ pub fn bind_input_keys(cx: &mut App) {
         ("end", Box::new(End)),
         ("enter", Box::new(EnterKey)),
         ("shift-enter", Box::new(ShiftEnterKey)),
+        ("tab", Box::new(TabKey)),
         ("escape", Box::new(EscapeKey)),
         ("secondary-a", Box::new(SelectAll)),
         ("secondary-c", Box::new(Copy)),

@@ -9,7 +9,9 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
-use nmt_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, ViewCursor, ViewSlots};
+use nmt_protocol::chat::{
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference, ViewCursor, ViewSlots,
+};
 use nmt_protocol::id::{ChatId, ExternalChatId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
@@ -25,8 +27,9 @@ use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
 };
 use nmt_runtime::workspace::{
-    GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceTrustEnvOptions,
-    approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust, read_git_branch_for_dir,
+    GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
+    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
+    read_git_branch_for_dir,
 };
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
@@ -67,7 +70,7 @@ struct RuntimeBridgeInner {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
-    file_index: WorkspaceFileIndex,
+    file_index: Arc<WorkspaceFileIndex>,
     git_branch: GitBranchReader,
     client_factory: Option<Arc<dyn AgentClientFactory>>,
     runtime: Mutex<Option<Arc<AppRuntime>>>,
@@ -151,7 +154,7 @@ impl RuntimeBridge {
                 db: Arc::new(Mutex::new(db)),
                 blobs: Arc::new(blobs),
                 html_renders: Arc::new(html_renders),
-                file_index: WorkspaceFileIndex::default(),
+                file_index: Arc::new(WorkspaceFileIndex::default()),
                 git_branch: GitBranchReader::new(),
                 client_factory,
                 runtime: Mutex::new(None),
@@ -174,6 +177,75 @@ impl RuntimeBridge {
 
     pub fn file_index(&self) -> &WorkspaceFileIndex {
         &self.inner.file_index
+    }
+
+    pub fn blob_store(&self) -> &Arc<BlobStore> {
+        &self.inner.blobs
+    }
+
+    pub fn store_image_blob(&self, bytes: &[u8], media_type: &str) -> Result<BlobRef> {
+        Ok(self.inner.blobs.put(bytes, media_type)?)
+    }
+
+    /// Searches indexed workspace files asynchronously via Tokio and relays results back to GPUI.
+    pub fn search_workspace_files(
+        &self,
+        workspace: WorkspaceConfig,
+        query: String,
+        limit: usize,
+        cx: &mut App,
+        on_result: impl FnOnce(WorkspaceFileSearchResult, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let fallback_index = Arc::clone(&self.inner.file_index);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime {
+                runtime.file_index().search(&workspace, &query, limit).await
+            } else {
+                fallback_index.search(&workspace, &query, limit).await
+            }
+        });
+
+        cx.spawn(async move |cx| {
+            let result = tokio_task.await.unwrap_or(WorkspaceFileSearchResult {
+                files: Vec::new(),
+                truncated: false,
+            });
+
+            on_result(result, cx);
+        })
+        .detach();
+    }
+
+    /// Resolves a filesystem path into a workspace-relative `FileReference` off the UI thread.
+    pub fn resolve_workspace_file_ref(
+        &self,
+        workspace: WorkspaceConfig,
+        raw_path: String,
+        cx: &mut App,
+        on_result: impl FnOnce(Option<FileReference>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let fallback_index = Arc::clone(&self.inner.file_index);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime {
+                runtime
+                    .file_index()
+                    .resolve_file_ref(&workspace, &raw_path)
+                    .await
+            } else {
+                fallback_index.resolve_file_ref(&workspace, &raw_path).await
+            }
+        });
+
+        cx.spawn(async move |cx| {
+            let resolved = tokio_task.await.ok().flatten();
+
+            on_result(resolved, cx);
+        })
+        .detach();
     }
 
     pub fn git_branch(&self) -> &GitBranchReader {
@@ -505,6 +577,8 @@ impl RuntimeBridge {
         workspace_id: WorkspaceId,
         provider: ProviderConfig,
         text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
         steer: bool,
         cx: &mut App,
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
@@ -545,7 +619,7 @@ impl RuntimeBridge {
             }
 
             active
-                .submit_prompt(text, Vec::new(), Vec::new())
+                .submit_prompt(text, attachments, references)
                 .map_err(|err| err.to_string())
         });
 

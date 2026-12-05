@@ -11,9 +11,9 @@ use nmt_chat_ui::PreparedRow;
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt,
-    UserMessageItem, ViewCursor, ViewOp, ViewSlots,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
+    UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
 use nmt_protocol::mcp::McpServerConfig;
@@ -37,6 +37,9 @@ use crate::app_store::{
     SIDEBAR_MIN_WIDTH,
 };
 use crate::main_view::MainView;
+use crate::main_view::completion_popup::{
+    CompletionTrigger, detect_completion_trigger, filter_slash_commands,
+};
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
 use crate::runtime_bridge::RuntimeBridge;
@@ -2289,4 +2292,482 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         completed,
         "approving WorkspaceTrust modal must dispatch the deferred prompt and complete the turn"
     );
+}
+
+#[test]
+fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
+    assert_eq!(
+        detect_completion_trigger("/rev", 4),
+        Some(CompletionTrigger::Slash {
+            range: 0..4,
+            query: "rev".to_string(),
+        })
+    );
+
+    assert_eq!(detect_completion_trigger("/rev arg", 8), None);
+    assert_eq!(detect_completion_trigger("hello\n/rev", 10), None);
+    assert_eq!(detect_completion_trigger("user@example.com", 16), None);
+
+    assert_eq!(
+        detect_completion_trigger("check (@src/ma", 14),
+        Some(CompletionTrigger::Mention {
+            range: 7..14,
+            query: "src/ma".to_string(),
+        })
+    );
+
+    assert_eq!(
+        detect_completion_trigger("first line\n@Cargo", 17),
+        Some(CompletionTrigger::Mention {
+            range: 11..17,
+            query: "Cargo".to_string(),
+        })
+    );
+
+    let commands = vec![
+        SlashCommand {
+            name: "compact".to_string(),
+            description: "Compress conversation history".to_string(),
+        },
+        SlashCommand {
+            name: "review".to_string(),
+            description: "Review git diff changes".to_string(),
+        },
+        SlashCommand {
+            name: "context-review".to_string(),
+            description: "Inspect context".to_string(),
+        },
+    ];
+
+    let filtered = filter_slash_commands(&commands, "rev", 8);
+
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].name, "review");
+    assert_eq!(filtered[1].name, "context-review");
+}
+
+struct MockCaptureClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    captured: Arc<Mutex<Vec<PromptSubmission>>>,
+}
+
+impl AgentClient for MockCaptureClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                agent_name: Some("CaptureMock".to_string()),
+                agent_version: Some("1.0".to_string()),
+                capabilities: ClientCapabilities {
+                    supports_images: true,
+                    ..ClientCapabilities::default()
+                },
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("ext-capture-1"),
+                config_options: Vec::new(),
+                commands: vec![
+                    SlashCommand {
+                        name: "review".to_string(),
+                        description: "Review current changes".to_string(),
+                    },
+                    SlashCommand {
+                        name: "compact".to_string(),
+                        description: "Summarize conversation context".to_string(),
+                    },
+                ],
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let tx = self.events_tx.clone();
+        let captured = Arc::clone(&self.captured);
+
+        Box::pin(async move {
+            captured.lock().push(submission);
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                delta: "Received attachment and reference.".to_string(),
+            });
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _config_id: String,
+        _value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct MockCaptureFactory {
+    captured: Arc<Mutex<Vec<PromptSubmission>>>,
+}
+
+impl AgentClientFactory for MockCaptureFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let captured = Arc::clone(&self.captured);
+
+        Box::pin(async move {
+            let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+            let client: SharedAgentClient = Arc::new(MockCaptureClient {
+                events_tx,
+                captured,
+            });
+
+            Ok((client, events_rx))
+        })
+    }
+}
+
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+#[gpui::test]
+async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::create_dir_all(project_dir.path().join("src")).expect("create src");
+
+    fs::write(
+        project_dir.path().join("src/alpha.rs"),
+        "pub fn alpha() {}\n",
+    )
+    .expect("alpha.rs");
+
+    fs::write(project_dir.path().join("src/beta.rs"), "pub fn beta() {}\n").expect("beta.rs");
+    fs::write(project_dir.path().join("shot.png"), TINY_PNG).expect("shot.png");
+
+    let captured = Arc::new(Mutex::new(Vec::new()));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(MockCaptureFactory {
+            captured: Arc::clone(&captured),
+        })),
+    )
+    .expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("RichComposer".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Composer Test".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    // Inject slash commands into ChatView slots to exercise `/` completion immediately.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 0,
+                to_revision: 1,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Commands(vec![
+                        SlashCommand {
+                            name: "review".to_string(),
+                            description: "Review current changes".to_string(),
+                        },
+                        SlashCommand {
+                            name: "compact".to_string(),
+                            description: "Summarize conversation context".to_string(),
+                        },
+                    ]),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Slash command completion (`/`, arrow down -> `/compact`, confirm).
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_some()
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()),
+        2
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.move_completion_for_test(1, cx);
+        composer.confirm_completion_for_test(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/compact "
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_none()
+    );
+
+    // 2. `@` file fuzzy search & chip insertion.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("inspect @alp", window, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if composer.read_with(visual_cx, |c, _| c.completion_item_count()) > 0 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_some()
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.confirm_completion_for_test(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "inspect "
+    );
+    assert!(visual_cx.debug_bounds("composer-ref-chip:0").is_some());
+
+    let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
+
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].relative_path, "src/alpha.rs");
+
+    // 3. Image attachment via file drop/picker + thumbnail removal + direct BlobStore attachment.
+    composer.update(visual_cx, |composer, cx| {
+        composer.attach_paths_for_test(vec![project_dir.path().join("shot.png")], cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if composer.read_with(visual_cx, |c, _| c.attachments_len()) == 1 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
+    assert!(visual_cx.debug_bounds("composer-att-thumb:0").is_some());
+
+    let remove_btn = visual_cx
+        .debug_bounds("composer-remove-att:0")
+        .expect("remove attachment button");
+
+    visual_cx.simulate_click(remove_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+
+    // Re-attach PNG bytes directly and submit the prompt.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if !captured.lock().is_empty() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let submissions = captured.lock().clone();
+
+    assert_eq!(submissions.len(), 1);
+    assert_eq!(submissions[0].text, "inspect");
+    assert_eq!(submissions[0].images.len(), 1);
+    assert_eq!(submissions[0].images[0].media_type, "image/png");
+    assert!(!submissions[0].images[0].base64_data.is_empty());
+    assert_eq!(submissions[0].references.len(), 1);
+    assert_eq!(submissions[0].references[0].relative_path, "src/alpha.rs");
+
+    // Draft and attachment strip must be cleared after submit.
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert!(composer.read_with(visual_cx, |c, _| c.references().is_empty()));
 }
