@@ -25,8 +25,9 @@ nmt_protocol.workspace = true
 nmt_storage.workspace = true
 parking_lot.workspace = true
 rmcp.workspace = true
-serde.workspace = true
+serde = { workspace = true }
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

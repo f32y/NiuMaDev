@@ -27,6 +27,7 @@ use crate::agent_client::{
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
+use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
 use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
@@ -60,19 +61,44 @@ pub trait AgentClientFactory: Send + Sync {
 
 pub struct DefaultAgentClientFactory {
     codex_pool: Arc<CodexProcessPool>,
+    dsh_pool: Arc<DshProcessPool>,
 }
 
 impl DefaultAgentClientFactory {
     pub fn new() -> Self {
-        Self::with_codex_pool(CodexProcessPool::new(Arc::new(ProcessCodexConnector)))
+        Self::with_pools(
+            CodexProcessPool::new(Arc::new(ProcessCodexConnector)),
+            DshProcessPool::new(Arc::new(ProcessDshConnector)),
+        )
     }
 
     pub fn with_codex_pool(codex_pool: Arc<CodexProcessPool>) -> Self {
-        Self { codex_pool }
+        Self::with_pools(
+            codex_pool,
+            DshProcessPool::new(Arc::new(ProcessDshConnector)),
+        )
+    }
+
+    pub fn with_dsh_pool(dsh_pool: Arc<DshProcessPool>) -> Self {
+        Self::with_pools(
+            CodexProcessPool::new(Arc::new(ProcessCodexConnector)),
+            dsh_pool,
+        )
+    }
+
+    pub fn with_pools(codex_pool: Arc<CodexProcessPool>, dsh_pool: Arc<DshProcessPool>) -> Self {
+        Self {
+            codex_pool,
+            dsh_pool,
+        }
     }
 
     pub fn codex_pool(&self) -> &Arc<CodexProcessPool> {
         &self.codex_pool
+    }
+
+    pub fn dsh_pool(&self) -> &Arc<DshProcessPool> {
+        &self.dsh_pool
     }
 }
 
@@ -125,9 +151,24 @@ impl AgentClientFactory for DefaultAgentClientFactory {
 
                     Ok((client as SharedAgentClient, events_rx))
                 }
-                ProviderOptions::Antigravity(_)
-                | ProviderOptions::Acp(_)
-                | ProviderOptions::Dsh(_) => {
+                ProviderOptions::Dsh(opts) => {
+                    let key = DshPoolKey {
+                        provider_id: request.provider.id.clone(),
+                        binary_path: opts.binary_path.clone(),
+                        home_path: opts.home_path.clone(),
+                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        extra_args: opts.extra_args.clone(),
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                        mcp_fingerprint: String::new(),
+                    };
+
+                    let server = self.dsh_pool.acquire(key, Vec::new());
+                    let (client, events_rx) = DshClient::new(server);
+
+                    Ok((client as SharedAgentClient, events_rx))
+                }
+                ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {
                     let launch = build_acp_launch_config(&request)?;
                     let (client, events_rx) = AcpClient::spawn(launch).await?;
 
@@ -140,6 +181,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.codex_pool.shutdown().await;
+            self.dsh_pool.shutdown().await;
         })
     }
 }
@@ -960,7 +1002,7 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
         }
         ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
             Err(RuntimeError::unsupported(format!(
-                "Provider backend '{}' is not yet implemented",
+                "Provider backend '{}' does not use ACP transport",
                 request.provider.kind().as_str()
             )))
         }
