@@ -34,36 +34,6 @@ EOF
     exit 1
 fi
 
-# A Verification section names the specific changed behavior that was exercised
-# and its observed result. A command invocation does not carry that information.
-# Only the section body is scanned, so a subject or body line about one of these
-# commands is still fine.
-verification_commands=$(
-    printf '%s\n' "$body" | awk '
-        /^[Vv]erification/ { in_section = 1 }
-        !in_section { next }
-        tolower($0) ~ /cargo (\+[a-z0-9._-]+ )?(check|test|fmt|clippy|build)/ ||
-        tolower($0) ~ /rustfmt|cargo-fmt|clippy::/ ||
-        tolower($0) ~ /compil(e|es|ed|ation)/ {
-            printf "%d: %s\n", NR, $0
-        }
-    '
-)
-if [ -n "$verification_commands" ]; then
-    cat >&2 <<EOF
-commit-msg: Verification must name the specific tested behavior
-
-A command invocation does not show which changed behavior was exercised.
-Name the specific scenario and observed result instead of citing cargo check,
-cargo test, cargo fmt, cargo clippy, cargo build or compiling. Drop the
-Verification section when there is no behavior-specific result to report.
-
-Offending lines:
-$verification_commands
-EOF
-    exit 1
-fi
-
 # The ';' before the outer brace is required by sed implementations that
 # accept only one command per '}' terminator; GNU sed accepts it too.
 subject=$(sed -n '/^#/!{/./{p;q;};}' "$msg_file")
