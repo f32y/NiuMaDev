@@ -1,0 +1,884 @@
+use std::f64::consts::PI;
+
+use gpui::{App, BoxShadow, Global, Hsla, Rgba, WindowAppearance, hsla, px};
+use nmt_protocol::id::ThemeId;
+use nmt_protocol::state::{
+    CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT,
+    TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT,
+    TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN,
+};
+use nmt_protocol::theme::{
+    CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
+    builtin_themes,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ThemeContrast {
+    #[default]
+    Default,
+    Strong,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MotionConfig {
+    pub reduce_motion: bool,
+    pub collapse_ms: u64,
+    pub dialog_ms: u64,
+    pub popover_ms: u64,
+    pub stream_fade_ms: u64,
+}
+
+impl MotionConfig {
+    pub const fn new(reduce_motion: bool) -> Self {
+        if reduce_motion {
+            Self {
+                reduce_motion: true,
+                collapse_ms: 0,
+                dialog_ms: 0,
+                popover_ms: 0,
+                stream_fade_ms: 0,
+            }
+        } else {
+            Self {
+                reduce_motion: false,
+                collapse_ms: 180,
+                dialog_ms: 200,
+                popover_ms: 160,
+                stream_fade_ms: 220,
+            }
+        }
+    }
+}
+
+impl Default for MotionConfig {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypographyScale {
+    pub chat_font_size: f32,
+    pub code_font_size: f32,
+    pub chat_line_height: f32,
+    pub terminal_font_size: f32,
+    pub terminal_line_height: f32,
+}
+
+impl TypographyScale {
+    pub fn new(chat_font_size: u8, terminal_font_size: u8, terminal_line_height: f32) -> Self {
+        let chat = chat_font_size.clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX);
+        let code = chat.saturating_sub(1).max(CHAT_FONT_SIZE_MIN);
+
+        let line_height = if chat <= 12 {
+            1.55
+        } else if chat <= 15 {
+            1.65
+        } else {
+            1.72
+        };
+
+        let term_size = terminal_font_size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
+
+        let term_line =
+            terminal_line_height.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
+
+        Self {
+            chat_font_size: f32::from(chat),
+            code_font_size: f32::from(code),
+            chat_line_height: line_height,
+            terminal_font_size: f32::from(term_size),
+            terminal_line_height: term_line,
+        }
+    }
+}
+
+impl Default for TypographyScale {
+    fn default() -> Self {
+        Self::new(
+            CHAT_FONT_SIZE_DEFAULT,
+            TERMINAL_FONT_SIZE_DEFAULT,
+            TERMINAL_LINE_HEIGHT_DEFAULT,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiffThemeColors {
+    pub add_bg: Hsla,
+    pub add_gutter: Hsla,
+    pub add_fg: Hsla,
+    pub del_bg: Hsla,
+    pub del_gutter: Hsla,
+    pub del_fg: Hsla,
+}
+
+/// Pre-resolved GPUI theme global. All CSS colors are parsed once on theme switch so
+/// view `render()` methods perform zero string parsing or color blending.
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub id: ThemeId,
+    pub name: String,
+    pub appearance: ThemeAppearance,
+    pub contrast: ThemeContrast,
+    pub bg_frame: Hsla,
+    pub bg_canvas: Hsla,
+    pub bg_panel: Hsla,
+    pub bg_control: Hsla,
+    pub bg_control_hover: Hsla,
+    pub bg_control_active: Hsla,
+    pub bg_code: Hsla,
+    pub bg_inline_code: Hsla,
+    pub border_subtle: Hsla,
+    pub border_strong: Hsla,
+    pub fg_primary: Hsla,
+    pub fg_muted: Hsla,
+    pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_soft: Hsla,
+    pub accent_border: Hsla,
+    pub accent_fg: Hsla,
+    pub ok: Hsla,
+    pub ok_soft: Hsla,
+    pub warn: Hsla,
+    pub warn_soft: Hsla,
+    pub danger: Hsla,
+    pub danger_soft: Hsla,
+    pub scrollbar_thumb: Hsla,
+    pub scrollbar_thumb_hover: Hsla,
+    pub scrollbar_thumb_active: Hsla,
+    pub backdrop_dialog: Hsla,
+    pub backdrop_lightbox: Hsla,
+    pub shadow_card: Vec<BoxShadow>,
+    pub shadow_pill: Vec<BoxShadow>,
+    pub shadow_dialog: Vec<BoxShadow>,
+    pub diff: DiffThemeColors,
+    pub motion: MotionConfig,
+    pub typography: TypographyScale,
+}
+
+impl Global for Theme {}
+
+pub trait ActiveTheme {
+    fn theme(&self) -> &Theme;
+}
+
+impl ActiveTheme for App {
+    fn theme(&self) -> &Theme {
+        self.global::<Theme>()
+    }
+}
+
+impl Theme {
+    pub fn init(cx: &mut App, appearance: WindowAppearance) {
+        let resolved = if is_dark_window(appearance) {
+            Self::default_dark()
+        } else {
+            Self::default_light()
+        };
+
+        cx.set_global(resolved);
+    }
+
+    pub fn default_light() -> Self {
+        let default_file = builtin_themes()
+            .into_iter()
+            .next()
+            .expect("builtin default theme exists");
+
+        Self::resolve(
+            &default_file,
+            ThemeAppearance::Light,
+            ThemeContrast::Default,
+            None,
+            DiffPalettePreference::FollowTheme,
+            MotionConfig::default(),
+            TypographyScale::default(),
+        )
+    }
+
+    pub fn default_dark() -> Self {
+        let default_file = builtin_themes()
+            .into_iter()
+            .next()
+            .expect("builtin default theme exists");
+
+        Self::resolve(
+            &default_file,
+            ThemeAppearance::Dark,
+            ThemeContrast::Default,
+            None,
+            DiffPalettePreference::FollowTheme,
+            MotionConfig::default(),
+            TypographyScale::default(),
+        )
+    }
+
+    pub fn resolve_builtin(
+        theme_id: &str,
+        appearance: ThemeAppearance,
+        contrast: ThemeContrast,
+        accent_override: Option<&str>,
+        diff_palette: DiffPalettePreference,
+    ) -> Self {
+        let themes = builtin_themes();
+
+        let selected = themes
+            .iter()
+            .find(|theme| theme.id.as_str() == theme_id)
+            .unwrap_or(&themes[0]);
+
+        Self::resolve(
+            selected,
+            appearance,
+            contrast,
+            accent_override,
+            diff_palette,
+            MotionConfig::default(),
+            TypographyScale::default(),
+        )
+    }
+
+    pub fn resolve(
+        file: &CustomThemeFile,
+        appearance: ThemeAppearance,
+        contrast: ThemeContrast,
+        accent_override: Option<&str>,
+        diff_palette: DiffPalettePreference,
+        motion: MotionConfig,
+        typography: TypographyScale,
+    ) -> Self {
+        let variant = pick_variant(file, appearance);
+        let is_dark = appearance == ThemeAppearance::Dark;
+
+        let fallback_frame = if is_dark {
+            hex_hsla(0x111317)
+        } else {
+            hex_hsla(0xf8f9fa)
+        };
+
+        let fallback_canvas = if is_dark {
+            hex_hsla(0x181b21)
+        } else {
+            hex_hsla(0xffffff)
+        };
+
+        let fallback_control = if is_dark {
+            hex_hsla(0x232730)
+        } else {
+            hex_hsla(0xf1f3f5)
+        };
+
+        let fallback_fg = if is_dark {
+            hex_hsla(0xf2f4f8)
+        } else {
+            hex_hsla(0x0a0a0c)
+        };
+
+        let fallback_muted = if is_dark {
+            hex_hsla(0x8e96a4)
+        } else {
+            hex_hsla(0x68707c)
+        };
+
+        let fallback_accent = if is_dark {
+            hex_hsla(0x5b9bf0)
+        } else {
+            hex_hsla(0x2f75c3)
+        };
+
+        let fallback_border = if is_dark {
+            hex_hsla(0x282d37)
+        } else {
+            hex_hsla(0xe6e8ec)
+        };
+
+        let fallback_border_strong = if is_dark {
+            hex_hsla(0x383f4d)
+        } else {
+            hex_hsla(0xd5d9e0)
+        };
+
+        let fallback_ok = if is_dark {
+            hex_hsla(0x22c55e)
+        } else {
+            hex_hsla(0x16a34a)
+        };
+
+        let fallback_warn = if is_dark {
+            hex_hsla(0xf59e0b)
+        } else {
+            hex_hsla(0xd97706)
+        };
+
+        let fallback_danger = if is_dark {
+            hex_hsla(0xef4444)
+        } else {
+            hex_hsla(0xdc2626)
+        };
+
+        let colors = &variant.colors;
+
+        let bg_frame = parse_css_color(&colors.bg_sidebar)
+            .or_else(|| parse_css_color(&colors.bg_app))
+            .unwrap_or(fallback_frame);
+
+        let bg_canvas = parse_css_color(&colors.bg_panel).unwrap_or(fallback_canvas);
+
+        let bg_control = colors
+            .bg_elevated
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_control);
+
+        let fg_primary = parse_css_color(&colors.fg_primary).unwrap_or(fallback_fg);
+
+        let mut fg_muted = colors
+            .fg_muted
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_muted);
+
+        let mut border_subtle = colors
+            .border_subtle
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_border);
+
+        let mut border_strong = colors
+            .border_strong
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_border_strong);
+
+        if contrast == ThemeContrast::Strong {
+            border_subtle =
+                blend_hsla(border_subtle, fg_primary, if is_dark { 0.22 } else { 0.16 });
+
+            border_strong =
+                blend_hsla(border_strong, fg_primary, if is_dark { 0.32 } else { 0.24 });
+
+            fg_muted = blend_hsla(fg_muted, fg_primary, 0.22);
+        }
+
+        let accent = accent_override
+            .and_then(parse_css_color)
+            .or_else(|| parse_css_color(&colors.accent))
+            .unwrap_or(fallback_accent);
+
+        let accent_fg = if accent_override.is_some() {
+            contrast_foreground(accent)
+        } else {
+            colors
+                .accent_fg
+                .as_deref()
+                .and_then(parse_css_color)
+                .unwrap_or_else(|| contrast_foreground(accent))
+        };
+
+        let accent_soft = colors
+            .accent_soft
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or_else(|| accent.opacity(if is_dark { 0.16 } else { 0.09 }));
+
+        let accent_border = accent.opacity(if is_dark { 0.45 } else { 0.38 });
+
+        let accent_hover = if is_dark {
+            blend_hsla(accent, hex_hsla(0xffffff), 0.10)
+        } else {
+            blend_hsla(accent, hex_hsla(0x000000), 0.10)
+        };
+
+        let bg_control_hover =
+            blend_hsla(bg_control, fg_primary, if is_dark { 0.08 } else { 0.05 });
+
+        let bg_control_active = if is_dark {
+            blend_hsla(bg_canvas, hex_hsla(0xffffff), 0.10)
+        } else {
+            hex_hsla(0xffffff)
+        };
+
+        let bg_code = variant
+            .code
+            .as_ref()
+            .and_then(|code| code.bg.as_deref())
+            .and_then(parse_css_color)
+            .unwrap_or_else(|| blend_hsla(bg_canvas, fg_primary, 0.04));
+
+        let bg_inline_code = blend_hsla(bg_control, accent, if is_dark { 0.08 } else { 0.05 });
+
+        let ok = colors
+            .ok
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_ok);
+
+        let warn = colors
+            .warn
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_warn);
+
+        let danger = colors
+            .danger
+            .as_deref()
+            .and_then(parse_css_color)
+            .unwrap_or(fallback_danger);
+
+        let scrollbar_thumb = fg_muted.opacity(if is_dark { 0.32 } else { 0.28 });
+        let scrollbar_thumb_hover = fg_muted.opacity(if is_dark { 0.52 } else { 0.48 });
+        let scrollbar_thumb_active = fg_muted.opacity(if is_dark { 0.72 } else { 0.68 });
+
+        let backdrop_dialog = hsla(0.0, 0.0, 0.0, if is_dark { 0.52 } else { 0.28 });
+        let backdrop_lightbox = hsla(0.0, 0.0, 0.0, 0.78);
+
+        let shadow_card = if is_dark {
+            vec![BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.32)).blur_radius(px(10.0))]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(10.0)),
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.04)).blur_radius(px(2.0)),
+            ]
+        };
+
+        let shadow_pill = if is_dark {
+            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.35)).blur_radius(px(3.0))]
+        } else {
+            vec![BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.08)).blur_radius(px(2.0))]
+        };
+
+        let shadow_dialog = if is_dark {
+            vec![BoxShadow::new(px(0.0), px(16.0), hsla(0.0, 0.0, 0.0, 0.55)).blur_radius(px(40.0))]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(16.0), hsla(0.0, 0.0, 0.0, 0.16)).blur_radius(px(40.0)),
+                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.06)).blur_radius(px(8.0)),
+            ]
+        };
+
+        let diff = resolve_diff_colors(variant.diff.as_ref(), diff_palette, appearance);
+
+        Self {
+            id: file.id.clone(),
+            name: file.name.clone(),
+            appearance,
+            contrast,
+            bg_frame,
+            bg_canvas,
+            bg_panel: bg_canvas,
+            bg_control,
+            bg_control_hover,
+            bg_control_active,
+            bg_code,
+            bg_inline_code,
+            border_subtle,
+            border_strong,
+            fg_primary,
+            fg_muted,
+            accent,
+            accent_hover,
+            accent_soft,
+            accent_border,
+            accent_fg,
+            ok,
+            ok_soft: ok.opacity(if is_dark { 0.16 } else { 0.11 }),
+            warn,
+            warn_soft: warn.opacity(if is_dark { 0.16 } else { 0.11 }),
+            danger,
+            danger_soft: danger.opacity(if is_dark { 0.16 } else { 0.11 }),
+            scrollbar_thumb,
+            scrollbar_thumb_hover,
+            scrollbar_thumb_active,
+            backdrop_dialog,
+            backdrop_lightbox,
+            shadow_card,
+            shadow_pill,
+            shadow_dialog,
+            diff,
+            motion,
+            typography,
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        self.appearance == ThemeAppearance::Dark
+    }
+
+    pub fn focus_ring(&self) -> Vec<BoxShadow> {
+        vec![BoxShadow::new(px(0.0), px(0.0), self.accent.opacity(0.35)).spread_radius(px(2.0))]
+    }
+}
+
+pub fn is_dark_window(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+fn pick_variant(file: &CustomThemeFile, appearance: ThemeAppearance) -> &ThemeVariantConfig {
+    match appearance {
+        ThemeAppearance::Light => file
+            .variants
+            .light
+            .as_ref()
+            .or(file.variants.dark.as_ref())
+            .expect("theme has at least one variant"),
+        ThemeAppearance::Dark => file
+            .variants
+            .dark
+            .as_ref()
+            .or(file.variants.light.as_ref())
+            .expect("theme has at least one variant"),
+    }
+}
+
+fn resolve_diff_colors(
+    theme_diff: Option<&ThemeDiffConfig>,
+    preference: DiffPalettePreference,
+    appearance: ThemeAppearance,
+) -> DiffThemeColors {
+    let is_dark = appearance == ThemeAppearance::Dark;
+
+    let classic = if is_dark {
+        DiffThemeColors {
+            add_bg: rgba_hsla(34, 197, 94, 0.13),
+            add_gutter: rgba_hsla(34, 197, 94, 0.22),
+            add_fg: hex_hsla(0x4ade80),
+            del_bg: rgba_hsla(239, 68, 68, 0.14),
+            del_gutter: rgba_hsla(239, 68, 68, 0.24),
+            del_fg: hex_hsla(0xf87171),
+        }
+    } else {
+        DiffThemeColors {
+            add_bg: rgba_hsla(22, 163, 74, 0.11),
+            add_gutter: rgba_hsla(22, 163, 74, 0.18),
+            add_fg: hex_hsla(0x15803d),
+            del_bg: rgba_hsla(220, 38, 38, 0.10),
+            del_gutter: rgba_hsla(220, 38, 38, 0.17),
+            del_fg: hex_hsla(0xb91c1c),
+        }
+    };
+
+    match preference {
+        DiffPalettePreference::GithubClassic => classic,
+        DiffPalettePreference::HighContrast => {
+            if is_dark {
+                DiffThemeColors {
+                    add_bg: rgba_hsla(34, 197, 94, 0.22),
+                    add_gutter: rgba_hsla(34, 197, 94, 0.35),
+                    add_fg: hex_hsla(0x86efac),
+                    del_bg: rgba_hsla(239, 68, 68, 0.23),
+                    del_gutter: rgba_hsla(239, 68, 68, 0.36),
+                    del_fg: hex_hsla(0xfca5a5),
+                }
+            } else {
+                DiffThemeColors {
+                    add_bg: rgba_hsla(22, 163, 74, 0.19),
+                    add_gutter: rgba_hsla(22, 163, 74, 0.30),
+                    add_fg: hex_hsla(0x166534),
+                    del_bg: rgba_hsla(220, 38, 38, 0.18),
+                    del_gutter: rgba_hsla(220, 38, 38, 0.28),
+                    del_fg: hex_hsla(0x991b1b),
+                }
+            }
+        }
+        DiffPalettePreference::ColorblindSafe => {
+            if is_dark {
+                DiffThemeColors {
+                    add_bg: rgba_hsla(59, 130, 246, 0.18),
+                    add_gutter: rgba_hsla(59, 130, 246, 0.28),
+                    add_fg: hex_hsla(0x60a5fa),
+                    del_bg: rgba_hsla(249, 115, 22, 0.18),
+                    del_gutter: rgba_hsla(249, 115, 22, 0.28),
+                    del_fg: hex_hsla(0xfb923c),
+                }
+            } else {
+                DiffThemeColors {
+                    add_bg: rgba_hsla(37, 99, 235, 0.12),
+                    add_gutter: rgba_hsla(37, 99, 235, 0.20),
+                    add_fg: hex_hsla(0x1d4ed8),
+                    del_bg: rgba_hsla(234, 88, 12, 0.12),
+                    del_gutter: rgba_hsla(234, 88, 12, 0.20),
+                    del_fg: hex_hsla(0xc2410c),
+                }
+            }
+        }
+        DiffPalettePreference::FollowTheme => {
+            let Some(diff) = theme_diff else {
+                return classic;
+            };
+
+            DiffThemeColors {
+                add_bg: diff
+                    .add_bg
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.add_bg),
+                add_gutter: diff
+                    .add_gutter
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.add_gutter),
+                add_fg: diff
+                    .add_fg
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.add_fg),
+                del_bg: diff
+                    .del_bg
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.del_bg),
+                del_gutter: diff
+                    .del_gutter
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.del_gutter),
+                del_fg: diff
+                    .del_fg
+                    .as_deref()
+                    .and_then(parse_css_color)
+                    .unwrap_or(classic.del_fg),
+            }
+        }
+    }
+}
+
+pub fn hex_hsla(hex: u32) -> Hsla {
+    let r = ((hex >> 16) & 0xff) as f32 / 255.0;
+    let g = ((hex >> 8) & 0xff) as f32 / 255.0;
+    let b = (hex & 0xff) as f32 / 255.0;
+
+    Rgba { r, g, b, a: 1.0 }.into()
+}
+
+pub fn rgba_hsla(r: u8, g: u8, b: u8, a: f32) -> Hsla {
+    Rgba {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: a.clamp(0.0, 1.0),
+    }
+    .into()
+}
+
+pub fn blend_hsla(base: Hsla, overlay: Hsla, ratio: f32) -> Hsla {
+    let t = ratio.clamp(0.0, 1.0);
+    let base_rgba: Rgba = base.into();
+    let over_rgba: Rgba = overlay.into();
+
+    Rgba {
+        r: base_rgba.r + (over_rgba.r - base_rgba.r) * t,
+        g: base_rgba.g + (over_rgba.g - base_rgba.g) * t,
+        b: base_rgba.b + (over_rgba.b - base_rgba.b) * t,
+        a: base_rgba.a + (over_rgba.a - base_rgba.a) * t,
+    }
+    .into()
+}
+
+pub fn contrast_foreground(surface: Hsla) -> Hsla {
+    let rgba: Rgba = surface.into();
+
+    let linearize = |channel: f32| {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+
+    let luminance =
+        0.2126 * linearize(rgba.r) + 0.7152 * linearize(rgba.g) + 0.0722 * linearize(rgba.b);
+
+    if luminance > 0.36 {
+        hex_hsla(0x0a0a0c)
+    } else {
+        hex_hsla(0xffffff)
+    }
+}
+
+pub fn parse_css_color(raw: &str) -> Option<Hsla> {
+    let trimmed = raw.trim();
+
+    if let Some(hex_body) = trimmed.strip_prefix('#') {
+        return parse_hex_hsla(hex_body);
+    }
+
+    let (func, rest) = trimmed.split_once('(')?;
+    let args = rest.strip_suffix(')')?.trim();
+
+    match func.to_ascii_lowercase().as_str() {
+        "rgb" | "rgba" => parse_rgb_hsla(args),
+        "hsl" | "hsla" => parse_hsl_hsla(args),
+        "oklch" => parse_oklch_hsla(args),
+        _ => None,
+    }
+}
+
+fn parse_hex_hsla(body: &str) -> Option<Hsla> {
+    if !body.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    let parse_nibble = |index: usize| -> Option<u8> {
+        let digit = u8::from_str_radix(&body[index..index + 1], 16).ok()?;
+
+        Some((digit << 4) | digit)
+    };
+
+    let parse_pair = |index: usize| u8::from_str_radix(&body[index..index + 2], 16).ok();
+
+    let (r, g, b, a) = match body.len() {
+        3 => (parse_nibble(0)?, parse_nibble(1)?, parse_nibble(2)?, 255),
+        4 => (
+            parse_nibble(0)?,
+            parse_nibble(1)?,
+            parse_nibble(2)?,
+            parse_nibble(3)?,
+        ),
+        6 => (parse_pair(0)?, parse_pair(2)?, parse_pair(4)?, 255),
+        8 => (
+            parse_pair(0)?,
+            parse_pair(2)?,
+            parse_pair(4)?,
+            parse_pair(6)?,
+        ),
+        _ => return None,
+    };
+
+    Some(rgba_hsla(r, g, b, f32::from(a) / 255.0))
+}
+
+fn parse_alpha(token: &str) -> Option<f32> {
+    if let Some(percent) = token.strip_suffix('%') {
+        Some((percent.parse::<f32>().ok()? / 100.0).clamp(0.0, 1.0))
+    } else {
+        Some(token.parse::<f32>().ok()?.clamp(0.0, 1.0))
+    }
+}
+
+fn parse_rgb_hsla(args: &str) -> Option<Hsla> {
+    let parts: Vec<&str> = args
+        .split(|ch: char| ch == ',' || ch == '/' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+
+    if parts.len() < 3 {
+        return None;
+    }
+
+    let r = (parts[0].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
+    let g = (parts[1].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
+    let b = (parts[2].parse::<f32>().ok()?.clamp(0.0, 255.0)) / 255.0;
+
+    let a = parts
+        .get(3)
+        .and_then(|token| parse_alpha(token))
+        .unwrap_or(1.0);
+
+    Some(Rgba { r, g, b, a }.into())
+}
+
+fn parse_hsl_hsla(args: &str) -> Option<Hsla> {
+    let parts: Vec<&str> = args
+        .split(|ch: char| ch == ',' || ch == '/' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+
+    if parts.len() < 3 {
+        return None;
+    }
+
+    let raw_h = parts[0]
+        .strip_suffix("deg")
+        .or_else(|| parts[0].strip_suffix("DEG"))
+        .unwrap_or(parts[0])
+        .parse::<f32>()
+        .ok()?;
+
+    let h = ((raw_h % 360.0) + 360.0) % 360.0 / 360.0;
+
+    let s = (parts[1]
+        .strip_suffix('%')
+        .unwrap_or(parts[1])
+        .parse::<f32>()
+        .ok()?
+        / 100.0)
+        .clamp(0.0, 1.0);
+
+    let l = (parts[2]
+        .strip_suffix('%')
+        .unwrap_or(parts[2])
+        .parse::<f32>()
+        .ok()?
+        / 100.0)
+        .clamp(0.0, 1.0);
+
+    let a = parts
+        .get(3)
+        .and_then(|token| parse_alpha(token))
+        .unwrap_or(1.0);
+
+    Some(hsla(h, s, l, a))
+}
+
+fn parse_oklch_hsla(args: &str) -> Option<Hsla> {
+    let parts: Vec<&str> = args
+        .split(|ch: char| ch == '/' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+
+    if parts.len() < 3 {
+        return None;
+    }
+
+    let lightness = if let Some(percent) = parts[0].strip_suffix('%') {
+        percent.parse::<f64>().ok()? / 100.0
+    } else {
+        parts[0].parse::<f64>().ok()?
+    };
+
+    let chroma = parts[1].parse::<f64>().ok()?;
+
+    let hue = parts[2]
+        .strip_suffix("deg")
+        .or_else(|| parts[2].strip_suffix("DEG"))
+        .unwrap_or(parts[2])
+        .parse::<f64>()
+        .ok()?;
+
+    let alpha = parts
+        .get(3)
+        .and_then(|token| parse_alpha(token))
+        .unwrap_or(1.0);
+
+    let radians = hue * PI / 180.0;
+    let axis_a = chroma * radians.cos();
+    let axis_b = chroma * radians.sin();
+    let l_root = lightness + 0.3963377774 * axis_a + 0.2158037573 * axis_b;
+    let m_root = lightness - 0.1055613458 * axis_a - 0.0638541728 * axis_b;
+    let s_root = lightness - 0.0894841775 * axis_a - 1.291485548 * axis_b;
+    let l = l_root * l_root * l_root;
+    let m = m_root * m_root * m_root;
+    let s = s_root * s_root * s_root;
+
+    let encode = |channel: f64| -> f32 {
+        let clamped = channel.clamp(0.0, 1.0);
+
+        let srgb = if clamped <= 0.0031308 {
+            12.92 * clamped
+        } else {
+            1.055 * clamped.powf(1.0 / 2.4) - 0.055
+        };
+
+        srgb as f32
+    };
+
+    let r = encode(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+    let g = encode(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+    let b = encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+
+    Some(Rgba { r, g, b, a: alpha }.into())
+}

@@ -7,6 +7,7 @@ use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowHandle, WindowOptions, point, px, size,
 };
+use nmt_ui::Theme;
 
 use crate::main_view::MainView;
 
@@ -49,6 +50,8 @@ pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandl
     let options = main_window_options(cx);
 
     cx.open_window(options, move |window, cx| {
+        Theme::init(cx, window.appearance());
+
         cx.new(|cx| MainView::new(started_at, window, cx))
     })
 }

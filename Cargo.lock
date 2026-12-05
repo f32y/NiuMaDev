@@ -3225,6 +3225,8 @@ dependencies = [
  "gpui_tokio",
  "mimalloc",
  "nmt_profiling",
+ "nmt_protocol",
+ "nmt_ui",
  "tracing",
 ]
 
@@ -3259,6 +3261,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "nmt_ui"
+version = "3.0.0-alpha.0"
+dependencies = [
+ "gpui",
+ "nmt_protocol",
 ]
 
 [[package]]

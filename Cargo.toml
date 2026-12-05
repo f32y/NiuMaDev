@@ -5,6 +5,7 @@ members = [
     "crates/profiling",
     "crates/protocol",
     "crates/storage",
+    "crates/ui",
     "tools/readability",
 ]
 default-members = [
@@ -47,6 +48,7 @@ mimalloc = "0.1.48"
 nmt_profiling = { path = "crates/profiling" }
 nmt_protocol = { path = "crates/protocol" }
 nmt_storage = { path = "crates/storage" }
+nmt_ui = { path = "crates/ui" }
 parking_lot = "0.12"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }

@@ -1,6 +1,6 @@
 //! Desktop application entry point and root window view.
 
-pub use crate::main_view::MainView;
+pub use crate::main_view::{MainView, PreviewSection};
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
@@ -14,12 +14,14 @@ mod window;
 use std::env;
 use std::time::Instant;
 
-use gpui::{App, frame_stats};
+use gpui::{App, WindowAppearance, frame_stats};
 use gpui_platform::application;
 #[cfg(test)]
 use mimalloc::MiMalloc;
 #[cfg(test)]
 use nmt_profiling::allocation::ProfilingAllocator;
+use nmt_protocol::state::ResolvedLocale;
+use nmt_ui::UiAssets;
 use tracing::error;
 
 #[cfg(test)]
@@ -33,19 +35,22 @@ pub fn run_application(started_at: Instant) {
         nmt_profiling::set_enabled(true);
     }
 
-    application().run(move |cx: &mut App| {
-        gpui_tokio::init(cx);
+    application()
+        .with_assets(UiAssets)
+        .run(move |cx: &mut App| {
+            gpui_tokio::init(cx);
+            nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
 
-        cx.set_smooth_wheel_scrolling(true);
+            cx.set_smooth_wheel_scrolling(true);
 
-        if let Err(err) = open_main_window(started_at, cx) {
-            error!(?err, "failed to open main window");
+            if let Err(err) = open_main_window(started_at, cx) {
+                error!(?err, "failed to open main window");
 
-            cx.quit();
+                cx.quit();
 
-            return;
-        }
+                return;
+            }
 
-        cx.activate(true);
-    });
+            cx.activate(true);
+        });
 }
