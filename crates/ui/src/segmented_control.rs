@@ -1,13 +1,20 @@
+use std::panic::Location;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    App, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AlignItems, AnyElement, App, AvailableSpace, Bounds, BoxShadow, Corners, Display, Edges,
+    Element, ElementId, FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, ParentElement, Pixels, RenderOnce, SharedString, Size, SpringConfig,
+    SpringState, StatefulInteractiveElement, Style, Styled, Window, div, point, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::theme::ActiveTheme;
+
+const SEGMENT_SPRING: SpringConfig = SpringConfig::new(760.0, 52.0, 1.0);
+const SEGMENT_EPSILON_PX: f32 = 0.25;
 
 type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
@@ -40,7 +47,7 @@ impl SegmentOption {
     }
 }
 
-/// Capsule segmented radio control with a crisp bordered white thumb on a soft neutral track.
+/// Capsule segmented radio control with a spring-animated sliding pill indicator.
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: SharedString,
@@ -74,16 +81,7 @@ impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
-        let mut track = div()
-            .id(self.id.clone())
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .h(px(32.0))
-            .p(px(2.0))
-            .rounded_full()
-            .bg(theme.bg_control)
-            .flex_shrink_0();
+        let mut children = Vec::with_capacity(self.options.len());
 
         for (index, option) in self.options.into_iter().enumerate() {
             let is_selected = index == self.selected_index;
@@ -107,20 +105,15 @@ impl RenderOnce for SegmentedControl {
                 .px(if icon_only { px(10.0) } else { px(12.0) })
                 .rounded_full()
                 .border_1()
+                .border_color(Hsla::transparent_black())
                 .text_size(px(13.0))
                 .text_color(fg)
                 .cursor_pointer();
 
             if is_selected {
-                item = item
-                    .bg(theme.bg_control_active)
-                    .border_color(theme.border_strong)
-                    .font_weight(FontWeight::MEDIUM)
-                    .shadow(theme.shadow_pill.clone());
+                item = item.font_weight(FontWeight::MEDIUM);
             } else {
-                item = item
-                    .border_color(Hsla::transparent_black())
-                    .hover(move |s| s.text_color(hover_fg));
+                item = item.hover(move |s| s.text_color(hover_fg));
             }
 
             if let Some(icon) = option.icon {
@@ -135,9 +128,258 @@ impl RenderOnce for SegmentedControl {
                 item = item.on_click(move |_event, window, cx| handler(&index, window, cx));
             }
 
-            track = track.child(item);
+            children.push(item.into_any_element());
         }
 
-        track
+        let debug_id = self.id.clone();
+
+        SegmentedTrackElement {
+            id: ElementId::from(self.id),
+            debug_id,
+            selected_index: self.selected_index,
+            track_bg: theme.bg_control,
+            pill_bg: theme.bg_control_active,
+            pill_border: theme.border_strong,
+            pill_shadow: theme.shadow_pill.clone(),
+            children,
+        }
+    }
+}
+
+struct SegmentedSpringState {
+    x_spring: SpringState,
+    w_spring: SpringState,
+    selected_index: usize,
+    animating: bool,
+    updated_at: Instant,
+}
+
+struct SegmentedLayoutState {
+    style: Style,
+    child_layout_ids: Vec<LayoutId>,
+}
+
+struct SegmentedPrepaintState {
+    pill: Option<AnyElement>,
+}
+
+struct SegmentedTrackElement {
+    id: ElementId,
+    debug_id: SharedString,
+    selected_index: usize,
+    track_bg: Hsla,
+    pill_bg: Hsla,
+    pill_border: Hsla,
+    pill_shadow: Vec<BoxShadow>,
+    children: Vec<AnyElement>,
+}
+
+impl Element for SegmentedTrackElement {
+    type RequestLayoutState = SegmentedLayoutState;
+
+    type PrepaintState = SegmentedPrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut child_layout_ids = Vec::with_capacity(self.children.len());
+
+        for child in &mut self.children {
+            child_layout_ids.push(child.request_layout(window, cx));
+        }
+
+        let style = Style {
+            display: Display::Flex,
+            align_items: Some(AlignItems::Center),
+            gap: Size::new(px(2.0).into(), px(2.0).into()),
+            size: Size {
+                height: px(32.0).into(),
+                ..Size::auto()
+            },
+            padding: Edges::all(px(2.0).into()),
+            flex_shrink: 0.0,
+            corner_radii: Corners {
+                top_left: px(9999.0).into(),
+                top_right: px(9999.0).into(),
+                bottom_right: px(9999.0).into(),
+                bottom_left: px(9999.0).into(),
+            },
+            background: Some(self.track_bg.into()),
+            ..Style::default()
+        };
+
+        let layout_id = window.request_layout(style.clone(), child_layout_ids.iter().copied(), cx);
+
+        (
+            layout_id,
+            SegmentedLayoutState {
+                style,
+                child_layout_ids,
+            },
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout_state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let selected_layout = layout_state
+            .child_layout_ids
+            .get(self.selected_index)
+            .or_else(|| layout_state.child_layout_ids.first())
+            .copied();
+
+        let pill = selected_layout.map(|target_layout_id| {
+            let target_bounds = window.layout_bounds(target_layout_id);
+            let target_x = f32::from(target_bounds.origin.x - bounds.origin.x);
+            let target_w = f32::from(target_bounds.size.width).max(1.0);
+            let pill_y = target_bounds.origin.y;
+            let pill_h = target_bounds.size.height;
+            let selected_index = self.selected_index;
+
+            let (current_x, current_w) = window.with_element_state(
+                global_id.expect("SegmentedTrackElement requires an ElementId"),
+                |prev: Option<SegmentedSpringState>, window| {
+                    let now = cx.background_executor().now();
+
+                    let mut state = prev.unwrap_or(SegmentedSpringState {
+                        x_spring: SpringState {
+                            position: target_x,
+                            velocity: 0.0,
+                        },
+                        w_spring: SpringState {
+                            position: target_w,
+                            velocity: 0.0,
+                        },
+                        selected_index,
+                        animating: false,
+                        updated_at: now,
+                    });
+
+                    if state.selected_index != selected_index {
+                        state.selected_index = selected_index;
+                        state.animating = true;
+                    }
+
+                    if cx.reduce_motion() || !state.animating {
+                        state.x_spring = SpringState {
+                            position: target_x,
+                            velocity: 0.0,
+                        };
+
+                        state.w_spring = SpringState {
+                            position: target_w,
+                            velocity: 0.0,
+                        };
+
+                        state.animating = false;
+                    } else {
+                        let elapsed = now.duration_since(state.updated_at).as_secs_f32();
+
+                        state.x_spring = SEGMENT_SPRING.step(state.x_spring, target_x, elapsed);
+                        state.w_spring = SEGMENT_SPRING.step(state.w_spring, target_w, elapsed);
+
+                        let x_done =
+                            SEGMENT_SPRING.is_settled(state.x_spring, target_x, SEGMENT_EPSILON_PX);
+
+                        let w_done =
+                            SEGMENT_SPRING.is_settled(state.w_spring, target_w, SEGMENT_EPSILON_PX);
+
+                        if x_done && w_done {
+                            state.x_spring = SpringState {
+                                position: target_x,
+                                velocity: 0.0,
+                            };
+
+                            state.w_spring = SpringState {
+                                position: target_w,
+                                velocity: 0.0,
+                            };
+
+                            state.animating = false;
+                        } else {
+                            window.request_animation_frame();
+                        }
+                    }
+
+                    state.updated_at = now;
+
+                    let coords = (state.x_spring.position, state.w_spring.position.max(1.0));
+
+                    (coords, state)
+                },
+            );
+
+            let debug_id = self.debug_id.clone();
+
+            let mut pill_el = div()
+                .debug_selector(move || format!("segmented-pill:{debug_id}"))
+                .w(px(current_w))
+                .h(pill_h)
+                .rounded_full()
+                .border_1()
+                .border_color(self.pill_border)
+                .bg(self.pill_bg)
+                .shadow(self.pill_shadow.clone())
+                .into_any_element();
+
+            let pill_origin = point(bounds.origin.x + px(current_x), pill_y);
+
+            pill_el.prepaint_as_root(
+                pill_origin,
+                Size::new(
+                    AvailableSpace::Definite(px(current_w)),
+                    AvailableSpace::Definite(pill_h),
+                ),
+                window,
+                cx,
+            );
+
+            pill_el
+        });
+
+        for child in &mut self.children {
+            child.prepaint(window, cx);
+        }
+
+        SegmentedPrepaintState { pill }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout_state: &mut Self::RequestLayoutState,
+        prepaint_state: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        layout_state.style.paint(bounds, window, cx, |window, cx| {
+            if let Some(pill) = prepaint_state.pill.as_mut() {
+                pill.paint(window, cx);
+            }
+
+            for child in &mut self.children {
+                child.paint(window, cx);
+            }
+        });
     }
 }

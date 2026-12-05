@@ -1,14 +1,20 @@
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnimationExt, AnimationPhase, App, ClickEvent, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, RenderOnce, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
+use crate::overlay_transition::TransformSurface;
 use crate::styled_ext::{Disableable, Selectable};
-use crate::theme::{ActiveTheme, hex_hsla};
+use crate::theme::{ActiveTheme, blend_hsla};
+
+const RADIO_SPRING: SpringConfig = SpringConfig::new(660.0, 38.0, 1.0);
+const RADIO_SIZE_PX: f32 = 16.0;
+const RADIO_DOT_SIZE_PX: f32 = 6.0;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Circular single-choice radio control with optional description subtitle.
+/// Circular single-choice radio control with spring dot pop transition and optional subtitle.
 #[derive(IntoElement)]
 pub struct Radio {
     id: ElementId,
@@ -66,24 +72,53 @@ impl Selectable for Radio {
 impl RenderOnce for Radio {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let off_bg = theme.bg_panel;
+        let on_bg = theme.accent;
+        let off_border = theme.border_strong;
+        let on_border = theme.accent;
+        let dot_color = theme.accent_fg;
+        let spring_id = (self.id.clone(), "spring");
 
-        let mut circle = div()
+        let circle = div()
             .flex()
             .items_center()
             .justify_center()
-            .size(px(16.0))
+            .size(px(RADIO_SIZE_PX))
             .rounded_full()
             .border_1()
-            .flex_shrink_0();
+            .flex_shrink_0()
+            .with_spring(
+                spring_id,
+                SpringAnimation::new(RADIO_SPRING)
+                    .to(self.selected)
+                    .with_epsilon(0.004),
+                move |circle, phase: AnimationPhase| {
+                    let progress = phase.0.clamp(0.0, 1.0);
+                    let bg = blend_hsla(off_bg, on_bg, progress);
+                    let border = blend_hsla(off_border, on_border, progress);
+                    let dot_scale = phase.0.clamp(0.0, 1.15);
+                    let dot_opacity = (progress * 1.8).clamp(0.0, 1.0);
 
-        if self.selected {
-            circle = circle
-                .bg(theme.accent)
-                .border_color(theme.accent)
-                .child(div().size(px(6.0)).rounded_full().bg(hex_hsla(0xffffff)));
-        } else {
-            circle = circle.bg(theme.bg_panel).border_color(theme.border_strong);
-        }
+                    let mut circle = circle.bg(bg).border_color(border);
+
+                    if dot_scale > 0.02 {
+                        let dot = div()
+                            .debug_selector(|| "radio-dot".to_string())
+                            .size(px(RADIO_DOT_SIZE_PX))
+                            .rounded_full()
+                            .bg(dot_color);
+
+                        circle = circle.child(
+                            TransformSurface::new(dot)
+                                .pivot(point(0.5, 0.5))
+                                .scale(dot_scale)
+                                .opacity(dot_opacity),
+                        );
+                    }
+
+                    circle
+                },
+            );
 
         let mut text_col = div().flex().flex_col().gap(px(2.0)).child(
             div()

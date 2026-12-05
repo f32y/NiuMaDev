@@ -9,9 +9,9 @@ use gpui::{
 };
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    AnimatedPresence, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone,
-    ToastViewport, ToggleSwitch,
+    AnimatedPresence, Checkbox, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
+    Radio, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView, TextInputEvent,
+    TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
 };
 
 #[gpui::test]
@@ -712,4 +712,367 @@ fn toast_queue_keeps_exiting_entry_until_exit_duration_and_snaps_under_reduce_mo
     queue.read_with(cx, |q, _| {
         assert!(!q.has_visible_entries());
     });
+}
+
+struct CheckboxSpringTestView {
+    checked: bool,
+}
+
+impl Render for CheckboxSpringTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p(px(12.0))
+            .child(Checkbox::new("anim-checkbox", self.checked).label("Confirm"))
+    }
+}
+
+#[gpui::test]
+fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let window = cx.open_window(size(px(260.0), px(100.0)), |_window, _cx| {
+        CheckboxSpringTestView { checked: false }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.checked = true;
+
+            cx.notify();
+        })
+        .expect("check checkbox");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(36));
+
+    let check_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        check_frames > 0,
+        "checking Checkbox should schedule spring animation frames"
+    );
+    assert!(
+        visual_cx.debug_bounds("checkbox-mark").is_some(),
+        "vector checkmark should appear while drawing in"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled Checkbox must not schedule idle frames"
+    );
+    assert!(visual_cx.debug_bounds("checkbox-mark").is_some());
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.checked = false;
+
+            cx.notify();
+        })
+        .expect("uncheck checkbox");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(36));
+
+    let uncheck_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        uncheck_frames > 0,
+        "unchecking Checkbox should schedule reverse spring frames"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+    assert!(visual_cx.debug_bounds("checkbox-mark").is_none());
+
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.checked = true;
+
+            cx.notify();
+        })
+        .expect("check under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip Checkbox animation frames"
+    );
+    assert!(visual_cx.debug_bounds("checkbox-mark").is_some());
+}
+
+struct RadioSpringTestView {
+    selected: usize,
+}
+
+impl Render for RadioSpringTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .gap(px(16.0))
+            .p(px(12.0))
+            .child(Radio::new("anim-radio-0", "Default", self.selected == 0))
+            .child(Radio::new("anim-radio-1", "Auto", self.selected == 1))
+    }
+}
+
+#[gpui::test]
+fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let window = cx.open_window(size(px(320.0), px(100.0)), |_window, _cx| {
+        RadioSpringTestView { selected: 0 }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+    assert!(visual_cx.debug_bounds("radio-dot").is_some());
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.selected = 1;
+
+            cx.notify();
+        })
+        .expect("select second radio");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(36));
+
+    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        frames > 0,
+        "switching Radio selection should schedule dot spring frames"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled Radio controls must not schedule idle frames"
+    );
+
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.selected = 0;
+
+            cx.notify();
+        })
+        .expect("switch radio under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip Radio animation frames"
+    );
+}
+
+struct SegmentedSpringTestView {
+    selected: usize,
+}
+
+impl Render for SegmentedSpringTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().p(px(12.0)).child(SegmentedControl::new(
+            "anim-seg",
+            vec![
+                SegmentOption::text("Enter"),
+                SegmentOption::text("Cmd+Enter"),
+            ],
+            self.selected,
+        ))
+    }
+}
+
+#[gpui::test]
+fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let window = cx.open_window(size(px(360.0), px(100.0)), |_window, _cx| {
+        SegmentedSpringTestView { selected: 0 }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "initial SegmentedControl mount must start settled"
+    );
+
+    let initial_pill = visual_cx
+        .debug_bounds("segmented-pill:anim-seg")
+        .expect("initial segmented pill bounds");
+
+    let x0 = f32::from(initial_pill.origin.x);
+    let w0 = f32::from(initial_pill.size.width);
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.selected = 1;
+
+            cx.notify();
+        })
+        .expect("select second segment");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(40));
+
+    let frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        frames > 0,
+        "switching SegmentedControl should schedule sliding pill frames"
+    );
+
+    let mid_pill = visual_cx
+        .debug_bounds("segmented-pill:anim-seg")
+        .expect("mid-flight segmented pill bounds");
+
+    let mid_x = f32::from(mid_pill.origin.x);
+    let mid_w = f32::from(mid_pill.size.width);
+
+    assert!(
+        mid_x > x0 + 2.0,
+        "pill x should slide right mid-flight: x0={x0}, mid_x={mid_x}"
+    );
+    assert!(
+        mid_w > w0 + 2.0,
+        "pill width should expand mid-flight for wider label: w0={w0}, mid_w={mid_w}"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled SegmentedControl must not schedule idle frames"
+    );
+
+    let settled_pill = visual_cx
+        .debug_bounds("segmented-pill:anim-seg")
+        .expect("settled segmented pill bounds");
+
+    let x1 = f32::from(settled_pill.origin.x);
+    let w1 = f32::from(settled_pill.size.width);
+
+    assert!(
+        x1 > mid_x,
+        "pill should finish sliding past mid_x={mid_x} to x1={x1}"
+    );
+    assert!(
+        w1 > w0 + 10.0,
+        "pill should match wider Cmd+Enter segment: w0={w0}, w1={w1}"
+    );
+
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.selected = 0;
+
+            cx.notify();
+        })
+        .expect("switch segment under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip SegmentedControl animation frames"
+    );
+
+    let snapped_pill = visual_cx
+        .debug_bounds("segmented-pill:anim-seg")
+        .expect("snapped segmented pill bounds");
+
+    assert!(
+        (f32::from(snapped_pill.origin.x) - x0).abs() < 0.5,
+        "reduce_motion must snap pill x back to {x0}, got {:?}",
+        snapped_pill.origin.x
+    );
+    assert!(
+        (f32::from(snapped_pill.size.width) - w0).abs() < 0.5,
+        "reduce_motion must snap pill width back to {w0}, got {:?}",
+        snapped_pill.size.width
+    );
 }
