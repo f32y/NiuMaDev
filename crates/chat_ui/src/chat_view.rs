@@ -37,6 +37,8 @@ const LIST_OVERDRAW_PX: f32 = 400.0;
 #[derive(Clone, Debug)]
 pub enum ChatViewEvent {
     CopyText(SharedString),
+    OpenFile(SharedString),
+    RevealFile(SharedString),
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -170,6 +172,7 @@ pub struct ChatView {
     expanded_tool_steps: HashSet<SharedString>,
     expanded_diff_footers: HashSet<SharedString>,
     expanded_diff_files: HashSet<SharedString>,
+    expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
@@ -263,6 +266,7 @@ impl ChatView {
             expanded_tool_steps: HashSet::new(),
             expanded_diff_footers: HashSet::new(),
             expanded_diff_files: HashSet::new(),
+            expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
             hovered_message_row: None,
             show_scroll_to_bottom: false,
@@ -1150,6 +1154,20 @@ impl ChatView {
         cx.notify();
     }
 
+    pub fn toggle_diff_body(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        if !self.expanded_diff_bodies.remove(&card_key) {
+            self.expanded_diff_bodies.insert(card_key.clone());
+        }
+
+        self.remeasure_row_by_prefix(&card_key);
+
+        cx.notify();
+    }
+
     pub fn toggle_code_block(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
@@ -1294,13 +1312,17 @@ impl ChatView {
                 let entity_group = entity.clone();
                 let entity_semantic = entity.clone();
                 let entity_step = entity.clone();
+                let entity_diff_body = entity.clone();
                 let entity_copy = entity.clone();
+                let entity_open = entity.clone();
+                let entity_reveal = entity.clone();
 
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: now_ms(),
                     expanded_groups: &self.expanded_work_groups,
                     collapsed_semantic_groups: &self.collapsed_semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,
+                    expanded_diff_bodies: &self.expanded_diff_bodies,
                     on_toggle_group: Some(Rc::new(move |key, _window, cx| {
                         entity_group.update(cx, |this, cx| {
                             this.toggle_work_group(key, cx);
@@ -1316,9 +1338,24 @@ impl ChatView {
                             this.toggle_tool_step(id, cx);
                         });
                     })),
+                    on_toggle_diff_body: Some(Rc::new(move |key, _window, cx| {
+                        entity_diff_body.update(cx, |this, cx| {
+                            this.toggle_diff_body(key, cx);
+                        });
+                    })),
                     on_copy_output: Some(Rc::new(move |text, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::CopyText(text));
+                        });
+                    })),
+                    on_open_file: Some(Rc::new(move |path, _window, cx| {
+                        entity_open.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenFile(path));
+                        });
+                    })),
+                    on_reveal_file: Some(Rc::new(move |path, _window, cx| {
+                        entity_reveal.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::RevealFile(path));
                         });
                     })),
                 };
@@ -1329,7 +1366,10 @@ impl ChatView {
                 let entity_toggle = entity.clone();
                 let entity_review = entity.clone();
                 let entity_file = entity.clone();
+                let entity_diff_body = entity.clone();
                 let entity_copy = entity.clone();
+                let entity_open = entity.clone();
+                let entity_reveal = entity.clone();
                 let entity_fork = entity.clone();
 
                 let show_actions =
@@ -1340,6 +1380,7 @@ impl ChatView {
                     show_actions,
                     expanded_diff_footers: &self.expanded_diff_footers,
                     expanded_diff_files: &self.expanded_diff_files,
+                    expanded_diff_bodies: &self.expanded_diff_bodies,
                     on_toggle_footer: Some(Rc::new(move |key, _window, cx| {
                         entity_toggle.update(cx, |this, cx| {
                             this.toggle_diff_footer(key, cx);
@@ -1355,9 +1396,24 @@ impl ChatView {
                             this.toggle_diff_file(file_key, cx);
                         });
                     })),
+                    on_toggle_diff_body: Some(Rc::new(move |card_key, _window, cx| {
+                        entity_diff_body.update(cx, |this, cx| {
+                            this.toggle_diff_body(card_key, cx);
+                        });
+                    })),
                     on_copy: Some(Rc::new(move |text, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::CopyText(text));
+                        });
+                    })),
+                    on_open_file: Some(Rc::new(move |path, _window, cx| {
+                        entity_open.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenFile(path));
+                        });
+                    })),
+                    on_reveal_file: Some(Rc::new(move |path, _window, cx| {
+                        entity_reveal.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::RevealFile(path));
                         });
                     })),
                     on_fork: Some(Rc::new(move |turn, _window, cx| {

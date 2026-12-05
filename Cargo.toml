@@ -49,6 +49,7 @@ gpui = { path = "../zed/crates/gpui" }
 gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../zed/crates/gpui_tokio" }
 hex = "0.4"
+imara-diff = "0.2"
 libc = "0.2"
 mach2 = "0.6"
 mimalloc = "0.1.48"

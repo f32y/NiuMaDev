@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
-    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
+    AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
-use crate::diff_stats::{DiffLineKind, FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
+use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::TurnFooterRow;
 
 /// Critically damped spring curve shared by message action bar fade-in and fade-out transitions.
@@ -28,10 +28,14 @@ pub struct TurnFooterRenderContext<'a> {
     pub show_actions: bool,
     pub expanded_diff_footers: &'a HashSet<SharedString>,
     pub expanded_diff_files: &'a HashSet<SharedString>,
+    pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub on_toggle_footer: Option<KeyToggleHandler>,
     pub on_review_footer: Option<KeyToggleHandler>,
     pub on_toggle_file: Option<KeyToggleHandler>,
+    pub on_toggle_diff_body: Option<KeyToggleHandler>,
     pub on_copy: Option<CopyTextHandler>,
+    pub on_open_file: Option<CopyTextHandler>,
+    pub on_reveal_file: Option<CopyTextHandler>,
     pub on_fork: Option<ForkTurnHandler>,
 }
 
@@ -272,7 +276,17 @@ fn render_diff_summary_card(
             file_list = file_list.child(file_header);
 
             if file_open {
-                file_list = file_list.child(render_inline_diff_preview(file, theme));
+                let diff_ctx = DiffCardRenderContext {
+                    card_key: file_key.clone(),
+                    expanded_all: ctx.expanded_diff_bodies.contains(&file_key),
+                    show_header: true,
+                    on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
+                    on_copy_patch: ctx.on_copy.as_ref().map(Rc::clone),
+                    on_open_file: ctx.on_open_file.as_ref().map(Rc::clone),
+                    on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
+                };
+
+                file_list = file_list.child(render_diff_card(file, &diff_ctx, cx));
             }
         }
 
@@ -280,80 +294,6 @@ fn render_diff_summary_card(
     }
 
     card.into_any_element()
-}
-
-/// Renders bounded unified diff lines for a single `FileDiffSummary`.
-pub fn render_inline_diff_preview(file: &FileDiffSummary, theme: &Theme) -> AnyElement {
-    let code_size = theme.typography.code_font_size;
-
-    let mut box_el = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .bg(theme.bg_code)
-        .border_t_1()
-        .border_color(theme.border_subtle)
-        .py(px(6.0))
-        .font_family("Menlo")
-        .text_size(px(code_size.min(12.0)))
-        .line_height(px(18.0));
-
-    for line in file.lines.iter().take(INITIAL_VISIBLE_DIFF_LINES) {
-        let (row_bg, marker, fg) = match line.kind {
-            DiffLineKind::Added => (theme.diff.add_bg, "+", theme.diff.add_fg),
-            DiffLineKind::Removed => (theme.diff.del_bg, "-", theme.diff.del_fg),
-            DiffLineKind::Context => (Hsla::transparent_black(), " ", theme.fg_secondary),
-        };
-
-        let line_no = line
-            .new_line
-            .or(line.old_line)
-            .map_or_else(String::new, |num| num.to_string());
-
-        box_el = box_el.child(
-            div()
-                .flex()
-                .items_start()
-                .w_full()
-                .bg(row_bg)
-                .px(px(10.0))
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w(px(30.0))
-                        .flex_shrink_0()
-                        .text_color(theme.fg_muted)
-                        .child(line_no),
-                )
-                .child(
-                    div()
-                        .w(px(10.0))
-                        .flex_shrink_0()
-                        .text_color(fg)
-                        .child(marker),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(theme.fg_primary)
-                        .child(line.text.clone()),
-                ),
-        );
-    }
-
-    if file.lines.len() > INITIAL_VISIBLE_DIFF_LINES || file.truncated {
-        box_el = box_el.child(
-            div()
-                .px(px(14.0))
-                .pt(px(4.0))
-                .text_size(px(11.5))
-                .text_color(theme.fg_muted)
-                .child("..."),
-        );
-    }
-
-    box_el.into_any_element()
 }
 
 fn render_micro_action_row(

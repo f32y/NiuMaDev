@@ -15,10 +15,11 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 gpui.workspace = true
+imara-diff.workspace = true
 nmt_protocol.workspace = true
 nmt_ui.workspace = true
+parking_lot.workspace = true
 pulldown-cmark.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-parking_lot.workspace = true

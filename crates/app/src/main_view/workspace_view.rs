@@ -397,6 +397,26 @@ impl WorkspaceView {
         }
     }
 
+    fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {
+        let candidate = PathBuf::from(raw_path.trim());
+
+        if candidate.is_absolute() {
+            return candidate;
+        }
+
+        if let Some(chat) = self.last_slice.active_chat.as_ref()
+            && !chat.cwd.trim().is_empty()
+        {
+            return PathBuf::from(&chat.cwd).join(&candidate);
+        }
+
+        if let Some(workspace) = self.last_slice.active_workspace.as_ref() {
+            return PathBuf::from(&workspace.root_path).join(&candidate);
+        }
+
+        candidate
+    }
+
     fn handle_chat_view_event(&mut self, event: &ChatViewEvent, cx: &mut Context<Self>) {
         match event {
             ChatViewEvent::CopyText(text) => {
@@ -405,6 +425,16 @@ impl WorkspaceView {
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
                 });
+            }
+            ChatViewEvent::OpenFile(raw_path) => {
+                let resolved = self.resolve_diff_path(raw_path.as_ref());
+
+                cx.open_with_system(&resolved);
+            }
+            ChatViewEvent::RevealFile(raw_path) => {
+                let resolved = self.resolve_diff_path(raw_path.as_ref());
+
+                cx.reveal_path(&resolved);
             }
             ChatViewEvent::ForkTurn { chat_id, .. } => {
                 let result = self

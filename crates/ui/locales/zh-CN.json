@@ -73,7 +73,12 @@
     "thought_label": "思考",
     "no_output": "无输出",
     "show_more_lines": "展开其余 %{count} 行",
-    "collapse_output": "收起"
+    "collapse_output": "收起",
+    "copy_patch": "复制补丁",
+    "open_file": "打开文件",
+    "reveal_file": "在访达中显示",
+    "unchanged_lines": "省略 %{count} 行未改动",
+    "diff_truncated": "差异内容过长，已截断显示"
   },
   "composer": {
     "placeholder_enter": "输入消息...（Enter 发送，Shift+Enter 换行）",

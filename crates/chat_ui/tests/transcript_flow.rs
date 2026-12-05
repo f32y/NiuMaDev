@@ -6,8 +6,10 @@ use gpui::{
     WindowAppearance, point, px,
 };
 use nmt_chat_ui::{
-    ChatView, ChatViewEvent, GrouperUpdate, MarkdownBlock, MessageActionTarget, PreparedRow,
-    TranscriptGrouper, compute_tool_diff_summary, format_exact_timestamp, parse_markdown_blocks,
+    ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, GrouperUpdate,
+    INITIAL_VISIBLE_DIFF_LINES, MarkdownBlock, MessageActionTarget, PreparedRow, TranscriptGrouper,
+    WorkStep, clear_diff_cache, compute_tool_diff_summary, diff_cache_stats,
+    format_exact_timestamp, parse_markdown_blocks,
 };
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
@@ -1163,5 +1165,269 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
             .debug_bounds("turn-interrupted:turn-interrupted-3")
             .is_some(),
         "Interrupted row must render even when cancelled before output"
+    );
+}
+
+#[test]
+fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
+    clear_diff_cache();
+
+    let mut old_lines = Vec::new();
+    let mut new_lines = Vec::new();
+
+    for idx in 1..=40 {
+        old_lines.push(format!("line {idx}"));
+        new_lines.push(format!("line {idx}"));
+    }
+
+    new_lines[2] = "line 3 edited".to_string();
+    new_lines[35] = "line 36 edited".to_string();
+
+    new_lines.push("line 41 added".to_string());
+
+    let diff = ToolDiff {
+        path: "src/engine.rs".to_string(),
+        old_text: Some(old_lines.join("\n")),
+        new_text: new_lines.join("\n"),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+    };
+
+    let summary = compute_tool_diff_summary(&diff);
+
+    assert_eq!(summary.added, 3);
+    assert_eq!(summary.deleted, 2);
+    assert!(
+        summary.lines.iter().any(
+            |line| matches!(line.kind, DiffLineKind::HunkSeparator { omitted } if omitted > 15)
+        ),
+        "distant hunks must emit a collapsed hunk separator with omitted count"
+    );
+
+    let patch = summary.to_unified_patch();
+
+    assert!(patch.starts_with("--- a/src/engine.rs\n+++ b/src/engine.rs\n"));
+    assert!(patch.contains("@@ "));
+    assert!(patch.contains("-line 3\n+line 3 edited\n"));
+    assert!(patch.contains("+line 41 added\n"));
+
+    // Grouping a turn with one edited ToolDiff computes WorkGroup and TurnDiffSummary through the
+    // shared cache, reusing the exact `Arc<Vec<DiffPreviewLine>>` without recomputing.
+    let before = diff_cache_stats();
+
+    let mut grouper = TranscriptGrouper::new();
+
+    let items = vec![
+        user_item("u1", 1, "Edit engine", 1_750_000_000_000),
+        tool_item(
+            "t1",
+            1,
+            ToolCallKind::Edit,
+            ToolCallStatus::Completed,
+            "Edit src/engine.rs",
+            Some(vec![diff]),
+            1_750_000_001_000,
+        ),
+        assistant_item("a1", 1, "Updated engine.", false, 1_750_000_002_000),
+    ];
+
+    grouper.reconcile(&items, &[], false);
+
+    let after = diff_cache_stats();
+
+    assert!(
+        after.hits >= before.hits + 2,
+        "WorkGroup and TurnDiffSummary must hit the shared diff cache"
+    );
+
+    let work_lines = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) => wg
+                .semantic_groups
+                .iter()
+                .flat_map(|sg| &sg.steps)
+                .find_map(|step| match step {
+                    WorkStep::Edit { summary, .. } => Some(Arc::clone(&summary.lines)),
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .expect("WorkGroup edit step");
+
+    let footer_lines = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::TurnFooter(footer) => footer
+                .diff_files
+                .first()
+                .map(|file| Arc::clone(&file.lines)),
+            _ => None,
+        })
+        .expect("TurnFooter diff file");
+
+    assert!(
+        Arc::ptr_eq(&work_lines, &footer_lines),
+        "WorkGroup and TurnDiffSummary must share the cached Arc line buffer"
+    );
+
+    // Push past DIFF_CACHE_CAPACITY and verify the LRU bound holds strictly.
+    for idx in 0..(DIFF_CACHE_CAPACITY + 24) {
+        let unique = ToolDiff {
+            path: format!("src/file_{idx}.rs"),
+            old_text: Some(format!("old {idx}")),
+            new_text: format!("new {idx}"),
+            change_kind: Some(ToolDiffChangeKind::Edited),
+            truncated: None,
+        };
+
+        let _ = compute_tool_diff_summary(&unique);
+    }
+
+    assert_eq!(diff_cache_stats().len, DIFF_CACHE_CAPACITY);
+}
+
+#[gpui::test]
+async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-diff-card");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let copied = Arc::new(Mutex::new(Vec::<String>::new()));
+    let copied_clone = Arc::clone(&copied);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event: &ChatViewEvent, _cx| {
+            if let ChatViewEvent::CopyText(text) = event {
+                copied_clone.lock().push(text.to_string());
+            }
+        })
+        .detach();
+    });
+
+    let added_lines: Vec<String> = (1..=220)
+        .map(|n| format!("pub fn line_{n}() {{}}"))
+        .collect();
+
+    let large_diff = ToolDiff {
+        path: "src/large.rs".to_string(),
+        old_text: None,
+        new_text: added_lines.join("\n"),
+        change_kind: Some(ToolDiffChangeKind::Added),
+        truncated: None,
+    };
+
+    let small_diff = ToolDiff {
+        path: "src/small.rs".to_string(),
+        old_text: Some("pub fn old_name() {}\n".to_string()),
+        new_text: "pub fn new_name() {}\n".to_string(),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+    };
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                items: vec![
+                    user_item("u1", 1, "Generate large file", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Create src/large.rs",
+                        Some(vec![large_diff, small_diff]),
+                        1_750_000_001_000,
+                    ),
+                    assistant_item("a1", 1, "Done.", false, 1_750_000_002_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Large Diff".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let footer_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => Some(footer.key.clone()),
+                _ => None,
+            })
+            .expect("turn footer key")
+    });
+
+    assert_eq!(footer_key.as_ref(), "turn-footer-1");
+
+    // Review button opens both the TurnDiffSummary and every file DiffCard.
+    pane.update(visual_cx, |pane, cx| {
+        pane.review_diff_footer(footer_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(INITIAL_VISIBLE_DIFF_LINES, 160);
+    assert!(
+        visual_cx
+            .debug_bounds("diff-card:turn-footer-1-file-0")
+            .is_some(),
+        "DiffCard must mount when TurnDiffSummary file is expanded"
+    );
+
+    let expand_bounds = visual_cx
+        .debug_bounds("diff-expand:turn-footer-1-file-0")
+        .expect("diff expand bar must appear for diffs over 160 lines");
+
+    let copy_bounds = visual_cx
+        .debug_bounds("diff-copy:turn-footer-1-file-1")
+        .expect("copy patch button must be rendered in visible DiffCard toolbar");
+
+    visual_cx.simulate_click(copy_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    {
+        let patches = copied.lock();
+
+        assert_eq!(patches.len(), 1);
+        assert!(patches[0].contains("--- a/src/small.rs"));
+        assert!(patches[0].contains("+++ b/src/small.rs"));
+        assert!(patches[0].contains("-pub fn old_name() {}"));
+        assert!(patches[0].contains("+pub fn new_name() {}"));
+    }
+
+    visual_cx.simulate_click(expand_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("diff-collapse:turn-footer-1-file-0")
+            .is_some(),
+        "clicking expand must reveal all diff lines and swap to collapse bar"
     );
 }

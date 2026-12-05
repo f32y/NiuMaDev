@@ -1,14 +1,27 @@
-//! Lightweight line-diff statistics, file type badges, and bounded inline diff previews.
+//! High-performance `imara-diff` line differ, shared 128-entry LRU cache, file type badges,
+//! and bounded unified diff hunk builder.
 
+use std::collections::VecDeque;
+use std::collections::hash_map::DefaultHasher;
+use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+use std::iter::Copied;
+use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
+use std::slice;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{Hsla, SharedString};
+use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmt_protocol::chat::{ToolDiff, ToolDiffChangeKind};
 use nmt_ui::{Theme, hex_hsla};
+use parking_lot::Mutex;
 
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;
-const MAX_STORED_DIFF_LINES: usize = 480;
+pub const DIFF_CACHE_CAPACITY: usize = 128;
+
+const DIFF_CONTEXT_LINES: usize = 3;
+const MAX_STORED_DIFF_LINES: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileBadgeTone {
@@ -162,6 +175,7 @@ pub enum DiffLineKind {
     Context,
     Added,
     Removed,
+    HunkSeparator { omitted: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +196,176 @@ pub struct FileDiffSummary {
     pub deleted: usize,
     pub truncated: bool,
     pub lines: Arc<Vec<DiffPreviewLine>>,
+}
+
+impl FileDiffSummary {
+    /// Formats the cached hunk preview into a standard unified diff patch for clipboard copy.
+    pub fn to_unified_patch(&self) -> String {
+        let mut out = String::with_capacity(self.lines.len().saturating_mul(48) + 64);
+
+        let old_header = if self.change_kind == ToolDiffChangeKind::Added {
+            "/dev/null".to_string()
+        } else {
+            format!("a/{}", self.path)
+        };
+
+        let new_header = if self.change_kind == ToolDiffChangeKind::Deleted {
+            "/dev/null".to_string()
+        } else {
+            format!("b/{}", self.path)
+        };
+
+        let _ = writeln!(out, "--- {old_header}");
+        let _ = writeln!(out, "+++ {new_header}");
+
+        for line in self.lines.iter() {
+            match line.kind {
+                DiffLineKind::HunkSeparator { .. } => {
+                    let _ = writeln!(out, "{}", line.text);
+                }
+                DiffLineKind::Context => {
+                    let _ = writeln!(out, " {}", line.text);
+                }
+                DiffLineKind::Added => {
+                    let _ = writeln!(out, "+{}", line.text);
+                }
+                DiffLineKind::Removed => {
+                    let _ = writeln!(out, "-{}", line.text);
+                }
+            }
+        }
+
+        out
+    }
+}
+
+/// Diagnostic snapshot of the process-wide shared diff cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffCacheStats {
+    pub len: usize,
+    pub hits: u64,
+    pub misses: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct DiffCacheKey {
+    sip_hash: u64,
+    fnv_hash: u64,
+    path_len: usize,
+    old_len: usize,
+    new_len: usize,
+    change_kind: Option<ToolDiffChangeKind>,
+    truncated: Option<bool>,
+}
+
+impl DiffCacheKey {
+    fn from_tool_diff(diff: &ToolDiff) -> Self {
+        let mut sip = DefaultHasher::new();
+
+        diff.path.hash(&mut sip);
+        diff.old_text.hash(&mut sip);
+        diff.new_text.hash(&mut sip);
+        diff.change_kind.hash(&mut sip);
+        diff.truncated.hash(&mut sip);
+
+        let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
+
+        fnv_mix(&mut fnv, diff.path.as_bytes());
+        fnv_mix(&mut fnv, &[0xff]);
+
+        if let Some(old) = &diff.old_text {
+            fnv_mix(&mut fnv, &[1]);
+            fnv_mix(&mut fnv, old.as_bytes());
+        } else {
+            fnv_mix(&mut fnv, &[0]);
+        }
+
+        fnv_mix(&mut fnv, &[0xfe]);
+        fnv_mix(&mut fnv, diff.new_text.as_bytes());
+
+        Self {
+            sip_hash: sip.finish(),
+            fnv_hash: fnv,
+            path_len: diff.path.len(),
+            old_len: diff.old_text.as_ref().map_or(0, String::len),
+            new_len: diff.new_text.len(),
+            change_kind: diff.change_kind,
+            truncated: diff.truncated,
+        }
+    }
+}
+
+fn fnv_mix(state: &mut u64, bytes: &[u8]) {
+    for &byte in bytes {
+        *state ^= u64::from(byte);
+        *state = state.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+}
+
+#[derive(Default)]
+struct SharedDiffCache {
+    entries: VecDeque<(DiffCacheKey, FileDiffSummary)>,
+    hits: u64,
+    misses: u64,
+}
+
+impl SharedDiffCache {
+    fn get(&mut self, key: &DiffCacheKey) -> Option<FileDiffSummary> {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == key) {
+            let entry = self.entries.remove(pos)?;
+            let summary = entry.1.clone();
+
+            self.entries.push_back(entry);
+
+            self.hits = self.hits.saturating_add(1);
+
+            return Some(summary);
+        }
+
+        self.misses = self.misses.saturating_add(1);
+
+        None
+    }
+
+    fn insert(&mut self, key: DiffCacheKey, summary: FileDiffSummary) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        }
+
+        if self.entries.len() >= DIFF_CACHE_CAPACITY {
+            self.entries.pop_front();
+        }
+
+        self.entries.push_back((key, summary));
+    }
+
+    fn stats(&self) -> DiffCacheStats {
+        DiffCacheStats {
+            len: self.entries.len(),
+            hits: self.hits,
+            misses: self.misses,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+static SHARED_DIFF_CACHE: LazyLock<Mutex<SharedDiffCache>> =
+    LazyLock::new(|| Mutex::new(SharedDiffCache::default()));
+
+/// Returns current entry count, hits, and misses for the shared `128`-entry diff cache.
+pub fn diff_cache_stats() -> DiffCacheStats {
+    SHARED_DIFF_CACHE.lock().stats()
+}
+
+/// Clears the shared diff cache and resets hit/miss counters (useful for deterministic tests).
+pub fn clear_diff_cache() {
+    SHARED_DIFF_CACHE.lock().clear();
 }
 
 pub fn short_display_path(raw: &str) -> SharedString {
@@ -211,7 +395,23 @@ pub fn short_display_path(raw: &str) -> SharedString {
     SharedString::from(trimmed.to_string())
 }
 
+/// Computes (or retrieves from the shared 128-entry LRU cache) the `imara-diff` line summary and
+/// collapsed hunk preview for `diff`.
 pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
+    let key = DiffCacheKey::from_tool_diff(diff);
+
+    if let Some(cached) = SHARED_DIFF_CACHE.lock().get(&key) {
+        return cached;
+    }
+
+    let summary = compute_tool_diff_uncached(diff);
+
+    SHARED_DIFF_CACHE.lock().insert(key, summary.clone());
+
+    summary
+}
+
+fn compute_tool_diff_uncached(diff: &ToolDiff) -> FileDiffSummary {
     let old_lines: Vec<&str> = diff
         .old_text
         .as_deref()
@@ -231,7 +431,7 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     });
 
     let (added, deleted, preview_lines, lines_truncated) =
-        compute_trimmed_diff(&old_lines, &new_lines);
+        compute_histogram_diff(&old_lines, &new_lines);
 
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
@@ -253,30 +453,76 @@ fn split_lines(text: &str) -> Vec<&str> {
     text.lines().collect()
 }
 
-fn compute_trimmed_diff(
+struct StrSliceSource<'a>(&'a [&'a str]);
+
+impl<'a> TokenSource for StrSliceSource<'a> {
+    type Token = &'a str;
+
+    type Tokenizer = Copied<slice::Iter<'a, &'a str>>;
+
+    fn tokenize(&self) -> Self::Tokenizer {
+        self.0.iter().copied()
+    }
+
+    fn estimate_tokens(&self) -> u32 {
+        self.0.len().min(u32::MAX as usize) as u32
+    }
+}
+
+struct RawHunk {
+    before: Range<usize>,
+    after: Range<usize>,
+}
+
+fn compute_histogram_diff(
     old_lines: &[&str],
     new_lines: &[&str],
 ) -> (usize, usize, Vec<DiffPreviewLine>, bool) {
-    let mut prefix = 0usize;
+    let input = InternedInput::new(StrSliceSource(old_lines), StrSliceSource(new_lines));
 
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+
+    diff.postprocess_lines(&input);
+
+    let raw_hunks: Vec<RawHunk> = diff
+        .hunks()
+        .map(|hunk| RawHunk {
+            before: hunk.before.start as usize..hunk.before.end as usize,
+            after: hunk.after.start as usize..hunk.after.end as usize,
+        })
+        .collect();
+
+    let mut total_added = 0usize;
+    let mut total_deleted = 0usize;
+
+    for hunk in &raw_hunks {
+        total_deleted += hunk.before.len();
+        total_added += hunk.after.len();
     }
 
-    let mut suffix = 0usize;
-
-    while suffix + prefix < old_lines.len()
-        && suffix + prefix < new_lines.len()
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
+    if raw_hunks.is_empty() {
+        return (0, 0, Vec::new(), false);
     }
 
-    let old_mid = &old_lines[prefix..old_lines.len() - suffix];
-    let new_mid = &new_lines[prefix..new_lines.len() - suffix];
+    // Group adjacent hunks whose unchanged gap fits within double the context window.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+
+    for (idx, hunk) in raw_hunks.iter().enumerate() {
+        if let Some(last_group) = groups.last_mut()
+            && let Some(&prev_idx) = last_group.last()
+        {
+            let prev = &raw_hunks[prev_idx];
+            let gap = hunk.before.start.saturating_sub(prev.before.end);
+
+            if gap <= DIFF_CONTEXT_LINES * 2 {
+                last_group.push(idx);
+
+                continue;
+            }
+        }
+
+        groups.push(vec![idx]);
+    }
 
     let mut preview = Vec::new();
     let mut truncated = false;
@@ -289,153 +535,99 @@ fn compute_trimmed_diff(
         }
     };
 
-    let ctx_before_start = prefix.saturating_sub(2);
+    let mut prev_old_end = 0usize;
 
-    for (idx, text) in old_lines
-        .iter()
-        .enumerate()
-        .take(prefix)
-        .skip(ctx_before_start)
-    {
-        push_line(DiffPreviewLine {
-            old_line: Some(idx + 1),
-            new_line: Some(idx + 1),
-            kind: DiffLineKind::Context,
-            text: SharedString::from((*text).to_string()),
-        });
-    }
+    for (group_idx, group) in groups.iter().enumerate() {
+        let first = &raw_hunks[group[0]];
+        let last = &raw_hunks[*group.last().expect("non-empty hunk group")];
 
-    // Use exact LCS for moderate hunks and fall back to bounded removed/added blocks for large ones.
-    let (added, deleted) = if old_mid.len().saturating_mul(new_mid.len()) <= 64_000 {
-        emit_lcs_hunk(old_mid, new_mid, prefix, &mut push_line)
-    } else {
-        for (offset, text) in old_mid.iter().enumerate() {
-            push_line(DiffPreviewLine {
-                old_line: Some(prefix + offset + 1),
-                new_line: None,
-                kind: DiffLineKind::Removed,
-                text: SharedString::from((*text).to_string()),
-            });
-        }
+        let group_old_start = first.before.start.saturating_sub(DIFF_CONTEXT_LINES);
+        let group_new_start = first.after.start.saturating_sub(DIFF_CONTEXT_LINES);
+        let group_old_end = (last.before.end + DIFF_CONTEXT_LINES).min(old_lines.len());
+        let group_new_end = (last.after.end + DIFF_CONTEXT_LINES).min(new_lines.len());
 
-        for (offset, text) in new_mid.iter().enumerate() {
-            push_line(DiffPreviewLine {
-                old_line: None,
-                new_line: Some(prefix + offset + 1),
-                kind: DiffLineKind::Added,
-                text: SharedString::from((*text).to_string()),
-            });
-        }
+        let omitted = group_old_start.saturating_sub(prev_old_end);
 
-        (new_mid.len(), old_mid.len())
-    };
+        if group_idx > 0 || omitted > 0 {
+            let old_count = group_old_end.saturating_sub(group_old_start);
+            let new_count = group_new_end.saturating_sub(group_new_start);
 
-    let old_suffix_start = old_lines.len() - suffix;
-    let new_suffix_start = new_lines.len() - suffix;
-    let ctx_after = suffix.min(2);
-
-    for offset in 0..ctx_after {
-        push_line(DiffPreviewLine {
-            old_line: Some(old_suffix_start + offset + 1),
-            new_line: Some(new_suffix_start + offset + 1),
-            kind: DiffLineKind::Context,
-            text: SharedString::from(old_lines[old_suffix_start + offset].to_string()),
-        });
-    }
-
-    (added, deleted, preview, truncated)
-}
-
-fn emit_lcs_hunk(
-    old_mid: &[&str],
-    new_mid: &[&str],
-    line_offset: usize,
-    push_line: &mut impl FnMut(DiffPreviewLine),
-) -> (usize, usize) {
-    let rows = old_mid.len();
-    let cols = new_mid.len();
-    let stride = cols + 1;
-
-    let mut table = vec![0u32; (rows + 1) * stride];
-
-    for i in (0..rows).rev() {
-        for j in (0..cols).rev() {
-            let cell = if old_mid[i] == new_mid[j] {
-                table[(i + 1) * stride + (j + 1)] + 1
+            let header_old_start = if old_count == 0 {
+                group_old_start
             } else {
-                table[(i + 1) * stride + j].max(table[i * stride + (j + 1)])
+                group_old_start + 1
             };
 
-            table[i * stride + j] = cell;
-        }
-    }
-
-    let mut i = 0usize;
-    let mut j = 0usize;
-    let mut added = 0usize;
-    let mut deleted = 0usize;
-
-    while i < rows && j < cols {
-        if old_mid[i] == new_mid[j] {
-            push_line(DiffPreviewLine {
-                old_line: Some(line_offset + i + 1),
-                new_line: Some(line_offset + j + 1),
-                kind: DiffLineKind::Context,
-                text: SharedString::from(old_mid[i].to_string()),
-            });
-
-            i += 1;
-            j += 1;
-        } else if table[(i + 1) * stride + j] >= table[i * stride + (j + 1)] {
-            deleted += 1;
-
-            push_line(DiffPreviewLine {
-                old_line: Some(line_offset + i + 1),
-                new_line: None,
-                kind: DiffLineKind::Removed,
-                text: SharedString::from(old_mid[i].to_string()),
-            });
-
-            i += 1;
-        } else {
-            added += 1;
+            let header_new_start = if new_count == 0 {
+                group_new_start
+            } else {
+                group_new_start + 1
+            };
 
             push_line(DiffPreviewLine {
                 old_line: None,
-                new_line: Some(line_offset + j + 1),
-                kind: DiffLineKind::Added,
-                text: SharedString::from(new_mid[j].to_string()),
+                new_line: None,
+                kind: DiffLineKind::HunkSeparator { omitted },
+                text: SharedString::from(format!(
+                    "@@ -{header_old_start},{old_count} +{header_new_start},{new_count} @@"
+                )),
+            });
+        }
+
+        let mut old_cursor = group_old_start;
+        let mut new_cursor = group_new_start;
+
+        for &hunk_idx in group {
+            let hunk = &raw_hunks[hunk_idx];
+
+            while old_cursor < hunk.before.start && new_cursor < hunk.after.start {
+                push_line(DiffPreviewLine {
+                    old_line: Some(old_cursor + 1),
+                    new_line: Some(new_cursor + 1),
+                    kind: DiffLineKind::Context,
+                    text: SharedString::from(old_lines[old_cursor].to_string()),
+                });
+
+                old_cursor += 1;
+                new_cursor += 1;
+            }
+
+            for idx in hunk.before.clone() {
+                push_line(DiffPreviewLine {
+                    old_line: Some(idx + 1),
+                    new_line: None,
+                    kind: DiffLineKind::Removed,
+                    text: SharedString::from(old_lines[idx].to_string()),
+                });
+            }
+
+            for idx in hunk.after.clone() {
+                push_line(DiffPreviewLine {
+                    old_line: None,
+                    new_line: Some(idx + 1),
+                    kind: DiffLineKind::Added,
+                    text: SharedString::from(new_lines[idx].to_string()),
+                });
+            }
+
+            old_cursor = hunk.before.end;
+            new_cursor = hunk.after.end;
+        }
+
+        while old_cursor < group_old_end && new_cursor < group_new_end {
+            push_line(DiffPreviewLine {
+                old_line: Some(old_cursor + 1),
+                new_line: Some(new_cursor + 1),
+                kind: DiffLineKind::Context,
+                text: SharedString::from(old_lines[old_cursor].to_string()),
             });
 
-            j += 1;
+            old_cursor += 1;
+            new_cursor += 1;
         }
+
+        prev_old_end = group_old_end;
     }
 
-    while i < rows {
-        deleted += 1;
-
-        push_line(DiffPreviewLine {
-            old_line: Some(line_offset + i + 1),
-            new_line: None,
-            kind: DiffLineKind::Removed,
-            text: SharedString::from(old_mid[i].to_string()),
-        });
-
-        i += 1;
-    }
-
-    while j < cols {
-        added += 1;
-
-        push_line(DiffPreviewLine {
-            old_line: None,
-            new_line: Some(line_offset + j + 1),
-            kind: DiffLineKind::Added,
-            text: SharedString::from(new_mid[j].to_string()),
-        });
-
-        j += 1;
-    }
-
-    (added, deleted)
+    (total_added, total_deleted, preview, truncated)
 }

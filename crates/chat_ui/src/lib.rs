@@ -1,9 +1,13 @@
 pub use crate::chat_view::{
     ChatView, ChatViewEvent, HISTORY_PREFETCH_THRESHOLD_PX, MessageActionTarget, PatchApplySummary,
 };
+pub use crate::diff_card::{
+    DiffCardRenderContext, DiffCardTextHandler, DiffCardToggleHandler, render_diff_card,
+};
 pub use crate::diff_stats::{
-    DiffLineKind, DiffPreviewLine, FileBadgeTone, FileDiffSummary, FileExtBadge,
-    INITIAL_VISIBLE_DIFF_LINES, compute_tool_diff_summary, short_display_path,
+    DIFF_CACHE_CAPACITY, DiffCacheStats, DiffLineKind, DiffPreviewLine, FileBadgeTone,
+    FileDiffSummary, FileExtBadge, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
+    compute_tool_diff_summary, diff_cache_stats, short_display_path,
 };
 pub use crate::diff_summary::format_exact_timestamp;
 pub use crate::grouper::{
@@ -19,6 +23,7 @@ pub use crate::markdown::{
 };
 
 pub mod chat_view;
+pub mod diff_card;
 pub mod diff_stats;
 pub mod diff_summary;
 pub mod grouper;

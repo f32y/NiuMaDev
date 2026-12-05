@@ -10,7 +10,7 @@ use gpui::{
 use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmt_ui::{ActiveTheme, Icon, IconName, ShimmerText, Spinner, Theme, tr};
 
-use crate::diff_summary::render_inline_diff_preview;
+use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
@@ -24,10 +24,14 @@ pub struct WorkGroupRenderContext<'a> {
     pub expanded_groups: &'a HashSet<SharedString>,
     pub collapsed_semantic_groups: &'a HashSet<SharedString>,
     pub expanded_steps: &'a HashSet<SharedString>,
+    pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub on_toggle_group: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
     pub on_toggle_step: Option<WorkToggleHandler>,
+    pub on_toggle_diff_body: Option<WorkToggleHandler>,
     pub on_copy_output: Option<WorkCopyHandler>,
+    pub on_open_file: Option<WorkCopyHandler>,
+    pub on_reveal_file: Option<WorkCopyHandler>,
 }
 
 /// Renders a frameless 3-state WorkGroup (Streaming shimmer + 1 live line, Settled collapsed
@@ -484,6 +488,16 @@ fn render_work_step(
             let mut col = div().flex().flex_col().gap(px(4.0)).w_full().child(row);
 
             if is_open {
+                let diff_ctx = DiffCardRenderContext {
+                    card_key: id.clone(),
+                    expanded_all: ctx.expanded_diff_bodies.contains(id),
+                    show_header: true,
+                    on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
+                    on_copy_patch: ctx.on_copy_output.as_ref().map(Rc::clone),
+                    on_open_file: ctx.on_open_file.as_ref().map(Rc::clone),
+                    on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
+                };
+
                 col = col.child(
                     div()
                         .w_full()
@@ -491,7 +505,7 @@ fn render_work_step(
                         .border_1()
                         .border_color(theme.border_subtle)
                         .overflow_hidden()
-                        .child(render_inline_diff_preview(summary, theme)),
+                        .child(render_diff_card(summary, &diff_ctx, cx)),
                 );
             }
 
