@@ -19,6 +19,7 @@ use nmt_ui::{
 use super::ShellOverlayState;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
+use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
 
 const ACCENT_SWATCHES: &[&str] = &["#2F75C3", "#10B981", "#8B5CF6", "#F59E0B", "#F43F5E"];
 
@@ -172,11 +173,7 @@ impl SettingsDialog {
         let store_trust = self.store.clone();
         let store_motion = self.store.clone();
 
-        let send_shortcut_label = if cfg!(target_os = "macos") {
-            "Cmd+Enter"
-        } else {
-            "Ctrl+Enter"
-        };
+        let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
 
         SettingGroup::new()
             .row(
@@ -187,7 +184,7 @@ impl SettingsDialog {
                             "settings-send-key",
                             vec![
                                 SegmentOption::text("Enter"),
-                                SegmentOption::text(send_shortcut_label),
+                                SegmentOption::text(send_mod_label),
                             ],
                             send_index,
                         )
@@ -631,11 +628,7 @@ impl Render for SettingsDialog {
         let overlays_close = self.overlays.clone();
         let overlays_esc = self.overlays.clone();
 
-        let shortcut_key = if cfg!(target_os = "macos") {
-            "Cmd+,"
-        } else {
-            "Ctrl+,"
-        };
+        let shortcut_key = shortcut_display_label(ACTION_NAV_OPEN_SETTINGS, cx);
 
         let mut nav_list = div().flex().flex_col().gap(px(2.0)).flex_1().px(px(10.0));
 
@@ -704,6 +697,25 @@ impl Render for SettingsDialog {
             SettingsSection::Diagnostics => self.render_diagnostics(cx),
         };
 
+        let mut sidebar_footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(14.0))
+            .py(px(12.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "nav.settings")),
+            );
+
+        if let Some(key_label) = shortcut_key {
+            sidebar_footer = sidebar_footer.child(Kbd::new(key_label));
+        }
+
         let sidebar = div()
             .flex()
             .flex_col()
@@ -736,23 +748,7 @@ impl Render for SettingsDialog {
                     ),
             )
             .child(nav_list)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.border_subtle)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "nav.settings")),
-                    )
-                    .child(Kbd::new(shortcut_key)),
-            );
+            .child(sidebar_footer);
 
         let content = div()
             .flex()

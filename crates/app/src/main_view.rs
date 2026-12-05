@@ -15,8 +15,8 @@ use std::env;
 use std::time::Instant;
 
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
+    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
     SpringConfig, SpringPlayback, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
@@ -37,6 +37,10 @@ use crate::app_store::{
     ShellLayoutSlice,
 };
 use crate::runtime_bridge::RuntimeBridge;
+use crate::shortcuts::{
+    AddWorkspace, NavigateBack, NavigateForward, NewChat, OpenSettings, QuickSearch,
+    ToggleAppearance, ToggleSidebar,
+};
 use crate::window::TITLEBAR_HEIGHT;
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
@@ -189,6 +193,7 @@ impl ShellOverlayState {
 
 /// Top-level application view hosted by the main desktop window.
 pub struct MainView {
+    focus_handle: FocusHandle,
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     layout_slice: ShellLayoutSlice,
@@ -305,6 +310,15 @@ impl MainView {
                 });
             }
 
+            let any_was_open =
+                this.add_workspace_was_open || this.quick_search_was_open || this.settings_was_open;
+
+            let any_is_open = add_ws_open || search_open || settings_open;
+
+            if any_was_open && !any_is_open {
+                window.focus(&this.focus_handle, cx);
+            }
+
             this.add_workspace_was_open = add_ws_open;
             this.quick_search_was_open = search_open;
             this.settings_was_open = settings_open;
@@ -353,7 +367,12 @@ impl MainView {
             });
         });
 
+        let focus_handle = cx.focus_handle();
+
+        window.focus(&focus_handle, cx);
+
         Self {
+            focus_handle,
             store,
             overlays,
             layout_slice,
@@ -438,6 +457,31 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn settings_dialog(&self) -> &Entity<SettingsDialog> {
         &self.settings_dialog
+    }
+
+    fn create_chat_or_prompt_workspace(&self, cx: &mut Context<Self>) {
+        if self.store.read(cx).workspaces().is_empty() {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.open_add_workspace(cx);
+            });
+
+            return;
+        }
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.create_chat(None, None, None, cx));
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    "Failed to create conversation",
+                    Some(err.to_string().into()),
+                    cx,
+                );
+            });
+        }
     }
 
     fn browse_workspace_directory(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -726,6 +770,12 @@ impl MainView {
     }
 }
 
+impl Focusable for MainView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -821,38 +871,53 @@ impl Render for MainView {
             .size_full()
             .bg(theme.bg_frame)
             .text_color(theme.fg_primary)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                if !event.keystroke.modifiers.secondary(cx) {
-                    return;
-                }
-
-                if event.keystroke.key.eq_ignore_ascii_case("k") {
-                    cx.stop_propagation();
-
-                    this.overlays.update(cx, |overlays, cx| {
-                        if overlays.is_quick_search_open() {
-                            overlays.dismiss_dialogs(cx);
-                        } else {
-                            overlays.open_quick_search(cx);
-                        }
-                    });
-                } else if event.keystroke.key.eq_ignore_ascii_case("b") {
-                    cx.stop_propagation();
-
-                    this.store.update(cx, |store, cx| {
-                        store.toggle_sidebar(cx);
-                    });
-                } else if event.keystroke.key == "," {
-                    cx.stop_propagation();
-
-                    this.overlays.update(cx, |overlays, cx| {
-                        if overlays.is_settings_open() {
-                            overlays.dismiss_dialogs(cx);
-                        } else {
-                            overlays.open_settings(cx);
-                        }
-                    });
-                }
+            .track_focus(&self.focus_handle)
+            .key_context("Workspace")
+            .on_action(cx.listener(|this, _: &QuickSearch, _window, cx| {
+                this.overlays.update(cx, |overlays, cx| {
+                    if overlays.is_quick_search_open() {
+                        overlays.dismiss_dialogs(cx);
+                    } else {
+                        overlays.open_quick_search(cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _window, cx| {
+                this.overlays.update(cx, |overlays, cx| {
+                    if overlays.is_settings_open() {
+                        overlays.dismiss_dialogs(cx);
+                    } else {
+                        overlays.open_settings(cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.toggle_sidebar(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAppearance, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.toggle_quick_appearance(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, _window, cx| {
+                this.create_chat_or_prompt_workspace(cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddWorkspace, _window, cx| {
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.open_add_workspace(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBack, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.go_back(cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForward, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.go_forward(cx);
+                });
             }))
             .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
             .child(body)

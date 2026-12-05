@@ -1,0 +1,123 @@
+//! Native application menu bar construction and app-level window/lifecycle action handlers.
+
+use gpui::{App, Menu, MenuItem, OperatingSystem, OsAction, SystemMenuType};
+use nmt_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr};
+
+use crate::shortcuts::{
+    AddWorkspace, CloseWindow, Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat,
+    OpenSettings, QuickSearch, Quit, ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar,
+    Zoom,
+};
+
+/// Registers global application and window chrome action handlers that remain reachable
+/// regardless of focus state.
+pub fn register_app_actions(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        cx.quit();
+    });
+
+    cx.on_action(|_: &Hide, cx| {
+        cx.hide();
+    });
+
+    cx.on_action(|_: &HideOthers, cx| {
+        cx.hide_other_apps();
+    });
+
+    cx.on_action(|_: &ShowAll, cx| {
+        cx.unhide_other_apps();
+    });
+
+    cx.on_action(|_: &CloseWindow, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| {
+                window.remove_window();
+            });
+        }
+
+        if cx.platform_info().os != OperatingSystem::Mac && cx.windows().is_empty() {
+            cx.quit();
+        }
+    });
+
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| {
+                window.minimize_window();
+            });
+        }
+    });
+
+    cx.on_action(|_: &Zoom, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| {
+                window.zoom_window();
+            });
+        }
+    });
+
+    cx.on_action(|_: &ToggleFullScreen, cx| {
+        if let Some(window) = cx.active_window() {
+            let _ = window.update(cx, |_, window, _| {
+                window.toggle_fullscreen();
+            });
+        }
+    });
+}
+
+/// Builds the localized native menu bar tree backed by GPUI's keymap and action validation.
+pub fn build_app_menus(cx: &App) -> Vec<Menu> {
+    vec![
+        Menu::new("NiumaTerm").items([
+            MenuItem::action(tr!(cx, "menu.settings_ellipsis"), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::os_submenu(tr!(cx, "menu.services"), SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.hide"), Hide),
+            MenuItem::action(tr!(cx, "menu.hide_others"), HideOthers),
+            MenuItem::action(tr!(cx, "menu.show_all"), ShowAll),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.quit"), Quit),
+        ]),
+        Menu::new(tr!(cx, "menu.file")).items([
+            MenuItem::action(tr!(cx, "menu.new_chat"), NewChat),
+            MenuItem::action(tr!(cx, "menu.add_workspace"), AddWorkspace),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.close_window"), CloseWindow),
+        ]),
+        Menu::new(tr!(cx, "menu.edit")).items([
+            MenuItem::os_action(tr!(cx, "menu.undo"), EditUndo, OsAction::Undo),
+            MenuItem::os_action(tr!(cx, "menu.redo"), EditRedo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(tr!(cx, "menu.cut"), EditCut, OsAction::Cut),
+            MenuItem::os_action(tr!(cx, "menu.copy"), EditCopy, OsAction::Copy),
+            MenuItem::os_action(tr!(cx, "menu.paste"), EditPaste, OsAction::Paste),
+            MenuItem::os_action(
+                tr!(cx, "menu.select_all"),
+                EditSelectAll,
+                OsAction::SelectAll,
+            ),
+        ]),
+        Menu::new(tr!(cx, "menu.view")).items([
+            MenuItem::action(tr!(cx, "menu.quick_search"), QuickSearch),
+            MenuItem::action(tr!(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(tr!(cx, "menu.toggle_appearance"), ToggleAppearance),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.back"), NavigateBack),
+            MenuItem::action(tr!(cx, "menu.forward"), NavigateForward),
+            MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.toggle_full_screen"), ToggleFullScreen),
+        ]),
+        Menu::new(tr!(cx, "menu.window")).items([
+            MenuItem::action(tr!(cx, "menu.minimize"), Minimize),
+            MenuItem::action(tr!(cx, "menu.zoom"), Zoom),
+        ]),
+    ]
+}
+
+/// Synchronizes the native menu bar on platforms that host a global system menu bar.
+pub fn refresh_app_menus(cx: &mut App) {
+    if cx.platform_info().os == OperatingSystem::Mac {
+        cx.set_menus(build_app_menus(cx));
+    }
+}

@@ -5,7 +5,19 @@ pub use crate::app_store::{
     NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
 };
 pub use crate::main_view::MainView;
+pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
+pub use crate::shortcuts::{
+    ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, ACTION_APP_QUIT, ACTION_CHAT_NEW, ACTION_NAV_BACK,
+    ACTION_NAV_FORWARD, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH,
+    ACTION_NAV_TOGGLE_SIDEBAR, ACTION_VIEW_TOGGLE_APPEARANCE, ACTION_WINDOW_CLOSE,
+    ACTION_WINDOW_MINIMIZE, ACTION_WINDOW_TOGGLE_FULL_SCREEN, ACTION_WORKSPACE_ADD,
+    ActiveShortcuts, AddWorkspace, CloseWindow, Hide, HideOthers, Minimize, NavigateBack,
+    NavigateForward, NewChat, OpenSettings, PlatformShortcut, QuickSearch, Quit, SHORTCUT_SPECS,
+    ShortcutCategory, ShortcutSpec, ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar,
+    Zoom, apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec,
+    resolve_shortcut_for_os, send_shortcut_label, shortcut_display_label,
+};
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
@@ -15,9 +27,12 @@ pub use crate::window::{
 mod app_store;
 mod main_view;
 mod memory;
+mod menus;
 mod runtime_bridge;
+mod shortcuts;
 mod window;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::time::Instant;
 
@@ -42,22 +57,38 @@ pub fn run_application(started_at: Instant) {
         nmt_profiling::set_enabled(true);
     }
 
-    application()
-        .with_assets(UiAssets)
-        .run(move |cx: &mut App| {
-            gpui_tokio::init(cx);
-            nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    let app = application().with_assets(UiAssets);
 
-            cx.set_smooth_wheel_scrolling(true);
-
-            if let Err(err) = open_main_window(started_at, cx) {
-                error!(?err, "failed to open main window");
-
-                cx.quit();
-
-                return;
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            if let Err(err) = open_main_window(Instant::now(), cx) {
+                error!(?err, "failed to reopen main window");
             }
+        } else if let Some(window) = cx.windows().into_iter().next() {
+            let _ = window.update(cx, |_, window, _| {
+                window.activate_window();
+            });
+        }
 
-            cx.activate(true);
-        });
+        cx.activate(true);
+    });
+
+    app.run(move |cx: &mut App| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        menus::register_app_actions(cx);
+        shortcuts::apply_keybindings(&BTreeMap::new(), cx);
+
+        cx.set_smooth_wheel_scrolling(true);
+
+        if let Err(err) = open_main_window(started_at, cx) {
+            error!(?err, "failed to open main window");
+
+            cx.quit();
+
+            return;
+        }
+
+        cx.activate(true);
+    });
 }

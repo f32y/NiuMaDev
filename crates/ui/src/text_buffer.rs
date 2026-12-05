@@ -1,7 +1,11 @@
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::rc::Rc;
 
-use gpui::{App, KeyBinding, SharedString, TextRun, UnderlineStyle, actions, px};
+use gpui::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, OperatingSystem, SharedString, TextRun,
+    UnderlineStyle, actions, px,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const MAX_UNDO_HISTORY: usize = 128;
@@ -481,47 +485,47 @@ pub(crate) fn build_text_runs(
 }
 
 pub fn bind_input_keys(cx: &mut App) {
-    let ctx = Some("NmtTextInput");
+    let ctx = KeyBindingContextPredicate::parse("NmtTextInput")
+        .ok()
+        .map(Rc::new);
 
-    let mut bindings = vec![
-        KeyBinding::new("backspace", Backspace, ctx),
-        KeyBinding::new("delete", Delete, ctx),
-        KeyBinding::new("left", Left, ctx),
-        KeyBinding::new("right", Right, ctx),
-        KeyBinding::new("up", Up, ctx),
-        KeyBinding::new("down", Down, ctx),
-        KeyBinding::new("shift-left", SelectLeft, ctx),
-        KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("home", Home, ctx),
-        KeyBinding::new("end", End, ctx),
-        KeyBinding::new("enter", EnterKey, ctx),
-        KeyBinding::new("shift-enter", ShiftEnterKey, ctx),
-        KeyBinding::new("escape", EscapeKey, ctx),
+    let os = cx.platform_info().os;
+
+    let mut specs: Vec<(&str, Box<dyn Action>)> = vec![
+        ("backspace", Box::new(Backspace)),
+        ("delete", Box::new(Delete)),
+        ("left", Box::new(Left)),
+        ("right", Box::new(Right)),
+        ("up", Box::new(Up)),
+        ("down", Box::new(Down)),
+        ("shift-left", Box::new(SelectLeft)),
+        ("shift-right", Box::new(SelectRight)),
+        ("home", Box::new(Home)),
+        ("end", Box::new(End)),
+        ("enter", Box::new(EnterKey)),
+        ("shift-enter", Box::new(ShiftEnterKey)),
+        ("escape", Box::new(EscapeKey)),
+        ("secondary-a", Box::new(SelectAll)),
+        ("secondary-c", Box::new(Copy)),
+        ("secondary-x", Box::new(Cut)),
+        ("secondary-v", Box::new(Paste)),
+        ("secondary-z", Box::new(Undo)),
+        ("secondary-shift-z", Box::new(Redo)),
+        ("secondary-enter", Box::new(CmdEnterKey)),
     ];
 
-    if cfg!(target_os = "macos") {
-        bindings.extend([
-            KeyBinding::new("cmd-a", SelectAll, ctx),
-            KeyBinding::new("cmd-c", Copy, ctx),
-            KeyBinding::new("cmd-x", Cut, ctx),
-            KeyBinding::new("cmd-v", Paste, ctx),
-            KeyBinding::new("cmd-z", Undo, ctx),
-            KeyBinding::new("cmd-shift-z", Redo, ctx),
-            KeyBinding::new("cmd-enter", CmdEnterKey, ctx),
-            KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
-        ]);
+    if os == OperatingSystem::Mac {
+        specs.push(("ctrl-cmd-space", Box::new(ShowCharacterPalette)));
     } else {
-        bindings.extend([
-            KeyBinding::new("ctrl-a", SelectAll, ctx),
-            KeyBinding::new("ctrl-c", Copy, ctx),
-            KeyBinding::new("ctrl-x", Cut, ctx),
-            KeyBinding::new("ctrl-v", Paste, ctx),
-            KeyBinding::new("ctrl-z", Undo, ctx),
-            KeyBinding::new("ctrl-shift-z", Redo, ctx),
-            KeyBinding::new("ctrl-y", Redo, ctx),
-            KeyBinding::new("ctrl-enter", CmdEnterKey, ctx),
-        ]);
+        specs.push(("ctrl-y", Box::new(Redo)));
     }
+
+    let bindings: Vec<KeyBinding> = specs
+        .into_iter()
+        .filter_map(|(keystrokes, action)| {
+            KeyBinding::load(keystrokes, action, ctx.clone(), false, None, cx).ok()
+        })
+        .collect();
 
     cx.bind_keys(bindings);
 }

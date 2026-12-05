@@ -19,7 +19,9 @@ use nmt_storage::records::ChatRecord;
 use nmt_ui::{ActiveLocale, ActiveTheme, Theme, ThemeContrast, UiLocale, is_dark_window};
 use uuid::Uuid;
 
+use crate::menus::refresh_app_menus;
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
+use crate::shortcuts::apply_keybindings;
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
@@ -372,6 +374,9 @@ impl AppStore {
 
         store.apply_theme(cx);
         store.apply_locale(cx);
+
+        apply_keybindings(&store.preferences.keybindings, cx);
+
         cx.set_reduce_motion(store.preferences.reduce_motion);
 
         store
@@ -619,6 +624,7 @@ impl AppStore {
 
     pub fn apply_locale(&self, cx: &mut App) {
         UiLocale::set(cx, self.resolved_locale());
+        refresh_app_menus(cx);
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

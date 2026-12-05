@@ -4,21 +4,25 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnimationExt, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowControlArea, div, px,
+    AnimationExt, AnyView, App, AppContext, Context, Entity, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, SharedString, SpringAnimation, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, px,
 };
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Button, ContextMenu, ContextMenuItem, Disableable, IconButton,
-    IconName, OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize,
-    tooltip_text, tooltip_with_shortcut, tr,
+    IconName, OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView,
+    UiLocale, UiSize, tooltip_text, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{ActiveSurface, AppStore, TopbarSlice};
+use crate::shortcuts::{
+    ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
+    shortcut_display_label,
+};
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 
 pub(crate) struct TopbarPane {
@@ -217,9 +221,10 @@ impl Render for TopbarPane {
                 IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
                     .size(UiSize::Sm)
                     .ghost()
-                    .tooltip(tooltip_with_shortcut(
+                    .tooltip(tooltip_for_action(
                         tr!(cx, "nav.toggle_sidebar"),
-                        "Cmd+B",
+                        ACTION_NAV_TOGGLE_SIDEBAR,
+                        cx,
                     ))
                     .on_click(move |_event, _window, cx| {
                         store_sidebar.update(cx, |store, cx| {
@@ -232,7 +237,7 @@ impl Render for TopbarPane {
                     .size(UiSize::Sm)
                     .ghost()
                     .disabled(!slice.can_go_back)
-                    .tooltip(tooltip_text(tr!(cx, "nav.back")))
+                    .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK, cx))
                     .on_click(move |_event, _window, cx| {
                         store_back.update(cx, |store, cx| {
                             store.go_back(cx);
@@ -244,7 +249,11 @@ impl Render for TopbarPane {
                     .size(UiSize::Sm)
                     .ghost()
                     .disabled(!slice.can_go_forward)
-                    .tooltip(tooltip_text(tr!(cx, "nav.forward")))
+                    .tooltip(tooltip_for_action(
+                        tr!(cx, "nav.forward"),
+                        ACTION_NAV_FORWARD,
+                        cx,
+                    ))
                     .on_click(move |_event, _window, cx| {
                         store_forward.update(cx, |store, cx| {
                             store.go_forward(cx);
@@ -255,7 +264,11 @@ impl Render for TopbarPane {
                 IconButton::new("topbar-quick-search", IconName::Search)
                     .size(UiSize::Sm)
                     .ghost()
-                    .tooltip(tooltip_with_shortcut(tr!(cx, "nav.quick_search"), "Cmd+K"))
+                    .tooltip(tooltip_for_action(
+                        tr!(cx, "nav.quick_search"),
+                        ACTION_NAV_QUICK_SEARCH,
+                        cx,
+                    ))
                     .on_click(move |_event, _window, cx| {
                         overlays_search.update(cx, |overlays, cx| {
                             overlays.open_quick_search(cx);
@@ -535,5 +548,23 @@ impl TopbarPane {
                 )
                 .child(chat_title),
         )
+    }
+}
+
+fn tooltip_for_action(
+    label: SharedString,
+    action_id: &str,
+    cx: &App,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let shortcut = shortcut_display_label(action_id, cx);
+
+    move |_window, cx| {
+        let mut view = TooltipView::new(label.clone());
+
+        if let Some(key) = &shortcut {
+            view = view.shortcut(key.clone());
+        }
+
+        cx.new(|_| view).into()
     }
 }

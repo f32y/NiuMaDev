@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use gpui::{TestAppContext, WindowAppearance};
+use gpui::{Keystroke, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, ThemePreference};
@@ -13,7 +14,13 @@ use crate::app_store::{
 };
 use crate::main_view::MainView;
 use crate::main_view::settings_dialog::SettingsSection;
+use crate::menus::build_app_menus;
 use crate::runtime_bridge::RuntimeBridge;
+use crate::shortcuts::{
+    ACTION_APP_HIDE, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH,
+    apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec, resolve_shortcut_for_os,
+    shortcut_display_label,
+};
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
@@ -824,4 +831,198 @@ async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestApp
         !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
         "reduce_motion must unmount SettingsDialog immediately on dismiss"
     );
+}
+
+#[test]
+fn shortcut_registry_normalizes_resolves_and_formats_across_platforms() {
+    assert_eq!(normalize_shortcut_spec("mod+k"), "secondary-k");
+    assert_eq!(normalize_shortcut_spec("mod+shift+o"), "secondary-shift-o");
+    assert_eq!(normalize_shortcut_spec("mod+-"), "secondary--");
+    assert_eq!(normalize_shortcut_spec("secondary-,"), "secondary-,");
+
+    assert_eq!(
+        format_shortcut_for_os("secondary-k", OperatingSystem::Mac).as_deref(),
+        Some("⌘K")
+    );
+    assert_eq!(
+        format_shortcut_for_os("secondary-shift-o", OperatingSystem::Mac).as_deref(),
+        Some("⇧⌘O")
+    );
+    assert_eq!(
+        format_shortcut_for_os("ctrl-cmd-f", OperatingSystem::Mac).as_deref(),
+        Some("⌃⌘F")
+    );
+    assert_eq!(
+        format_shortcut_for_os("secondary-enter", OperatingSystem::Mac).as_deref(),
+        Some("⌘↩")
+    );
+    assert_eq!(
+        format_shortcut_for_os("secondary-k", OperatingSystem::Windows).as_deref(),
+        Some("Ctrl+K")
+    );
+    assert_eq!(
+        format_shortcut_for_os("secondary-shift-o", OperatingSystem::Windows).as_deref(),
+        Some("Ctrl+Shift+O")
+    );
+    assert_eq!(
+        format_shortcut_for_os("alt-left", OperatingSystem::Windows).as_deref(),
+        Some("Alt+Left")
+    );
+    assert_eq!(
+        format_shortcut_for_os("f11", OperatingSystem::Windows).as_deref(),
+        Some("F11")
+    );
+
+    let defaults = BTreeMap::new();
+
+    assert_eq!(
+        resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Mac).as_deref(),
+        Some("cmd-[")
+    );
+    assert_eq!(
+        resolve_shortcut_for_os(ACTION_NAV_BACK, &defaults, OperatingSystem::Windows).as_deref(),
+        Some("alt-left")
+    );
+    assert_eq!(
+        resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Mac).as_deref(),
+        Some("cmd-h")
+    );
+    assert_eq!(
+        resolve_shortcut_for_os(ACTION_APP_HIDE, &defaults, OperatingSystem::Windows),
+        None
+    );
+
+    let mut overrides = BTreeMap::new();
+
+    overrides.insert(
+        ACTION_NAV_QUICK_SEARCH.to_string(),
+        Some("mod+p".to_string()),
+    );
+
+    overrides.insert(ACTION_NAV_OPEN_SETTINGS.to_string(), None);
+
+    assert_eq!(
+        resolve_shortcut_for_os(
+            ACTION_NAV_QUICK_SEARCH,
+            &overrides,
+            OperatingSystem::Windows
+        )
+        .as_deref(),
+        Some("secondary-p")
+    );
+    assert_eq!(
+        resolve_shortcut_for_os(ACTION_NAV_OPEN_SETTINGS, &overrides, OperatingSystem::Mac),
+        None
+    );
+}
+
+#[gpui::test]
+async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.store().clone(), main_view.overlays().clone())
+    });
+
+    let en_menu_titles: Vec<String> = visual_cx.update(|_window, cx| {
+        build_app_menus(cx)
+            .into_iter()
+            .map(|menu| menu.name.to_string())
+            .collect()
+    });
+
+    assert_eq!(
+        en_menu_titles,
+        vec!["NiumaTerm", "File", "Edit", "View", "Window"]
+    );
+
+    let dispatch = |visual_cx: &mut VisualTestContext, spec: &str| {
+        let handled = visual_cx.update(|window, cx| {
+            let keystroke =
+                Keystroke::parse_with_os(spec, cx.platform_info().os).expect("parse keystroke");
+
+            window.dispatch_keystroke(keystroke, cx)
+        });
+
+        visual_cx.run_until_parked();
+
+        handled
+    };
+
+    assert!(dispatch(visual_cx, "secondary-k"));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_quick_search_open()));
+
+    assert!(dispatch(visual_cx, "secondary-k"));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_quick_search_open()));
+
+    assert!(dispatch(visual_cx, "secondary-,"));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+
+    assert!(dispatch(visual_cx, "secondary-,"));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+
+    assert!(store.read_with(visual_cx, |s, _| s.sidebar_open()));
+    assert!(dispatch(visual_cx, "secondary-b"));
+    assert!(!store.read_with(visual_cx, |s, _| s.sidebar_open()));
+    assert!(dispatch(visual_cx, "secondary-b"));
+    assert!(store.read_with(visual_cx, |s, _| s.sidebar_open()));
+
+    // With no workspace added yet, New Chat opens Add Workspace modal.
+    assert!(dispatch(visual_cx, "secondary-n"));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()));
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+
+    visual_cx.run_until_parked();
+
+    // Switching locale updates menu titles cleanly.
+    store.update(visual_cx, |s, cx| s.toggle_locale(cx));
+
+    visual_cx.run_until_parked();
+
+    let zh_menu_titles: Vec<String> = visual_cx.update(|_window, cx| {
+        build_app_menus(cx)
+            .into_iter()
+            .map(|menu| menu.name.to_string())
+            .collect()
+    });
+
+    assert_eq!(
+        zh_menu_titles,
+        vec!["NiumaTerm", "文件", "编辑", "视图", "窗口"]
+    );
+
+    // Applying a user override updates both live keymap dispatch and formatted UI labels.
+    let mut overrides = BTreeMap::new();
+
+    overrides.insert(
+        ACTION_NAV_QUICK_SEARCH.to_string(),
+        Some("mod+p".to_string()),
+    );
+
+    visual_cx.update(|_window, cx| {
+        apply_keybindings(&overrides, cx);
+    });
+
+    let label = visual_cx.update(|_window, cx| shortcut_display_label(ACTION_NAV_QUICK_SEARCH, cx));
+
+    assert!(
+        matches!(label.as_deref(), Some("⌘P" | "Ctrl+P")),
+        "expected formatted shortcut label for override, got {label:?}"
+    );
+
+    assert!(dispatch(visual_cx, "secondary-p"));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_quick_search_open()));
 }
