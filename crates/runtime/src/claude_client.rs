@@ -1,0 +1,2076 @@
+pub mod normalize;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nmt_protocol::chat::{
+    BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, SlashCommand,
+    SteeringMode, SubagentStatus, SubagentSummary, ToolCallStatus,
+};
+use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
+use nmt_protocol::mcp::McpServerConfig;
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::active_chat::now_ms;
+use crate::agent_client::{
+    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
+    QuestionDecision, ToolCallUpdateData, UrlDecision,
+};
+use crate::claude_client::normalize::{
+    CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
+    DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS, apply_env_overrides,
+    build_ask_user_question_response_payload, build_claude_cli_args, build_claude_config_options,
+    build_claude_mcp_config_json, build_claude_permission_prompt,
+    build_claude_permission_response_payload, build_claude_question_elicitation_response,
+    build_claude_url_elicitation_response, build_claude_user_message, build_control_response_error,
+    build_control_response_success, classify_claude_tool_kind, extract_claude_context_usage,
+    extract_claude_plan_steps, extract_claude_tool_locations, extract_claude_tool_output,
+    format_claude_tool_title, is_claude_auth_error, is_claude_subagent_tool_name,
+    is_valid_effort_level, map_claude_mode_to_ui, map_ui_mode_to_claude,
+    parse_ask_user_question_prompt, parse_claude_elicitation_request, parse_commands_list,
+    parse_discovered_models,
+};
+use crate::error::RuntimeError;
+use crate::login_env::LoginShellEnv;
+use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::stdio_transport::{
+    StdioIncoming, StdioLineTransport, StdioTransportConfig, WriteCancelOutcome, WriteCancelToken,
+};
+
+const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct ClaudeLaunchConfig {
+    pub binary_path: String,
+    pub config_dir: Option<String>,
+    pub allow_bypass_permissions: bool,
+    pub extra_args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env_overrides: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
+    pub transport_config: StdioTransportConfig,
+}
+
+impl Default for ClaudeLaunchConfig {
+    fn default() -> Self {
+        Self {
+            binary_path: "claude".to_string(),
+            config_dir: None,
+            allow_bypass_permissions: false,
+            extra_args: Vec::new(),
+            cwd: PathBuf::from("."),
+            env_overrides: BTreeMap::new(),
+            unset_env: Vec::new(),
+            transport_config: StdioTransportConfig::default(),
+        }
+    }
+}
+
+pub struct ConnectedClaudeStreams {
+    pub transport: Arc<StdioLineTransport>,
+    pub incoming_rx: mpsc::Receiver<StdioIncoming>,
+    pub process: Option<ManagedProcess>,
+}
+
+/// Strategy creating the underlying `StdioLineTransport` for each Claude Code chat session.
+pub trait ClaudeStreamConnector: Send + Sync {
+    fn connect(
+        &self,
+        args: Vec<String>,
+        cwd: PathBuf,
+    ) -> BoxFuture<'_, Result<ConnectedClaudeStreams, RuntimeError>>;
+}
+
+struct ProcessClaudeConnector {
+    launch: ClaudeLaunchConfig,
+}
+
+impl ClaudeStreamConnector for ProcessClaudeConnector {
+    fn connect(
+        &self,
+        args: Vec<String>,
+        cwd: PathBuf,
+    ) -> BoxFuture<'_, Result<ConnectedClaudeStreams, RuntimeError>> {
+        let launch = self.launch.clone();
+
+        Box::pin(async move {
+            let mut env = LoginShellEnv::resolve();
+
+            apply_env_overrides(
+                &mut env,
+                &launch.env_overrides,
+                &launch.unset_env,
+                launch.config_dir.as_deref(),
+            );
+
+            let command_name = if launch.binary_path.trim().is_empty() {
+                "claude"
+            } else {
+                launch.binary_path.trim()
+            };
+
+            let resolved = LoginShellEnv::resolve_executable(command_name, &env)
+                .unwrap_or_else(|| PathBuf::from(command_name));
+
+            let (program, final_args) = if let Some((node_bin, script_path)) =
+                LoginShellEnv::unwrap_windows_npm_shim(&resolved)
+            {
+                let mut wrapped = vec![script_path.to_string_lossy().to_string()];
+
+                wrapped.extend(args);
+
+                (node_bin, wrapped)
+            } else {
+                (resolved, args)
+            };
+
+            let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
+                program,
+                args: final_args,
+                cwd: Some(cwd),
+                env,
+                unset_env: launch.unset_env,
+            })?;
+
+            let (transport, incoming_rx) =
+                StdioLineTransport::start(stdout, stdin, launch.transport_config);
+
+            Ok(ConnectedClaudeStreams {
+                transport,
+                incoming_rx,
+                process: Some(process),
+            })
+        })
+    }
+}
+
+struct ActiveTurnState {
+    write_cancel: Option<WriteCancelToken>,
+    cancel_requested: bool,
+    responder: Option<oneshot::Sender<Result<PromptOutcome, RuntimeError>>>,
+}
+
+struct StreamTrackerState {
+    current_message_id: Option<String>,
+    streamed_text_by_msg: HashMap<String, usize>,
+    streamed_thinking_by_msg: HashMap<String, usize>,
+    tool_names_by_id: HashMap<String, String>,
+    announced_tool_ids: HashSet<String>,
+    known_window_tokens: u64,
+    last_auth_error: Option<String>,
+}
+
+impl StreamTrackerState {
+    fn new() -> Self {
+        Self {
+            current_message_id: None,
+            streamed_text_by_msg: HashMap::new(),
+            streamed_thinking_by_msg: HashMap::new(),
+            tool_names_by_id: HashMap::new(),
+            announced_tool_ids: HashSet::new(),
+            known_window_tokens: DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS,
+            last_auth_error: None,
+        }
+    }
+
+    fn reset_turn(&mut self) {
+        self.current_message_id = None;
+
+        self.streamed_text_by_msg.clear();
+        self.streamed_thinking_by_msg.clear();
+        self.tool_names_by_id.clear();
+        self.announced_tool_ids.clear();
+
+        self.last_auth_error = None;
+    }
+}
+
+struct ClaudeClientCore {
+    session_id: String,
+    transport: Option<Arc<StdioLineTransport>>,
+    process: Option<ManagedProcess>,
+    config: ClaudeConfigSnapshot,
+    pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, RuntimeError>>>,
+    incoming_control_cancels: HashMap<String, oneshot::Sender<()>>,
+    active_turn: Option<ActiveTurnState>,
+    stream_tracker: StreamTrackerState,
+    closed: bool,
+}
+
+/// Pure Rust Claude Code CLI provider client implementing the bidirectional `stream-json`
+/// control protocol directly over `StdioLineTransport` without any Node.js or third-party SDK.
+pub struct ClaudeClient {
+    connector: Arc<dyn ClaudeStreamConnector>,
+    extra_args: Vec<String>,
+    core: Arc<Mutex<ClaudeClientCore>>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    config_mutation_lock: AsyncMutex<()>,
+    pump_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ClaudeClient {
+    pub fn new(launch: ClaudeLaunchConfig) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        let allow_bypass = launch.allow_bypass_permissions;
+        let extra_args = launch.extra_args.clone();
+        let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(ProcessClaudeConnector { launch });
+
+        Self::with_connector(connector, allow_bypass, extra_args)
+    }
+
+    pub fn with_connector(
+        connector: Arc<dyn ClaudeStreamConnector>,
+        allow_bypass_permissions: bool,
+        extra_args: Vec<String>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let core = Arc::new(Mutex::new(ClaudeClientCore {
+            session_id: String::new(),
+            transport: None,
+            process: None,
+            config: ClaudeConfigSnapshot {
+                permission_mode: CLAUDE_DEFAULT_PERMISSION_MODE.to_string(),
+                models: Vec::new(),
+                current_model: None,
+                current_effort: None,
+                fast_mode: false,
+                thinking_enabled: true,
+                allow_bypass_permissions,
+            },
+            pending_control_requests: HashMap::new(),
+            incoming_control_cancels: HashMap::new(),
+            active_turn: None,
+            stream_tracker: StreamTrackerState::new(),
+            closed: false,
+        }));
+
+        let client = Arc::new(Self {
+            connector,
+            extra_args,
+            core,
+            events_tx,
+            config_mutation_lock: AsyncMutex::new(()),
+            pump_task: Mutex::new(None),
+        });
+
+        (client, events_rx)
+    }
+
+    /// Convenience connector for in-memory duplex stream tests.
+    pub fn from_single_stream<R, W>(
+        incoming: R,
+        outgoing: W,
+        allow_bypass_permissions: bool,
+        transport_config: StdioTransportConfig,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        struct OneShotConnector<R, W> {
+            streams: Mutex<Option<(R, W)>>,
+            config: StdioTransportConfig,
+        }
+
+        impl<R, W> ClaudeStreamConnector for OneShotConnector<R, W>
+        where
+            R: AsyncRead + Unpin + Send + 'static,
+            W: AsyncWrite + Unpin + Send + 'static,
+        {
+            fn connect(
+                &self,
+                _args: Vec<String>,
+                _cwd: PathBuf,
+            ) -> BoxFuture<'_, Result<ConnectedClaudeStreams, RuntimeError>> {
+                let pair = self.streams.lock().take();
+                let config = self.config;
+
+                Box::pin(async move {
+                    let Some((reader, writer)) = pair else {
+                        return Err(RuntimeError::not_ready(
+                            "One-shot Claude test stream already consumed",
+                        ));
+                    };
+
+                    let (transport, incoming_rx) =
+                        StdioLineTransport::start(reader, writer, config);
+
+                    Ok(ConnectedClaudeStreams {
+                        transport,
+                        incoming_rx,
+                        process: None,
+                    })
+                })
+            }
+        }
+
+        let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(OneShotConnector {
+            streams: Mutex::new(Some((incoming, outgoing))),
+            config: transport_config,
+        });
+
+        Self::with_connector(connector, allow_bypass_permissions, Vec::new())
+    }
+
+    async fn start_session_process(
+        &self,
+        mode: ClaudeStartMode<'_>,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<ChatSessionStart, RuntimeError> {
+        let (permission_mode, allow_bypass) = {
+            let core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Claude client is closed"));
+            }
+
+            (
+                core.config.permission_mode.clone(),
+                core.config.allow_bypass_permissions,
+            )
+        };
+
+        let mcp_json = build_claude_mcp_config_json(&mcp_servers);
+
+        let args = build_claude_cli_args(
+            mode,
+            &permission_mode,
+            allow_bypass,
+            mcp_json.as_deref(),
+            &self.extra_args,
+        );
+
+        let connected = self.connector.connect(args, PathBuf::from(&cwd)).await?;
+
+        let (prev_transport, prev_process) = {
+            let mut core = self.core.lock();
+
+            let prev_t = core.transport.replace(Arc::clone(&connected.transport));
+            let prev_p = core.process.take();
+
+            core.process = connected.process;
+
+            core.stream_tracker.reset_turn();
+
+            (prev_t, prev_p)
+        };
+
+        if let Some(old_pump) = self.pump_task.lock().take() {
+            old_pump.abort();
+        }
+
+        if let Some(old_t) = prev_transport {
+            old_t.close().await;
+        }
+
+        if let Some(old_p) = prev_process {
+            old_p.terminate(DEFAULT_TERMINATE_GRACE).await;
+        }
+
+        self.spawn_incoming_pump(connected.incoming_rx);
+
+        let init_response = self
+            .send_control_request(json!({ "subtype": "initialize" }))
+            .await?;
+
+        let commands = parse_commands_list(init_response.get("commands"));
+        let models = parse_discovered_models(init_response.get("models"));
+
+        let (session_id, config_options) = {
+            let mut core = self.core.lock();
+
+            if !models.is_empty() {
+                if core.config.current_model.is_none() {
+                    core.config.current_model = Some(models[0].value.clone());
+                }
+
+                core.config.models = models;
+            }
+
+            if let Some(init_sid) = init_response
+                .get("session_id")
+                .or_else(|| init_response.get("sessionId"))
+                .and_then(Value::as_str)
+                .filter(|val| !val.trim().is_empty())
+            {
+                core.session_id = init_sid.to_string();
+            }
+
+            let resolved_sid = if core.session_id.is_empty() {
+                let generated = Uuid::new_v4().to_string();
+
+                core.session_id = generated.clone();
+
+                generated
+            } else {
+                core.session_id.clone()
+            };
+
+            let options = build_claude_config_options(&core.config);
+
+            (resolved_sid, options)
+        };
+
+        Ok(ChatSessionStart {
+            external_chat_id: ExternalChatId::from(session_id),
+            config_options,
+            commands,
+        })
+    }
+
+    async fn send_control_request(&self, request_body: Value) -> Result<Value, RuntimeError> {
+        let request_id = format!("ctrl_{}", Uuid::new_v4().simple());
+        let (tx, rx) = oneshot::channel();
+
+        let transport = {
+            let mut core = self.core.lock();
+
+            let Some(transport) = core.transport.clone() else {
+                return Err(RuntimeError::not_ready("Claude process is not running"));
+            };
+
+            core.pending_control_requests.insert(request_id.clone(), tx);
+
+            transport
+        };
+
+        let payload = json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request_body,
+        });
+
+        let encoded = serde_json::to_string(&payload)?;
+
+        if let Err(error) = transport.write_line(&encoded).await {
+            self.core
+                .lock()
+                .pending_control_requests
+                .remove(&request_id);
+
+            return Err(error);
+        }
+
+        match timeout(CONTROL_REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(RuntimeError::not_ready(
+                "Claude process exited before answering control request",
+            )),
+            Err(_) => {
+                self.core
+                    .lock()
+                    .pending_control_requests
+                    .remove(&request_id);
+
+                Err(RuntimeError::internal(
+                    "Timed out waiting for Claude control response",
+                ))
+            }
+        }
+    }
+
+    fn spawn_incoming_pump(&self, mut incoming_rx: mpsc::Receiver<StdioIncoming>) {
+        let core = Arc::clone(&self.core);
+        let events_tx = self.events_tx.clone();
+
+        let handle = tokio::spawn(async move {
+            while let Some(frame) = incoming_rx.recv().await {
+                match frame {
+                    StdioIncoming::Line(line) => {
+                        let trimmed = line.trim();
+
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+
+                        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+                            tracing::debug!("Ignoring non-JSON line from Claude CLI stdout");
+
+                            continue;
+                        };
+
+                        handle_incoming_message(&core, &events_tx, parsed);
+                    }
+                    StdioIncoming::OversizedFrame { dropped_bytes } => {
+                        tracing::warn!(
+                            dropped_bytes,
+                            "Dropped oversized NDJSON frame from Claude CLI stdout"
+                        );
+                    }
+                    StdioIncoming::Closed { error } => {
+                        let reason =
+                            error.unwrap_or_else(|| "Claude CLI process exited".to_string());
+
+                        fail_pending_state(&core, &reason);
+
+                        let is_closed = core.lock().closed;
+
+                        if !is_closed {
+                            let _ = events_tx.send(ClientEvent::Disconnected { reason });
+                        }
+
+                        break;
+                    }
+                }
+            }
+        });
+
+        *self.pump_task.lock() = Some(handle);
+    }
+}
+
+impl AgentClient for ClaudeClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async move {
+            Ok(InitializeOutcome {
+                agent_name: Some("Claude Code".to_string()),
+                agent_version: None,
+                capabilities: ClientCapabilities {
+                    supports_images: true,
+                    supports_load: true,
+                    supports_resume: true,
+                    supports_fork: true,
+                    supports_list: false,
+                    steering_mode: Some(SteeringMode::PromptInject),
+                },
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            let session_id = Uuid::new_v4().to_string();
+
+            self.core.lock().session_id = session_id.clone();
+
+            self.start_session_process(
+                ClaudeStartMode::New {
+                    session_id: &session_id,
+                },
+                cwd,
+                mcp_servers,
+            )
+            .await
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            let sid = external_chat_id.as_str().to_string();
+
+            self.core.lock().session_id = sid.clone();
+
+            self.start_session_process(
+                ClaudeStartMode::Resume { session_id: &sid },
+                cwd,
+                mcp_servers,
+            )
+            .await
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        self.load_chat(external_chat_id, cwd, mcp_servers)
+    }
+
+    fn fork_chat(
+        &self,
+        source_external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            self.core.lock().session_id.clear();
+
+            self.start_session_process(
+                ClaudeStartMode::Fork {
+                    source_session_id: source_external_chat_id.as_str(),
+                },
+                cwd,
+                mcp_servers,
+            )
+            .await
+        })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        Box::pin(async move {
+            let (transport, session_id) = {
+                let core = self.core.lock();
+
+                if core.closed {
+                    return Err(RuntimeError::not_ready("Claude client is closed"));
+                }
+
+                if core.active_turn.is_some() {
+                    return Err(RuntimeError::busy("A Claude prompt turn is already active"));
+                }
+
+                let Some(transport) = core.transport.clone() else {
+                    return Err(RuntimeError::not_ready("Claude process is not running"));
+                };
+
+                let sid = if core.session_id.is_empty() {
+                    external_chat_id.as_str().to_string()
+                } else {
+                    core.session_id.clone()
+                };
+
+                (transport, sid)
+            };
+
+            let user_msg = build_claude_user_message(&session_id, &submission);
+            let encoded = serde_json::to_string(&user_msg)?;
+            let ticket = transport.enqueue_line(&encoded)?;
+            let (turn_tx, turn_rx) = oneshot::channel();
+
+            {
+                let mut core = self.core.lock();
+
+                core.stream_tracker.reset_turn();
+
+                core.active_turn = Some(ActiveTurnState {
+                    write_cancel: Some(ticket.cancel_token.clone()),
+                    cancel_requested: false,
+                    responder: Some(turn_tx),
+                });
+            }
+
+            let write_result = ticket.completion.await;
+
+            if let Err(error) = match write_result {
+                Ok(inner) => inner,
+                Err(_) => Err(RuntimeError::not_ready("Stdio writer closed during prompt")),
+            } {
+                let was_cancelled = {
+                    let mut core = self.core.lock();
+
+                    let cancelled = core
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|turn| turn.cancel_requested)
+                        || ticket.cancel_token.is_cancelled();
+
+                    core.active_turn = None;
+
+                    cancelled
+                };
+
+                if was_cancelled {
+                    return Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::Cancelled,
+                        usage: None,
+                    });
+                }
+
+                return Err(error);
+            }
+
+            {
+                let mut core = self.core.lock();
+
+                if let Some(turn) = core.active_turn.as_mut() {
+                    turn.write_cancel = None;
+                }
+            }
+
+            match turn_rx.await {
+                Ok(result) => result,
+                Err(_) => Err(RuntimeError::not_ready(
+                    "Claude turn terminated unexpectedly before result",
+                )),
+            }
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let removed_from_queue = {
+                let mut core = self.core.lock();
+
+                let Some(turn) = core.active_turn.as_mut() else {
+                    return Ok(());
+                };
+
+                turn.cancel_requested = true;
+
+                if let Some(token) = turn.write_cancel.take() {
+                    token.cancel() == WriteCancelOutcome::RemovedFromQueue
+                } else {
+                    false
+                }
+            };
+
+            if removed_from_queue {
+                return Ok(());
+            }
+
+            let _ = self
+                .send_control_request(json!({ "subtype": "interrupt" }))
+                .await;
+
+            Ok(())
+        })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let _guard = self.config_mutation_lock.lock().await;
+
+            self.apply_permission_mode_locked(&mode_id).await?;
+
+            Ok(())
+        })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        config_id: String,
+        value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async move {
+            let _guard = self.config_mutation_lock.lock().await;
+
+            match config_id.as_str() {
+                "mode" => self.apply_permission_mode_locked(&value).await,
+                "model" => {
+                    let trimmed = value.trim();
+
+                    if trimmed.is_empty() {
+                        return Err(RuntimeError::invalid_request("Model slug cannot be empty"));
+                    }
+
+                    self.send_control_request(json!({
+                        "subtype": "set_model",
+                        "model": trimmed,
+                    }))
+                    .await?;
+
+                    let mut core = self.core.lock();
+
+                    core.config.current_model = Some(trimmed.to_string());
+
+                    Ok(build_claude_config_options(&core.config))
+                }
+                "thought_level" | "effort" => {
+                    if !is_valid_effort_level(&value) {
+                        return Err(RuntimeError::invalid_request(format!(
+                            "Unsupported Claude effort level: {value}"
+                        )));
+                    }
+
+                    self.send_control_request(json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "effortLevel": value },
+                    }))
+                    .await?;
+
+                    let mut core = self.core.lock();
+
+                    core.config.current_effort = Some(value);
+
+                    Ok(build_claude_config_options(&core.config))
+                }
+                "fast_mode" | "fastMode" => {
+                    let enabled = value == "true";
+
+                    self.send_control_request(json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "fastMode": enabled },
+                    }))
+                    .await?;
+
+                    let mut core = self.core.lock();
+
+                    core.config.fast_mode = enabled;
+
+                    Ok(build_claude_config_options(&core.config))
+                }
+                "thinking" => {
+                    let enabled = value != "false";
+
+                    self.send_control_request(json!({
+                        "subtype": "apply_flag_settings",
+                        "settings": { "alwaysThinkingEnabled": enabled },
+                    }))
+                    .await?;
+
+                    let mut core = self.core.lock();
+
+                    core.config.thinking_enabled = enabled;
+
+                    Ok(build_claude_config_options(&core.config))
+                }
+                other => Err(RuntimeError::invalid_request(format!(
+                    "Unsupported Claude config option: {other}"
+                ))),
+            }
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let (transport, process) = {
+                let mut core = self.core.lock();
+
+                core.closed = true;
+
+                (core.transport.take(), core.process.take())
+            };
+
+            fail_pending_state(&self.core, "Claude client closed");
+
+            let pump = self.pump_task.lock().take();
+
+            if let Some(handle) = pump {
+                handle.abort();
+            }
+
+            if let Some(transport) = transport {
+                transport.close().await;
+            }
+
+            if let Some(process) = process {
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+            }
+        })
+    }
+}
+
+impl ClaudeClient {
+    async fn apply_permission_mode_locked(
+        &self,
+        mode_id: &str,
+    ) -> Result<Vec<ChatConfigOption>, RuntimeError> {
+        let Some(claude_mode) = map_ui_mode_to_claude(mode_id) else {
+            return Err(RuntimeError::invalid_request(format!(
+                "Unsupported Claude mode: {mode_id}"
+            )));
+        };
+
+        let allow_bypass = self.core.lock().config.allow_bypass_permissions;
+
+        if claude_mode == "bypassPermissions" && !allow_bypass {
+            return Err(RuntimeError::invalid_request(
+                "Bypass permissions mode is disabled for this provider",
+            ));
+        }
+
+        let response = self
+            .send_control_request(json!({
+                "subtype": "set_permission_mode",
+                "mode": claude_mode,
+            }))
+            .await?;
+
+        let applied_mode = response
+            .get("mode")
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+            .unwrap_or(claude_mode);
+
+        let mut core = self.core.lock();
+
+        core.config.permission_mode = applied_mode.to_string();
+
+        Ok(build_claude_config_options(&core.config))
+    }
+}
+
+fn handle_incoming_message(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: Value,
+) {
+    let Some(msg_type) = message.get("type").and_then(Value::as_str) else {
+        return;
+    };
+
+    match msg_type {
+        "control_response" => handle_control_response(core, &message),
+        "control_request" => handle_incoming_control_request(core, events_tx, &message),
+        "control_cancel_request" => handle_control_cancel_request(core, &message),
+        "system" => handle_system_message(core, events_tx, &message),
+        "stream_event" => handle_stream_event(core, events_tx, &message),
+        "assistant" => handle_assistant_message(core, events_tx, &message),
+        "user" => handle_user_message(core, events_tx, &message),
+        "result" => handle_result_message(core, events_tx, &message),
+        _ => {}
+    }
+}
+
+fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, message: &Value) {
+    let Some(resp) = message.get("response").and_then(Value::as_object) else {
+        return;
+    };
+
+    let Some(request_id) = resp.get("request_id").and_then(Value::as_str) else {
+        return;
+    };
+
+    let Some(waiter) = core.lock().pending_control_requests.remove(request_id) else {
+        return;
+    };
+
+    let subtype = resp.get("subtype").and_then(Value::as_str).unwrap_or("");
+
+    if subtype == "error" {
+        let err_msg = resp
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Claude control request failed");
+
+        let _ = waiter.send(Err(RuntimeError::internal(err_msg)));
+    } else {
+        let body = resp.get("response").cloned().unwrap_or(Value::Null);
+
+        let _ = waiter.send(Ok(body));
+    }
+}
+
+fn handle_control_cancel_request(core: &Arc<Mutex<ClaudeClientCore>>, message: &Value) {
+    let Some(request_id) = message.get("request_id").and_then(Value::as_str) else {
+        return;
+    };
+
+    if let Some(cancel_tx) = core.lock().incoming_control_cancels.remove(request_id) {
+        let _ = cancel_tx.send(());
+    }
+}
+
+fn handle_incoming_control_request(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    let Some(request_id) = message
+        .get("request_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+    else {
+        return;
+    };
+
+    let Some(request_obj) = message.get("request").and_then(Value::as_object) else {
+        send_control_reply_async(
+            core,
+            build_control_response_error(&request_id, "Malformed control_request payload"),
+        );
+
+        return;
+    };
+
+    let subtype = request_obj
+        .get("subtype")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    match subtype {
+        "can_use_tool" => {
+            handle_can_use_tool_request(core, events_tx, request_id, request_obj);
+        }
+        "elicitation" => {
+            handle_elicitation_control_request(core, events_tx, request_id, request_obj);
+        }
+        other => {
+            send_control_reply_async(
+                core,
+                build_control_response_error(
+                    &request_id,
+                    &format!("Unsupported control request subtype: {other}"),
+                ),
+            );
+        }
+    }
+}
+
+fn handle_can_use_tool_request(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    request_id: String,
+    request_obj: &Map<String, Value>,
+) {
+    let tool_name = request_obj
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or("tool");
+
+    let input = request_obj
+        .get("input")
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
+
+    let tool_use_id = request_obj
+        .get("tool_use_id")
+        .or_else(|| request_obj.get("toolUseID"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if tool_name == "AskUserQuestion" {
+        let Some((prompt, specs)) = parse_ask_user_question_prompt(&input, &tool_use_id) else {
+            let deny = json!({
+                "behavior": "deny",
+                "message": "Invalid AskUserQuestion payload.",
+                "toolUseID": tool_use_id,
+            });
+
+            send_control_reply_async(core, build_control_response_success(&request_id, deny));
+
+            return;
+        };
+
+        let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+        core.lock()
+            .incoming_control_cancels
+            .insert(request_id.clone(), cancel_tx);
+
+        if events_tx
+            .send(ClientEvent::QuestionRequested {
+                prompt,
+                responder: resp_tx,
+            })
+            .is_err()
+        {
+            core.lock().incoming_control_cancels.remove(&request_id);
+
+            let deny = build_ask_user_question_response_payload(
+                QuestionDecision::Cancelled,
+                &input,
+                &specs,
+                &tool_use_id,
+            );
+
+            send_control_reply_async(core, build_control_response_success(&request_id, deny));
+
+            return;
+        }
+
+        let core_ref = Arc::clone(core);
+
+        tokio::spawn(async move {
+            let decision = tokio::select! {
+                res = resp_rx => res.unwrap_or(QuestionDecision::Cancelled),
+                _ = cancel_rx => {
+                    core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                    return;
+                }
+            };
+
+            core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+            let payload =
+                build_ask_user_question_response_payload(decision, &input, &specs, &tool_use_id);
+
+            send_control_reply_async(
+                &core_ref,
+                build_control_response_success(&request_id, payload),
+            );
+        });
+
+        return;
+    }
+
+    let prompt = build_claude_permission_prompt(tool_name, &input, request_obj, &tool_use_id);
+    let suggestions = request_obj.get("permission_suggestions").cloned();
+    let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+    core.lock()
+        .incoming_control_cancels
+        .insert(request_id.clone(), cancel_tx);
+
+    if events_tx
+        .send(ClientEvent::PermissionRequested {
+            prompt,
+            responder: resp_tx,
+        })
+        .is_err()
+    {
+        core.lock().incoming_control_cancels.remove(&request_id);
+
+        let deny = build_claude_permission_response_payload(
+            PermissionDecision::Cancelled,
+            &input,
+            suggestions.as_ref(),
+            &tool_use_id,
+        );
+
+        send_control_reply_async(core, build_control_response_success(&request_id, deny));
+
+        return;
+    }
+
+    let core_ref = Arc::clone(core);
+
+    tokio::spawn(async move {
+        let decision = tokio::select! {
+            res = resp_rx => res.unwrap_or(PermissionDecision::Cancelled),
+            _ = cancel_rx => {
+                core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                return;
+            }
+        };
+
+        core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+        let payload = build_claude_permission_response_payload(
+            decision,
+            &input,
+            suggestions.as_ref(),
+            &tool_use_id,
+        );
+
+        send_control_reply_async(
+            &core_ref,
+            build_control_response_success(&request_id, payload),
+        );
+    });
+}
+
+fn handle_elicitation_control_request(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    request_id: String,
+    request_obj: &Map<String, Value>,
+) {
+    match parse_claude_elicitation_request(request_obj) {
+        ClaudeElicitation::Form(prompt) => {
+            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            core.lock()
+                .incoming_control_cancels
+                .insert(request_id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::QuestionRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                core.lock().incoming_control_cancels.remove(&request_id);
+
+                send_control_reply_async(
+                    core,
+                    build_control_response_success(
+                        &request_id,
+                        build_claude_question_elicitation_response(QuestionDecision::Cancelled),
+                    ),
+                );
+
+                return;
+            }
+
+            let core_ref = Arc::clone(core);
+
+            tokio::spawn(async move {
+                let decision = tokio::select! {
+                    res = resp_rx => res.unwrap_or(QuestionDecision::Cancelled),
+                    _ = cancel_rx => {
+                        core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                        return;
+                    }
+                };
+
+                core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                let payload = build_claude_question_elicitation_response(decision);
+
+                send_control_reply_async(
+                    &core_ref,
+                    build_control_response_success(&request_id, payload),
+                );
+            });
+        }
+        ClaudeElicitation::Url(prompt) => {
+            let (resp_tx, resp_rx) = oneshot::channel::<UrlDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            core.lock()
+                .incoming_control_cancels
+                .insert(request_id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::UrlRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                core.lock().incoming_control_cancels.remove(&request_id);
+
+                send_control_reply_async(
+                    core,
+                    build_control_response_success(
+                        &request_id,
+                        build_claude_url_elicitation_response(UrlDecision::Cancelled),
+                    ),
+                );
+
+                return;
+            }
+
+            let core_ref = Arc::clone(core);
+
+            tokio::spawn(async move {
+                let decision = tokio::select! {
+                    res = resp_rx => res.unwrap_or(UrlDecision::Cancelled),
+                    _ = cancel_rx => {
+                        core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                        return;
+                    }
+                };
+
+                core_ref.lock().incoming_control_cancels.remove(&request_id);
+
+                let payload = build_claude_url_elicitation_response(decision);
+
+                send_control_reply_async(
+                    &core_ref,
+                    build_control_response_success(&request_id, payload),
+                );
+            });
+        }
+        ClaudeElicitation::Unsupported => {
+            send_control_reply_async(
+                core,
+                build_control_response_success(&request_id, json!({ "action": "decline" })),
+            );
+        }
+    }
+}
+
+fn handle_system_message(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+
+    match subtype {
+        "init" => {
+            let mut config_changed = false;
+
+            let commands: Vec<SlashCommand> = parse_commands_list(message.get("slash_commands"));
+
+            let updated_options = {
+                let mut guard = core.lock();
+
+                if let Some(sid) = message
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.trim().is_empty())
+                {
+                    guard.session_id = sid.to_string();
+                }
+
+                if let Some(model) = message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.trim().is_empty())
+                    && guard.config.current_model.as_deref() != Some(model)
+                {
+                    guard.config.current_model = Some(model.to_string());
+                    config_changed = true;
+                }
+
+                if let Some(mode) = message
+                    .get("permissionMode")
+                    .and_then(Value::as_str)
+                    .filter(|val| !val.trim().is_empty())
+                    && guard.config.permission_mode != mode
+                {
+                    guard.config.permission_mode = mode.to_string();
+                    config_changed = true;
+                }
+
+                if let Some(effort) = message
+                    .get("effort")
+                    .and_then(Value::as_str)
+                    .filter(|val| is_valid_effort_level(val))
+                    && guard.config.current_effort.as_deref() != Some(effort)
+                {
+                    guard.config.current_effort = Some(effort.to_string());
+                    config_changed = true;
+                }
+
+                config_changed.then(|| build_claude_config_options(&guard.config))
+            };
+
+            if let Some(options) = updated_options {
+                let _ = events_tx.send(ClientEvent::ConfigOptionsUpdated(options));
+            }
+
+            if !commands.is_empty() {
+                let _ = events_tx.send(ClientEvent::CommandsUpdated(commands));
+            }
+        }
+        "status" => {
+            if let Some(mode) = message
+                .get("permissionMode")
+                .and_then(Value::as_str)
+                .filter(|val| !val.trim().is_empty())
+            {
+                let changed = {
+                    let mut guard = core.lock();
+
+                    if guard.config.permission_mode != mode {
+                        guard.config.permission_mode = mode.to_string();
+
+                        true
+                    } else {
+                        false
+                    }
+                };
+
+                if changed {
+                    let _ = events_tx.send(ClientEvent::ModeChanged {
+                        mode_id: map_claude_mode_to_ui(mode),
+                    });
+                }
+            }
+        }
+        "commands_changed" => {
+            let commands = parse_commands_list(message.get("commands"));
+
+            let _ = events_tx.send(ClientEvent::CommandsUpdated(commands));
+        }
+        "permission_denied" => {
+            if let Some(tool_id) = message
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                    tool_call_id: ToolCallId::from(tool_id),
+                    name: None,
+                    title: None,
+                    tool_kind: None,
+                    status: Some(ToolCallStatus::Failed),
+                    locations: Vec::new(),
+                    diffs: Vec::new(),
+                    output_text: message
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    exit_code: None,
+                }));
+            }
+        }
+        "elicitation_complete" => {
+            if let Some(elicitation_id) = message
+                .get("elicitation_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                let _ = events_tx.send(ClientEvent::UrlCompleted {
+                    elicitation_id: elicitation_id.to_string(),
+                });
+            }
+        }
+        "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+            handle_task_system_event(events_tx, subtype, message);
+        }
+        _ => {}
+    }
+}
+
+fn handle_task_system_event(
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    subtype: &str,
+    message: &Value,
+) {
+    let Some(task_id) = message
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return;
+    };
+
+    let task_type = message
+        .get("task_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let now = now_ms();
+
+    if task_type == "local_agent"
+        || task_type == "remote_agent"
+        || task_type == "in_process_teammate"
+    {
+        let status = match (
+            subtype,
+            message.get("status").and_then(Value::as_str).unwrap_or(""),
+        ) {
+            ("task_notification", "completed") => SubagentStatus::Completed,
+            ("task_notification", "failed") => SubagentStatus::Failed,
+            ("task_notification", "stopped") => SubagentStatus::Stopped,
+            _ => SubagentStatus::Running,
+        };
+
+        let label = message
+            .get("description")
+            .or_else(|| message.get("summary"))
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+            .unwrap_or("Subagent")
+            .to_string();
+
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentSummary {
+            subagent_id: SubagentId::from(task_id),
+            parent_subagent_id: None,
+            group_id: "default".to_string(),
+            turn: 0,
+            label,
+            agent_type: Some(task_type.to_string()),
+            model: None,
+            effort: None,
+            status,
+            started_at_ms: now,
+            settled_at_ms: matches!(
+                status,
+                SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped
+            )
+            .then_some(now),
+            tokens: None,
+            current_operation: None,
+            can_stop: Some(status == SubagentStatus::Running),
+            has_transcript: Some(true),
+        }));
+
+        return;
+    }
+
+    let status = match (
+        subtype,
+        message.get("status").and_then(Value::as_str).unwrap_or(""),
+    ) {
+        ("task_notification", "completed") => BackgroundTaskStatus::Completed,
+        ("task_notification", "failed") => BackgroundTaskStatus::Failed,
+        ("task_notification", "stopped") => BackgroundTaskStatus::Stopped,
+        _ => BackgroundTaskStatus::Running,
+    };
+
+    let label = message
+        .get("description")
+        .or_else(|| message.get("summary"))
+        .and_then(Value::as_str)
+        .filter(|val| !val.trim().is_empty())
+        .unwrap_or("Background task")
+        .to_string();
+
+    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+        task_id: BackgroundTaskId::from(task_id),
+        group_id: "default".to_string(),
+        turn: 0,
+        task_kind: BackgroundTaskKind::Command,
+        label,
+        command: None,
+        cwd: None,
+        status,
+        started_at_ms: now,
+        settled_at_ms: matches!(
+            status,
+            BackgroundTaskStatus::Completed
+                | BackgroundTaskStatus::Failed
+                | BackgroundTaskStatus::Stopped
+        )
+        .then_some(now),
+        duration_ms: None,
+        exit_code: None,
+        progress: message
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        summary: message
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        error: None,
+        output_preview: None,
+        output_file: message
+            .get("output_file")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        resource_links: None,
+        parent_tool_call_id: message
+            .get("tool_use_id")
+            .and_then(Value::as_str)
+            .map(ToolCallId::from),
+        parent_subagent_id: None,
+        can_stop: Some(status == BackgroundTaskStatus::Running),
+        has_output: Some(message.get("output_file").is_some()),
+    }));
+}
+
+fn handle_stream_event(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    if !message.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        return;
+    }
+
+    let Some(event) = message.get("event").and_then(Value::as_object) else {
+        return;
+    };
+
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+
+    match event_type {
+        "message_start" => {
+            let msg_obj = event.get("message").and_then(Value::as_object);
+
+            let msg_id = msg_obj
+                .and_then(|obj| obj.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            let usage = {
+                let mut guard = core.lock();
+
+                guard.stream_tracker.current_message_id = msg_id;
+
+                let fallback = guard.stream_tracker.known_window_tokens;
+
+                extract_claude_context_usage(
+                    msg_obj.and_then(|obj| obj.get("usage")),
+                    None,
+                    guard.config.current_model.as_deref(),
+                    fallback,
+                )
+            };
+
+            if let Some(usage) = usage {
+                let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+            }
+        }
+        "content_block_start" => {
+            let Some(block) = event.get("content_block").and_then(Value::as_object) else {
+                return;
+            };
+
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        record_streamed_text(core);
+
+                        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                            delta: text.to_string(),
+                        });
+                    }
+                }
+                Some("thinking") => {
+                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str)
+                        && !thinking.is_empty()
+                    {
+                        record_streamed_thinking(core);
+
+                        let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
+                            delta: thinking.to_string(),
+                        });
+                    }
+                }
+                Some("tool_use") => {
+                    let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
+                        return;
+                    };
+
+                    let tool_name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+
+                    {
+                        let mut guard = core.lock();
+
+                        guard
+                            .stream_tracker
+                            .tool_names_by_id
+                            .insert(tool_id.to_string(), tool_name.to_string());
+
+                        if is_claude_subagent_tool_name(tool_name) {
+                            return;
+                        }
+
+                        guard
+                            .stream_tracker
+                            .announced_tool_ids
+                            .insert(tool_id.to_string());
+                    }
+
+                    let _ = events_tx.send(ClientEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from(tool_id),
+                        name: tool_name.to_string(),
+                        title: tool_name.to_string(),
+                        tool_kind: classify_claude_tool_kind(tool_name),
+                        status: ToolCallStatus::InProgress,
+                        locations: Vec::new(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        "content_block_delta" => {
+            let Some(delta) = event.get("delta").and_then(Value::as_object) else {
+                return;
+            };
+
+            match delta.get("type").and_then(Value::as_str) {
+                Some("text_delta") => {
+                    if let Some(text) = delta.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        record_streamed_text(core);
+
+                        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                            delta: text.to_string(),
+                        });
+                    }
+                }
+                Some("thinking_delta") => {
+                    if let Some(thinking) = delta.get("thinking").and_then(Value::as_str)
+                        && !thinking.is_empty()
+                    {
+                        record_streamed_thinking(core);
+
+                        let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
+                            delta: thinking.to_string(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_assistant_message(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    if !message.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        return;
+    }
+
+    if let Some(err_str) = message.get("error").and_then(Value::as_str)
+        && is_claude_auth_error(err_str)
+    {
+        core.lock().stream_tracker.last_auth_error = Some(err_str.to_string());
+    }
+
+    let Some(inner) = message.get("message").and_then(Value::as_object) else {
+        return;
+    };
+
+    let msg_id = inner.get("id").and_then(Value::as_str).unwrap_or("");
+
+    let (streamed_text_count, streamed_thinking_count, usage) = {
+        let guard = core.lock();
+
+        let text_cnt = guard
+            .stream_tracker
+            .streamed_text_by_msg
+            .get(msg_id)
+            .copied()
+            .unwrap_or(0);
+
+        let think_cnt = guard
+            .stream_tracker
+            .streamed_thinking_by_msg
+            .get(msg_id)
+            .copied()
+            .unwrap_or(0);
+
+        let usage = extract_claude_context_usage(
+            inner.get("usage"),
+            None,
+            guard.config.current_model.as_deref(),
+            guard.stream_tracker.known_window_tokens,
+        );
+
+        (text_cnt, think_cnt, usage)
+    };
+
+    if let Some(usage) = usage {
+        let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+    }
+
+    let Some(content) = inner.get("content").and_then(Value::as_array) else {
+        return;
+    };
+
+    for block in content {
+        let Some(obj) = block.as_object() else {
+            continue;
+        };
+
+        match obj.get("type").and_then(Value::as_str) {
+            Some("thinking") => {
+                if streamed_thinking_count == 0
+                    && let Some(thinking) = obj.get("thinking").and_then(Value::as_str)
+                    && !thinking.is_empty()
+                {
+                    let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
+                        delta: thinking.to_string(),
+                    });
+                }
+            }
+            Some("text") => {
+                if streamed_text_count == 0
+                    && let Some(text) = obj.get("text").and_then(Value::as_str)
+                    && !text.is_empty()
+                {
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: text.to_string(),
+                    });
+                }
+            }
+            Some("tool_use") => {
+                let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+
+                let tool_name = obj.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let input = obj.get("input");
+
+                if is_claude_subagent_tool_name(tool_name) {
+                    continue;
+                }
+
+                if let Some(steps) = extract_claude_plan_steps(tool_name, input) {
+                    let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
+                }
+
+                let title = format_claude_tool_title(tool_name, input);
+                let locations = extract_claude_tool_locations(input);
+                let tool_kind = classify_claude_tool_kind(tool_name);
+
+                let already_announced = {
+                    let mut guard = core.lock();
+
+                    guard
+                        .stream_tracker
+                        .tool_names_by_id
+                        .insert(tool_id.to_string(), tool_name.to_string());
+
+                    !guard
+                        .stream_tracker
+                        .announced_tool_ids
+                        .insert(tool_id.to_string())
+                };
+
+                if already_announced {
+                    let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from(tool_id),
+                        name: Some(tool_name.to_string()),
+                        title: Some(title),
+                        tool_kind: Some(tool_kind),
+                        status: None,
+                        locations,
+                        diffs: Vec::new(),
+                        output_text: None,
+                        exit_code: None,
+                    }));
+                } else {
+                    let _ = events_tx.send(ClientEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from(tool_id),
+                        name: tool_name.to_string(),
+                        title,
+                        tool_kind,
+                        status: ToolCallStatus::InProgress,
+                        locations,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn handle_user_message(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    if !message.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        return;
+    }
+
+    let tool_use_result = message.get("tool_use_result");
+
+    let Some(content) = message
+        .get("message")
+        .and_then(|msg| msg.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+
+    for block in content {
+        let Some(obj) = block.as_object() else {
+            continue;
+        };
+
+        if obj.get("type").and_then(Value::as_str) != Some("tool_result") {
+            continue;
+        }
+
+        let Some(tool_id) = obj.get("tool_use_id").and_then(Value::as_str) else {
+            continue;
+        };
+
+        let tool_name = core
+            .lock()
+            .stream_tracker
+            .tool_names_by_id
+            .remove(tool_id)
+            .unwrap_or_else(|| "tool".to_string());
+
+        if is_claude_subagent_tool_name(&tool_name) {
+            continue;
+        }
+
+        if let Some(steps) = extract_claude_plan_steps(&tool_name, tool_use_result) {
+            let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
+        }
+
+        let extracted = extract_claude_tool_output(&tool_name, obj.get("content"), tool_use_result);
+
+        let is_error = obj
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            tool_call_id: ToolCallId::from(tool_id),
+            name: Some(tool_name),
+            title: None,
+            tool_kind: None,
+            status: Some(if is_error {
+                ToolCallStatus::Failed
+            } else {
+                ToolCallStatus::Completed
+            }),
+            locations: Vec::new(),
+            diffs: extracted.diffs,
+            output_text: extracted.output_text,
+            exit_code: extracted.exit_code,
+        }));
+    }
+}
+
+fn handle_result_message(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    message: &Value,
+) {
+    let subtype = message
+        .get("subtype")
+        .and_then(Value::as_str)
+        .unwrap_or("success");
+
+    let is_error = message
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (usage, active_turn, auth_error) = {
+        let mut guard = core.lock();
+
+        let usage = extract_claude_context_usage(
+            message.get("usage"),
+            message.get("modelUsage"),
+            guard.config.current_model.as_deref(),
+            guard.stream_tracker.known_window_tokens,
+        );
+
+        if let Some(u) = usage {
+            guard.stream_tracker.known_window_tokens = u.window_tokens;
+        }
+
+        let auth_err = guard.stream_tracker.last_auth_error.clone();
+
+        guard.stream_tracker.reset_turn();
+
+        (usage, guard.active_turn.take(), auth_err)
+    };
+
+    if let Some(usage) = usage {
+        let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+    }
+
+    let Some(mut turn) = active_turn else {
+        return;
+    };
+
+    let Some(responder) = turn.responder.take() else {
+        return;
+    };
+
+    if turn.cancel_requested {
+        let _ = responder.send(Ok(PromptOutcome {
+            stop_reason: PromptStopReason::Cancelled,
+            usage,
+        }));
+
+        return;
+    }
+
+    if is_error || subtype.starts_with("error") {
+        let error_text = extract_result_error_text(message)
+            .or(auth_error)
+            .unwrap_or_else(|| format!("Claude turn failed ({subtype})"));
+
+        let err = if is_claude_auth_error(&error_text) {
+            RuntimeError::auth_required(error_text)
+        } else {
+            RuntimeError::internal(error_text)
+        };
+
+        let _ = responder.send(Err(err));
+
+        return;
+    }
+
+    let _ = responder.send(Ok(PromptOutcome {
+        stop_reason: PromptStopReason::EndTurn,
+        usage,
+    }));
+}
+
+fn extract_result_error_text(message: &Value) -> Option<String> {
+    if let Some(errors) = message.get("errors").and_then(Value::as_array) {
+        let joined: Vec<&str> = errors
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+            .collect();
+
+        if !joined.is_empty() {
+            return Some(joined.join("; "));
+        }
+    }
+
+    message
+        .get("result")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+fn record_streamed_text(core: &Arc<Mutex<ClaudeClientCore>>) {
+    let mut guard = core.lock();
+
+    if let Some(msg_id) = guard.stream_tracker.current_message_id.clone() {
+        *guard
+            .stream_tracker
+            .streamed_text_by_msg
+            .entry(msg_id)
+            .or_insert(0) += 1;
+    }
+}
+
+fn record_streamed_thinking(core: &Arc<Mutex<ClaudeClientCore>>) {
+    let mut guard = core.lock();
+
+    if let Some(msg_id) = guard.stream_tracker.current_message_id.clone() {
+        *guard
+            .stream_tracker
+            .streamed_thinking_by_msg
+            .entry(msg_id)
+            .or_insert(0) += 1;
+    }
+}
+
+fn send_control_reply_async(core: &Arc<Mutex<ClaudeClientCore>>, payload: Value) {
+    let transport = core.lock().transport.clone();
+
+    let Some(transport) = transport else {
+        return;
+    };
+
+    let Ok(encoded) = serde_json::to_string(&payload) else {
+        return;
+    };
+
+    let _ = transport.enqueue_line(&encoded);
+}
+
+fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
+    let mut guard = core.lock();
+
+    for (_, waiter) in guard.pending_control_requests.drain() {
+        let _ = waiter.send(Err(RuntimeError::not_ready(reason)));
+    }
+
+    for (_, cancel_tx) in guard.incoming_control_cancels.drain() {
+        let _ = cancel_tx.send(());
+    }
+
+    if let Some(mut turn) = guard.active_turn.take() {
+        if let Some(token) = turn.write_cancel.take() {
+            let _ = token.cancel();
+        }
+
+        if let Some(responder) = turn.responder.take() {
+            let _ = responder.send(Err(RuntimeError::not_ready(reason)));
+        }
+    }
+}

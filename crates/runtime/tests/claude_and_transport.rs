@@ -1,0 +1,1533 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nmt_protocol::chat::{
+    ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
+    ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+};
+use nmt_protocol::error::DomainErrorCode;
+use nmt_protocol::id::{ProviderId, WorkspaceId};
+use nmt_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
+use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::active_chat::ActiveChat;
+use nmt_runtime::agent_client::{
+    BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient, UrlDecision,
+};
+use nmt_runtime::app_runtime::{
+    AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
+    ForkChatRequest, ResumeChatRequest,
+};
+use nmt_runtime::claude_client::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
+use nmt_runtime::error::RuntimeError;
+use nmt_runtime::stdio_transport::{
+    MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioLineTransport, StdioTransportConfig,
+    WriteCancelOutcome,
+};
+use nmt_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::html_render_store::HtmlRenderStore;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, duplex, split};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep, timeout};
+
+struct FakeClaudeState {
+    spawned_args: Vec<Vec<String>>,
+    received_interrupts: usize,
+    last_permission_reply: Option<Value>,
+    last_ask_reply: Option<Value>,
+    last_elicitation_reply: Option<Value>,
+    last_user_image_base64_len: Option<usize>,
+    last_user_has_references: bool,
+    reject_next_model: Option<String>,
+    interrupt_tx: Option<oneshot::Sender<()>>,
+    permission_waiters: BTreeMap<String, oneshot::Sender<Value>>,
+}
+
+impl FakeClaudeState {
+    fn new() -> Self {
+        Self {
+            spawned_args: Vec::new(),
+            received_interrupts: 0,
+            last_permission_reply: None,
+            last_ask_reply: None,
+            last_elicitation_reply: None,
+            last_user_image_base64_len: None,
+            last_user_has_references: false,
+            reject_next_model: None,
+            interrupt_tx: None,
+            permission_waiters: BTreeMap::new(),
+        }
+    }
+}
+
+struct InMemoryClaudeConnector {
+    state: Arc<Mutex<FakeClaudeState>>,
+}
+
+impl ClaudeStreamConnector for InMemoryClaudeConnector {
+    fn connect(
+        &self,
+        args: Vec<String>,
+        _cwd: PathBuf,
+    ) -> BoxFuture<'_, Result<ConnectedClaudeStreams, RuntimeError>> {
+        let state = Arc::clone(&self.state);
+
+        Box::pin(async move {
+            state.lock().spawned_args.push(args.clone());
+
+            let (client_stream, cli_stream) = duplex(256 * 1024);
+            let (client_read, client_write) = split(client_stream);
+            let (cli_read, cli_write) = split(cli_stream);
+
+            spawn_fake_claude_cli(cli_read, cli_write, state, args);
+
+            let (transport, incoming_rx) = StdioLineTransport::start(
+                client_read,
+                client_write,
+                StdioTransportConfig::default(),
+            );
+
+            Ok(ConnectedClaudeStreams {
+                transport,
+                incoming_rx,
+                process: None,
+            })
+        })
+    }
+}
+
+struct InMemoryClaudeFactory {
+    state: Arc<Mutex<FakeClaudeState>>,
+}
+
+impl AgentClientFactory for InMemoryClaudeFactory {
+    fn spawn_client(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let state = Arc::clone(&self.state);
+
+        let allow_bypass = match &request.provider.options {
+            ProviderOptions::Claude(opts) => opts.allow_bypass_permissions,
+            _ => false,
+        };
+
+        Box::pin(async move {
+            let connector: Arc<dyn ClaudeStreamConnector> =
+                Arc::new(InMemoryClaudeConnector { state });
+
+            let (client, events_rx) =
+                ClaudeClient::with_connector(connector, allow_bypass, Vec::new());
+
+            Ok((client as SharedAgentClient, events_rx))
+        })
+    }
+}
+
+fn spawn_fake_claude_cli<R, W>(
+    incoming: R,
+    outgoing: W,
+    state: Arc<Mutex<FakeClaudeState>>,
+    args: Vec<String>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+
+        let writer_task = tokio::spawn(async move {
+            let mut writer = outgoing;
+
+            while let Some(msg) = out_rx.recv().await {
+                let Ok(mut line) = serde_json::to_string(&msg) else {
+                    continue;
+                };
+
+                line.push('\n');
+
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+
+                let _ = writer.flush().await;
+            }
+        });
+
+        let session_id = extract_flag_value(&args, "--session-id")
+            .or_else(|| extract_flag_value(&args, "--resume"))
+            .unwrap_or_else(|| "claude-ext-1".to_string());
+
+        let is_fork = args.iter().any(|arg| arg == "--fork-session");
+
+        let active_session_id = if is_fork {
+            format!("{session_id}-fork")
+        } else {
+            session_id
+        };
+
+        let mut reader = BufReader::new(incoming);
+        let mut line_buf = String::new();
+
+        loop {
+            line_buf.clear();
+
+            let Ok(read_len) = reader.read_line(&mut line_buf).await else {
+                break;
+            };
+
+            if read_len == 0 {
+                break;
+            }
+
+            let trimmed = line_buf.trim();
+
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+
+            let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+
+            if msg_type == "control_response" {
+                if let Some(resp_obj) = msg.get("response").and_then(Value::as_object)
+                    && let Some(req_id) = resp_obj.get("request_id").and_then(Value::as_str)
+                {
+                    let waiter = state.lock().permission_waiters.remove(req_id);
+
+                    if let Some(tx) = waiter {
+                        let _ = tx.send(resp_obj.get("response").cloned().unwrap_or(Value::Null));
+                    }
+                }
+
+                continue;
+            }
+
+            if msg_type == "control_request" {
+                let req_id = msg
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                let subtype = msg
+                    .get("request")
+                    .and_then(|r| r.get("subtype"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+
+                match subtype {
+                    "initialize" => {
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {
+                                    "session_id": active_session_id,
+                                    "commands": [
+                                        { "name": "compact", "description": "Compact context" }
+                                    ],
+                                    "models": [
+                                        {
+                                            "value": "claude-sonnet-4-6",
+                                            "displayName": "Claude Sonnet 4.6",
+                                            "supportedEffortLevels": ["low", "medium", "high"],
+                                            "supportsAdaptiveThinking": true
+                                        },
+                                        {
+                                            "value": "claude-opus-4-6",
+                                            "displayName": "Claude Opus 4.6",
+                                            "supportedEffortLevels": ["medium", "high", "max"],
+                                            "supportsAdaptiveThinking": true
+                                        }
+                                    ]
+                                }
+                            }
+                        }));
+
+                        let _ = out_tx.send(json!({
+                            "type": "system",
+                            "subtype": "init",
+                            "session_id": active_session_id,
+                            "model": "claude-sonnet-4-6",
+                            "permissionMode": "auto"
+                        }));
+                    }
+                    "set_permission_mode" => {
+                        let mode = msg["request"]["mode"].as_str().unwrap_or("auto");
+
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": { "mode": mode }
+                            }
+                        }));
+                    }
+                    "set_model" => {
+                        let model = msg["request"]["model"].as_str().unwrap_or("");
+
+                        let should_reject =
+                            state.lock().reject_next_model.as_deref() == Some(model);
+
+                        if should_reject {
+                            let _ = out_tx.send(json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "error",
+                                    "request_id": req_id,
+                                    "error": "Model unavailable"
+                                }
+                            }));
+                        } else {
+                            let _ = out_tx.send(json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "success",
+                                    "request_id": req_id,
+                                    "response": {}
+                                }
+                            }));
+                        }
+                    }
+                    "apply_flag_settings" => {
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {}
+                            }
+                        }));
+                    }
+                    "interrupt" => {
+                        let tx = {
+                            let mut guard = state.lock();
+
+                            guard.received_interrupts += 1;
+
+                            guard.interrupt_tx.take()
+                        };
+
+                        if let Some(tx) = tx {
+                            let _ = tx.send(());
+                        }
+
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {}
+                            }
+                        }));
+                    }
+                    _ => {
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "error",
+                                "request_id": req_id,
+                                "error": "Unknown subtype"
+                            }
+                        }));
+                    }
+                }
+
+                continue;
+            }
+
+            if msg_type == "user" {
+                let prompt_text = extract_user_prompt_text(&msg, &state);
+                let out_clone = out_tx.clone();
+                let state_clone = Arc::clone(&state);
+
+                tokio::spawn(async move {
+                    handle_fake_claude_turn(prompt_text, out_clone, state_clone).await;
+                });
+            }
+        }
+
+        drop(out_tx);
+
+        let _ = writer_task.await;
+    });
+}
+
+async fn handle_fake_claude_turn(
+    scenario: String,
+    out_tx: mpsc::UnboundedSender<Value>,
+    state: Arc<Mutex<FakeClaudeState>>,
+) {
+    if scenario == "auth_fail" {
+        let _ = out_tx.send(json!({
+            "type": "assistant",
+            "parent_tool_use_id": Value::Null,
+            "error": "authentication_failed",
+            "message": { "id": "msg_auth", "content": [] }
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "errors": ["authentication_failed: please run /login"]
+        }));
+
+        return;
+    }
+
+    if scenario == "stream_diff_plan" {
+        // Send an unknown future message type to verify tolerance.
+        let _ = out_tx.send(json!({
+            "type": "future_claude_event_v9",
+            "data": 123
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "stream_event",
+            "parent_tool_use_id": Value::Null,
+            "event": {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_01",
+                    "usage": { "input_tokens": 500, "output_tokens": 1 }
+                }
+            }
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "stream_event",
+            "parent_tool_use_id": Value::Null,
+            "event": {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": { "type": "thinking", "thinking": "" }
+            }
+        }));
+
+        for chunk in ["Analyzing ", "codebase..."] {
+            let _ = out_tx.send(json!({
+                "type": "stream_event",
+                "parent_tool_use_id": Value::Null,
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "thinking_delta", "thinking": chunk }
+                }
+            }));
+        }
+
+        let _ = out_tx.send(json!({
+            "type": "stream_event",
+            "parent_tool_use_id": Value::Null,
+            "event": {
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": { "type": "text", "text": "" }
+            }
+        }));
+
+        for chunk in ["Hello ", "from ", "Claude!"] {
+            let _ = out_tx.send(json!({
+                "type": "stream_event",
+                "parent_tool_use_id": Value::Null,
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": { "type": "text_delta", "text": chunk }
+                }
+            }));
+        }
+
+        // Final assistant message repeats the same text/thinking plus Edit and TodoWrite tools.
+        // Deduplication by message.id must prevent duplicating already-streamed text.
+        let _ = out_tx.send(json!({
+            "type": "assistant",
+            "parent_tool_use_id": Value::Null,
+            "message": {
+                "id": "msg_01",
+                "content": [
+                    { "type": "thinking", "thinking": "Analyzing codebase..." },
+                    { "type": "text", "text": "Hello from Claude!" },
+                    {
+                        "type": "tool_use",
+                        "id": "tu_todo",
+                        "name": "TodoWrite",
+                        "input": {
+                            "todos": [
+                                { "content": "Patch main.rs", "status": "in_progress" },
+                                { "content": "Run checks", "status": "pending" }
+                            ]
+                        }
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "tu_edit",
+                        "name": "Edit",
+                        "input": {
+                            "file_path": "/workspace/src/main.rs",
+                            "old_string": "old_val",
+                            "new_string": "new_val"
+                        }
+                    }
+                ],
+                "usage": { "input_tokens": 500, "output_tokens": 42 }
+            }
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "user",
+            "parent_tool_use_id": Value::Null,
+            "tool_use_result": {
+                "filePath": "/workspace/src/main.rs",
+                "originalFile": "fn main() { let x = old_val; }\n",
+                "oldString": "old_val",
+                "newString": "new_val",
+                "replaceAll": false
+            },
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "tu_edit",
+                        "content": "Edited /workspace/src/main.rs",
+                        "is_error": false
+                    }
+                ]
+            }
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "usage": { "input_tokens": 500, "output_tokens": 42 },
+            "modelUsage": {
+                "claude-sonnet-4-6": { "contextWindow": 200000 }
+            }
+        }));
+
+        return;
+    }
+
+    if scenario == "interactions" {
+        // 1. Permission control_request with suggestions.
+        let (perm_tx, perm_rx) = oneshot::channel();
+
+        state
+            .lock()
+            .permission_waiters
+            .insert("req_perm_1".to_string(), perm_tx);
+
+        let _ = out_tx.send(json!({
+            "type": "control_request",
+            "request_id": "req_perm_1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "tool_use_id": "tu_bash_1",
+                "input": { "command": "cargo test" },
+                "permission_suggestions": [{ "type": "addRules", "behavior": "allow" }]
+            }
+        }));
+
+        let perm_reply = timeout(Duration::from_secs(5), perm_rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null);
+
+        state.lock().last_permission_reply = Some(perm_reply);
+
+        // 2. AskUserQuestion control_request.
+        let (ask_tx, ask_rx) = oneshot::channel();
+
+        state
+            .lock()
+            .permission_waiters
+            .insert("req_ask_1".to_string(), ask_tx);
+
+        let _ = out_tx.send(json!({
+            "type": "control_request",
+            "request_id": "req_ask_1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "tool_use_id": "tu_ask_1",
+                "input": {
+                    "questions": [{
+                        "header": "Runtime",
+                        "question": "Select target runtime",
+                        "multiSelect": false,
+                        "options": [
+                            { "label": "Tokio", "description": "Async multi-thread" },
+                            { "label": "Smol", "description": "Lightweight" }
+                        ]
+                    }]
+                }
+            }
+        }));
+
+        let ask_reply = timeout(Duration::from_secs(5), ask_rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null);
+
+        state.lock().last_ask_reply = Some(ask_reply);
+
+        // 3. URL elicitation control_request.
+        let (url_tx, url_rx) = oneshot::channel();
+
+        state
+            .lock()
+            .permission_waiters
+            .insert("req_url_1".to_string(), url_tx);
+
+        let _ = out_tx.send(json!({
+            "type": "control_request",
+            "request_id": "req_url_1",
+            "request": {
+                "subtype": "elicitation",
+                "mode": "url",
+                "elicitationId": "elicit-oauth-1",
+                "message": "Authorize GitHub connector",
+                "url": "https://github.com/login/oauth/authorize"
+            }
+        }));
+
+        let url_reply = timeout(Duration::from_secs(5), url_rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null);
+
+        state.lock().last_elicitation_reply = Some(url_reply);
+
+        // 4. Cancelled control_request that must NOT produce a response.
+        let _ = out_tx.send(json!({
+            "type": "control_request",
+            "request_id": "req_cancel_me",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "tool_use_id": "tu_bash_cancel",
+                "input": { "command": "rm -rf /tmp/x" }
+            }
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "control_cancel_request",
+            "request_id": "req_cancel_me"
+        }));
+
+        let _ = out_tx.send(json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false
+        }));
+
+        return;
+    }
+
+    if scenario == "slow_interrupt" {
+        let (tx, rx) = oneshot::channel();
+
+        state.lock().interrupt_tx = Some(tx);
+
+        let _ = out_tx.send(json!({
+            "type": "stream_event",
+            "parent_tool_use_id": Value::Null,
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": "processing..." }
+            }
+        }));
+
+        let _ = timeout(Duration::from_secs(5), rx).await;
+
+        let _ = out_tx.send(json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false
+        }));
+
+        return;
+    }
+
+    let _ = out_tx.send(json!({
+        "type": "assistant",
+        "parent_tool_use_id": Value::Null,
+        "message": {
+            "id": "msg_echo",
+            "content": [{ "type": "text", "text": format!("echo:{scenario}") }]
+        }
+    }));
+
+    let _ = out_tx.send(json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false
+    }));
+}
+
+fn extract_user_prompt_text(msg: &Value, state: &Arc<Mutex<FakeClaudeState>>) -> String {
+    let content = &msg["message"]["content"];
+
+    if let Some(text) = content.as_str() {
+        return text.to_string();
+    }
+
+    let mut prompt = String::new();
+
+    if let Some(blocks) = content.as_array() {
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        if text.starts_with("Referenced files:") {
+                            state.lock().last_user_has_references = true;
+                        } else {
+                            prompt.push_str(text);
+                        }
+                    }
+                }
+                Some("image") => {
+                    if let Some(data) = block
+                        .get("source")
+                        .and_then(|s| s.get("data"))
+                        .and_then(Value::as_str)
+                    {
+                        state.lock().last_user_image_base64_len = Some(data.len());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    prompt
+}
+
+fn extract_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let pos = args.iter().position(|arg| arg == flag)?;
+
+    args.get(pos + 1).cloned()
+}
+
+struct ClaudeHarness {
+    _temp: TempDir,
+    runtime: Arc<AppRuntime>,
+    blobs: Arc<BlobStore>,
+    workspace_id: WorkspaceId,
+    workspace_dir: PathBuf,
+    provider: ProviderConfig,
+    state: Arc<Mutex<FakeClaudeState>>,
+}
+
+async fn setup_claude_harness() -> ClaudeHarness {
+    let temp = TempDir::new().expect("temp dir");
+    let workspace_dir = temp.path().join("workspace");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace");
+
+    let db = SqliteDatabase::open(temp.path().join("niumaterm.db")).expect("open sqlite");
+    let workspace_id = WorkspaceId::from("ws-claude");
+
+    db.upsert_workspace(
+        &WorkspaceConfig {
+            id: workspace_id.clone(),
+            name: "Claude Workspace".to_string(),
+            root_path: workspace_dir.to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            default_model: None,
+            default_thought_level: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        },
+        None,
+    )
+    .expect("upsert workspace");
+
+    let blobs = Arc::new(BlobStore::open(temp.path().join("blobs")).expect("open blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(temp.path().join("html-renders")).expect("open renders"));
+
+    let state = Arc::new(Mutex::new(FakeClaudeState::new()));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(InMemoryClaudeFactory {
+        state: Arc::clone(&state),
+    });
+
+    let config = AppRuntimeConfig {
+        db: Arc::new(Mutex::new(db)),
+        blobs: Arc::clone(&blobs),
+        html_renders,
+        coalesce_ms: 0,
+        mcp_bridge_binary: None,
+        client_factory: Some(factory),
+    };
+
+    let runtime = AppRuntime::start(config).await.expect("start runtime");
+
+    let provider = ProviderConfig {
+        id: ProviderId::from("claude"),
+        name: "Claude Code".to_string(),
+        icon: "claude".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Claude(ClaudeProviderOptions {
+            binary_path: "claude".to_string(),
+            config_dir: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 1,
+    };
+
+    ClaudeHarness {
+        _temp: temp,
+        runtime,
+        blobs,
+        workspace_id,
+        workspace_dir,
+        provider,
+        state,
+    }
+}
+
+async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        let count = snap
+            .items
+            .iter()
+            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
+            .count();
+
+        if count >= expected {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for {expected} completed turns");
+}
+
+async fn wait_until_phase(chat: &Arc<ActiveChat>, expected: ChatPhase) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        if chat.phase() == expected {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!(
+        "timed out waiting for {:?}, got {:?}",
+        expected,
+        chat.phase()
+    );
+}
+
+#[tokio::test]
+async fn stdio_transport_enforces_frame_cap_queue_cap_and_isolates_caller_errors() {
+    let worst_case_images_b64 = (MAX_IMAGE_BLOB_BYTES * MAX_ATTACHMENTS_PER_MESSAGE * 4) / 3;
+
+    assert!(
+        MAX_STDIO_FRAME_BYTES > worst_case_images_b64,
+        "MAX_STDIO_FRAME_BYTES must exceed maximum valid five-image Base64 prompt"
+    );
+
+    let (local_stream, peer_stream) = duplex(1024);
+    let (local_read, local_write) = split(local_stream);
+
+    let (peer_read, mut peer_write) = split(peer_stream);
+
+    let config = StdioTransportConfig {
+        max_frame_bytes: 64,
+        max_write_queue_items: 2,
+        read_channel_capacity: 16,
+    };
+
+    let (transport, mut incoming_rx) = StdioLineTransport::start(local_read, local_write, config);
+
+    // 1. Outgoing frame above max_frame_bytes is rejected without tearing down the transport.
+    let too_big = "a".repeat(65);
+
+    let err = transport
+        .write_line(&too_big)
+        .await
+        .expect_err("oversized outbound line must fail");
+
+    assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+
+    // 2. Exact boundary frame (64 bytes) still succeeds immediately afterwards.
+    let exact = "b".repeat(64);
+
+    let mut peer_lines = BufReader::new(peer_read).lines();
+
+    transport
+        .write_line(&exact)
+        .await
+        .expect("exact boundary frame must succeed");
+
+    let received = timeout(Duration::from_secs(2), peer_lines.next_line())
+        .await
+        .expect("read timeout")
+        .expect("read ok")
+        .expect("non-eof");
+
+    assert_eq!(received, exact);
+
+    // 3. Incoming oversized frame emits OversizedFrame without breaking subsequent lines.
+    peer_write
+        .write_all(format!("{}\nhello-after-drop\n", "z".repeat(120)).as_bytes())
+        .await
+        .expect("write peer frames");
+
+    peer_write.flush().await.expect("flush peer");
+
+    let first_event = timeout(Duration::from_secs(2), incoming_rx.recv())
+        .await
+        .expect("recv 1 timeout")
+        .expect("event 1");
+
+    assert_eq!(
+        first_event,
+        StdioIncoming::OversizedFrame { dropped_bytes: 120 }
+    );
+
+    let second_event = timeout(Duration::from_secs(2), incoming_rx.recv())
+        .await
+        .expect("recv 2 timeout")
+        .expect("event 2");
+
+    assert_eq!(
+        second_event,
+        StdioIncoming::Line("hello-after-drop".to_string())
+    );
+
+    transport.close().await;
+}
+
+#[tokio::test]
+async fn stdio_transport_cancellation_while_queued_removes_frame_before_transmission() {
+    // Tiny duplex pipe (16 bytes) guarantees the writer blocks on a 40-byte frame while peer is not reading.
+    let (local_stream, peer_stream) = duplex(16);
+    let (local_read, local_write) = split(local_stream);
+    let (peer_read, _peer_write) = split(peer_stream);
+
+    let config = StdioTransportConfig {
+        max_frame_bytes: MAX_STDIO_FRAME_BYTES,
+        max_write_queue_items: 2,
+        read_channel_capacity: 8,
+    };
+
+    let (transport, _incoming_rx) = StdioLineTransport::start(local_read, local_write, config);
+
+    // Frame 1 fills the 16-byte duplex pipe and blocks inside writer_task.
+    let first = transport
+        .enqueue_line(&"1".repeat(40))
+        .expect("enqueue first frame");
+
+    // Yield briefly so writer_task pops frame 1 and blocks on write_all.
+    sleep(Duration::from_millis(20)).await;
+
+    // Frame 2 and Frame 3 occupy the 2-slot write queue.
+    let second = transport
+        .enqueue_line("frame-two-cancelled")
+        .expect("enqueue second frame");
+
+    let third = transport
+        .enqueue_line("frame-three-kept")
+        .expect("enqueue third frame");
+
+    // Frame 4 overflows the 2-slot queue -> Busy error only for caller, transport stays alive.
+    let overflow_err = transport
+        .enqueue_line("frame-four-overflow")
+        .err()
+        .expect("queue overflow must reject caller");
+
+    assert_eq!(overflow_err.code(), DomainErrorCode::Busy);
+
+    // Cancel Frame 2 while it is still sitting in the queue.
+    let cancel_outcome = second.cancel_token.cancel();
+
+    assert_eq!(cancel_outcome, WriteCancelOutcome::RemovedFromQueue);
+    assert!(second.completion.await.expect("ack sent").is_err());
+
+    // Drain peer side: Frame 1 and Frame 3 must arrive; Frame 2 must never have been written.
+    let mut peer_lines = BufReader::new(peer_read).lines();
+
+    let got_first = timeout(Duration::from_secs(2), peer_lines.next_line())
+        .await
+        .expect("first timeout")
+        .expect("first ok")
+        .expect("first line");
+
+    let got_third = timeout(Duration::from_secs(2), peer_lines.next_line())
+        .await
+        .expect("third timeout")
+        .expect("third ok")
+        .expect("third line");
+
+    assert_eq!(got_first, "1".repeat(40));
+    assert_eq!(got_third, "frame-three-kept");
+
+    first
+        .completion
+        .await
+        .expect("first ack")
+        .expect("first ok");
+
+    third
+        .completion
+        .await
+        .expect("third ack")
+        .expect("third ok");
+
+    transport.close().await;
+}
+
+#[tokio::test]
+async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
+    let harness = setup_claude_harness().await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Claude E2E".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("create claude chat");
+
+    let chat_id = chat.chat_id();
+    let (snap0, _) = harness.runtime.attach_chat(&chat_id, None).expect("attach");
+
+    assert_eq!(snap0.slots.phase, ChatPhase::Ready);
+    assert_eq!(snap0.slots.supports_images, Some(true));
+    assert!(
+        snap0
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| opt.id == "mode")
+    );
+    assert!(
+        snap0
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| opt.id == "model")
+    );
+    assert!(
+        snap0
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| opt.id == "thought_level")
+    );
+    assert_eq!(snap0.slots.commands.len(), 1);
+    assert_eq!(snap0.slots.commands[0].name, "compact");
+
+    // 1. Streaming deltas + deduplication + TodoWrite plan + Edit diff + unknown message tolerance.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "stream_diff_plan".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit stream_diff_plan");
+
+    wait_for_turns(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap1, _) = chat.attach(None);
+
+    let assistant_text: String = snap1
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    let thought_text: String = snap1
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Thought(item) => Some(item.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(assistant_text, "Hello from Claude!");
+    assert_eq!(thought_text, "Analyzing codebase...");
+    assert_eq!(snap1.slots.plan.len(), 2);
+    assert_eq!(snap1.slots.usage.map(|u| u.window_tokens), Some(200_000));
+
+    let edit_tool = snap1
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::ToolCall(tc) if tc.name == "Edit" => Some(tc),
+            _ => None,
+        })
+        .expect("Edit tool call must exist");
+
+    assert_eq!(edit_tool.status, ToolCallStatus::Completed);
+
+    let diffs = edit_tool
+        .diffs
+        .as_ref()
+        .expect("Edit diff must be extracted");
+
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0].change_kind, Some(ToolDiffChangeKind::Edited));
+    assert!(diffs[0].new_text.contains("new_val"));
+
+    // 2. Serialized config updates + error rollback safety: rejected model must not corrupt mode.
+    harness.state.lock().reject_next_model = Some("broken-model".to_string());
+
+    let mode_fut =
+        harness
+            .runtime
+            .set_config_option(&chat_id, "mode".to_string(), "acceptEdits".to_string());
+
+    let bad_model_fut = harness.runtime.set_config_option(
+        &chat_id,
+        "model".to_string(),
+        "broken-model".to_string(),
+    );
+
+    let effort_fut = harness.runtime.set_config_option(
+        &chat_id,
+        "thought_level".to_string(),
+        "high".to_string(),
+    );
+
+    let (mode_res, bad_model_res, effort_res) = tokio::join!(mode_fut, bad_model_fut, effort_fut);
+
+    assert!(mode_res.is_ok());
+    assert!(bad_model_res.is_err());
+    assert!(effort_res.is_ok());
+
+    let (snap_cfg, _) = chat.attach(None);
+
+    let mode_val = snap_cfg
+        .slots
+        .config_options
+        .iter()
+        .find(|opt| opt.id == "mode")
+        .map(|opt| opt.current_value.as_str());
+
+    let model_val = snap_cfg
+        .slots
+        .config_options
+        .iter()
+        .find(|opt| opt.id == "model")
+        .map(|opt| opt.current_value.as_str());
+
+    assert_eq!(mode_val, Some("acceptEdits"));
+    assert_eq!(model_val, Some("claude-sonnet-4-6"));
+
+    // 3. Hibernate -> Resume (--resume) -> Fork (--resume + --fork-session).
+    harness.runtime.hibernate_chat(&chat_id).await;
+
+    assert_eq!(chat.phase(), ChatPhase::Idle);
+
+    let resumed = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("resume claude chat");
+
+    assert!(resumed.is_live());
+
+    let forked = harness
+        .runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            max_seq_inclusive: Some(2),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("fork claude chat");
+
+    assert_eq!(forked.attach(None).0.items.len(), 3);
+
+    let spawned_args = harness.state.lock().spawned_args.clone();
+
+    assert_eq!(spawned_args.len(), 3);
+    assert!(spawned_args[0].iter().any(|arg| arg == "--session-id"));
+    assert!(spawned_args[1].iter().any(|arg| arg == "--resume"));
+    assert!(spawned_args[2].iter().any(|arg| arg == "--fork-session"));
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_client_can_use_tool_ask_user_question_url_elicitation_and_interrupt() {
+    let harness = setup_claude_harness().await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
+        .expect("submit interactions");
+
+    // 1. Approve Bash permission with allow_always.
+    let perm_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(perm) = snap.slots.pending_permissions.first() {
+                assert_eq!(snap.slots.phase, ChatPhase::AwaitingPermission);
+                assert!(
+                    perm.options
+                        .iter()
+                        .any(|opt| opt.kind == PermissionOptionKind::AllowAlways)
+                );
+
+                break perm.permission_request_id.clone();
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for permission"
+            );
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    harness
+        .runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id,
+            PermissionDecision::Selected {
+                option_id: "allow_always".to_string(),
+            },
+        )
+        .expect("respond permission");
+
+    // 2. Answer AskUserQuestion selecting option opt_0 ("Tokio").
+    let ask_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(q) = snap
+                .slots
+                .pending_questions
+                .as_ref()
+                .and_then(|list| list.first())
+            {
+                assert_eq!(q.questions[0].prompt, "Select target runtime");
+
+                break q.question_request_id.clone();
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for AskUserQuestion"
+            );
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    let mut answers = BTreeMap::new();
+
+    answers.insert("q_0".to_string(), Value::String("opt_0".to_string()));
+
+    harness
+        .runtime
+        .respond_question(&chat_id, &ask_id, QuestionDecision::Accepted { answers })
+        .expect("respond AskUserQuestion");
+
+    // 3. Accept URL elicitation.
+    let url_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(url) = snap
+                .slots
+                .pending_url_elicitations
+                .as_ref()
+                .and_then(|list| list.first())
+            {
+                assert_eq!(url.display_host, "github.com");
+
+                break url.elicitation_request_id.clone();
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for URL elicitation"
+            );
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    harness
+        .runtime
+        .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
+        .expect("respond url");
+
+    wait_for_turns(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    {
+        let guard = harness.state.lock();
+        let perm = guard.last_permission_reply.as_ref().expect("perm reply");
+
+        assert_eq!(perm["behavior"], Value::String("allow".to_string()));
+        assert!(perm["updatedPermissions"].is_array());
+
+        let ask = guard.last_ask_reply.as_ref().expect("ask reply");
+
+        assert_eq!(ask["behavior"], Value::String("allow".to_string()));
+        assert_eq!(
+            ask["updatedInput"]["answers"]["Select target runtime"],
+            Value::String("Tokio".to_string())
+        );
+
+        let url = guard.last_elicitation_reply.as_ref().expect("url reply");
+
+        assert_eq!(url["action"], Value::String("accept".to_string()));
+    }
+
+    // 4. Slow turn + queued follow-up + cancel_turn -> interrupt sent & queue paused.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "slow_interrupt".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("start slow_interrupt");
+
+    let start_deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let (snap, _) = chat.attach(None);
+
+        let started = snap.items.iter().any(|item| {
+            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("processing..."))
+        });
+
+        if started {
+            break;
+        }
+
+        assert!(
+            Instant::now() < start_deadline,
+            "timed out waiting for stream"
+        );
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "queued_turn".to_string(), Vec::new(), Vec::new())
+        .expect("queue follow-up");
+
+    harness
+        .runtime
+        .cancel_turn(&chat_id)
+        .await
+        .expect("cancel turn");
+
+    wait_for_turns(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    assert_eq!(harness.state.lock().received_interrupts, 1);
+
+    let (snap_paused, _) = chat.attach(None);
+
+    assert_eq!(
+        snap_paused.slots.queue_paused_reason,
+        Some(QueuePauseReason::Cancelled)
+    );
+    assert!(snap_paused.items.iter().any(|item| {
+        matches!(item, TranscriptItem::TurnStatus(st) if st.status == TurnOutcome::Cancelled)
+    }));
+
+    // 5. Auth error -> ChatPhase::AuthRequired.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
+        .expect("submit auth_fail");
+
+    wait_for_turns(&chat, 3).await;
+    wait_until_phase(&chat, ChatPhase::AuthRequired).await;
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_client_handles_large_image_attachment_and_file_references() {
+    let harness = setup_claude_harness().await;
+
+    // Build a valid ~3 MiB PNG-header payload (~4 MiB Base64) to exercise large frames smoothly.
+    let mut png_bytes = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+
+    png_bytes.resize(3 * 1024 * 1024, 0x42);
+
+    let blob_ref = harness
+        .blobs
+        .put(&png_bytes, "image/png")
+        .expect("store 3 MiB png blob");
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    let file_ref = FileReference {
+        relative_path: "src/lib.rs".to_string(),
+        absolute_path: "/workspace/src/lib.rs".to_string(),
+        kind: FileReferenceKind::File,
+    };
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "inspect_screenshot".to_string(),
+            vec![blob_ref],
+            vec![file_ref],
+        )
+        .expect("submit large image prompt");
+
+    wait_for_turns(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    {
+        let guard = harness.state.lock();
+        let expected_b64_len = (3 * 1024 * 1024 / 3) * 4;
+
+        assert_eq!(guard.last_user_image_base64_len, Some(expected_b64_len));
+        assert!(guard.last_user_has_references);
+    }
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cleanly() {
+    let harness = setup_claude_harness().await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "interactions".to_string(), Vec::new(), Vec::new())
+        .expect("submit interactions");
+
+    wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
+
+    timeout(Duration::from_secs(2), harness.runtime.close_chat(&chat_id))
+        .await
+        .expect("close_chat must not hang while awaiting permission");
+
+    assert_eq!(chat.phase(), ChatPhase::Closed);
+
+    timeout(Duration::from_secs(2), harness.runtime.shutdown())
+        .await
+        .expect("shutdown must complete promptly");
+}

@@ -25,7 +25,9 @@ use crate::agent_client::{
     SharedAgentClient, UrlDecision,
 };
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
+use crate::claude_client::{ClaudeClient, ClaudeLaunchConfig};
 use crate::error::RuntimeError;
+use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
 
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
@@ -35,6 +37,7 @@ pub struct ClientSpawnRequest {
     pub provider: ProviderConfig,
     pub cwd: PathBuf,
     pub env_overrides: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
     pub mcp_bridge_binary: Option<String>,
 }
 
@@ -61,6 +64,24 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     > {
         Box::pin(async move {
+            if let ProviderOptions::Claude(opts) = &request.provider.options {
+                let config_dir =
+                    (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
+
+                let (client, events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
+                    binary_path: opts.binary_path.clone(),
+                    config_dir,
+                    allow_bypass_permissions: opts.allow_bypass_permissions,
+                    extra_args: opts.extra_args.clone(),
+                    cwd: request.cwd,
+                    env_overrides: request.env_overrides,
+                    unset_env: request.unset_env,
+                    transport_config: StdioTransportConfig::default(),
+                });
+
+                return Ok((client as SharedAgentClient, events_rx));
+            }
+
             let launch = build_acp_launch_config(&request)?;
             let (client, events_rx) = AcpClient::spawn(launch).await?;
 
@@ -170,7 +191,7 @@ impl AppRuntime {
         request: CreateChatRequest,
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let env_overrides = collect_provider_env_overrides(&request.provider);
+        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: chat_id.clone(),
@@ -189,6 +210,7 @@ impl AppRuntime {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&request.cwd),
                 env_overrides,
+                unset_env,
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await;
@@ -319,7 +341,7 @@ impl AppRuntime {
             (record, page.items)
         };
 
-        let env_overrides = collect_provider_env_overrides(&request.provider);
+        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: request.chat_id.clone(),
@@ -338,6 +360,7 @@ impl AppRuntime {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&record.cwd),
                 env_overrides,
+                unset_env,
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await
@@ -471,7 +494,7 @@ impl AppRuntime {
         };
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let env_overrides = collect_provider_env_overrides(&request.provider);
+        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: new_chat_id.clone(),
@@ -490,6 +513,7 @@ impl AppRuntime {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&source_record.cwd),
                 env_overrides,
+                unset_env,
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await
@@ -888,18 +912,21 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
     }
 }
 
-fn collect_provider_env_overrides(provider: &ProviderConfig) -> BTreeMap<String, String> {
+fn collect_provider_env(provider: &ProviderConfig) -> (BTreeMap<String, String>, Vec<String>) {
     let mut overrides = BTreeMap::new();
+    let mut unset_env = Vec::new();
 
     for entry in &provider.env {
-        if !entry.enabled || entry.unset == Some(true) {
+        if !entry.enabled || entry.name.trim().is_empty() {
             continue;
         }
 
-        if !entry.name.trim().is_empty() {
+        if entry.unset == Some(true) {
+            unset_env.push(entry.name.clone());
+        } else {
             overrides.insert(entry.name.clone(), entry.value.clone());
         }
     }
 
-    overrides
+    (overrides, unset_env)
 }
