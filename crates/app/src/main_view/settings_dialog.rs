@@ -11,8 +11,8 @@ use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Button, ColorSwatchPill, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, SettingGroup, SettingRow,
-    Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
+    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, Selectable, SettingGroup,
+    SettingRow, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
 };
 
 use super::ShellOverlayState;
@@ -108,6 +108,17 @@ impl SettingsDialog {
         self.memory_snapshot = read_process_memory();
 
         window.focus(&self.focus_handle, cx);
+
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_section_for_test(
+        &mut self,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = section;
 
         cx.notify();
     }
@@ -260,7 +271,8 @@ impl SettingsDialog {
             ResolvedLocale::ZhCn => 1,
         };
 
-        let has_custom_accent = prefs.accent_color.is_some();
+        let active_accent = prefs.accent_color.as_deref();
+        let has_custom_accent = active_accent.is_some();
 
         let store_appearance = self.store.clone();
         let store_preset = self.store.clone();
@@ -268,24 +280,35 @@ impl SettingsDialog {
         let store_locale = self.store.clone();
         let store_reset_accent = self.store.clone();
 
-        let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+        let mut swatch_row = div()
+            .debug_selector(|| "settings-accent-swatches".to_string())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .w_full();
 
         for (index, &hex_val) in ACCENT_SWATCHES.iter().enumerate() {
             let store_swatch = self.store.clone();
+            let is_selected = active_accent.is_some_and(|val| val.eq_ignore_ascii_case(hex_val));
 
             swatch_row = swatch_row.child(
-                ColorSwatchPill::new(("settings-accent-swatch", index), hex_val).on_click(
-                    move |_event, _window, cx| {
+                ColorSwatchPill::new(("settings-accent-swatch", index), hex_val)
+                    .selected(is_selected)
+                    .on_click(move |_event, _window, cx| {
                         store_swatch.update(cx, |store, cx| {
                             store.set_accent_color(Some(hex_val), cx);
                         });
-                    },
-                ),
+                    }),
             );
         }
 
+        let mut accent_row = SettingRow::new(tr!(cx, "settings.accent"))
+            .stacked()
+            .control(swatch_row);
+
         if has_custom_accent {
-            swatch_row = swatch_row.child(
+            accent_row = accent_row.header_action(
                 Button::new("settings-accent-reset", tr!(cx, "settings.accent_reset"))
                     .size(UiSize::Xs)
                     .ghost()
@@ -392,7 +415,12 @@ impl SettingsDialog {
                     }),
                 ),
             )
-            .row(SettingRow::new(tr!(cx, "settings.accent")).control(swatch_row))
+            .row(
+                div()
+                    .debug_selector(|| "settings-accent-row".to_string())
+                    .w_full()
+                    .child(accent_row),
+            )
             .into_any_element()
     }
 

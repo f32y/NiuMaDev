@@ -409,6 +409,11 @@ impl MainView {
         &self.quick_search
     }
 
+    #[cfg(test)]
+    pub(crate) fn settings_dialog(&self) -> &Entity<SettingsDialog> {
+        &self.settings_dialog
+    }
+
     fn browse_workspace_directory(&self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = tr!(cx, "workspace.add");
 

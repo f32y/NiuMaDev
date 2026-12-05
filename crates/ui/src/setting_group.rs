@@ -107,12 +107,14 @@ impl RenderOnce for SettingGroup {
     }
 }
 
-/// Single setting row with title, optional description, and right-aligned control slot.
+/// Single setting row with title, optional description, and a right-aligned or stacked control slot.
 #[derive(IntoElement)]
 pub struct SettingRow {
     title: SharedString,
     description: Option<SharedString>,
+    header_action: Option<AnyElement>,
     control: Option<AnyElement>,
+    stacked: bool,
 }
 
 impl SettingRow {
@@ -120,7 +122,9 @@ impl SettingRow {
         Self {
             title: title.into(),
             description: None,
+            header_action: None,
             control: None,
+            stacked: false,
         }
     }
 
@@ -130,8 +134,21 @@ impl SettingRow {
         self
     }
 
+    pub fn header_action(mut self, action: impl IntoElement) -> Self {
+        self.header_action = Some(action.into_any_element());
+
+        self
+    }
+
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
+
+        self
+    }
+
+    /// Places the control below the label block at full row width for multi-item pickers.
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
 
         self
     }
@@ -145,7 +162,7 @@ impl RenderOnce for SettingRow {
             .flex()
             .flex_col()
             .gap(px(3.0))
-            .min_w_0()
+            .min_w(if self.stacked { px(0.0) } else { px(120.0) })
             .flex_1()
             .child(
                 div()
@@ -162,6 +179,35 @@ impl RenderOnce for SettingRow {
                     .text_color(theme.fg_muted)
                     .child(description),
             );
+        }
+
+        if self.stacked {
+            let mut header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .w_full()
+                .child(labels);
+
+            if let Some(action) = self.header_action {
+                header = header.child(div().flex_shrink_0().child(action));
+            }
+
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .w_full()
+                .px(px(16.0))
+                .py(px(13.0))
+                .child(header);
+
+            if let Some(control) = self.control {
+                row = row.child(div().w_full().min_w_0().child(control));
+            }
+
+            return row;
         }
 
         let mut row = div()

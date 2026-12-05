@@ -12,6 +12,7 @@ use crate::app_store::{
     SIDEBAR_MIN_WIDTH,
 };
 use crate::main_view::MainView;
+use crate::main_view::settings_dialog::SettingsSection;
 use crate::runtime_bridge::RuntimeBridge;
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
@@ -578,8 +579,12 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     visual_cx.run_until_parked();
 
-    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
-        (main_view.store().clone(), main_view.overlays().clone())
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
     });
 
     overlays.update(visual_cx, |overlays, cx| {
@@ -606,6 +611,31 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     assert!(
         f32::from(modal_bounds.size.height) >= 520.0,
         "settings modal should render at full modal height, got {modal_bounds:?}"
+    );
+
+    settings_dialog.update(visual_cx, |dialog, cx| {
+        dialog.set_section_for_test(SettingsSection::Appearance, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let accent_row_bounds = visual_cx
+        .debug_bounds("settings-accent-row")
+        .expect("accent row should render in Appearance");
+
+    let swatches_bounds = visual_cx
+        .debug_bounds("settings-accent-swatches")
+        .expect("accent swatches should render in Appearance");
+
+    assert!(
+        f32::from(accent_row_bounds.size.height) <= 120.0,
+        "accent row must stay compact without vertical label collapse, got {accent_row_bounds:?}"
+    );
+    assert!(
+        swatches_bounds.origin.x >= modal_bounds.origin.x
+            && swatches_bounds.origin.x + swatches_bounds.size.width
+                <= modal_bounds.origin.x + modal_bounds.size.width,
+        "accent swatches must fit inside modal card width: swatches={swatches_bounds:?}, modal={modal_bounds:?}"
     );
 
     store.update(visual_cx, |store, cx| {
