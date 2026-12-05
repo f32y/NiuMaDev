@@ -40,7 +40,7 @@ use crate::runtime_bridge::RuntimeBridge;
 use crate::window::TITLEBAR_HEIGHT;
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
-pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(380.0, 39.0, 1.0);
+pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
