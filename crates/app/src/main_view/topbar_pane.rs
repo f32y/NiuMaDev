@@ -12,9 +12,9 @@ use gpui::{
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    ActiveTheme, Button, ContextMenu, ContextMenuItem, Disableable, IconButton, IconName,
-    TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, tooltip_text,
-    tooltip_with_shortcut, tr,
+    ActiveTheme, AnimatedPresence, Button, ContextMenu, ContextMenuItem, Disableable, IconButton,
+    IconName, OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize,
+    tooltip_text, tooltip_with_shortcut, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
@@ -27,7 +27,7 @@ pub(crate) struct TopbarPane {
     last_slice: TopbarSlice,
     rename_chat_id: Option<ChatId>,
     rename_input: Entity<TextInputView>,
-    more_menu_pos: Option<Point<Pixels>>,
+    more_menu: AnimatedPresence<Point<Pixels>>,
     animate_left_zone: bool,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
@@ -90,7 +90,7 @@ impl TopbarPane {
             last_slice,
             rename_chat_id: None,
             rename_input,
-            more_menu_pos: None,
+            more_menu: AnimatedPresence::closed(),
             animate_left_zone: false,
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub, rename_sub],
@@ -325,9 +325,15 @@ impl Render for TopbarPane {
                                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                                             cx.stop_propagation();
 
-                                            this.more_menu_pos = Some(event.position);
-
-                                            cx.notify();
+                                            if this.more_menu.is_open() {
+                                                this.more_menu.close(
+                                                    OverlayMotion::POPOVER_EXIT_DURATION,
+                                                    |this| &mut this.more_menu,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.more_menu.open(event.position, cx);
+                                            }
                                         }),
                                     )
                                     .child(
@@ -343,22 +349,14 @@ impl Render for TopbarPane {
                     ),
             );
 
-        if let Some(position) = self.more_menu_pos {
+        if let Some((&position, is_open)) = self.more_menu.current() {
             let store_gallery = self.store.clone();
             let overlays_add_ws = self.overlays.clone();
             let overlays_settings = self.overlays.clone();
             let this_for_dismiss = cx.entity().clone();
-            let this_close_1 = cx.entity().clone();
-            let this_close_2 = cx.entity().clone();
-            let this_close_3 = cx.entity().clone();
 
             let items = vec![
                 ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
-                    this_close_1.update(cx, |this, cx| {
-                        this.more_menu_pos = None;
-                        cx.notify();
-                    });
-
                     overlays_add_ws.update(cx, |overlays, cx| {
                         overlays.open_add_workspace(cx);
                     });
@@ -366,22 +364,12 @@ impl Render for TopbarPane {
                 .with_icon(IconName::Folder),
                 ContextMenuItem::Separator,
                 ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
-                    this_close_2.update(cx, |this, cx| {
-                        this.more_menu_pos = None;
-                        cx.notify();
-                    });
-
                     store_gallery.update(cx, |store, cx| {
                         store.set_surface(ActiveSurface::Gallery, cx);
                     });
                 })
                 .with_icon(IconName::Palette),
                 ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
-                    this_close_3.update(cx, |this, cx| {
-                        this.more_menu_pos = None;
-                        cx.notify();
-                    });
-
                     overlays_settings.update(cx, |overlays, cx| {
                         overlays.open_settings(cx);
                     });
@@ -390,15 +378,17 @@ impl Render for TopbarPane {
             ];
 
             root = root.child(
-                ContextMenu::new("topbar-more-menu", position, items).on_dismiss(
-                    move |_window, cx| {
+                ContextMenu::new("topbar-more-menu", position, items)
+                    .open(is_open)
+                    .on_dismiss(move |_window, cx| {
                         this_for_dismiss.update(cx, |this, cx| {
-                            this.more_menu_pos = None;
-
-                            cx.notify();
+                            this.more_menu.close(
+                                OverlayMotion::POPOVER_EXIT_DURATION,
+                                |this| &mut this.more_menu,
+                                cx,
+                            );
                         });
-                    },
-                ),
+                    }),
             );
         }
 

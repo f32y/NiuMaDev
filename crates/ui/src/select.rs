@@ -1,13 +1,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
+    Anchor, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, anchored, deferred, div,
+    point, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
+use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::styled_ext::Disableable;
 use crate::theme::ActiveTheme;
 
@@ -54,6 +56,7 @@ pub struct Select {
     options: Vec<SelectOption>,
     selected_index: usize,
     open: bool,
+    mounted: Option<bool>,
     disabled: bool,
     align: SelectAlign,
     min_width: Pixels,
@@ -75,6 +78,7 @@ impl Select {
             options,
             selected_index,
             open,
+            mounted: None,
             disabled: false,
             align: SelectAlign::Right,
             min_width: px(144.0),
@@ -105,6 +109,12 @@ impl Select {
 
     pub fn priority(mut self, priority: usize) -> Self {
         self.priority = priority;
+
+        self
+    }
+
+    pub fn mounted(mut self, mounted: bool) -> Self {
+        self.mounted = Some(mounted);
 
         self
     }
@@ -197,7 +207,9 @@ impl RenderOnce for Select {
 
         root = root.child(trigger);
 
-        if self.open && !self.disabled {
+        let is_mounted = self.mounted.unwrap_or(self.open);
+
+        if is_mounted && !self.disabled {
             let menu_min_width = self.menu_width.unwrap_or_else(|| {
                 if has_descriptions {
                     px(268.0)
@@ -218,16 +230,20 @@ impl RenderOnce for Select {
                 .border_1()
                 .border_color(theme.border_strong)
                 .bg(theme.bg_popover)
-                .shadow(theme.shadow_popover.clone())
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                });
+                .shadow(theme.shadow_popover.clone());
 
-            if let Some(on_dismiss) = self.on_open_change.as_ref().map(Rc::clone) {
-                menu = menu.on_mouse_down_out(move |_event, window, cx| {
-                    on_dismiss(&false, window, cx);
-                });
+            if self.open {
+                menu = menu
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                        cx.stop_propagation();
+                    });
+
+                if let Some(on_dismiss) = self.on_open_change.as_ref().map(Rc::clone) {
+                    menu = menu.on_mouse_down_out(move |_event, window, cx| {
+                        on_dismiss(&false, window, cx);
+                    });
+                }
             }
 
             for (index, option) in self.options.into_iter().enumerate() {
@@ -282,25 +298,34 @@ impl RenderOnce for Select {
                     item = item.hover(move |s| s.bg(row_hover_bg));
                 }
 
-                item = item.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                    cx.stop_propagation();
+                if self.open {
+                    item = item.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                        cx.stop_propagation();
 
-                    if let Some(handler) = &on_select {
-                        handler(&index, window, cx);
-                    }
+                        if let Some(handler) = &on_select {
+                            handler(&index, window, cx);
+                        }
 
-                    if let Some(close) = &on_close {
-                        close(&false, window, cx);
-                    }
-                });
+                        if let Some(close) = &on_close {
+                            close(&false, window, cx);
+                        }
+                    });
+                }
 
                 menu = menu.child(item);
             }
 
-            let corner = match self.align {
-                SelectAlign::Left => Anchor::TopLeft,
-                SelectAlign::Right => Anchor::TopRight,
+            let (corner, pivot) = match self.align {
+                SelectAlign::Left => (Anchor::TopLeft, point(0.0, 0.0)),
+                SelectAlign::Right => (Anchor::TopRight, point(1.0, 0.0)),
             };
+
+            let animated_menu = overlay_surface_transition(
+                (ElementId::from(self.id), "select-sheet"),
+                self.open,
+                OverlayMotion::popover(pivot, px(-4.0)),
+                menu,
+            );
 
             root = root.child(
                 div().relative().size_0().child(
@@ -309,7 +334,7 @@ impl RenderOnce for Select {
                             .anchor(corner)
                             .offset(point(px(0.0), px(6.0)))
                             .snap_to_window_with_margin(px(8.0))
-                            .child(menu),
+                            .child(animated_menu),
                     )
                     .with_priority(self.priority),
                 ),

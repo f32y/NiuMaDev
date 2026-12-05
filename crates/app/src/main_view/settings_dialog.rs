@@ -11,8 +11,9 @@ use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Button, ColorSwatchPill, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, Selectable, SettingGroup,
-    SettingRow, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
+    OVERLAY_PRIORITY_DIALOG, OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Selectable,
+    SettingGroup, SettingRow, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone,
+    overlay_backdrop_transition, overlay_surface_transition, tr,
 };
 
 use super::ShellOverlayState;
@@ -67,6 +68,7 @@ pub(crate) struct SettingsDialog {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
+    was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     _subscriptions: Vec<Subscription>,
@@ -89,6 +91,17 @@ impl SettingsDialog {
         let memory_snapshot = read_process_memory();
 
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+
+        let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
+            let is_open = overlays.read(cx).is_settings_open();
+
+            if this.was_open != is_open {
+                this.was_open = is_open;
+
+                cx.notify();
+            }
+        });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
@@ -98,9 +111,10 @@ impl SettingsDialog {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
+            was_open: false,
             cold_start_duration,
             memory_snapshot,
-            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, overlay_sub, theme_sub, locale_sub],
         }
     }
 
@@ -610,6 +624,7 @@ impl SettingsDialog {
 
 impl Render for SettingsDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_open = self.overlays.read(cx).is_settings_open();
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
         let overlays_backdrop = self.overlays.clone();
@@ -815,7 +830,14 @@ impl Render for SettingsDialog {
             .child(sidebar)
             .child(content);
 
-        let backdrop = div()
+        let animated_card = overlay_surface_transition(
+            "settings-modal-card-motion",
+            is_open,
+            OverlayMotion::dialog(),
+            card,
+        );
+
+        let mut backdrop = div()
             .id("settings-modal-backdrop")
             .track_focus(&self.focus_handle)
             .absolute()
@@ -824,26 +846,35 @@ impl Render for SettingsDialog {
             .items_center()
             .justify_center()
             .p(px(28.0))
-            .bg(theme.backdrop_dialog)
-            .occlude()
-            .on_key_down(move |event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key == "escape" {
+            .child(animated_card);
+
+        if is_open {
+            backdrop = backdrop
+                .occlude()
+                .on_key_down(move |event: &KeyDownEvent, _window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+
+                        overlays_esc.update(cx, |overlays, cx| {
+                            overlays.dismiss_dialogs(cx);
+                        });
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                     cx.stop_propagation();
 
-                    overlays_esc.update(cx, |overlays, cx| {
+                    overlays_backdrop.update(cx, |overlays, cx| {
                         overlays.dismiss_dialogs(cx);
                     });
-                }
-            })
-            .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                cx.stop_propagation();
-
-                overlays_backdrop.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
                 });
-            })
-            .child(card);
+        }
 
-        deferred(backdrop).with_priority(OVERLAY_PRIORITY_DIALOG)
+        deferred(overlay_backdrop_transition(
+            "settings-modal-backdrop-motion",
+            is_open,
+            theme.backdrop_dialog,
+            backdrop,
+        ))
+        .with_priority(OVERLAY_PRIORITY_DIALOG)
     }
 }

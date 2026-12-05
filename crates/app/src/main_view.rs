@@ -21,9 +21,9 @@ use gpui::{
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
-    ActiveTheme, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost, OverlayLayer, PaneSlot,
-    ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize,
-    tr,
+    ActiveTheme, AnimatedPresence, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost,
+    OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit, TextInputEvent, TextInputView,
+    ToastQueue, ToastTone, ToastViewport, UiSize, tr,
 };
 
 use self::content_pane::ContentPane;
@@ -42,13 +42,24 @@ use crate::window::TITLEBAR_HEIGHT;
 pub(crate) const INSET_MARGIN: f32 = 8.0;
 pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 
+#[derive(Clone, Debug)]
+enum DeleteConfirmTarget {
+    Chat {
+        chat_id: ChatId,
+        title: String,
+    },
+    Workspace {
+        workspace_id: WorkspaceId,
+        name: String,
+    },
+}
+
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
-    pub add_workspace_open: bool,
-    pub quick_search_open: bool,
-    pub settings_open: bool,
-    pub pending_delete_chat: Option<(ChatId, String)>,
-    pub pending_delete_workspace: Option<(WorkspaceId, String)>,
+    add_workspace: AnimatedPresence<()>,
+    quick_search: AnimatedPresence<()>,
+    settings: AnimatedPresence<()>,
+    confirm_delete: AnimatedPresence<DeleteConfirmTarget>,
     pub toasts: Entity<ToastQueue>,
 }
 
@@ -57,52 +68,63 @@ impl ShellOverlayState {
         let toasts = cx.new(|_| ToastQueue::new());
 
         Self {
-            add_workspace_open: false,
-            quick_search_open: false,
-            settings_open: false,
-            pending_delete_chat: None,
-            pending_delete_workspace: None,
+            add_workspace: AnimatedPresence::closed(),
+            quick_search: AnimatedPresence::closed(),
+            settings: AnimatedPresence::closed(),
+            confirm_delete: AnimatedPresence::closed(),
             toasts,
         }
     }
 
-    pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
-        self.quick_search_open = false;
-        self.settings_open = false;
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = None;
-        self.add_workspace_open = true;
+    pub fn is_add_workspace_open(&self) -> bool {
+        self.add_workspace.is_open()
+    }
 
-        cx.notify();
+    pub fn is_quick_search_open(&self) -> bool {
+        self.quick_search.is_open()
+    }
+
+    pub fn is_settings_open(&self) -> bool {
+        self.settings.is_open()
+    }
+
+    #[cfg(test)]
+    pub fn is_quick_search_mounted(&self) -> bool {
+        self.quick_search.is_mounted()
+    }
+
+    #[cfg(test)]
+    pub fn is_settings_mounted(&self) -> bool {
+        self.settings.is_mounted()
+    }
+
+    pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.add_workspace.open((), cx);
     }
 
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
-        self.add_workspace_open = false;
-        self.settings_open = false;
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = None;
-        self.quick_search_open = true;
-
-        cx.notify();
+        self.add_workspace.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.quick_search.open((), cx);
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
-        self.add_workspace_open = false;
-        self.quick_search_open = false;
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = None;
-        self.settings_open = true;
-
-        cx.notify();
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.settings.open((), cx);
     }
 
     pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
-        self.add_workspace_open = false;
-        self.quick_search_open = false;
-        self.pending_delete_workspace = None;
-        self.pending_delete_chat = Some((chat_id, title));
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
 
-        cx.notify();
+        self.confirm_delete
+            .open(DeleteConfirmTarget::Chat { chat_id, title }, cx);
     }
 
     pub fn confirm_delete_workspace(
@@ -111,41 +133,45 @@ impl ShellOverlayState {
         name: String,
         cx: &mut Context<Self>,
     ) {
-        self.add_workspace_open = false;
-        self.quick_search_open = false;
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = Some((workspace_id, name));
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
 
-        cx.notify();
+        self.confirm_delete
+            .open(DeleteConfirmTarget::Workspace { workspace_id, name }, cx);
     }
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
-        let changed = self.pending_delete_chat.is_some() || self.pending_delete_workspace.is_some();
-
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = None;
-
-        if changed {
-            cx.notify();
-        }
+        self.confirm_delete.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.confirm_delete,
+            cx,
+        );
     }
 
     pub fn dismiss_dialogs(&mut self, cx: &mut Context<Self>) {
-        let changed = self.add_workspace_open
-            || self.quick_search_open
-            || self.settings_open
-            || self.pending_delete_chat.is_some()
-            || self.pending_delete_workspace.is_some();
+        self.add_workspace.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.add_workspace,
+            cx,
+        );
 
-        self.add_workspace_open = false;
-        self.quick_search_open = false;
-        self.settings_open = false;
-        self.pending_delete_chat = None;
-        self.pending_delete_workspace = None;
+        self.quick_search.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.quick_search,
+            cx,
+        );
 
-        if changed {
-            cx.notify();
-        }
+        self.settings.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.settings,
+            cx,
+        );
+
+        self.confirm_delete.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.confirm_delete,
+            cx,
+        );
     }
 
     pub fn push_toast(
@@ -255,9 +281,9 @@ impl MainView {
                 let state = overlays.read(cx);
 
                 (
-                    state.add_workspace_open,
-                    state.quick_search_open,
-                    state.settings_open,
+                    state.is_add_workspace_open(),
+                    state.is_quick_search_open(),
+                    state.is_settings_open(),
                 )
             };
 
@@ -495,19 +521,22 @@ impl MainView {
     fn render_overlays(&self, cx: &Context<Self>) -> OverlayHost {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
-        let add_workspace_open = overlays_ref.add_workspace_open;
-        let quick_search_open = overlays_ref.quick_search_open;
-        let settings_open = overlays_ref.settings_open;
-        let pending_delete_chat = overlays_ref.pending_delete_chat.clone();
-        let pending_delete_ws = overlays_ref.pending_delete_workspace.clone();
+        let quick_search_mounted = overlays_ref.quick_search.is_mounted();
+        let settings_mounted = overlays_ref.settings.is_mounted();
+        let add_workspace = overlays_ref.add_workspace.current().map(|(_, open)| open);
+
+        let confirm_delete = overlays_ref
+            .confirm_delete
+            .current()
+            .map(|(target, open)| (target.clone(), open));
 
         let mut host = OverlayHost::new();
 
-        if quick_search_open {
+        if quick_search_mounted {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
-        } else if settings_open {
+        } else if settings_mounted {
             host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
-        } else if add_workspace_open {
+        } else if let Some(is_open) = add_workspace {
             let overlays_close = self.overlays.clone();
             let overlays_cancel = self.overlays.clone();
             let this_submit = cx.entity().clone();
@@ -517,6 +546,7 @@ impl MainView {
 
             let modal =
                 ModalDialog::new("add-workspace-modal")
+                    .open(is_open)
                     .width(px(480.0))
                     .title(tr!(cx, "workspace.add"))
                     .subtitle(tr!(cx, "workspace.add_subtitle"))
@@ -605,82 +635,90 @@ impl MainView {
             host = host.mount(OverlayLayer::Dialog, modal);
         }
 
-        if let Some((chat_id, title)) = pending_delete_chat {
-            let store_del = self.store.clone();
-            let overlays_ok = self.overlays.clone();
-            let overlays_cancel = self.overlays.clone();
+        if let Some((target, is_open)) = confirm_delete {
+            match target {
+                DeleteConfirmTarget::Chat { chat_id, title } => {
+                    let store_del = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
 
-            let confirm = ConfirmDialog::new(
-                "confirm-delete-chat",
-                tr!(cx, "confirm.delete_chat_title"),
-                tr!(cx, "confirm.delete_chat_message", title = title),
-            )
-            .confirm_label(tr!(cx, "common.delete"))
-            .cancel_label(tr!(cx, "common.cancel"))
-            .destructive(true)
-            .on_confirm(move |_window, cx| {
-                let result = store_del.update(cx, |store, cx| store.delete_chat(&chat_id, cx));
+                    let confirm = ConfirmDialog::new(
+                        "confirm-delete-chat",
+                        tr!(cx, "confirm.delete_chat_title"),
+                        tr!(cx, "confirm.delete_chat_message", title = title),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "common.delete"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(true)
+                    .on_confirm(move |_window, cx| {
+                        let result =
+                            store_del.update(cx, |store, cx| store.delete_chat(&chat_id, cx));
 
-                overlays_ok.update(cx, |overlays, cx| {
-                    overlays.dismiss_confirm(cx);
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
 
-                    if let Err(err) = result {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Delete failed",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .on_cancel(move |_window, cx| {
-                overlays_cancel.update(cx, |overlays, cx| {
-                    overlays.dismiss_confirm(cx);
-                });
-            });
+                            if let Err(err) = result {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Delete failed",
+                                    Some(SharedString::from(err.to_string())),
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
 
-            host = host.mount(OverlayLayer::Confirm, confirm);
-        } else if let Some((workspace_id, name)) = pending_delete_ws {
-            let store_del = self.store.clone();
-            let overlays_ok = self.overlays.clone();
-            let overlays_cancel = self.overlays.clone();
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                DeleteConfirmTarget::Workspace { workspace_id, name } => {
+                    let store_del = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
 
-            let confirm = ConfirmDialog::new(
-                "confirm-delete-workspace",
-                tr!(cx, "confirm.delete_workspace_title", name = name),
-                tr!(cx, "confirm.delete_workspace_message"),
-            )
-            .confirm_label(tr!(cx, "common.delete"))
-            .cancel_label(tr!(cx, "common.cancel"))
-            .destructive(true)
-            .on_confirm(move |_window, cx| {
-                let result =
-                    store_del.update(cx, |store, cx| store.delete_workspace(&workspace_id, cx));
+                    let confirm = ConfirmDialog::new(
+                        "confirm-delete-workspace",
+                        tr!(cx, "confirm.delete_workspace_title", name = name),
+                        tr!(cx, "confirm.delete_workspace_message"),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "common.delete"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(true)
+                    .on_confirm(move |_window, cx| {
+                        let result = store_del
+                            .update(cx, |store, cx| store.delete_workspace(&workspace_id, cx));
 
-                overlays_ok.update(cx, |overlays, cx| {
-                    overlays.dismiss_confirm(cx);
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
 
-                    if let Err(err) = result {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Remove failed",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    }
-                });
-            })
-            .on_cancel(move |_window, cx| {
-                overlays_cancel.update(cx, |overlays, cx| {
-                    overlays.dismiss_confirm(cx);
-                });
-            });
+                            if let Err(err) = result {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Remove failed",
+                                    Some(SharedString::from(err.to_string())),
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
 
-            host = host.mount(OverlayLayer::Confirm, confirm);
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+            }
         }
 
-        if !toasts.read(cx).is_empty() {
+        if toasts.read(cx).has_visible_entries() {
             host = host.mount(OverlayLayer::Toast, ToastViewport::new(toasts));
         }
 
@@ -792,7 +830,7 @@ impl Render for MainView {
                     cx.stop_propagation();
 
                     this.overlays.update(cx, |overlays, cx| {
-                        if overlays.quick_search_open {
+                        if overlays.is_quick_search_open() {
                             overlays.dismiss_dialogs(cx);
                         } else {
                             overlays.open_quick_search(cx);
@@ -808,7 +846,7 @@ impl Render for MainView {
                     cx.stop_propagation();
 
                     this.overlays.update(cx, |overlays, cx| {
-                        if overlays.settings_open {
+                        if overlays.is_settings_open() {
                             overlays.dismiss_dialogs(cx);
                         } else {
                             overlays.open_settings(cx);

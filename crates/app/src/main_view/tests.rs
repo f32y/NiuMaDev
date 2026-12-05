@@ -4,7 +4,7 @@ use gpui::{TestAppContext, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, ThemePreference};
-use nmt_ui::{ActiveLocale, ActiveTheme};
+use nmt_ui::{ActiveLocale, ActiveTheme, OverlayMotion};
 use tempfile::TempDir;
 
 use crate::app_store::{
@@ -441,7 +441,24 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
         store.read_with(visual_cx, |store, _| store.active_chat_id().cloned()),
         Some(chat_alpha.chat_id)
     );
-    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.quick_search_open));
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_quick_search_open()));
+    assert!(overlays.read_with(visual_cx, |overlays, _| overlays.is_quick_search_mounted()));
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "unmounted SettingsDialog must not leave pending animation frames"
+    );
+
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_quick_search_mounted()));
 }
 
 #[gpui::test]
@@ -672,7 +689,8 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     visual_cx.run_until_parked();
 
-    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.settings_open));
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()));
 
     let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
     let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
@@ -682,4 +700,128 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     assert!(prefs.notify_on_turn_complete);
     assert!(!prefs.notify_on_approval);
     assert!(prefs.reduce_motion);
+}
+
+#[gpui::test]
+async fn settings_dialog_exit_transition_respects_reduce_motion(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.store().clone(), main_view.overlays().clone())
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let enter_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        enter_frames > 0,
+        "opening SettingsDialog should animate entrance frames"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_open()));
+    assert!(
+        overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
+        "SettingsDialog should remain mounted during shrink-fade exit"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let exit_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        exit_frames > 0,
+        "dismissing SettingsDialog should animate exit frames"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "unmounted SettingsDialog must not leave pending animation frames"
+    );
+
+    assert!(
+        !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
+        "SettingsDialog must unmount after exit duration"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:settings-modal")
+            .is_none()
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.set_reduce_motion(true, cx);
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip SettingsDialog enter frames"
+    );
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !overlays.read_with(visual_cx, |overlays, _| overlays.is_settings_mounted()),
+        "reduce_motion must unmount SettingsDialog immediately on dismiss"
+    );
 }

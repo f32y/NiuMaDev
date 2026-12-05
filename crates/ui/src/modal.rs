@@ -8,6 +8,9 @@ use gpui::{
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
 use crate::overlay_host::{OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_DIALOG};
+use crate::overlay_transition::{
+    OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
+};
 use crate::styled_ext::UiSize;
 use crate::theme::ActiveTheme;
 
@@ -23,6 +26,7 @@ pub struct ModalDialog {
     max_height: Option<Pixels>,
     show_close_button: bool,
     dismiss_on_backdrop: bool,
+    open: bool,
     priority: usize,
     body: Option<AnyElement>,
     footer: Option<AnyElement>,
@@ -39,6 +43,7 @@ impl ModalDialog {
             max_height: None,
             show_close_button: true,
             dismiss_on_backdrop: true,
+            open: true,
             priority: OVERLAY_PRIORITY_DIALOG,
             body: None,
             footer: None,
@@ -78,6 +83,12 @@ impl ModalDialog {
 
     pub fn dismiss_on_backdrop(mut self, dismiss: bool) -> Self {
         self.dismiss_on_backdrop = dismiss;
+
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
 
         self
     }
@@ -212,6 +223,12 @@ impl RenderOnce for ModalDialog {
             );
         }
 
+        let card_motion_id = (self.id.clone(), 100usize);
+        let backdrop_motion_id = (self.id.clone(), 101usize);
+
+        let animated_card =
+            overlay_surface_transition(card_motion_id, self.open, OverlayMotion::dialog(), card);
+
         let mut backdrop = div()
             .id(self.id)
             .absolute()
@@ -220,30 +237,39 @@ impl RenderOnce for ModalDialog {
             .items_center()
             .justify_center()
             .p(px(24.0))
-            .bg(theme.backdrop_dialog)
-            .occlude()
-            .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Some(close) = &on_close_key
-                {
+            .child(animated_card);
+
+        if self.open {
+            backdrop = backdrop
+                .occlude()
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && let Some(close) = &on_close_key
+                    {
+                        cx.stop_propagation();
+
+                        close(window, cx);
+                    }
+                });
+
+            if self.dismiss_on_backdrop
+                && let Some(close) = on_close_backdrop
+            {
+                backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
                     cx.stop_propagation();
 
                     close(window, cx);
-                }
-            })
-            .child(card);
-
-        if self.dismiss_on_backdrop
-            && let Some(close) = on_close_backdrop
-        {
-            backdrop = backdrop.on_mouse_down(MouseButton::Left, move |_event, window, cx| {
-                cx.stop_propagation();
-
-                close(window, cx);
-            });
+                });
+            }
         }
 
-        deferred(backdrop).with_priority(self.priority)
+        deferred(overlay_backdrop_transition(
+            backdrop_motion_id,
+            self.open,
+            theme.backdrop_dialog,
+            backdrop,
+        ))
+        .with_priority(self.priority)
     }
 }
 
@@ -256,6 +282,7 @@ pub struct ConfirmDialog {
     confirm_label: SharedString,
     cancel_label: SharedString,
     destructive: bool,
+    open: bool,
     on_confirm: Option<CloseHandler>,
     on_cancel: Option<CloseHandler>,
 }
@@ -273,6 +300,7 @@ impl ConfirmDialog {
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
             destructive: false,
+            open: true,
             on_confirm: None,
             on_cancel: None,
         }
@@ -292,6 +320,12 @@ impl ConfirmDialog {
 
     pub fn destructive(mut self, destructive: bool) -> Self {
         self.destructive = destructive;
+
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
 
         self
     }
@@ -336,6 +370,7 @@ impl RenderOnce for ConfirmDialog {
 
         let mut modal = ModalDialog::new(self.id)
             .width(px(440.0))
+            .open(self.open)
             .priority(OVERLAY_PRIORITY_CONFIRM)
             .title(self.title)
             .body(

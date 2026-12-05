@@ -12,9 +12,9 @@ use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
-    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, ProviderIcon,
-    ProviderLogo, Scrollbar, StatusDot, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale,
-    UiSize, UiTone, tr,
+    ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
+    OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, StatusDot, TextInputEvent, TextInputView,
+    Theme, ToastTone, UiLocale, UiSize, UiTone, tr,
 };
 
 use super::ShellOverlayState;
@@ -43,7 +43,7 @@ pub(crate) struct SidebarPane {
     scroll_handle: ScrollHandle,
     editing_chat_id: Option<ChatId>,
     rename_input: Entity<TextInputView>,
-    context_menu: Option<SidebarContextMenu>,
+    context_menu: AnimatedPresence<SidebarContextMenu>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -93,7 +93,7 @@ impl SidebarPane {
             scroll_handle: ScrollHandle::new(),
             editing_chat_id: None,
             rename_input,
-            context_menu: None,
+            context_menu: AnimatedPresence::closed(),
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub, rename_sub],
         }
@@ -111,7 +111,12 @@ impl SidebarPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.context_menu = None;
+        self.context_menu.close(
+            OverlayMotion::POPOVER_EXIT_DURATION,
+            |this| &mut this.context_menu,
+            cx,
+        );
+
         self.editing_chat_id = Some(chat_id);
 
         let title = current_title.to_string();
@@ -237,13 +242,14 @@ impl SidebarPane {
                     cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                         cx.stop_propagation();
 
-                        this.context_menu = Some(SidebarContextMenu::Workspace {
-                            workspace_id: ws_id_menu.clone(),
-                            name: ws_name_menu.clone(),
-                            position: event.position,
-                        });
-
-                        cx.notify();
+                        this.context_menu.open(
+                            SidebarContextMenu::Workspace {
+                                workspace_id: ws_id_menu.clone(),
+                                name: ws_name_menu.clone(),
+                                position: event.position,
+                            },
+                            cx,
+                        );
                     }),
                 )
                 .child(
@@ -394,14 +400,15 @@ impl SidebarPane {
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
 
-                    this.context_menu = Some(SidebarContextMenu::Chat {
-                        chat_id: chat_id_menu.clone(),
-                        title: title_for_menu.clone(),
-                        hibernated: hibernated_for_menu,
-                        position: event.position,
-                    });
-
-                    cx.notify();
+                    this.context_menu.open(
+                        SidebarContextMenu::Chat {
+                            chat_id: chat_id_menu.clone(),
+                            title: title_for_menu.clone(),
+                            hibernated: hibernated_for_menu,
+                            position: event.position,
+                        },
+                        cx,
+                    );
                 }),
             )
             .child(
@@ -439,7 +446,7 @@ impl SidebarPane {
     }
 
     fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
-        let menu = self.context_menu.as_ref()?;
+        let (menu, is_open) = self.context_menu.current()?;
         let this_dismiss = cx.entity().clone();
 
         match menu {
@@ -483,8 +490,6 @@ impl SidebarPane {
                     .with_icon(IconName::Pencil),
                     ContextMenuItem::action(tr!(cx, "chat.fork"), move |_window, cx| {
                         this_fork.update(cx, |this, cx| {
-                            this.context_menu = None;
-
                             let result = this
                                 .store
                                 .update(cx, |store, cx| store.fork_chat(&chat_id_fork, cx));
@@ -499,15 +504,11 @@ impl SidebarPane {
                                     );
                                 });
                             }
-
-                            cx.notify();
                         });
                     })
                     .with_icon(IconName::GitFork),
                     ContextMenuItem::action(hib_label, move |_window, cx| {
                         this_hib.update(cx, |this, cx| {
-                            this.context_menu = None;
-
                             this.store.update(cx, |store, cx| {
                                 if is_hibernated {
                                     store.resume_chat(&chat_id_hib, cx);
@@ -515,16 +516,12 @@ impl SidebarPane {
                                     store.hibernate_chat(&chat_id_hib, cx);
                                 }
                             });
-
-                            cx.notify();
                         });
                     })
                     .with_icon(hib_icon),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(tr!(cx, "chat.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
-                            this.context_menu = None;
-
                             this.overlays.update(cx, |overlays, cx| {
                                 overlays.confirm_delete_chat(
                                     chat_id_del.clone(),
@@ -532,8 +529,6 @@ impl SidebarPane {
                                     cx,
                                 );
                             });
-
-                            cx.notify();
                         });
                     })
                     .with_icon(IconName::Trash)
@@ -541,15 +536,17 @@ impl SidebarPane {
                 ];
 
                 Some(
-                    ContextMenu::new("sidebar-chat-context-menu", *position, items).on_dismiss(
-                        move |_window, cx| {
+                    ContextMenu::new("sidebar-chat-context-menu", *position, items)
+                        .open(is_open)
+                        .on_dismiss(move |_window, cx| {
                             this_dismiss.update(cx, |this, cx| {
-                                this.context_menu = None;
-
-                                cx.notify();
+                                this.context_menu.close(
+                                    OverlayMotion::POPOVER_EXIT_DURATION,
+                                    |this| &mut this.context_menu,
+                                    cx,
+                                );
                             });
-                        },
-                    ),
+                        }),
                 )
             }
             SidebarContextMenu::Workspace {
@@ -566,17 +563,13 @@ impl SidebarPane {
                 let items = vec![
                     ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
                         this_new.update(cx, |this, cx| {
-                            this.context_menu = None;
                             this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), cx);
-                            cx.notify();
                         });
                     })
                     .with_icon(IconName::Plus),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(tr!(cx, "common.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
-                            this.context_menu = None;
-
                             this.overlays.update(cx, |overlays, cx| {
                                 overlays.confirm_delete_workspace(
                                     ws_id_del.clone(),
@@ -584,8 +577,6 @@ impl SidebarPane {
                                     cx,
                                 );
                             });
-
-                            cx.notify();
                         });
                     })
                     .with_icon(IconName::Trash)
@@ -593,15 +584,17 @@ impl SidebarPane {
                 ];
 
                 Some(
-                    ContextMenu::new("sidebar-ws-context-menu", *position, items).on_dismiss(
-                        move |_window, cx| {
+                    ContextMenu::new("sidebar-ws-context-menu", *position, items)
+                        .open(is_open)
+                        .on_dismiss(move |_window, cx| {
                             this_dismiss.update(cx, |this, cx| {
-                                this.context_menu = None;
-
-                                cx.notify();
+                                this.context_menu.close(
+                                    OverlayMotion::POPOVER_EXIT_DURATION,
+                                    |this| &mut this.context_menu,
+                                    cx,
+                                );
                             });
-                        },
-                    ),
+                        }),
                 )
             }
         }

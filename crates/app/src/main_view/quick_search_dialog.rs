@@ -37,6 +37,7 @@ pub(crate) struct QuickSearchDialog {
     scroll_handle: ScrollHandle,
     query: String,
     selected_index: usize,
+    was_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,6 +75,17 @@ impl QuickSearchDialog {
             );
 
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+
+        let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
+            let is_open = overlays.read(cx).is_quick_search_open();
+
+            if this.was_open != is_open {
+                this.was_open = is_open;
+
+                cx.notify();
+            }
+        });
+
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
 
         let input_for_locale = search_input.clone();
@@ -95,7 +107,8 @@ impl QuickSearchDialog {
             scroll_handle: ScrollHandle::new(),
             query: String::new(),
             selected_index: 0,
-            _subscriptions: vec![input_sub, store_sub, theme_sub, locale_sub],
+            was_open: false,
+            _subscriptions: vec![input_sub, store_sub, overlay_sub, theme_sub, locale_sub],
         }
     }
 
@@ -416,8 +429,11 @@ impl Render for QuickSearchDialog {
                     .child(Scrollbar::vertical(self.scroll_handle.clone())),
             );
 
+        let is_open = self.overlays.read(cx).is_quick_search_open();
+
         ModalDialog::new("quick-search-modal")
             .width(px(540.0))
+            .open(is_open)
             .title(tr!(cx, "nav.quick_search"))
             .body(body)
             .on_close(move |_window, cx| {

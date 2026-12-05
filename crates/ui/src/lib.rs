@@ -18,6 +18,10 @@ pub use crate::overlay_host::{
     OVERLAY_PRIORITY_LIGHTBOX, OVERLAY_PRIORITY_POPOVER, OVERLAY_PRIORITY_SELECT,
     OVERLAY_PRIORITY_TOAST, OverlayHost, OverlayLayer,
 };
+pub use crate::overlay_transition::{
+    AnimatedPresence, OverlayMotion, TransformSurface, overlay_backdrop_transition,
+    overlay_surface_transition,
+};
 pub use crate::pane_slot::PaneSlot;
 pub use crate::progress::{ContextUsageRing, ProgressBar};
 pub use crate::radio::Radio;
@@ -52,6 +56,7 @@ pub mod i18n;
 pub mod icon;
 pub mod modal;
 pub mod overlay_host;
+pub mod overlay_transition;
 pub mod pane_slot;
 pub mod progress;
 pub mod radio;

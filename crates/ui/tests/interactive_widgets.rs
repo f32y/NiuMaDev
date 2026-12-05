@@ -9,8 +9,9 @@ use gpui::{
 };
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, SubmitShortcut, TextAreaView,
-    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
+    AnimatedPresence, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
+    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone,
+    ToastViewport, ToggleSwitch,
 };
 
 #[gpui::test]
@@ -413,4 +414,302 @@ fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut T
         (snapped_x - off_x).abs() < 0.5,
         "reduce_motion should snap thumb back to {off_x}, got {snapped_x}"
     );
+}
+
+struct ModalTransitionTestView {
+    modal: AnimatedPresence<()>,
+    underlying_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for ModalTransitionTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let clicks = Rc::clone(&self.underlying_clicks);
+
+        let mut host = OverlayHost::new();
+
+        if let Some((_, is_open)) = self.modal.current() {
+            host = host.mount(
+                OverlayLayer::Dialog,
+                ModalDialog::new("transition-test-modal")
+                    .open(is_open)
+                    .width(px(420.0))
+                    .title("Transition Test")
+                    .body(div().child("Scale and fade content")),
+            );
+        }
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex_1().size_full().child(
+                div().id("underlying-button").size(px(100.0)).on_mouse_down(
+                    MouseButton::Left,
+                    move |_event, _window, _cx| {
+                        clicks.set(clicks.get() + 1);
+                    },
+                ),
+            ))
+            .child(host)
+    }
+}
+
+#[gpui::test]
+fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let clicks = Rc::new(Cell::new(0));
+    let clicks_for_view = Rc::clone(&clicks);
+
+    let window = cx.open_window(size(px(900.0), px(640.0)), |_window, _cx| {
+        ModalTransitionTestView {
+            modal: AnimatedPresence::closed(),
+            underlying_clicks: clicks_for_view,
+        }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:transition-test-modal")
+            .is_none()
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal.open((), cx);
+        })
+        .expect("open modal");
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:transition-test-modal")
+            .is_some(),
+        "opening modal must mount the dialog card"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let enter_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        enter_callbacks > 0,
+        "modal entrance transition should schedule animation frames"
+    );
+
+    // Clicking the underlying button while open must be blocked by the modal backdrop.
+    visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
+
+    assert_eq!(clicks.get(), 0);
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(450));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled modal entrance must not schedule idle frames"
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal
+                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
+        })
+        .expect("close modal");
+
+    visual_cx.run_until_parked();
+
+    let (still_open, still_mounted) = window
+        .read_with(&visual_cx, |view, _| {
+            (view.modal.is_open(), view.modal.is_mounted())
+        })
+        .expect("read modal presence");
+
+    assert!(!still_open);
+    assert!(
+        still_mounted,
+        "closing modal should stay mounted while playing its exit transition"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:transition-test-modal")
+            .is_some()
+    );
+
+    // Exiting modal backdrop must not block clicks to underlying panes.
+    visual_cx.simulate_click(point(px(24.0), px(24.0)), Modifiers::none());
+
+    assert_eq!(clicks.get(), 1);
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let exit_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        exit_callbacks > 0,
+        "modal exit transition should schedule animation frames"
+    );
+
+    // Reopening mid-exit cancels the pending unmount timer.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal.open((), cx);
+        })
+        .expect("reopen modal mid-exit");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(100));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let (reopened_open, reopened_mounted) = window
+        .read_with(&visual_cx, |view, _| {
+            (view.modal.is_open(), view.modal.is_mounted())
+        })
+        .expect("read reopened presence");
+
+    assert!(reopened_open && reopened_mounted);
+
+    // Cleanly close and wait past the exit window so the dialog unmounts.
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal
+                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
+        })
+        .expect("close modal cleanly");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "unmounted modal must not leave pending animation frames"
+    );
+
+    let (final_open, final_mounted) = window
+        .read_with(&visual_cx, |view, _| {
+            (view.modal.is_open(), view.modal.is_mounted())
+        })
+        .expect("read final presence");
+
+    assert!(!final_open);
+    assert!(!final_mounted);
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:transition-test-modal")
+            .is_none()
+    );
+
+    // With reduce_motion enabled, opening snaps without frames and closing unmounts immediately.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal.open((), cx);
+        })
+        .expect("open under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must skip modal entrance frames"
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.modal
+                .close(OverlayMotion::DIALOG_EXIT_DURATION, |v| &mut v.modal, cx);
+        })
+        .expect("close under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    let reduced_mounted = window
+        .read_with(&visual_cx, |view, _| view.modal.is_mounted())
+        .expect("read reduced presence");
+
+    assert!(
+        !reduced_mounted,
+        "reduce_motion must unmount closing modals immediately"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+}
+
+#[gpui::test]
+fn toast_queue_keeps_exiting_entry_until_exit_duration_and_snaps_under_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    let queue = cx.new(|_| ToastQueue::new());
+
+    let id = queue.update(cx, |q, cx| {
+        q.push_with_duration(ToastTone::Info, "Saved", None, Duration::ZERO, cx)
+    });
+
+    queue.update(cx, |q, cx| q.dismiss(id, cx));
+
+    cx.run_until_parked();
+
+    queue.read_with(cx, |q, _| {
+        assert!(q.is_empty());
+        assert!(q.has_visible_entries());
+    });
+
+    cx.background_executor
+        .advance_clock(OverlayMotion::TOAST_EXIT_DURATION + Duration::from_millis(20));
+
+    cx.run_until_parked();
+
+    queue.read_with(cx, |q, _| {
+        assert!(!q.has_visible_entries());
+    });
+
+    cx.update(|cx| cx.set_reduce_motion(true));
+
+    let id2 = queue.update(cx, |q, cx| {
+        q.push_with_duration(ToastTone::Success, "Instant", None, Duration::ZERO, cx)
+    });
+
+    queue.update(cx, |q, cx| q.dismiss(id2, cx));
+
+    queue.read_with(cx, |q, _| {
+        assert!(!q.has_visible_entries());
+    });
 }

@@ -6,13 +6,13 @@ use gpui::{
 use gpui_tokio::Tokio;
 use nmt_protocol::state::SendShortcut;
 use nmt_ui::{
-    ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible, ColorSwatchPill,
-    ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable, IconButton,
-    IconName, InsetCanvas, Kbd, ModalDialog, ProgressBar, ProviderIcon, ProviderLogo, Radio,
-    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
-    SettingRow, Slider, Spinner, StatusDot, SubmitShortcut, TextAreaView, TextInputEvent,
-    TextInputView, Theme, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone,
-    tooltip_text, tooltip_with_shortcut, tr,
+    ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
+    ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable,
+    IconButton, IconName, InsetCanvas, Kbd, ModalDialog, OverlayMotion, ProgressBar, ProviderIcon,
+    ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingGroup, SettingRow, Slider, Spinner, StatusDot, SubmitShortcut,
+    TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue, ToastTone, ToastViewport,
+    ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut, tr,
 };
 
 use super::INSET_MARGIN;
@@ -45,9 +45,9 @@ pub(crate) struct ContentPane {
     password_input: Entity<TextInputView>,
     prompt_area: Entity<TextAreaView>,
     tokio_ready: bool,
-    open_select: Option<ActiveSelect>,
-    open_dialog: Option<ActiveDialog>,
-    context_menu_pos: Option<Point<Pixels>>,
+    open_select: AnimatedPresence<ActiveSelect>,
+    open_dialog: AnimatedPresence<ActiveDialog>,
+    context_menu: AnimatedPresence<Point<Pixels>>,
     toast_cycle: usize,
     volume_percent: f32,
     gallery_select_index: usize,
@@ -104,7 +104,7 @@ impl ContentPane {
         let prompt_area_for_state = prompt_area.clone();
 
         let state_sub = cx.observe(&store, move |this, store, cx| {
-            this.open_select = None;
+            this.open_select.close_immediately(cx);
 
             let shortcut = match store.read(cx).preferences().send_shortcut {
                 SendShortcut::ModEnter => SubmitShortcut::CmdEnter,
@@ -158,9 +158,9 @@ impl ContentPane {
             password_input,
             prompt_area,
             tokio_ready: false,
-            open_select: None,
-            open_dialog: None,
-            context_menu_pos: None,
+            open_select: AnimatedPresence::closed(),
+            open_dialog: AnimatedPresence::closed(),
+            context_menu: AnimatedPresence::closed(),
             toast_cycle: 0,
             volume_percent: 100.0,
             gallery_select_index: 1,
@@ -228,13 +228,19 @@ impl ContentPane {
 
     fn set_open_select(&mut self, target: ActiveSelect, open: bool, cx: &mut Context<Self>) {
         if open {
-            self.open_select = Some(target);
-            self.context_menu_pos = None;
-        } else if self.open_select == Some(target) {
-            self.open_select = None;
+            self.open_select.open(target, cx);
+            self.context_menu.close_immediately(cx);
+        } else if self
+            .open_select
+            .current()
+            .is_some_and(|(current, _)| *current == target)
+        {
+            self.open_select.close(
+                OverlayMotion::POPOVER_EXIT_DURATION,
+                |this| &mut this.open_select,
+                cx,
+            );
         }
-
-        cx.notify();
     }
 
     fn render_gallery(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -245,7 +251,12 @@ impl ContentPane {
         let segment_idx = self.gallery_segment;
         let radio_idx = self.gallery_radio_index;
         let select_idx = self.gallery_select_index;
-        let select_open = self.open_select == Some(ActiveSelect::GalleryPermission);
+
+        let (select_mounted, select_open) = match self.open_select.current() {
+            Some((ActiveSelect::GalleryPermission, is_open)) => (true, is_open),
+            _ => (false, false),
+        };
+
         let volume = self.volume_percent;
 
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
@@ -358,9 +369,7 @@ impl ContentPane {
                                     .primary()
                                     .tooltip(tooltip_with_shortcut("Open Antigravity modal", "Esc"))
                                     .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.open_dialog = Some(ActiveDialog::PreviewModal);
-
-                                        cx.notify();
+                                        this.open_dialog.open(ActiveDialog::PreviewModal, cx);
                                     })),
                             )
                             .child(
@@ -368,9 +377,7 @@ impl ContentPane {
                                     .danger()
                                     .icon(IconName::Trash)
                                     .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.open_dialog = Some(ActiveDialog::DeleteConfirm);
-
-                                        cx.notify();
+                                        this.open_dialog.open(ActiveDialog::DeleteConfirm, cx);
                                     })),
                             )
                             .child(
@@ -402,10 +409,8 @@ impl ContentPane {
                                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                                             cx.stop_propagation();
 
-                                            this.open_select = None;
-                                            this.context_menu_pos = Some(event.position);
-
-                                            cx.notify();
+                                            this.open_select.close_immediately(cx);
+                                            this.context_menu.open(event.position, cx);
                                         }),
                                     )
                                     .on_mouse_down(
@@ -413,10 +418,8 @@ impl ContentPane {
                                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                                             cx.stop_propagation();
 
-                                            this.open_select = None;
-                                            this.context_menu_pos = Some(event.position);
-
-                                            cx.notify();
+                                            this.open_select.close_immediately(cx);
+                                            this.context_menu.open(event.position, cx);
                                         }),
                                     )
                                     .child("Click / Right-click Menu"),
@@ -524,6 +527,7 @@ impl ContentPane {
                                     select_idx,
                                     select_open,
                                 )
+                                .mounted(select_mounted)
                                 .align(SelectAlign::Left)
                                 .on_open_change(cx.listener(|this, &open, _window, cx| {
                                     this.set_open_select(
@@ -714,7 +718,7 @@ impl ContentPane {
     }
 
     fn render_active_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dialog = self.open_dialog?;
+        let (&dialog, is_open) = self.open_dialog.current()?;
         let entity_close = cx.entity();
         let entity_confirm = cx.entity();
 
@@ -724,14 +728,17 @@ impl ContentPane {
 
                 Some(
                     ModalDialog::new("gallery-preview-modal")
+                        .open(is_open)
                         .width(px(500.0))
                         .title("Configure Voice & Model")
                         .subtitle("ModalDialog floats cleanly above all PaneSlot surfaces.")
                         .on_close(move |_window, cx| {
                             entity_close.update(cx, |this, cx| {
-                                this.open_dialog = None;
-
-                                cx.notify();
+                                this.open_dialog.close(
+                                    OverlayMotion::DIALOG_EXIT_DURATION,
+                                    |this| &mut this.open_dialog,
+                                    cx,
+                                );
                             });
                         })
                         .body(
@@ -755,9 +762,11 @@ impl ContentPane {
                                 .child(Button::new("modal-cancel", "Close").secondary().on_click(
                                     move |_event, _window, cx| {
                                         entity_done.update(cx, |this, cx| {
-                                            this.open_dialog = None;
-
-                                            cx.notify();
+                                            this.open_dialog.close(
+                                                OverlayMotion::DIALOG_EXIT_DURATION,
+                                                |this| &mut this.open_dialog,
+                                                cx,
+                                            );
                                         });
                                     },
                                 ))
@@ -766,7 +775,11 @@ impl ContentPane {
                                         .primary()
                                         .on_click(move |_event, _window, cx| {
                                             entity_confirm.update(cx, |this, cx| {
-                                                this.open_dialog = None;
+                                                this.open_dialog.close(
+                                                    OverlayMotion::DIALOG_EXIT_DURATION,
+                                                    |this| &mut this.open_dialog,
+                                                    cx,
+                                                );
 
                                                 this.push_toast(
                                                     ToastTone::Success,
@@ -774,8 +787,6 @@ impl ContentPane {
                                                     None,
                                                     cx,
                                                 );
-
-                                                cx.notify();
                                             });
                                         }),
                                 ),
@@ -789,19 +800,26 @@ impl ContentPane {
                     "Delete conversation?",
                     "This removes local transcript history and cached attachments for this chat.",
                 )
+                .open(is_open)
                 .confirm_label("Delete")
                 .cancel_label("Cancel")
                 .destructive(true)
                 .on_cancel(move |_window, cx| {
                     entity_close.update(cx, |this, cx| {
-                        this.open_dialog = None;
-
-                        cx.notify();
+                        this.open_dialog.close(
+                            OverlayMotion::DIALOG_EXIT_DURATION,
+                            |this| &mut this.open_dialog,
+                            cx,
+                        );
                     });
                 })
                 .on_confirm(move |_window, cx| {
                     entity_confirm.update(cx, |this, cx| {
-                        this.open_dialog = None;
+                        this.open_dialog.close(
+                            OverlayMotion::DIALOG_EXIT_DURATION,
+                            |this| &mut this.open_dialog,
+                            cx,
+                        );
 
                         this.push_toast(
                             ToastTone::Error,
@@ -811,8 +829,6 @@ impl ContentPane {
                             )),
                             cx,
                         );
-
-                        cx.notify();
                     });
                 })
                 .into_any_element(),
@@ -821,7 +837,7 @@ impl ContentPane {
     }
 
     fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pos = self.context_menu_pos?;
+        let (&pos, is_open) = self.context_menu.current()?;
         let entity_copy = cx.entity();
         let entity_rename = cx.entity();
         let entity_delete = cx.entity();
@@ -850,9 +866,7 @@ impl ContentPane {
                     ContextMenuItem::Separator,
                     ContextMenuItem::action("Delete Chat", move |_window, cx| {
                         entity_delete.update(cx, |this, cx| {
-                            this.open_dialog = Some(ActiveDialog::DeleteConfirm);
-
-                            cx.notify();
+                            this.open_dialog.open(ActiveDialog::DeleteConfirm, cx);
                         });
                     })
                     .with_icon(IconName::Trash)
@@ -860,11 +874,14 @@ impl ContentPane {
                     .danger(),
                 ],
             )
+            .open(is_open)
             .on_dismiss(move |_window, cx| {
                 entity_dismiss.update(cx, |this, cx| {
-                    this.context_menu_pos = None;
-
-                    cx.notify();
+                    this.context_menu.close(
+                        OverlayMotion::POPOVER_EXIT_DURATION,
+                        |this| &mut this.context_menu,
+                        cx,
+                    );
                 });
             })
             .into_any_element(),

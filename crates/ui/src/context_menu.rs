@@ -1,13 +1,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, px,
+    Anchor, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
+    div, point, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
+use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -84,6 +86,7 @@ pub struct ContextMenu {
     position: Point<Pixels>,
     items: Vec<ContextMenuItem>,
     min_width: Pixels,
+    open: bool,
     on_dismiss: Option<ActionHandler>,
 }
 
@@ -98,12 +101,19 @@ impl ContextMenu {
             position,
             items,
             min_width: px(196.0),
+            open: true,
             on_dismiss: None,
         }
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
+
+        self
+    }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
 
         self
     }
@@ -131,14 +141,18 @@ impl RenderOnce for ContextMenu {
             .border_1()
             .border_color(theme.border_strong)
             .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                cx.stop_propagation();
-            });
+            .shadow(theme.shadow_popover.clone());
 
-        if let Some(dismiss) = self.on_dismiss.as_ref().map(Rc::clone) {
-            menu = menu.on_mouse_down_out(move |_event, window, cx| dismiss(window, cx));
+        if self.open {
+            menu = menu
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                });
+
+            if let Some(dismiss) = self.on_dismiss.as_ref().map(Rc::clone) {
+                menu = menu.on_mouse_down_out(move |_event, window, cx| dismiss(window, cx));
+            }
         }
 
         for (index, item) in self.items.into_iter().enumerate() {
@@ -213,7 +227,7 @@ impl RenderOnce for ContextMenu {
 
                     if disabled {
                         row = row.opacity(0.45);
-                    } else {
+                    } else if self.open {
                         let dismiss = self.on_dismiss.as_ref().map(Rc::clone);
 
                         row = row
@@ -237,12 +251,19 @@ impl RenderOnce for ContextMenu {
             }
         }
 
+        let animated_menu = overlay_surface_transition(
+            (ElementId::from(self.id), "menu"),
+            self.open,
+            OverlayMotion::popover(point(0.0, 0.0), px(-4.0)),
+            menu,
+        );
+
         deferred(
             anchored()
                 .position(self.position)
                 .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(px(8.0))
-                .child(menu),
+                .child(animated_menu),
         )
         .with_priority(OVERLAY_PRIORITY_CONTEXT_MENU)
     }

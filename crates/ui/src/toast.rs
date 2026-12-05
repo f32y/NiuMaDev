@@ -9,6 +9,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_TOAST;
+use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::theme::ActiveTheme;
 
 pub const MAX_TOASTS: usize = 5;
@@ -35,6 +36,7 @@ pub struct ToastEntry {
 pub struct ToastQueue {
     next_id: u64,
     entries: VecDeque<ToastEntry>,
+    exiting: Vec<ToastEntry>,
 }
 
 impl Default for ToastQueue {
@@ -48,6 +50,7 @@ impl ToastQueue {
         Self {
             next_id: 1,
             entries: VecDeque::new(),
+            exiting: Vec::new(),
         }
     }
 
@@ -57,6 +60,11 @@ impl ToastQueue {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Returns whether any active or exiting toast is currently visible.
+    pub fn has_visible_entries(&self) -> bool {
+        !self.entries.is_empty() || !self.exiting.is_empty()
     }
 
     pub fn push(
@@ -115,18 +123,42 @@ impl ToastQueue {
     }
 
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
-        let before = self.entries.len();
+        let Some(pos) = self.entries.iter().position(|entry| entry.id == id) else {
+            return;
+        };
 
-        self.entries.retain(|entry| entry.id != id);
+        let Some(removed) = self.entries.remove(pos) else {
+            return;
+        };
 
-        if self.entries.len() != before {
-            cx.notify();
+        if !cx.reduce_motion() {
+            self.exiting.push(removed);
+
+            cx.spawn(async move |queue, cx| {
+                cx.background_executor()
+                    .timer(OverlayMotion::TOAST_EXIT_DURATION)
+                    .await;
+
+                let _ = queue.update(cx, |this, cx| {
+                    let before = this.exiting.len();
+
+                    this.exiting.retain(|entry| entry.id != id);
+
+                    if this.exiting.len() != before {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
+
+        cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if !self.entries.is_empty() {
+        if !self.entries.is_empty() || !self.exiting.is_empty() {
             self.entries.clear();
+            self.exiting.clear();
 
             cx.notify();
         }
@@ -147,11 +179,26 @@ impl ToastViewport {
 
 impl RenderOnce for ToastViewport {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let entries: Vec<ToastEntry> = self.queue.read(cx).entries().iter().cloned().collect();
+        let mut items: Vec<(ToastEntry, bool)> = {
+            let queue = self.queue.read(cx);
 
-        if entries.is_empty() {
+            let mut list: Vec<(ToastEntry, bool)> = queue
+                .entries
+                .iter()
+                .cloned()
+                .map(|entry| (entry, true))
+                .collect();
+
+            list.extend(queue.exiting.iter().cloned().map(|entry| (entry, false)));
+
+            list
+        };
+
+        if items.is_empty() {
             return div().into_any_element();
         }
+
+        items.sort_by_key(|(entry, _)| entry.id);
 
         let theme = cx.theme();
 
@@ -166,7 +213,7 @@ impl RenderOnce for ToastViewport {
             .w(px(336.0))
             .max_w_full();
 
-        for entry in entries {
+        for (entry, is_open) in items {
             let (icon_name, accent_color) = match entry.tone {
                 ToastTone::Info => (IconName::Info, theme.accent),
                 ToastTone::Success => (IconName::CircleCheck, theme.ok),
@@ -201,7 +248,7 @@ impl RenderOnce for ToastViewport {
                 );
             }
 
-            let card = div()
+            let mut card = div()
                 .flex()
                 .items_start()
                 .gap(px(10.0))
@@ -213,7 +260,6 @@ impl RenderOnce for ToastViewport {
                 .border_color(theme.border_strong)
                 .bg(theme.bg_popover)
                 .shadow(theme.shadow_popover.clone())
-                .occlude()
                 .child(
                     div()
                         .pt(px(1.0))
@@ -239,7 +285,16 @@ impl RenderOnce for ToastViewport {
                         .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted)),
                 );
 
-            stack = stack.child(card);
+            if is_open {
+                card = card.occlude();
+            }
+
+            stack = stack.child(overlay_surface_transition(
+                ("toast-motion", toast_id as usize),
+                is_open,
+                OverlayMotion::toast(),
+                card,
+            ));
         }
 
         deferred(stack)
