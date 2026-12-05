@@ -61,6 +61,7 @@ pub struct Select {
     align: SelectAlign,
     compact: bool,
     open_upward: bool,
+    warn_highlight: bool,
     leading_icon: Option<IconName>,
     min_width: Pixels,
     menu_width: Option<Pixels>,
@@ -86,6 +87,7 @@ impl Select {
             align: SelectAlign::Right,
             compact: false,
             open_upward: false,
+            warn_highlight: false,
             leading_icon: None,
             min_width: px(144.0),
             menu_width: None,
@@ -109,6 +111,12 @@ impl Select {
 
     pub fn open_upward(mut self, open_upward: bool) -> Self {
         self.open_upward = open_upward;
+
+        self
+    }
+
+    pub fn warn_highlight(mut self, warn: bool) -> Self {
+        self.warn_highlight = warn;
 
         self
     }
@@ -196,8 +204,11 @@ impl RenderOnce for Select {
             theme.bg_control
         };
 
+        let trigger_debug_id = self.id.clone();
+
         let mut trigger = div()
             .id(self.id.clone())
+            .debug_selector(move || trigger_debug_id.to_string())
             .flex()
             .items_center()
             .justify_between()
@@ -206,13 +217,19 @@ impl RenderOnce for Select {
             .flex_shrink_0();
 
         if self.compact {
+            let compact_fg = if self.warn_highlight {
+                theme.warn
+            } else {
+                theme.fg_secondary
+            };
+
             trigger = trigger
                 .gap(px(5.0))
                 .h(px(28.0))
                 .px(px(9.0))
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary);
+                .text_color(compact_fg);
         } else {
             trigger = trigger
                 .gap(px(10.0))
@@ -225,7 +242,13 @@ impl RenderOnce for Select {
         }
 
         if let Some(icon) = self.leading_icon {
-            trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(theme.fg_muted));
+            let icon_color = if self.warn_highlight {
+                theme.warn
+            } else {
+                theme.fg_muted
+            };
+
+            trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(icon_color));
         }
 
         trigger = trigger.child(div().truncate().child(selected_label)).child(

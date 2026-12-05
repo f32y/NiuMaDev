@@ -9,16 +9,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Image, ImageFormat,
-    InteractiveElement, IntoElement, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img,
-    px,
+    Anchor, AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context,
+    ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla,
+    Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Window, anchored, deferred, div, img, point, px,
 };
 use nmt_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPhase, ContextUsage, FileReference, FileReferenceKind,
-    PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason, QueuedPromptItem, SlashCommand,
-    UrlPrompt, ViewSlots,
+    BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ContextUsage, FileReference,
+    FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
+    QueuedPromptItem, SlashCommand, UrlPrompt, ViewSlots,
 };
 use nmt_protocol::id::ProviderId;
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
@@ -34,9 +34,10 @@ use nmt_storage::blob_store::{
 };
 use nmt_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, ContextUsageRing, Icon,
-    IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, Select,
-    SelectAlign, SelectOption, SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme,
-    UiLocale, UiSize, UiTone, tooltip_text, tr,
+    IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, SegmentOption,
+    SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut, TextAreaEvent,
+    TextAreaView, TextInputEvent, Theme, ToggleSwitch, UiLocale, UiSize, UiTone,
+    overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::completion_popup::{
@@ -150,7 +151,6 @@ struct DraftAttachment {
 enum ActiveDropdown {
     Provider,
     Model,
-    Effort,
     Mode,
 }
 
@@ -1394,12 +1394,9 @@ impl ComposerView {
         )
     }
 
-    fn render_config_select(
+    fn render_mode_select(
         &self,
         option: &ChatConfigOption,
-        dropdown: ActiveDropdown,
-        align: SelectAlign,
-        leading_icon: Option<IconName>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if option.options.is_empty() {
@@ -1425,48 +1422,534 @@ impl ComposerView {
             .collect();
 
         let values: Vec<String> = option.options.iter().map(|e| e.value.clone()).collect();
-        let config_id = option.id.clone();
-        let is_mode = dropdown == ActiveDropdown::Mode;
-        let (mounted, open) = dropdown_state(&self.dropdown, dropdown);
+        let (mounted, open) = dropdown_state(&self.dropdown, ActiveDropdown::Mode);
         let this_select = cx.entity().clone();
         let this_open = cx.entity().clone();
+        let is_permissive = is_permissive_mode(&option.current_value);
 
-        let mut select = Select::new(
-            SharedString::from(format!("composer-cfg-{}", option.id)),
-            select_options,
-            current_idx,
-            open,
-        )
-        .mounted(mounted)
-        .compact(true)
-        .open_upward(true)
-        .align(align)
-        .priority(OVERLAY_PRIORITY_SELECT)
-        .on_select(move |idx, _window, cx| {
-            if let Some(value) = values.get(*idx).cloned() {
-                this_select.update(cx, |_this, cx| {
-                    if is_mode {
-                        cx.emit(ComposerEvent::SetMode(value));
-                    } else {
-                        cx.emit(ComposerEvent::SetConfigOption {
-                            config_id: config_id.clone(),
-                            value,
+        Some(
+            Select::new("composer-cfg-mode", select_options, current_idx, open)
+                .mounted(mounted)
+                .compact(true)
+                .open_upward(true)
+                .align(SelectAlign::Left)
+                .leading_icon(IconName::Shield)
+                .warn_highlight(is_permissive)
+                .priority(OVERLAY_PRIORITY_SELECT)
+                .on_select(move |idx, _window, cx| {
+                    if let Some(value) = values.get(*idx).cloned() {
+                        this_select.update(cx, |_this, cx| {
+                            cx.emit(ComposerEvent::SetMode(value));
                         });
                     }
-                });
-            }
-        })
-        .on_open_change(move |next_open, _window, cx| {
-            this_open.update(cx, |this, cx| {
-                this.set_dropdown_open(dropdown, *next_open, cx);
-            });
-        });
+                })
+                .on_open_change(move |next_open, _window, cx| {
+                    this_open.update(cx, |this, cx| {
+                        this.set_dropdown_open(ActiveDropdown::Mode, *next_open, cx);
+                    });
+                })
+                .into_any_element(),
+        )
+    }
 
-        if let Some(icon) = leading_icon {
-            select = select.leading_icon(icon);
+    fn render_model_and_options_picker(
+        &self,
+        model_opt: Option<&ChatConfigOption>,
+        extra_options: &[&ChatConfigOption],
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let model_opt = model_opt.filter(|opt| !opt.options.is_empty());
+
+        if model_opt.is_none() && extra_options.is_empty() {
+            return None;
         }
 
-        Some(select.into_any_element())
+        let theme = cx.theme();
+        let (mounted, open) = dropdown_state(&self.dropdown, ActiveDropdown::Model);
+
+        let primary_label = if let Some(model) = model_opt {
+            SharedString::from(selected_option_label(model))
+        } else if let Some(first_extra) = extra_options.first() {
+            let label = selected_option_label(first_extra);
+
+            if label.is_empty() {
+                tr!(cx, "composer.options")
+            } else {
+                SharedString::from(label)
+            }
+        } else {
+            tr!(cx, "composer.options")
+        };
+
+        let secondary_parts: Vec<String> = extra_options
+            .iter()
+            .filter_map(|opt| summarize_extra_option(opt))
+            .collect();
+
+        let secondary_summary = (!secondary_parts.is_empty()).then(|| secondary_parts.join(" · "));
+
+        let tooltip_label = match &secondary_summary {
+            Some(summary) => SharedString::from(format!("{primary_label} · {summary}")),
+            None => primary_label.clone(),
+        };
+
+        let hover_bg = theme.bg_control;
+
+        let trigger_bg = if open {
+            theme.bg_control
+        } else {
+            Hsla::transparent_black()
+        };
+
+        let mut trigger = div()
+            .id("composer-model-select")
+            .debug_selector(|| "composer-model-select".to_string())
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(28.0))
+            .max_w(px(288.0))
+            .px(px(9.0))
+            .rounded_full()
+            .bg(trigger_bg)
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(tooltip_text(tooltip_label));
+
+        if model_opt.is_none() {
+            trigger = trigger.child(
+                Icon::new(IconName::SlidersHorizontal)
+                    .size(px(13.0))
+                    .color(theme.fg_muted),
+            );
+        }
+
+        trigger = trigger.child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(primary_label),
+        );
+
+        if model_opt.is_some()
+            && let Some(summary) = secondary_summary
+        {
+            trigger = trigger.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(theme.fg_muted)
+                    .child(summary),
+            );
+        }
+
+        trigger = trigger.child(
+            Icon::new(IconName::ChevronDown)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        );
+
+        if !open {
+            let this_open = cx.entity().clone();
+
+            trigger = trigger.on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                cx.stop_propagation();
+
+                this_open.update(cx, |this, cx| {
+                    this.set_dropdown_open(ActiveDropdown::Model, true, cx);
+                });
+            });
+        }
+
+        let mut root = div().flex().flex_col().items_end().child(trigger);
+
+        if mounted {
+            let mut menu = div()
+                .debug_selector(|| "composer-model-popover".to_string())
+                .flex()
+                .flex_col()
+                .w(px(344.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border_strong)
+                .bg(theme.bg_popover)
+                .shadow(theme.shadow_popover.clone())
+                .overflow_hidden();
+
+            if open {
+                let this_dismiss = cx.entity().clone();
+
+                menu = menu
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down_out(move |_event, _window, cx| {
+                        this_dismiss.update(cx, |this, cx| {
+                            this.set_dropdown_open(ActiveDropdown::Model, false, cx);
+                        });
+                    });
+            }
+
+            if let Some(model) = model_opt {
+                let header_label = if model.name.trim().is_empty() {
+                    tr!(cx, "composer.model").to_uppercase()
+                } else {
+                    model.name.to_uppercase()
+                };
+
+                menu = menu.child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(9.0))
+                        .pb(px(4.0))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg_muted)
+                        .child(header_label),
+                );
+
+                let has_favorites = model
+                    .options
+                    .iter()
+                    .any(|entry| entry.is_favorite == Some(true));
+
+                let mut seen_non_favorite = false;
+
+                let row_hover_bg = theme.bg_control;
+                let has_extras = !extra_options.is_empty();
+
+                let mut list = div()
+                    .id("composer-model-list")
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .max_h(px(240.0))
+                    .overflow_y_scroll()
+                    .p(px(4.0));
+
+                if has_favorites {
+                    list = list.child(
+                        div()
+                            .px(px(10.0))
+                            .pt(px(4.0))
+                            .pb(px(2.0))
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "composer.favorites_group").to_uppercase()),
+                    );
+                }
+
+                for (idx, choice) in model.options.iter().enumerate() {
+                    let is_favorite = choice.is_favorite == Some(true);
+
+                    if has_favorites && !is_favorite && !seen_non_favorite {
+                        seen_non_favorite = true;
+
+                        list = list.child(
+                            div()
+                                .px(px(10.0))
+                                .pt(px(8.0))
+                                .pb(px(2.0))
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg_muted)
+                                .child(tr!(cx, "composer.all_models_group").to_uppercase()),
+                        );
+                    }
+
+                    let is_selected = choice.value == model.current_value;
+
+                    let mut title_row = div().flex().items_center().gap(px(6.0)).min_w_0().child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.5))
+                            .font_weight(if is_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_selected {
+                                theme.accent
+                            } else {
+                                theme.fg_primary
+                            })
+                            .child(choice.name.clone()),
+                    );
+
+                    if choice.is_custom == Some(true) {
+                        title_row = title_row.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(theme.accent_soft)
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .child(tr!(cx, "composer.custom_badge")),
+                        );
+                    }
+
+                    let mut text_col = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .flex_1()
+                        .min_w_0()
+                        .child(title_row);
+
+                    if let Some(desc) = &choice.description
+                        && !desc.trim().is_empty()
+                    {
+                        text_col = text_col.child(
+                            div()
+                                .text_size(px(11.0))
+                                .line_height(px(15.0))
+                                .text_color(theme.fg_muted)
+                                .child(desc.clone()),
+                        );
+                    }
+
+                    let debug_val = choice.value.clone();
+
+                    let mut item = div()
+                        .id(("composer-model-opt", idx))
+                        .debug_selector(move || format!("composer-model-opt:{debug_val}"))
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(6.5))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .child(text_col);
+
+                    if is_selected {
+                        item = item.bg(theme.bg_control).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .mt(px(1.0))
+                                .flex_shrink_0()
+                                .child(
+                                    Icon::new(IconName::Check)
+                                        .size(px(14.0))
+                                        .color(theme.accent),
+                                ),
+                        );
+                    } else {
+                        item = item.hover(move |s| s.bg(row_hover_bg));
+                    }
+
+                    if open {
+                        let this_select = cx.entity().clone();
+                        let config_id = model.id.clone();
+                        let next_value = choice.value.clone();
+
+                        item = item.on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                            cx.stop_propagation();
+
+                            this_select.update(cx, |this, cx| {
+                                if !is_selected {
+                                    cx.emit(ComposerEvent::SetConfigOption {
+                                        config_id: config_id.clone(),
+                                        value: next_value.clone(),
+                                    });
+                                }
+
+                                if !has_extras {
+                                    this.set_dropdown_open(ActiveDropdown::Model, false, cx);
+                                }
+                            });
+                        });
+                    }
+
+                    list = list.child(item);
+                }
+
+                menu = menu.child(list);
+            }
+
+            if !extra_options.is_empty() {
+                let mut footer = div()
+                    .debug_selector(|| "composer-model-options-footer".to_string())
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .p(px(10.0));
+
+                if model_opt.is_some() {
+                    footer = footer
+                        .border_t_1()
+                        .border_color(theme.border_subtle)
+                        .bg(theme.bg_frame.opacity(0.55));
+                }
+
+                for extra in extra_options {
+                    match extra.option_type {
+                        ChatConfigOptionType::Boolean => {
+                            let is_on = extra.current_value.eq_ignore_ascii_case("true");
+                            let this_toggle = cx.entity().clone();
+                            let config_id = extra.id.clone();
+
+                            let toggle_row = div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_muted)
+                                        .child(extra.name.clone()),
+                                )
+                                .child(
+                                    ToggleSwitch::new(
+                                        SharedString::from(format!(
+                                            "composer-extra-bool-{}",
+                                            extra.id
+                                        )),
+                                        is_on,
+                                    )
+                                    .on_toggle(
+                                        move |next, _window, cx| {
+                                            let value = if *next { "true" } else { "false" };
+
+                                            this_toggle.update(cx, |_this, cx| {
+                                                cx.emit(ComposerEvent::SetConfigOption {
+                                                    config_id: config_id.clone(),
+                                                    value: value.to_string(),
+                                                });
+                                            });
+                                        },
+                                    ),
+                                );
+
+                            footer = footer.child(toggle_row);
+                        }
+                        ChatConfigOptionType::Select => {
+                            if extra.options.is_empty() {
+                                continue;
+                            }
+
+                            let selected_idx = extra
+                                .options
+                                .iter()
+                                .position(|entry| entry.value == extra.current_value)
+                                .unwrap_or(0);
+
+                            let segments: Vec<SegmentOption> = extra
+                                .options
+                                .iter()
+                                .map(|choice| {
+                                    let mut seg = SegmentOption::text(choice.name.clone());
+
+                                    if let Some(desc) = &choice.description
+                                        && !desc.trim().is_empty()
+                                    {
+                                        seg = seg.tooltip(desc.clone());
+                                    }
+
+                                    seg
+                                })
+                                .collect();
+
+                            let values: Vec<String> =
+                                extra.options.iter().map(|c| c.value.clone()).collect();
+
+                            let mut segmented = SegmentedControl::new(
+                                SharedString::from(format!("composer-extra-{}", extra.id)),
+                                segments,
+                                selected_idx,
+                            )
+                            .compact(true);
+
+                            if open {
+                                let this_select = cx.entity().clone();
+                                let config_id = extra.id.clone();
+
+                                segmented = segmented.on_select(move |idx, _window, cx| {
+                                    if *idx != selected_idx
+                                        && let Some(next_value) = values.get(*idx).cloned()
+                                    {
+                                        this_select.update(cx, |_this, cx| {
+                                            cx.emit(ComposerEvent::SetConfigOption {
+                                                config_id: config_id.clone(),
+                                                value: next_value,
+                                            });
+                                        });
+                                    }
+                                });
+                            }
+
+                            let group_id_for_debug = extra.id.clone();
+
+                            let row = div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_muted)
+                                        .child(extra.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("composer-effort-group:{group_id_for_debug}")
+                                        })
+                                        .child(segmented),
+                                );
+
+                            footer = footer.child(row);
+                        }
+                    }
+                }
+
+                menu = menu.child(footer);
+            }
+
+            let animated_menu = overlay_surface_transition(
+                ElementId::from("composer-model-sheet"),
+                open,
+                OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
+                menu,
+            );
+
+            root = root.child(
+                div().relative().size_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::BottomRight)
+                            .offset(point(px(0.0), px(-34.0)))
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(animated_menu),
+                    )
+                    .with_priority(OVERLAY_PRIORITY_SELECT),
+                ),
+            );
+        }
+
+        Some(root.into_any_element())
     }
 }
 
@@ -1492,15 +1975,7 @@ impl Render for ComposerView {
             theme.border_subtle
         };
 
-        let model_opt = find_config_option(&self.session.config_options, &["model"], &["model"]);
-
-        let effort_opt = find_config_option(
-            &self.session.config_options,
-            &["thought_level", "reasoning_effort", "effort"],
-            &["effort", "thought", "reasoning"],
-        );
-
-        let mode_opt = find_config_option(&self.session.config_options, &["mode"], &["mode"]);
+        let partitioned = partition_config_options(&self.session.config_options);
 
         let attach_hover = theme.bg_control;
 
@@ -1535,32 +2010,18 @@ impl Render for ComposerView {
             left_toolbar = left_toolbar.child(provider_pill);
         }
 
-        if let Some(opt) = model_opt
-            && let Some(pill) =
-                self.render_config_select(opt, ActiveDropdown::Model, SelectAlign::Left, None, cx)
+        if let Some(opt) = partitioned.mode
+            && let Some(pill) = self.render_mode_select(opt, cx)
         {
             left_toolbar = left_toolbar.child(pill);
         }
 
-        if let Some(opt) = effort_opt
-            && let Some(pill) =
-                self.render_config_select(opt, ActiveDropdown::Effort, SelectAlign::Left, None, cx)
-        {
-            left_toolbar = left_toolbar.child(pill);
-        }
+        let mut right_toolbar = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
 
-        let mut right_toolbar = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
-
-        if let Some(opt) = mode_opt
-            && let Some(pill) = self.render_config_select(
-                opt,
-                ActiveDropdown::Mode,
-                SelectAlign::Right,
-                Some(IconName::Shield),
-                cx,
-            )
+        if let Some(model_picker) =
+            self.render_model_and_options_picker(partitioned.model, &partitioned.extras, cx)
         {
-            right_toolbar = right_toolbar.child(pill);
+            right_toolbar = right_toolbar.child(model_picker);
         }
 
         if let Some(usage) = self.session.usage
@@ -1580,6 +2041,7 @@ impl Render for ComposerView {
             right_toolbar = right_toolbar.child(
                 div()
                     .id("composer-context-usage")
+                    .debug_selector(|| "composer-context-usage".to_string())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1840,25 +2302,90 @@ fn dropdown_state(
     }
 }
 
-fn find_config_option<'a>(
-    options: &'a [ChatConfigOption],
-    categories: &[&str],
-    id_keywords: &[&str],
-) -> Option<&'a ChatConfigOption> {
-    options
-        .iter()
-        .find(|opt| {
-            opt.category
-                .as_deref()
-                .is_some_and(|cat| categories.iter().any(|c| cat.eq_ignore_ascii_case(c)))
-        })
-        .or_else(|| {
-            options.iter().find(|opt| {
-                let lower = opt.id.to_ascii_lowercase();
+struct PartitionedConfigOptions<'a> {
+    mode: Option<&'a ChatConfigOption>,
+    model: Option<&'a ChatConfigOption>,
+    extras: Vec<&'a ChatConfigOption>,
+}
 
-                id_keywords.iter().any(|kw| lower.contains(kw))
-            })
-        })
+fn is_mode_option(opt: &ChatConfigOption) -> bool {
+    opt.id.eq_ignore_ascii_case("mode")
+        || opt
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+}
+
+fn is_model_option(opt: &ChatConfigOption) -> bool {
+    opt.id.eq_ignore_ascii_case("model")
+        || opt
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+}
+
+fn is_permissive_mode(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+
+    lower.contains("full") || lower.contains("yolo") || lower.contains("auto")
+}
+
+fn partition_config_options(options: &[ChatConfigOption]) -> PartitionedConfigOptions<'_> {
+    let mut mode = None;
+    let mut model = None;
+    let mut extras = Vec::new();
+
+    for opt in options {
+        if mode.is_none() && is_mode_option(opt) {
+            mode = Some(opt);
+        } else if model.is_none() && is_model_option(opt) {
+            model = Some(opt);
+        } else if opt.option_type == ChatConfigOptionType::Boolean || !opt.options.is_empty() {
+            extras.push(opt);
+        }
+    }
+
+    PartitionedConfigOptions {
+        mode,
+        model,
+        extras,
+    }
+}
+
+fn selected_option_label(opt: &ChatConfigOption) -> String {
+    opt.options
+        .iter()
+        .find(|entry| entry.value == opt.current_value)
+        .map(|entry| entry.name.clone())
+        .unwrap_or_else(|| opt.current_value.clone())
+}
+
+fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
+    match opt.option_type {
+        ChatConfigOptionType::Boolean => {
+            if opt.id.eq_ignore_ascii_case("thinking") {
+                return None;
+            }
+
+            if opt.current_value.eq_ignore_ascii_case("true") {
+                Some(opt.name.clone())
+            } else {
+                None
+            }
+        }
+        ChatConfigOptionType::Select => {
+            let is_service_tier = opt.id.eq_ignore_ascii_case("service_tier")
+                || opt.id.eq_ignore_ascii_case("servicetier");
+
+            if is_service_tier && opt.current_value.eq_ignore_ascii_case("default") {
+                return None;
+            }
+
+            let label = selected_option_label(opt);
+
+            (!label.trim().is_empty()).then_some(label)
+        }
+    }
 }
 
 fn compute_composer_height(

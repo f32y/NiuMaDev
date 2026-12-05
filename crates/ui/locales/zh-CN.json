@@ -105,7 +105,11 @@
     "attachment_limit": "每条消息最多附加 %{max} 张图片",
     "attachment_error": "无法添加附件",
     "remove_attachment": "移除附件",
-    "remove_reference": "移除引用"
+    "remove_reference": "移除引用",
+    "options": "选项",
+    "favorites_group": "已收藏",
+    "all_models_group": "全部模型",
+    "custom_badge": "自定义"
   },
   "prompt": {
     "permission_title": "需要权限审批",

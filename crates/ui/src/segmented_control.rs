@@ -12,6 +12,7 @@ use gpui::{
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::theme::ActiveTheme;
+use crate::tooltip::tooltip_text;
 
 const SEGMENT_SPRING: SpringConfig = SpringConfig::new(760.0, 52.0, 1.0);
 const SEGMENT_EPSILON_PX: f32 = 0.25;
@@ -22,6 +23,7 @@ type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 pub struct SegmentOption {
     pub label: Option<SharedString>,
     pub icon: Option<IconName>,
+    pub tooltip: Option<SharedString>,
 }
 
 impl SegmentOption {
@@ -29,6 +31,7 @@ impl SegmentOption {
         Self {
             label: Some(label.into()),
             icon: None,
+            tooltip: None,
         }
     }
 
@@ -36,6 +39,7 @@ impl SegmentOption {
         Self {
             label: None,
             icon: Some(icon),
+            tooltip: None,
         }
     }
 
@@ -43,7 +47,14 @@ impl SegmentOption {
         Self {
             label: Some(label.into()),
             icon: Some(icon),
+            tooltip: None,
         }
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+
+        self
     }
 }
 
@@ -53,6 +64,7 @@ pub struct SegmentedControl {
     id: SharedString,
     options: Vec<SegmentOption>,
     selected_index: usize,
+    compact: bool,
     on_select: Option<SelectHandler>,
 }
 
@@ -66,8 +78,15 @@ impl SegmentedControl {
             id: id.into(),
             options,
             selected_index,
+            compact: false,
             on_select: None,
         }
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+
+        self
     }
 
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
@@ -81,11 +100,26 @@ impl RenderOnce for SegmentedControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
 
+        let track_height = if self.compact { px(26.0) } else { px(32.0) };
+
+        let item_height = if self.compact { px(22.0) } else { px(28.0) };
+
+        let font_size = if self.compact { px(11.5) } else { px(13.0) };
+
+        let icon_size = if self.compact { px(12.5) } else { px(14.0) };
+
         let mut children = Vec::with_capacity(self.options.len());
 
         for (index, option) in self.options.into_iter().enumerate() {
             let is_selected = index == self.selected_index;
             let icon_only = option.label.is_none();
+
+            let pad_x = match (self.compact, icon_only) {
+                (true, true) => px(8.0),
+                (true, false) => px(9.0),
+                (false, true) => px(10.0),
+                (false, false) => px(12.0),
+            };
 
             let fg = if is_selected {
                 theme.fg_primary
@@ -94,21 +128,28 @@ impl RenderOnce for SegmentedControl {
             };
 
             let hover_fg = theme.fg_primary;
+            let item_debug_id = self.id.clone();
 
             let mut item = div()
                 .id((self.id.clone(), index))
+                .debug_selector(move || format!("segmented-item:{item_debug_id}:{index}"))
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(5.0))
-                .h(px(28.0))
-                .px(if icon_only { px(10.0) } else { px(12.0) })
+                .h(item_height)
+                .px(pad_x)
                 .rounded_full()
                 .border_1()
                 .border_color(Hsla::transparent_black())
-                .text_size(px(13.0))
+                .text_size(font_size)
+                .whitespace_nowrap()
                 .text_color(fg)
                 .cursor_pointer();
+
+            if let Some(tip) = option.tooltip {
+                item = item.tooltip(tooltip_text(tip));
+            }
 
             if is_selected {
                 item = item.font_weight(FontWeight::MEDIUM);
@@ -117,7 +158,7 @@ impl RenderOnce for SegmentedControl {
             }
 
             if let Some(icon) = option.icon {
-                item = item.child(Icon::new(icon).size(px(14.0)).color(fg));
+                item = item.child(Icon::new(icon).size(icon_size).color(fg));
             }
 
             if let Some(label) = option.label {
@@ -125,7 +166,11 @@ impl RenderOnce for SegmentedControl {
             }
 
             if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {
-                item = item.on_click(move |_event, window, cx| handler(&index, window, cx));
+                item = item.on_click(move |_event, window, cx| {
+                    cx.stop_propagation();
+
+                    handler(&index, window, cx);
+                });
             }
 
             children.push(item.into_any_element());
@@ -137,6 +182,7 @@ impl RenderOnce for SegmentedControl {
             id: ElementId::from(self.id),
             debug_id,
             selected_index: self.selected_index,
+            track_height,
             track_bg: theme.bg_control,
             pill_bg: theme.bg_control_active,
             pill_border: theme.border_strong,
@@ -167,6 +213,7 @@ struct SegmentedTrackElement {
     id: ElementId,
     debug_id: SharedString,
     selected_index: usize,
+    track_height: Pixels,
     track_bg: Hsla,
     pill_bg: Hsla,
     pill_border: Hsla,
@@ -205,7 +252,7 @@ impl Element for SegmentedTrackElement {
             align_items: Some(AlignItems::Center),
             gap: Size::new(px(2.0).into(), px(2.0).into()),
             size: Size {
-                height: px(32.0).into(),
+                height: self.track_height.into(),
                 ..Size::auto()
             },
             padding: Edges::all(px(2.0).into()),

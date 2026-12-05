@@ -105,7 +105,11 @@
     "attachment_limit": "Up to %{max} images per message",
     "attachment_error": "Could not attach file",
     "remove_attachment": "Remove attachment",
-    "remove_reference": "Remove reference"
+    "remove_reference": "Remove reference",
+    "options": "Options",
+    "favorites_group": "Favorites",
+    "all_models_group": "All models",
+    "custom_badge": "custom"
   },
   "prompt": {
     "permission_title": "Approval required",

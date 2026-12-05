@@ -4,19 +4,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
+    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::PreparedRow;
 use nmt_protocol::chat::{
-    AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, PermissionOption,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
-    UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
+    ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
+    PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
+    QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt, UserMessageItem, ViewCursor,
+    ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
+use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, ToolCallId, TranscriptItemId};
 use nmt_protocol::mcp::McpServerConfig;
+use nmt_protocol::provider::ProviderKind;
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
@@ -40,6 +42,7 @@ use crate::main_view::MainView;
 use crate::main_view::completion_popup::{
     CompletionTrigger, detect_completion_trigger, filter_slash_commands,
 };
+use crate::main_view::composer_view::{ComposerEvent, ComposerSessionState};
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
 use crate::runtime_bridge::RuntimeBridge;
@@ -2845,4 +2848,299 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     // Draft and attachment strip must be cleared after submit.
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
     assert!(composer.read_with(visual_cx, |c, _| c.references().is_empty()));
+}
+
+#[gpui::test]
+async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_right(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("ToolbarTest".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Selectors".to_string()), cx)
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let config_events = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let events_sink = Arc::clone(&config_events);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&composer, move |_composer, event: &ComposerEvent, _cx| {
+            if let ComposerEvent::SetConfigOption { config_id, value } = event {
+                events_sink.lock().push((config_id.clone(), value.clone()));
+            }
+        })
+        .detach();
+    });
+
+    let mode_option = ChatConfigOption {
+        id: "mode".to_string(),
+        name: "Mode".to_string(),
+        category: Some("mode".to_string()),
+        description: None,
+        option_type: ChatConfigOptionType::Select,
+        current_value: "default".to_string(),
+        options: vec![
+            ConfigSelectOption {
+                value: "default".to_string(),
+                name: "Default".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: None,
+            },
+            ConfigSelectOption {
+                value: "auto".to_string(),
+                name: "Auto".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: None,
+            },
+        ],
+    };
+
+    let model_option = ChatConfigOption {
+        id: "model".to_string(),
+        name: "Model".to_string(),
+        category: Some("model".to_string()),
+        description: None,
+        option_type: ChatConfigOptionType::Select,
+        current_value: "gemini-4".to_string(),
+        options: vec![
+            ConfigSelectOption {
+                value: "gemini-4".to_string(),
+                name: "Gemini 4 Neon".to_string(),
+                description: Some("Flagship reasoning model".to_string()),
+                is_custom: None,
+                is_favorite: None,
+            },
+            ConfigSelectOption {
+                value: "gemini-4-flash".to_string(),
+                name: "Gemini 4 Flash".to_string(),
+                description: Some("Fast iteration model".to_string()),
+                is_custom: None,
+                is_favorite: None,
+            },
+        ],
+    };
+
+    let effort_option = ChatConfigOption {
+        id: "thought_level".to_string(),
+        name: "Reasoning".to_string(),
+        category: Some("thought_level".to_string()),
+        description: None,
+        option_type: ChatConfigOptionType::Select,
+        current_value: "medium".to_string(),
+        options: vec![
+            ConfigSelectOption {
+                value: "low".to_string(),
+                name: "Low".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: None,
+            },
+            ConfigSelectOption {
+                value: "medium".to_string(),
+                name: "Medium".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: None,
+            },
+            ConfigSelectOption {
+                value: "high".to_string(),
+                name: "High".to_string(),
+                description: None,
+                is_custom: None,
+                is_favorite: None,
+            },
+        ],
+    };
+
+    let base_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![mode_option.clone(), model_option.clone(), effort_option],
+        usage: Some(ContextUsage {
+            used_tokens: 24_000,
+            window_tokens: 1_000_000,
+        }),
+        ..ViewSlots::default()
+    };
+
+    let provider_id = ProviderId::from("antigravity");
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Antigravity,
+                true,
+                &base_slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Verify toolbar order: mode on left, model on right immediately left of context usage ring,
+    // and no standalone effort dropdown in the toolbar.
+    let mode_bounds = visual_cx
+        .debug_bounds("composer-cfg-mode")
+        .expect("mode selector bounds");
+
+    let model_bounds = visual_cx
+        .debug_bounds("composer-model-select")
+        .expect("model selector bounds");
+
+    let usage_bounds = visual_cx
+        .debug_bounds("composer-context-usage")
+        .expect("context usage bounds");
+
+    assert!(
+        mode_bounds.origin.x < model_bounds.origin.x,
+        "permission mode selector must sit left of model selector: mode={:?}, model={:?}",
+        mode_bounds.origin.x,
+        model_bounds.origin.x
+    );
+    assert!(
+        model_bounds.right() <= usage_bounds.left() + px(2.0),
+        "model selector must sit left of context usage indicator: model_right={:?}, usage_left={:?}",
+        model_bounds.right(),
+        usage_bounds.left()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-cfg-thought_level")
+            .is_none(),
+        "standalone effort selector must be removed from the toolbar"
+    );
+
+    // Open model popover and verify model list + horizontal reasoning radio group in footer.
+    visual_cx.simulate_click(model_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-options-footer")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("segmented-pill:composer-extra-thought_level")
+            .is_some(),
+        "reasoning effort footer must render nmt_ui SegmentedControl with animated pill"
+    );
+
+    let low_bounds = visual_cx
+        .debug_bounds("segmented-item:composer-extra-thought_level:0")
+        .expect("low effort segment bounds");
+
+    let med_bounds = visual_cx
+        .debug_bounds("segmented-item:composer-extra-thought_level:1")
+        .expect("medium effort segment bounds");
+
+    let high_bounds = visual_cx
+        .debug_bounds("segmented-item:composer-extra-thought_level:2")
+        .expect("high effort segment bounds");
+
+    assert!(
+        low_bounds.origin.x < med_bounds.origin.x && med_bounds.origin.x < high_bounds.origin.x,
+        "reasoning effort radio group must be laid out horizontally"
+    );
+    assert!(
+        (f32::from(low_bounds.origin.y) - f32::from(high_bounds.origin.y)).abs() < 2.0,
+        "reasoning effort radio options must align on a single horizontal row"
+    );
+
+    // Clicking an effort radio emits SetConfigOption and keeps the popover open.
+    visual_cx.simulate_click(high_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        config_events.lock().as_slice(),
+        &[("thought_level".to_string(), "high".to_string())]
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-model-popover").is_some(),
+        "selecting a reasoning effort option must keep the model popover open"
+    );
+
+    // Clicking a model option while extra options exist also keeps the popover open.
+    let flash_bounds = visual_cx
+        .debug_bounds("composer-model-opt:gemini-4-flash")
+        .expect("flash model row bounds");
+
+    visual_cx.simulate_click(flash_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        config_events.lock().as_slice(),
+        &[
+            ("thought_level".to_string(), "high".to_string()),
+            ("model".to_string(), "gemini-4-flash".to_string()),
+        ]
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-model-popover").is_some(),
+        "selecting a model with footer options present keeps popover open"
+    );
+
+    // Without extra options, the footer disappears and clicking a model closes the popover.
+    let no_effort_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![mode_option, model_option],
+        usage: base_slots.usage,
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws),
+                provider_id,
+                ProviderKind::Antigravity,
+                true,
+                &no_effort_slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-options-footer")
+            .is_none(),
+        "footer must hide when no extra options are present"
+    );
 }
