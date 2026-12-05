@@ -58,6 +58,7 @@ pub struct Select {
     align: SelectAlign,
     min_width: Pixels,
     menu_width: Option<Pixels>,
+    priority: usize,
     on_select: Option<SelectHandler>,
     on_open_change: Option<OpenChangeHandler>,
 }
@@ -78,6 +79,7 @@ impl Select {
             align: SelectAlign::Right,
             min_width: px(144.0),
             menu_width: None,
+            priority: OVERLAY_PRIORITY_SELECT,
             on_select: None,
             on_open_change: None,
         }
@@ -97,6 +99,12 @@ impl Select {
 
     pub fn menu_width(mut self, width: Pixels) -> Self {
         self.menu_width = Some(width);
+
+        self
+    }
+
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
 
         self
     }
@@ -303,7 +311,7 @@ impl RenderOnce for Select {
                             .snap_to_window_with_margin(px(8.0))
                             .child(menu),
                     )
-                    .with_priority(OVERLAY_PRIORITY_SELECT),
+                    .with_priority(self.priority),
                 ),
             );
         }

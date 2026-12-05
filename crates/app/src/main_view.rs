@@ -3,6 +3,7 @@
 
 mod content_pane;
 mod quick_search_dialog;
+mod settings_dialog;
 mod sidebar_pane;
 mod topbar_pane;
 mod workspace_pane;
@@ -27,6 +28,7 @@ use nmt_ui::{
 
 use self::content_pane::ContentPane;
 use self::quick_search_dialog::QuickSearchDialog;
+use self::settings_dialog::SettingsDialog;
 use self::sidebar_pane::SidebarPane;
 use self::topbar_pane::TopbarPane;
 use self::workspace_pane::WorkspacePane;
@@ -44,6 +46,7 @@ pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(380.0, 39.0, 1
 pub(crate) struct ShellOverlayState {
     pub add_workspace_open: bool,
     pub quick_search_open: bool,
+    pub settings_open: bool,
     pub pending_delete_chat: Option<(ChatId, String)>,
     pub pending_delete_workspace: Option<(WorkspaceId, String)>,
     pub toasts: Entity<ToastQueue>,
@@ -56,6 +59,7 @@ impl ShellOverlayState {
         Self {
             add_workspace_open: false,
             quick_search_open: false,
+            settings_open: false,
             pending_delete_chat: None,
             pending_delete_workspace: None,
             toasts,
@@ -64,6 +68,7 @@ impl ShellOverlayState {
 
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
         self.quick_search_open = false;
+        self.settings_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = None;
         self.add_workspace_open = true;
@@ -73,9 +78,20 @@ impl ShellOverlayState {
 
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.add_workspace_open = false;
+        self.settings_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = None;
         self.quick_search_open = true;
+
+        cx.notify();
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.add_workspace_open = false;
+        self.quick_search_open = false;
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = None;
+        self.settings_open = true;
 
         cx.notify();
     }
@@ -103,14 +119,27 @@ impl ShellOverlayState {
         cx.notify();
     }
 
+    pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
+        let changed = self.pending_delete_chat.is_some() || self.pending_delete_workspace.is_some();
+
+        self.pending_delete_chat = None;
+        self.pending_delete_workspace = None;
+
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn dismiss_dialogs(&mut self, cx: &mut Context<Self>) {
         let changed = self.add_workspace_open
             || self.quick_search_open
+            || self.settings_open
             || self.pending_delete_chat.is_some()
             || self.pending_delete_workspace.is_some();
 
         self.add_workspace_open = false;
         self.quick_search_open = false;
+        self.settings_open = false;
         self.pending_delete_chat = None;
         self.pending_delete_workspace = None;
 
@@ -142,10 +171,12 @@ pub struct MainView {
     workspace_pane: Entity<WorkspacePane>,
     preview_pane: Entity<ContentPane>,
     quick_search: Entity<QuickSearchDialog>,
+    settings_dialog: Entity<SettingsDialog>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
     add_workspace_was_open: bool,
     quick_search_was_open: bool,
+    settings_was_open: bool,
     animate_sidebar: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -183,8 +214,11 @@ impl MainView {
         let topbar = cx.new(|cx| TopbarPane::new(store.clone(), overlays.clone(), cx));
         let sidebar = cx.new(|cx| SidebarPane::new(store.clone(), overlays.clone(), cx));
         let workspace_pane = cx.new(|cx| WorkspacePane::new(store.clone(), overlays.clone(), cx));
-        let preview_pane = cx.new(|cx| ContentPane::new(started_at, store.clone(), cx));
+        let preview_pane = cx.new(|cx| ContentPane::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
+
+        let settings_dialog =
+            cx.new(|cx| SettingsDialog::new(started_at, store.clone(), overlays.clone(), cx));
 
         let ws_path_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
@@ -217,10 +251,14 @@ impl MainView {
         });
 
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
-            let (add_ws_open, search_open) = {
+            let (add_ws_open, search_open, settings_open) = {
                 let state = overlays.read(cx);
 
-                (state.add_workspace_open, state.quick_search_open)
+                (
+                    state.add_workspace_open,
+                    state.quick_search_open,
+                    state.settings_open,
+                )
             };
 
             if add_ws_open && !this.add_workspace_was_open {
@@ -235,8 +273,15 @@ impl MainView {
                 });
             }
 
+            if settings_open && !this.settings_was_open {
+                this.settings_dialog.update(cx, |dialog, cx| {
+                    dialog.focus_on_open(window, cx);
+                });
+            }
+
             this.add_workspace_was_open = add_ws_open;
             this.quick_search_was_open = search_open;
+            this.settings_was_open = settings_open;
 
             cx.notify();
         });
@@ -291,10 +336,12 @@ impl MainView {
             workspace_pane,
             preview_pane,
             quick_search,
+            settings_dialog,
             ws_path_input,
             ws_name_input,
             add_workspace_was_open: false,
             quick_search_was_open: false,
+            settings_was_open: false,
             animate_sidebar: false,
             _subscriptions: vec![
                 store_sub,
@@ -445,6 +492,7 @@ impl MainView {
         let toasts = overlays_ref.toasts.clone();
         let add_workspace_open = overlays_ref.add_workspace_open;
         let quick_search_open = overlays_ref.quick_search_open;
+        let settings_open = overlays_ref.settings_open;
         let pending_delete_chat = overlays_ref.pending_delete_chat.clone();
         let pending_delete_ws = overlays_ref.pending_delete_workspace.clone();
 
@@ -452,6 +500,8 @@ impl MainView {
 
         if quick_search_open {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
+        } else if settings_open {
+            host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
         } else if add_workspace_open {
             let overlays_close = self.overlays.clone();
             let overlays_cancel = self.overlays.clone();
@@ -567,7 +617,7 @@ impl MainView {
                 let result = store_del.update(cx, |store, cx| store.delete_chat(&chat_id, cx));
 
                 overlays_ok.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
+                    overlays.dismiss_confirm(cx);
 
                     if let Err(err) = result {
                         overlays.push_toast(
@@ -581,7 +631,7 @@ impl MainView {
             })
             .on_cancel(move |_window, cx| {
                 overlays_cancel.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
+                    overlays.dismiss_confirm(cx);
                 });
             });
 
@@ -604,7 +654,7 @@ impl MainView {
                     store_del.update(cx, |store, cx| store.delete_workspace(&workspace_id, cx));
 
                 overlays_ok.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
+                    overlays.dismiss_confirm(cx);
 
                     if let Err(err) = result {
                         overlays.push_toast(
@@ -618,7 +668,7 @@ impl MainView {
             })
             .on_cancel(move |_window, cx| {
                 overlays_cancel.update(cx, |overlays, cx| {
-                    overlays.dismiss_dialogs(cx);
+                    overlays.dismiss_confirm(cx);
                 });
             });
 
@@ -716,9 +766,7 @@ impl Render for MainView {
             ActiveSurface::Workspace => {
                 PaneSlot::fill(self.workspace_pane.clone()).into_any_element()
             }
-            ActiveSurface::Gallery | ActiveSurface::Settings => {
-                PaneSlot::fill(self.preview_pane.clone()).into_any_element()
-            }
+            ActiveSurface::Gallery => PaneSlot::fill(self.preview_pane.clone()).into_any_element(),
         };
 
         body = body.child(main_slot);
@@ -750,6 +798,16 @@ impl Render for MainView {
 
                     this.store.update(cx, |store, cx| {
                         store.toggle_sidebar(cx);
+                    });
+                } else if event.keystroke.key == "," {
+                    cx.stop_propagation();
+
+                    this.overlays.update(cx, |overlays, cx| {
+                        if overlays.settings_open {
+                            overlays.dismiss_dialogs(cx);
+                        } else {
+                            overlays.open_settings(cx);
+                        }
                     });
                 }
             }))

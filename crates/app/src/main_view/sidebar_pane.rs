@@ -616,21 +616,7 @@ impl Render for SidebarPane {
         let hover_bg = theme.bg_control_hover;
         let current_ms = now_ms();
 
-        let is_settings = self.last_slice.active_surface == ActiveSurface::Settings;
-
-        let settings_bg = if is_settings {
-            theme.bg_control
-        } else {
-            theme.bg_frame
-        };
-
-        let settings_fg = if is_settings {
-            theme.fg_primary
-        } else {
-            theme.fg_muted
-        };
-
-        let store_settings = self.store.clone();
+        let overlays_settings = self.overlays.clone();
         let overlays_add_ws = self.overlays.clone();
 
         let mut list_content = div().flex().flex_col().gap(px(10.0)).pb(px(12.0));
@@ -744,28 +730,24 @@ impl Render for SidebarPane {
                         .h(px(32.0))
                         .px(px(10.0))
                         .rounded(px(8.0))
-                        .bg(settings_bg)
+                        .bg(theme.bg_frame)
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_bg))
                         .on_click(move |_event, _window, cx| {
-                            store_settings.update(cx, |store, cx| {
-                                store.set_surface(ActiveSurface::Settings, cx);
+                            overlays_settings.update(cx, |overlays, cx| {
+                                overlays.open_settings(cx);
                             });
                         })
                         .child(
                             Icon::new(IconName::Settings)
                                 .size(px(15.0))
-                                .color(settings_fg),
+                                .color(theme.fg_muted),
                         )
                         .child(
                             div()
                                 .text_size(px(13.0))
-                                .font_weight(if is_settings {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(settings_fg)
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.fg_muted)
                                 .child(tr!(cx, "nav.settings")),
                         ),
                 ),

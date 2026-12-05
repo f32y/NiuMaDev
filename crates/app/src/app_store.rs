@@ -32,7 +32,6 @@ pub enum ActiveSurface {
     #[default]
     Workspace,
     Gallery,
-    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1239,17 +1238,45 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
-    pub fn set_notifications_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    pub fn set_notify_on_turn_complete(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.preferences.notify_on_turn_complete == enabled {
             return;
         }
 
         self.preferences.notify_on_turn_complete = enabled;
-        self.preferences.notify_on_approval = enabled;
 
         self.persist_preferences(AppPreferencesPatch {
             notify_on_turn_complete: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_notify_on_approval(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.notify_on_approval == enabled {
+            return;
+        }
+
+        self.preferences.notify_on_approval = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
             notify_on_approval: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_auto_pre_trust_workspaces(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.auto_pre_trust_workspaces == enabled {
+            return;
+        }
+
+        self.preferences.auto_pre_trust_workspaces = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            auto_pre_trust_workspaces: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

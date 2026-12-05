@@ -1,0 +1,821 @@
+//! Two-column modal Settings dialog backed by persisted `AppPreferences` and runtime diagnostics.
+
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
+};
+use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
+use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
+use nmt_ui::{
+    ActiveLocale, ActiveTheme, Badge, Button, ColorSwatchPill, Icon, IconButton, IconName, Kbd,
+    OVERLAY_PRIORITY_DIALOG, Scrollbar, SegmentOption, SegmentedControl, SettingGroup, SettingRow,
+    Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
+};
+
+use super::ShellOverlayState;
+use crate::app_store::AppStore;
+use crate::memory::{format_mib, reclaim_unused_memory};
+
+const ACCENT_SWATCHES: &[&str] = &["#2F75C3", "#10B981", "#8B5CF6", "#F59E0B", "#F43F5E"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Notifications,
+    Workspaces,
+    Diagnostics,
+}
+
+impl SettingsSection {
+    const ALL: &[Self] = &[
+        Self::General,
+        Self::Appearance,
+        Self::Notifications,
+        Self::Workspaces,
+        Self::Diagnostics,
+    ];
+
+    const fn icon(self) -> IconName {
+        match self {
+            Self::General => IconName::SlidersHorizontal,
+            Self::Appearance => IconName::Palette,
+            Self::Notifications => IconName::Bell,
+            Self::Workspaces => IconName::Folder,
+            Self::Diagnostics => IconName::Cpu,
+        }
+    }
+
+    fn label(self, cx: &App) -> SharedString {
+        match self {
+            Self::General => tr!(cx, "settings.general"),
+            Self::Appearance => tr!(cx, "settings.appearance"),
+            Self::Notifications => tr!(cx, "settings.notifications"),
+            Self::Workspaces => tr!(cx, "settings.workspaces"),
+            Self::Diagnostics => tr!(cx, "settings.diagnostics"),
+        }
+    }
+}
+
+pub(crate) struct SettingsDialog {
+    store: Entity<AppStore>,
+    overlays: Entity<ShellOverlayState>,
+    focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    section: SettingsSection,
+    cold_start_duration: Duration,
+    memory_snapshot: Option<MemorySnapshot>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for SettingsDialog {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl SettingsDialog {
+    pub fn new(
+        started_at: Instant,
+        store: Entity<AppStore>,
+        overlays: Entity<ShellOverlayState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cold_start_duration = started_at.elapsed();
+        let memory_snapshot = read_process_memory();
+
+        let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        Self {
+            store,
+            overlays,
+            focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            section: SettingsSection::General,
+            cold_start_duration,
+            memory_snapshot,
+            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+        }
+    }
+
+    pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.memory_snapshot = read_process_memory();
+
+        window.focus(&self.focus_handle, cx);
+
+        cx.notify();
+    }
+
+    fn refresh_memory(&mut self, cx: &mut Context<Self>) {
+        self.memory_snapshot = read_process_memory();
+
+        cx.notify();
+    }
+
+    fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
+        reclaim_unused_memory();
+
+        self.memory_snapshot = read_process_memory();
+
+        cx.notify();
+    }
+
+    fn render_general(&self, cx: &Context<Self>) -> AnyElement {
+        let prefs = self.store.read(cx).preferences();
+
+        let send_index = match prefs.send_shortcut {
+            SendShortcut::Enter => 0,
+            SendShortcut::ModEnter => 1,
+        };
+
+        let queued_index = match prefs.busy_submit_behavior {
+            BusySubmitBehavior::Queue => 0,
+            BusySubmitBehavior::Steer => 1,
+        };
+
+        let auto_pre_trust = prefs.auto_pre_trust_workspaces;
+        let reduce_motion = prefs.reduce_motion;
+
+        let store_send = self.store.clone();
+        let store_queued = self.store.clone();
+        let store_trust = self.store.clone();
+        let store_motion = self.store.clone();
+
+        let send_shortcut_label = if cfg!(target_os = "macos") {
+            "Cmd+Enter"
+        } else {
+            "Ctrl+Enter"
+        };
+
+        SettingGroup::new()
+            .row(
+                SettingRow::new(tr!(cx, "settings.send_message"))
+                    .description(tr!(cx, "settings.send_message_desc"))
+                    .control(
+                        SegmentedControl::new(
+                            "settings-send-key",
+                            vec![
+                                SegmentOption::text("Enter"),
+                                SegmentOption::text(send_shortcut_label),
+                            ],
+                            send_index,
+                        )
+                        .on_select(move |&index, _window, cx| {
+                            store_send.update(cx, |store, cx| {
+                                let next = if index == 1 {
+                                    SendShortcut::ModEnter
+                                } else {
+                                    SendShortcut::Enter
+                                };
+
+                                store.set_send_shortcut(next, cx);
+                            });
+                        }),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.queued_messages"))
+                    .description(tr!(cx, "settings.queued_messages_desc"))
+                    .control(
+                        SegmentedControl::new(
+                            "settings-queued",
+                            vec![
+                                SegmentOption::text(tr!(cx, "settings.queue_option")),
+                                SegmentOption::text(tr!(cx, "settings.steer_option")),
+                            ],
+                            queued_index,
+                        )
+                        .on_select(move |&index, _window, cx| {
+                            store_queued.update(cx, |store, cx| {
+                                let next = if index == 1 {
+                                    BusySubmitBehavior::Steer
+                                } else {
+                                    BusySubmitBehavior::Queue
+                                };
+
+                                store.set_busy_submit_behavior(next, cx);
+                            });
+                        }),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.auto_pre_trust"))
+                    .description(tr!(cx, "settings.auto_pre_trust_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-auto-pre-trust", auto_pre_trust).on_toggle(
+                            move |&checked, _window, cx| {
+                                store_trust.update(cx, |store, cx| {
+                                    store.set_auto_pre_trust_workspaces(checked, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.reduce_motion"))
+                    .description(tr!(cx, "settings.reduce_motion_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-reduce-motion", reduce_motion).on_toggle(
+                            move |&checked, _window, cx| {
+                                store_motion.update(cx, |store, cx| {
+                                    store.set_reduce_motion(checked, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_appearance(&self, cx: &Context<Self>) -> AnyElement {
+        let locale = cx.ui_locale();
+        let store = self.store.read(cx);
+        let prefs = store.preferences();
+
+        let appearance_index = match prefs.theme {
+            ThemePreference::System => 0,
+            ThemePreference::Light => 1,
+            ThemePreference::Dark => 2,
+        };
+
+        let contrast_index = match store.contrast() {
+            ThemeContrast::Default => 0,
+            ThemeContrast::Strong => 1,
+        };
+
+        let preset_index = match prefs.light_theme_id.as_str() {
+            "ocean" => 1,
+            "grove" => 2,
+            _ => 0,
+        };
+
+        let locale_index = match locale {
+            ResolvedLocale::En => 0,
+            ResolvedLocale::ZhCn => 1,
+        };
+
+        let has_custom_accent = prefs.accent_color.is_some();
+
+        let store_appearance = self.store.clone();
+        let store_preset = self.store.clone();
+        let store_contrast = self.store.clone();
+        let store_locale = self.store.clone();
+        let store_reset_accent = self.store.clone();
+
+        let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+
+        for (index, &hex_val) in ACCENT_SWATCHES.iter().enumerate() {
+            let store_swatch = self.store.clone();
+
+            swatch_row = swatch_row.child(
+                ColorSwatchPill::new(("settings-accent-swatch", index), hex_val).on_click(
+                    move |_event, _window, cx| {
+                        store_swatch.update(cx, |store, cx| {
+                            store.set_accent_color(Some(hex_val), cx);
+                        });
+                    },
+                ),
+            );
+        }
+
+        if has_custom_accent {
+            swatch_row = swatch_row.child(
+                Button::new("settings-accent-reset", tr!(cx, "settings.accent_reset"))
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .on_click(move |_event, _window, cx| {
+                        store_reset_accent.update(cx, |store, cx| {
+                            store.set_accent_color(None, cx);
+                        });
+                    }),
+            );
+        }
+
+        SettingGroup::new()
+            .row(
+                SettingRow::new(tr!(cx, "settings.theme")).control(
+                    SegmentedControl::new(
+                        "settings-modal-theme",
+                        vec![
+                            SegmentOption::icon(IconName::Monitor),
+                            SegmentOption::icon(IconName::Sun),
+                            SegmentOption::icon(IconName::Moon),
+                        ],
+                        appearance_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_appearance.update(cx, |store, cx| {
+                            let next = match index {
+                                1 => ThemePreference::Light,
+                                2 => ThemePreference::Dark,
+                                _ => ThemePreference::System,
+                            };
+
+                            store.set_theme_preference(next, cx);
+                        });
+                    }),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.preset")).control(
+                    SegmentedControl::new(
+                        "settings-modal-preset",
+                        vec![
+                            SegmentOption::text(tr!(cx, "settings.preset_default")),
+                            SegmentOption::text(tr!(cx, "settings.preset_ocean")),
+                            SegmentOption::text(tr!(cx, "settings.preset_grove")),
+                        ],
+                        preset_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_preset.update(cx, |store, cx| {
+                            let theme_id = match index {
+                                1 => "ocean",
+                                2 => "grove",
+                                _ => "default",
+                            };
+
+                            store.set_accent_color(None, cx);
+                            store.set_theme_id(theme_id, cx);
+                        });
+                    }),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.contrast")).control(
+                    SegmentedControl::new(
+                        "settings-modal-contrast",
+                        vec![
+                            SegmentOption::text(tr!(cx, "settings.contrast_default")),
+                            SegmentOption::text(tr!(cx, "settings.contrast_strong")),
+                        ],
+                        contrast_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_contrast.update(cx, |store, cx| {
+                            let contrast = if index == 1 {
+                                ThemeContrast::Strong
+                            } else {
+                                ThemeContrast::Default
+                            };
+
+                            store.set_contrast(contrast, cx);
+                        });
+                    }),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.language")).control(
+                    SegmentedControl::new(
+                        "settings-modal-locale",
+                        vec![SegmentOption::text("EN"), SegmentOption::text("中文")],
+                        locale_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        let target = if index == 1 {
+                            ResolvedLocale::ZhCn
+                        } else {
+                            ResolvedLocale::En
+                        };
+
+                        store_locale.update(cx, |store, cx| {
+                            if store.resolved_locale() != target {
+                                store.toggle_locale(cx);
+                            }
+                        });
+                    }),
+                ),
+            )
+            .row(SettingRow::new(tr!(cx, "settings.accent")).control(swatch_row))
+            .into_any_element()
+    }
+
+    fn render_notifications(&self, cx: &Context<Self>) -> AnyElement {
+        let prefs = self.store.read(cx).preferences();
+        let notify_turn = prefs.notify_on_turn_complete;
+        let notify_approval = prefs.notify_on_approval;
+
+        let store_turn = self.store.clone();
+        let store_approval = self.store.clone();
+
+        SettingGroup::new()
+            .row(
+                SettingRow::new(tr!(cx, "settings.notify_turn_complete"))
+                    .description(tr!(cx, "settings.notify_turn_complete_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-notify-turn", notify_turn).on_toggle(
+                            move |&checked, _window, cx| {
+                                store_turn.update(cx, |store, cx| {
+                                    store.set_notify_on_turn_complete(checked, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.notify_approval"))
+                    .description(tr!(cx, "settings.notify_approval_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-notify-approval", notify_approval).on_toggle(
+                            move |&checked, _window, cx| {
+                                store_approval.update(cx, |store, cx| {
+                                    store.set_notify_on_approval(checked, cx);
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_workspaces(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let workspaces = self.store.read(cx).workspaces().to_vec();
+        let overlays_add = self.overlays.clone();
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
+                    .tone(UiTone::Neutral),
+            )
+            .child(
+                Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
+                    .size(UiSize::Sm)
+                    .primary()
+                    .icon(IconName::Plus)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_add.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
+                    }),
+            );
+
+        if workspaces.is_empty() {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(header)
+                .child(
+                    div()
+                        .py(px(28.0))
+                        .text_size(px(13.0))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "settings.workspaces_empty")),
+                )
+                .into_any_element();
+        }
+
+        let mut group = SettingGroup::new();
+
+        for (index, ws) in workspaces.into_iter().enumerate() {
+            let overlays_del = self.overlays.clone();
+            let ws_id = ws.id.clone();
+            let ws_name = ws.name.clone();
+
+            group = group.row(
+                SettingRow::new(ws.name).description(ws.root_path).control(
+                    IconButton::new(("settings-delete-ws", index), IconName::Trash)
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .on_click(move |_event, _window, cx| {
+                            overlays_del.update(cx, |overlays, cx| {
+                                overlays.confirm_delete_workspace(
+                                    ws_id.clone(),
+                                    ws_name.clone(),
+                                    cx,
+                                );
+                            });
+                        }),
+                ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(header)
+            .child(group)
+            .into_any_element()
+    }
+
+    fn render_diagnostics(&self, cx: &Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
+
+        let memory_text = self.memory_snapshot.map_or_else(
+            || "N/A".to_string(),
+            |sample| format_mib(sample.resident_bytes),
+        );
+
+        let runtime_badge = if store.runtime_ready() {
+            Badge::new(tr!(cx, "settings.runtime_ready")).tone(UiTone::Ok)
+        } else {
+            Badge::new(tr!(cx, "settings.runtime_starting")).tone(UiTone::Warn)
+        };
+
+        let data_dir = store.bridge().data_dir().map_or_else(
+            || tr!(cx, "settings.in_memory").to_string(),
+            |path| path.display().to_string(),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                SettingGroup::new()
+                    .row(
+                        SettingRow::new(tr!(cx, "settings.window_bootstrap"))
+                            .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
+                    )
+                    .row(
+                        SettingRow::new(tr!(cx, "settings.live_rss"))
+                            .control(Badge::new(memory_text).tone(UiTone::Accent)),
+                    )
+                    .row(SettingRow::new(tr!(cx, "settings.tokio_runtime")).control(runtime_badge))
+                    .row(SettingRow::new(tr!(cx, "settings.data_dir")).description(data_dir)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("settings-refresh-rss", tr!(cx, "settings.refresh_rss"))
+                            .size(UiSize::Md)
+                            .secondary()
+                            .icon(IconName::RefreshCw)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.refresh_memory(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            "settings-reclaim-memory",
+                            tr!(cx, "settings.reclaim_memory"),
+                        )
+                        .size(UiSize::Md)
+                        .primary()
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                this.reclaim_and_refresh(cx);
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for SettingsDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control_hover;
+        let overlays_backdrop = self.overlays.clone();
+        let overlays_close = self.overlays.clone();
+        let overlays_esc = self.overlays.clone();
+
+        let shortcut_key = if cfg!(target_os = "macos") {
+            "Cmd+,"
+        } else {
+            "Ctrl+,"
+        };
+
+        let mut nav_list = div().flex().flex_col().gap(px(2.0)).flex_1().px(px(10.0));
+
+        for &section in SettingsSection::ALL {
+            let active = self.section == section;
+
+            let bg = if active {
+                theme.bg_control
+            } else {
+                theme.bg_frame
+            };
+
+            let fg = if active {
+                theme.fg_primary
+            } else {
+                theme.fg_muted
+            };
+
+            let icon_fg = if active {
+                theme.fg_primary
+            } else {
+                theme.fg_muted
+            };
+
+            nav_list = nav_list.child(
+                div()
+                    .id(("settings-nav-item", section as usize))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(bg)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        if this.section != section {
+                            this.section = section;
+
+                            cx.notify();
+                        }
+                    }))
+                    .child(Icon::new(section.icon()).size(px(15.0)).color(icon_fg))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.0))
+                            .font_weight(if active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(fg)
+                            .child(section.label(cx)),
+                    ),
+            );
+        }
+
+        let section_body = match self.section {
+            SettingsSection::General => self.render_general(cx),
+            SettingsSection::Appearance => self.render_appearance(cx),
+            SettingsSection::Notifications => self.render_notifications(cx),
+            SettingsSection::Workspaces => self.render_workspaces(cx),
+            SettingsSection::Diagnostics => self.render_diagnostics(cx),
+        };
+
+        let sidebar = div()
+            .flex()
+            .flex_col()
+            .w(px(196.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(theme.bg_frame)
+            .border_r_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(16.0))
+                    .pt(px(18.0))
+                    .pb(px(14.0))
+                    .child(
+                        Icon::new(IconName::Settings)
+                            .size(px(15.0))
+                            .color(theme.fg_muted),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "nav.settings")),
+                    ),
+            )
+            .child(nav_list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "nav.settings")),
+                    )
+                    .child(Kbd::new(shortcut_key)),
+            );
+
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.bg_panel)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .px(px(24.0))
+                    .py(px(14.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(self.section.label(cx)),
+                    )
+                    .child(
+                        IconButton::new("settings-modal-close", IconName::X)
+                            .size(UiSize::Sm)
+                            .outline()
+                            .rounded_full()
+                            .on_click(move |_event, _window, cx| {
+                                overlays_close.update(cx, |overlays, cx| {
+                                    overlays.dismiss_dialogs(cx);
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings-modal-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .px(px(24.0))
+                            .py(px(20.0))
+                            .child(section_body),
+                    )
+                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
+            );
+
+        let card = div()
+            .id("settings-modal-card")
+            .debug_selector(|| "modal-card:settings-modal".to_string())
+            .flex()
+            .w(px(780.0))
+            .max_w_full()
+            .h(px(560.0))
+            .max_h_full()
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.bg_panel)
+            .shadow(theme.shadow_dialog.clone())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            })
+            .child(sidebar)
+            .child(content);
+
+        let backdrop = div()
+            .id("settings-modal-backdrop")
+            .track_focus(&self.focus_handle)
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(28.0))
+            .bg(theme.backdrop_dialog)
+            .occlude()
+            .on_key_down(move |event: &KeyDownEvent, _window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+
+                    overlays_esc.update(cx, |overlays, cx| {
+                        overlays.dismiss_dialogs(cx);
+                    });
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                cx.stop_propagation();
+
+                overlays_backdrop.update(cx, |overlays, cx| {
+                    overlays.dismiss_dialogs(cx);
+                });
+            })
+            .child(card);
+
+        deferred(backdrop).with_priority(OVERLAY_PRIORITY_DIALOG)
+    }
+}

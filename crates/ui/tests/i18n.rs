@@ -99,11 +99,11 @@ fn interpolation_formats_named_placeholders_across_locales() {
     assert_eq!(
         translate_shared_args_for(
             ResolvedLocale::En,
-            "chat.lru_slots",
-            &[("used", "2"), ("max", "5")]
+            "confirm.delete_workspace_title",
+            &[("name", "NiumaTerm")]
         )
         .as_ref(),
-        "LRU 2/5"
+        "Remove workspace \"NiumaTerm\"?"
     );
     assert_eq!(
         translate_shared_args_for(
@@ -133,8 +133,8 @@ fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppCont
         assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "新建对话");
         assert_eq!(tr!(cx, "workspace.count", count = 4).as_ref(), "4 个工作区");
         assert_eq!(
-            tr!(cx, "chat.lru_slots", used = 3, max = 5).as_ref(),
-            "缓存 3/5"
+            tr!(cx, "confirm.delete_workspace_title", name = "NiumaTerm").as_ref(),
+            "移除工作区“NiumaTerm”？"
         );
     });
 }

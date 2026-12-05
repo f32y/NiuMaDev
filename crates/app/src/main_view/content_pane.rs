@@ -1,34 +1,22 @@
-use std::time::{Duration, Instant};
-
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
-use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
+use nmt_protocol::state::SendShortcut;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, ChoiceCard,
-    Collapsible, ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing,
-    Disableable, IconButton, IconName, InsetCanvas, Kbd, ModalDialog, ProgressBar, ProviderIcon,
-    ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, Selectable, SettingFooterLink, SettingGroup, SettingRow, Slider, Spinner,
-    StatusDot, SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast,
-    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiSize, UiTone, tooltip_text,
-    tooltip_with_shortcut, tr,
+    ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible, ColorSwatchPill,
+    ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable, IconButton,
+    IconName, InsetCanvas, Kbd, ModalDialog, ProgressBar, ProviderIcon, ProviderLogo, Radio,
+    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
+    SettingRow, Slider, Spinner, StatusDot, SubmitShortcut, TextAreaView, TextInputEvent,
+    TextInputView, Theme, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone,
+    tooltip_text, tooltip_with_shortcut, tr,
 };
 
 use super::INSET_MARGIN;
 use crate::app_store::{ActiveSurface, AppStore};
-use crate::memory::{format_mib, reclaim_unused_memory};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-enum LayoutPreset {
-    KnowledgeWork,
-    #[default]
-    SoftwareEngineering,
-}
 
 const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("#2F75C3", "Blue"),
@@ -41,10 +29,6 @@ const ACCENT_SWATCHES: &[(&str, &str)] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveSelect {
     GalleryPermission,
-    SettingsLocalPermission,
-    SettingsRemotePermission,
-    SettingsThemePreset,
-    SettingsMicrophone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,50 +38,37 @@ enum ActiveDialog {
 }
 
 pub(crate) struct ContentPane {
-    store: Entity<AppStore>,
     scroll_handle: ScrollHandle,
     toasts: Entity<ToastQueue>,
     search_input: Entity<TextInputView>,
     text_input: Entity<TextInputView>,
     password_input: Entity<TextInputView>,
     prompt_area: Entity<TextAreaView>,
-    cold_start_duration: Duration,
-    memory_snapshot: Option<MemorySnapshot>,
     tokio_ready: bool,
     open_select: Option<ActiveSelect>,
     open_dialog: Option<ActiveDialog>,
     context_menu_pos: Option<Point<Pixels>>,
     toast_cycle: usize,
     volume_percent: f32,
-    microphone_index: usize,
     gallery_select_index: usize,
     gallery_radio_index: usize,
     gallery_toggle: bool,
     gallery_checkbox: bool,
     gallery_segment: usize,
     gallery_collapsible_open: bool,
-    local_permission_index: usize,
-    remote_permission_index: usize,
-    settings_advanced_open: bool,
-    layout_preset: LayoutPreset,
-    auto_scroll: bool,
     _tokio_probe_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ContentPane {
-    pub fn new(started_at: Instant, store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
-        let cold_start_duration = started_at.elapsed();
-        let memory_snapshot = read_process_memory();
+    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
         let probe_task = Tokio::spawn(cx, async {});
 
         let _tokio_probe_task = cx.spawn(async move |pane, cx| {
             let ready = probe_task.await.is_ok();
-            let refreshed_memory = read_process_memory();
 
             let _ = pane.update(cx, |this, cx| {
                 this.tokio_ready = ready;
-                this.memory_snapshot = refreshed_memory;
 
                 cx.notify();
             });
@@ -180,33 +151,24 @@ impl ContentPane {
             });
 
         Self {
-            store,
             scroll_handle: ScrollHandle::new(),
             toasts,
             search_input,
             text_input,
             password_input,
             prompt_area,
-            cold_start_duration,
-            memory_snapshot,
             tokio_ready: false,
             open_select: None,
             open_dialog: None,
             context_menu_pos: None,
             toast_cycle: 0,
             volume_percent: 100.0,
-            microphone_index: 0,
             gallery_select_index: 1,
             gallery_radio_index: 0,
             gallery_toggle: true,
             gallery_checkbox: true,
             gallery_segment: 0,
             gallery_collapsible_open: false,
-            local_permission_index: 1,
-            remote_permission_index: 3,
-            settings_advanced_open: false,
-            layout_preset: LayoutPreset::SoftwareEngineering,
-            auto_scroll: true,
             _tokio_probe_task,
             _subscriptions: vec![
                 state_sub,
@@ -271,20 +233,6 @@ impl ContentPane {
         } else if self.open_select == Some(target) {
             self.open_select = None;
         }
-
-        cx.notify();
-    }
-
-    fn refresh_memory(&mut self, cx: &mut Context<Self>) {
-        self.memory_snapshot = read_process_memory();
-
-        cx.notify();
-    }
-
-    fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
-        reclaim_unused_memory();
-
-        self.memory_snapshot = read_process_memory();
 
         cx.notify();
     }
@@ -765,531 +713,6 @@ impl ContentPane {
             )
     }
 
-    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let locale = cx.ui_locale();
-        let store = self.store.read(cx);
-        let prefs = store.preferences();
-
-        let appearance_index = match prefs.theme {
-            ThemePreference::System => 0,
-            ThemePreference::Light => 1,
-            ThemePreference::Dark => 2,
-        };
-
-        let contrast_index = match store.contrast() {
-            ThemeContrast::Default => 0,
-            ThemeContrast::Strong => 1,
-        };
-
-        let preset_index = match prefs.light_theme_id.as_str() {
-            "ocean" => 1,
-            "grove" => 2,
-            _ => 0,
-        };
-
-        let locale_index = match locale {
-            ResolvedLocale::En => 0,
-            ResolvedLocale::ZhCn => 1,
-        };
-
-        let layout_preset = self.layout_preset;
-
-        let queued_index = match prefs.busy_submit_behavior {
-            BusySubmitBehavior::Queue => 0,
-            BusySubmitBehavior::Steer => 1,
-        };
-
-        let send_index = match prefs.send_shortcut {
-            SendShortcut::Enter => 0,
-            SendShortcut::ModEnter => 1,
-        };
-
-        let auto_scroll = self.auto_scroll;
-        let notifications = prefs.notify_on_turn_complete;
-        let advanced_open = self.settings_advanced_open;
-        let local_perm_idx = self.local_permission_index;
-        let remote_perm_idx = self.remote_permission_index;
-        let mic_idx = self.microphone_index;
-        let volume = self.volume_percent;
-        let local_perm_open = self.open_select == Some(ActiveSelect::SettingsLocalPermission);
-        let remote_perm_open = self.open_select == Some(ActiveSelect::SettingsRemotePermission);
-        let preset_open = self.open_select == Some(ActiveSelect::SettingsThemePreset);
-        let mic_open = self.open_select == Some(ActiveSelect::SettingsMicrophone);
-
-        let store_appearance = self.store.clone();
-        let store_contrast = self.store.clone();
-        let store_preset = self.store.clone();
-        let store_locale = self.store.clone();
-        let store_queued = self.store.clone();
-        let store_send = self.store.clone();
-        let store_notify = self.store.clone();
-
-        let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(6.0));
-
-        for (index, (hex, _name)) in ACCENT_SWATCHES.iter().enumerate() {
-            let store_swatch = self.store.clone();
-            let hex_val = *hex;
-
-            swatch_row = swatch_row.child(
-                ColorSwatchPill::new(("accent-swatch", index), hex_val).on_click(
-                    move |_event, _window, cx| {
-                        store_swatch.update(cx, |store, cx| {
-                            store.set_accent_color(Some(hex_val), cx);
-                        });
-                    },
-                ),
-            );
-        }
-
-        let mut permissions_group = SettingGroup::new()
-            .title("Permissions")
-            .subtitle("Configure what the agent can do in local and remote conversations.")
-            .row(
-                SettingRow::new("This computer")
-                    .description("Controls the actions the agent can take.")
-                    .control(
-                        Select::new(
-                            "settings-local-perm",
-                            permission_options(),
-                            local_perm_idx,
-                            local_perm_open,
-                        )
-                        .on_open_change(cx.listener(|this, &open, _window, cx| {
-                            this.set_open_select(ActiveSelect::SettingsLocalPermission, open, cx);
-                        }))
-                        .on_select(cx.listener(
-                            |this, &index, _window, cx| {
-                                this.local_permission_index = index;
-
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .row(
-                SettingRow::new("Remote")
-                    .description("Controls permissions for remote conversations.")
-                    .control(
-                        Select::new(
-                            "settings-remote-perm",
-                            permission_options(),
-                            remote_perm_idx,
-                            remote_perm_open,
-                        )
-                        .on_open_change(cx.listener(|this, &open, _window, cx| {
-                            this.set_open_select(ActiveSelect::SettingsRemotePermission, open, cx);
-                        }))
-                        .on_select(cx.listener(
-                            |this, &index, _window, cx| {
-                                this.remote_permission_index = index;
-
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .row(
-                SettingFooterLink::new("settings-advanced-link", "Advanced")
-                    .expanded(advanced_open)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.settings_advanced_open = !this.settings_advanced_open;
-
-                        cx.notify();
-                    })),
-            );
-
-        if advanced_open {
-            permissions_group = permissions_group.row(
-                SettingRow::new("Active Theme")
-                    .description("Pre-resolved Hsla global tokens; zero CSS parsing per frame.")
-                    .control(Badge::new(theme.name.clone()).tone(UiTone::Accent)),
-            );
-        }
-
-        let voice_group = SettingGroup::new()
-            .title("Voice mode")
-            .row(
-                SettingRow::new("Voice")
-                    .description("The voice used in Voice mode.")
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(theme.fg_muted)
-                                    .child("Not set"),
-                            )
-                            .child(
-                                Button::new("settings-voice-change", "Change")
-                                    .secondary()
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.open_dialog = Some(ActiveDialog::PreviewModal);
-
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .row(
-                SettingRow::new("Microphone")
-                    .description("Input device for voice mode and dictation.")
-                    .control(
-                        Select::new(
-                            "settings-mic-select",
-                            vec![
-                                SelectOption::new("System default"),
-                                SelectOption::new("MacBook Pro Microphone"),
-                                SelectOption::new("Studio USB Audio"),
-                            ],
-                            mic_idx,
-                            mic_open,
-                        )
-                        .min_width(px(164.0))
-                        .on_open_change(cx.listener(|this, &open, _window, cx| {
-                            this.set_open_select(ActiveSelect::SettingsMicrophone, open, cx);
-                        }))
-                        .on_select(cx.listener(
-                            |this, &index, _window, cx| {
-                                this.microphone_index = index;
-
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .row(
-                SettingRow::new("Volume")
-                    .description("How loud the assistant voice is.")
-                    .control(
-                        Slider::new("settings-volume-slider", volume, 0.0, 100.0)
-                            .step(1.0)
-                            .width(px(168.0))
-                            .value_label(format!("{}%", volume.round() as i32))
-                            .on_change(cx.listener(|this, &val, _window, cx| {
-                                this.volume_percent = val;
-
-                                cx.notify();
-                            })),
-                    ),
-            );
-
-        let appearance_group = SettingGroup::new()
-            .title(tr!(cx, "settings.appearance"))
-            .subtitle("Live preview of global Theme and UiLocale updates across all panes.")
-            .row(
-                SettingRow::new(tr!(cx, "settings.theme")).control(
-                    SegmentedControl::new(
-                        "settings-appearance",
-                        vec![
-                            SegmentOption::icon(IconName::Monitor),
-                            SegmentOption::icon(IconName::Sun),
-                            SegmentOption::icon(IconName::Moon),
-                        ],
-                        appearance_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_appearance.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => ThemePreference::Light,
-                                2 => ThemePreference::Dark,
-                                _ => ThemePreference::System,
-                            };
-
-                            store.set_theme_preference(next, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.contrast")).control(
-                    SegmentedControl::new(
-                        "settings-contrast",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.contrast_default")),
-                            SegmentOption::text(tr!(cx, "settings.contrast_strong")),
-                        ],
-                        contrast_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_contrast.update(cx, |store, cx| {
-                            let contrast = if index == 1 {
-                                ThemeContrast::Strong
-                            } else {
-                                ThemeContrast::Default
-                            };
-
-                            store.set_contrast(contrast, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new("Preset").control(
-                    Select::new(
-                        "settings-preset-select",
-                        vec![
-                            SelectOption::new("Default"),
-                            SelectOption::new("Ocean"),
-                            SelectOption::new("Grove"),
-                        ],
-                        preset_index,
-                        preset_open,
-                    )
-                    .on_open_change(cx.listener(|this, &open, _window, cx| {
-                        this.set_open_select(ActiveSelect::SettingsThemePreset, open, cx);
-                    }))
-                    .on_select(move |&index, _window, cx| {
-                        store_preset.update(cx, |store, cx| {
-                            let theme_id = match index {
-                                1 => "ocean",
-                                2 => "grove",
-                                _ => "default",
-                            };
-
-                            store.set_accent_color(None, cx);
-                            store.set_theme_id(theme_id, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.language")).control(
-                    SegmentedControl::new(
-                        "settings-locale",
-                        vec![SegmentOption::text("EN"), SegmentOption::text("中文")],
-                        locale_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        let target = if index == 1 {
-                            ResolvedLocale::ZhCn
-                        } else {
-                            ResolvedLocale::En
-                        };
-
-                        store_locale.update(cx, |store, cx| {
-                            if store.resolved_locale() != target {
-                                store.toggle_locale(cx);
-                            }
-                        });
-                    }),
-                ),
-            )
-            .row(SettingRow::new("Accent").control(swatch_row));
-
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(720.0))
-            .gap(px(22.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "settings.general")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.fg_muted)
-                            .child(
-                                "Configure agent execution, queued message delivery, and permissions.",
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(section_heading("Interface Layout", theme))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(12.0))
-                            .w_full()
-                            .child(
-                                ChoiceCard::new(
-                                    "choice-knowledge",
-                                    "Knowledge Work",
-                                    "Simplified interface for research, writing, and everyday tasks.",
-                                )
-                                .icon(IconName::Briefcase)
-                                .selected(layout_preset == LayoutPreset::KnowledgeWork)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.layout_preset = LayoutPreset::KnowledgeWork;
-
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                ChoiceCard::new(
-                                    "choice-engineering",
-                                    "Software Engineering",
-                                    "Full interface for coding, developer tools, and managing agents.",
-                                )
-                                .icon(IconName::Wrench)
-                                .selected(layout_preset == LayoutPreset::SoftwareEngineering)
-                                .on_click(cx.listener(|this, _event, _window, cx| {
-                                    this.layout_preset = LayoutPreset::SoftwareEngineering;
-
-                                    cx.notify();
-                                })),
-                            ),
-                    ),
-            )
-            .child(permissions_group)
-            .child(
-                SettingGroup::new()
-                    .title("Input Box")
-                    .row(
-                        SettingRow::new(tr!(cx, "settings.queued_messages"))
-                            .description("Configure when follow-up messages are sent.")
-                            .control(
-                                SegmentedControl::new(
-                                    "settings-queued",
-                                    vec![
-                                        SegmentOption::text(tr!(cx, "settings.queue_option")),
-                                        SegmentOption::text(tr!(cx, "settings.steer_option")),
-                                    ],
-                                    queued_index,
-                                )
-                                .on_select(move |&index, _window, cx| {
-                                    store_queued.update(cx, |store, cx| {
-                                        let next = if index == 1 {
-                                            BusySubmitBehavior::Steer
-                                        } else {
-                                            BusySubmitBehavior::Queue
-                                        };
-
-                                        store.set_busy_submit_behavior(next, cx);
-                                    });
-                                }),
-                            ),
-                    )
-                    .row(
-                        SettingRow::new(tr!(cx, "settings.send_message"))
-                            .description("Choose which key sends a message in the chat composer.")
-                            .control(
-                                SegmentedControl::new(
-                                    "settings-send-key",
-                                    vec![
-                                        SegmentOption::text("Enter"),
-                                        SegmentOption::text("Cmd+Enter"),
-                                    ],
-                                    send_index,
-                                )
-                                .on_select(move |&index, _window, cx| {
-                                    store_send.update(cx, |store, cx| {
-                                        let next = if index == 1 {
-                                            SendShortcut::ModEnter
-                                        } else {
-                                            SendShortcut::Enter
-                                        };
-
-                                        store.set_send_shortcut(next, cx);
-                                    });
-                                }),
-                            ),
-                    )
-                    .row(
-                        SettingRow::new("Auto-scroll transcript")
-                            .description("Keep the viewport anchored at the latest streaming turn.")
-                            .control(
-                                ToggleSwitch::new("settings-auto-scroll", auto_scroll).on_toggle(
-                                    cx.listener(|this, &checked, _window, cx| {
-                                        this.auto_scroll = checked;
-
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .row(
-                        SettingRow::new("Desktop notifications")
-                            .description("Alert when a background chat completes or asks approval.")
-                            .control(
-                                ToggleSwitch::new("settings-notifications", notifications)
-                                    .on_toggle(move |&checked, _window, cx| {
-                                        store_notify.update(cx, |store, cx| {
-                                            store.set_notifications_enabled(checked, cx);
-                                        });
-                                    }),
-                            ),
-                    ),
-            )
-            .child(voice_group)
-            .child(appearance_group)
-            .child(self.render_diagnostics_group(cx))
-    }
-
-    fn render_diagnostics_group(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
-
-        let memory_text = self.memory_snapshot.map_or_else(
-            || "N/A".to_string(),
-            |sample| format_mib(sample.resident_bytes),
-        );
-
-        let tokio_badge = if self.tokio_ready {
-            Badge::new("Ready").tone(UiTone::Ok)
-        } else {
-            Badge::new("Starting...").tone(UiTone::Warn)
-        };
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                SettingGroup::new()
-                    .title("Diagnostics")
-                    .row(
-                        SettingRow::new("Window Bootstrap")
-                            .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
-                    )
-                    .row(
-                        SettingRow::new("Live Process RSS")
-                            .control(Badge::new(memory_text).tone(UiTone::Accent)),
-                    )
-                    .row(SettingRow::new("Tokio Runtime").control(tokio_badge)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        Button::new("refresh-rss-button", tr!(cx, "settings.refresh_rss"))
-                            .size(UiSize::Md)
-                            .secondary()
-                            .icon(IconName::RefreshCw)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.refresh_memory(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("reclaim-memory-button", tr!(cx, "settings.reclaim_memory"))
-                            .size(UiSize::Md)
-                            .primary()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.reclaim_and_refresh(cx);
-                            })),
-                    ),
-            )
-    }
-
     fn render_active_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.open_dialog?;
         let entity_close = cx.entity();
@@ -1451,14 +874,7 @@ impl ContentPane {
 
 impl Render for ContentPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_surface = self.store.read(cx).active_surface();
-
-        let inner = match active_surface {
-            ActiveSurface::Gallery | ActiveSurface::Workspace => {
-                self.render_gallery(cx).into_any_element()
-            }
-            ActiveSurface::Settings => self.render_settings(cx).into_any_element(),
-        };
+        let inner = self.render_gallery(cx).into_any_element();
 
         let mut root = div()
             .flex()

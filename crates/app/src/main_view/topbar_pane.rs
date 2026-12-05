@@ -345,8 +345,8 @@ impl Render for TopbarPane {
 
         if let Some(position) = self.more_menu_pos {
             let store_gallery = self.store.clone();
-            let store_settings = self.store.clone();
             let overlays_add_ws = self.overlays.clone();
+            let overlays_settings = self.overlays.clone();
             let this_for_dismiss = cx.entity().clone();
             let this_close_1 = cx.entity().clone();
             let this_close_2 = cx.entity().clone();
@@ -382,8 +382,8 @@ impl Render for TopbarPane {
                         cx.notify();
                     });
 
-                    store_settings.update(cx, |store, cx| {
-                        store.set_surface(ActiveSurface::Settings, cx);
+                    overlays_settings.update(cx, |overlays, cx| {
+                        overlays.open_settings(cx);
                     });
                 })
                 .with_icon(IconName::Settings),
@@ -421,7 +421,6 @@ impl TopbarPane {
             let section_label = match slice.active_surface {
                 ActiveSurface::Workspace => SharedString::new_static(""),
                 ActiveSurface::Gallery => tr!(cx, "nav.gallery"),
-                ActiveSurface::Settings => tr!(cx, "nav.settings"),
             };
 
             let store_home = self.store.clone();

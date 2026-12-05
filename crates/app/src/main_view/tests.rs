@@ -43,7 +43,7 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
     assert_eq!(initial_surface, ActiveSurface::Workspace);
 
     view.update(visual_cx, |main_view, cx| {
-        main_view.set_surface(ActiveSurface::Settings, cx);
+        main_view.set_surface(ActiveSurface::Gallery, cx);
         main_view.toggle_quick_appearance(cx);
         main_view.toggle_locale(cx);
     });
@@ -52,7 +52,7 @@ async fn main_view_mounts_switches_surfaces_and_persists_theme_and_locale(cx: &m
 
     let updated_surface = view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx));
 
-    assert_eq!(updated_surface, ActiveSurface::Settings);
+    assert_eq!(updated_surface, ActiveSurface::Gallery);
 
     let (is_dark, locale) = visual_cx.update(|_window, cx| (cx.theme().is_dark(), cx.ui_locale()));
 
@@ -560,4 +560,75 @@ async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
         (snapped_width - open_width).abs() < 1.0,
         "reduce_motion should snap sidebar immediately back to {open_width}, got {snapped_width}"
     );
+}
+
+#[gpui::test]
+async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.store().clone(), main_view.overlays().clone())
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Opening Settings as a modal must not replace the workspace surface or pollute nav history.
+    assert_eq!(
+        view.read_with(visual_cx, |main_view, cx| main_view.active_surface(cx)),
+        ActiveSurface::Workspace
+    );
+    assert!(!store.read_with(visual_cx, |store, _| store.can_go_back()));
+
+    let modal_bounds = visual_cx
+        .debug_bounds("modal-card:settings-modal")
+        .expect("settings modal card should render");
+
+    assert!(
+        f32::from(modal_bounds.size.width) >= 740.0,
+        "settings modal should render at full two-column width, got {modal_bounds:?}"
+    );
+    assert!(
+        f32::from(modal_bounds.size.height) >= 520.0,
+        "settings modal should render at full modal height, got {modal_bounds:?}"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.set_auto_pre_trust_workspaces(false, cx);
+        store.set_notify_on_turn_complete(true, cx);
+        store.set_notify_on_approval(false, cx);
+        store.set_reduce_motion(true, cx);
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.settings_open));
+
+    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+    let prefs = hydrated.persisted_app_state.preferences;
+
+    assert!(!prefs.auto_pre_trust_workspaces);
+    assert!(prefs.notify_on_turn_complete);
+    assert!(!prefs.notify_on_approval);
+    assert!(prefs.reduce_motion);
 }
