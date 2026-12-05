@@ -1,0 +1,1585 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use nmt_protocol::chat::{
+    ChatConfigOption, ContextUsage, SteeringMode, ToolCallKind, ToolCallStatus,
+};
+use nmt_protocol::error::DomainErrorCode;
+use nmt_protocol::id::{ExternalChatId, ToolCallId};
+use nmt_protocol::mcp::McpServerConfig;
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::agent_client::{
+    AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
+    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
+    QuestionDecision, ToolCallUpdateData, UrlDecision,
+};
+use crate::codex::normalize::{
+    CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
+    CodexNormalizedServerRequest, build_codex_approval_response, build_codex_config_options,
+    build_codex_mcp_question_response, build_codex_mcp_url_response, build_codex_sandbox_policy,
+    build_codex_user_input_response, extract_codex_context_usage, extract_reasoning_item_text,
+    get_codex_mode_preset, infer_codex_mode_id, is_codex_auth_error,
+    map_mcp_servers_to_codex_config, map_prompt_to_codex_inputs, normalize_codex_item_completed,
+    normalize_codex_item_started, normalize_codex_plan_steps, normalize_codex_server_request,
+};
+use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
+use crate::error::RuntimeError;
+use crate::json_rpc::{JsonRpcId, JsonRpcResponder};
+use crate::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
+
+const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
+
+struct ActiveCodexTurn {
+    thread_id: String,
+    turn_id: Option<String>,
+    cancel_token: Option<WriteCancelToken>,
+    cancel_requested: bool,
+    interrupt_sent: bool,
+    done_tx: Option<oneshot::Sender<Result<PromptOutcome, RuntimeError>>>,
+}
+
+struct CodexClientState {
+    initialized: bool,
+    closed: bool,
+    active_thread_id: Option<String>,
+    active_cwd: String,
+    config: CodexConfigSnapshot,
+    active_turn: Option<ActiveCodexTurn>,
+    last_turn_usage: Option<ContextUsage>,
+    streamed_agent_items: HashSet<String>,
+    streamed_reasoning_items: HashSet<String>,
+    command_output_tails: HashMap<String, String>,
+    pending_server_requests: HashMap<JsonRpcId, oneshot::Sender<()>>,
+}
+
+/// Per-chat `AgentClient` multiplexed onto a shared `CodexSharedServer`.
+/// Closing this client unsubscribes its thread without stopping the shared app-server.
+pub struct CodexClient {
+    server: Arc<CodexSharedServer>,
+    subscriber_id: u64,
+    state: Arc<Mutex<CodexClientState>>,
+    config_mutation_lock: AsyncMutex<()>,
+    pump_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl CodexClient {
+    pub fn new(
+        server: Arc<CodexSharedServer>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>) {
+        let (subscriber_id, server_rx) = server.attach_subscriber();
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let state = Arc::new(Mutex::new(CodexClientState {
+            initialized: false,
+            closed: false,
+            active_thread_id: None,
+            active_cwd: String::new(),
+            config: CodexConfigSnapshot {
+                mode_id: CODEX_DEFAULT_MODE_ID.to_string(),
+                models: Vec::new(),
+                current_model: None,
+                current_effort: None,
+                allow_bypass_permissions: server.allow_bypass_permissions(),
+            },
+            active_turn: None,
+            last_turn_usage: None,
+            streamed_agent_items: HashSet::new(),
+            streamed_reasoning_items: HashSet::new(),
+            command_output_tails: HashMap::new(),
+            pending_server_requests: HashMap::new(),
+        }));
+
+        let pump_handle = spawn_message_pump(
+            Arc::clone(&server),
+            Arc::clone(&state),
+            server_rx,
+            events_tx,
+        );
+
+        let client = Arc::new(Self {
+            server,
+            subscriber_id,
+            state,
+            config_mutation_lock: AsyncMutex::new(()),
+            pump_handle: Mutex::new(Some(pump_handle)),
+        });
+
+        (client, events_rx)
+    }
+
+    fn require_initialized(&self) -> Result<(), RuntimeError> {
+        let guard = self.state.lock();
+
+        if guard.closed {
+            return Err(RuntimeError::not_ready("Codex client is closed"));
+        }
+
+        if !guard.initialized {
+            return Err(RuntimeError::not_ready("Codex client is not initialized"));
+        }
+
+        Ok(())
+    }
+
+    fn bind_thread(
+        &self,
+        thread_id: &str,
+        cwd: String,
+        response: &Value,
+        infer_mode: bool,
+    ) -> (Vec<ChatConfigOption>, bool) {
+        let mut guard = self.state.lock();
+
+        if let Some(prev) = guard.active_thread_id.take()
+            && prev != thread_id
+        {
+            self.server.unregister_thread(&prev, self.subscriber_id);
+        }
+
+        guard.active_thread_id = Some(thread_id.to_string());
+        guard.active_cwd = cwd;
+
+        if let Some(model) = response
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            guard.config.current_model = Some(model.to_string());
+        }
+
+        if let Some(effort) = response
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            guard.config.current_effort = Some(effort.to_string());
+        }
+
+        let mut downgraded_bypass = false;
+
+        if infer_mode {
+            let approval_policy = response.get("approvalPolicy").and_then(Value::as_str);
+            let approvals_reviewer = response.get("approvalsReviewer").and_then(Value::as_str);
+
+            let sandbox_type = response.get("sandbox").and_then(|val| {
+                val.get("type")
+                    .and_then(Value::as_str)
+                    .or_else(|| val.as_str())
+            });
+
+            let collaboration_mode = response.get("collaborationMode").and_then(|val| {
+                val.get("mode")
+                    .and_then(Value::as_str)
+                    .or_else(|| val.as_str())
+            });
+
+            let mut inferred = infer_codex_mode_id(
+                approval_policy,
+                approvals_reviewer,
+                sandbox_type,
+                collaboration_mode,
+            );
+
+            if inferred == CODEX_FULL_ACCESS_UI_MODE && !guard.config.allow_bypass_permissions {
+                inferred = CODEX_DEFAULT_MODE_ID;
+                downgraded_bypass = true;
+            }
+
+            guard.config.mode_id = inferred.to_string();
+        }
+
+        let options = build_codex_config_options(&guard.config);
+
+        drop(guard);
+
+        self.server
+            .register_thread(thread_id.to_string(), self.subscriber_id);
+
+        (options, downgraded_bypass)
+    }
+
+    fn build_base_thread_params(
+        &self,
+        cwd: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> Map<String, Value> {
+        let mode_id = self.state.lock().config.mode_id.clone();
+
+        let preset = get_codex_mode_preset(&mode_id)
+            .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+            .expect("default Codex mode preset exists");
+
+        let mut params = Map::new();
+
+        params.insert("cwd".to_string(), Value::String(cwd.to_string()));
+
+        params.insert(
+            "approvalPolicy".to_string(),
+            Value::String(preset.approval_policy.to_string()),
+        );
+
+        params.insert(
+            "approvalsReviewer".to_string(),
+            Value::String(preset.approvals_reviewer.to_string()),
+        );
+
+        params.insert(
+            "sandbox".to_string(),
+            Value::String(preset.sandbox_mode.to_string()),
+        );
+
+        if let Some(mcp_map) = map_mcp_servers_to_codex_config(mcp_servers) {
+            params.insert("mcpServers".to_string(), mcp_map);
+        }
+
+        params
+    }
+
+    async fn sync_mode_to_thread(
+        &self,
+        thread_id: &str,
+        mode_id: &str,
+    ) -> Result<(), RuntimeError> {
+        let preset = get_codex_mode_preset(mode_id).ok_or_else(|| {
+            RuntimeError::invalid_request(format!("Unsupported Codex mode '{mode_id}'"))
+        })?;
+
+        let (cwd, current_model, current_effort) = {
+            let guard = self.state.lock();
+
+            (
+                guard.active_cwd.clone(),
+                guard.config.current_model.clone(),
+                guard.config.current_effort.clone(),
+            )
+        };
+
+        let roots = if cwd.is_empty() {
+            Vec::new()
+        } else {
+            vec![cwd]
+        };
+
+        let mut params = Map::new();
+
+        params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+
+        params.insert(
+            "approvalPolicy".to_string(),
+            Value::String(preset.approval_policy.to_string()),
+        );
+
+        params.insert(
+            "approvalsReviewer".to_string(),
+            Value::String(preset.approvals_reviewer.to_string()),
+        );
+
+        params.insert(
+            "sandboxPolicy".to_string(),
+            build_codex_sandbox_policy(preset.sandbox_mode, &roots),
+        );
+
+        if let Some(model) = current_model {
+            params.insert(
+                "collaborationMode".to_string(),
+                json!({
+                    "mode": preset.collaboration_mode,
+                    "settings": {
+                        "model": model,
+                        "reasoning_effort": current_effort,
+                        "developer_instructions": Value::Null,
+                    }
+                }),
+            );
+        }
+
+        match self
+            .server
+            .request("thread/settings/update", Value::Object(params))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.code() == DomainErrorCode::Unsupported => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn apply_mode_change(
+        &self,
+        thread_id: &str,
+        mode_id: &str,
+    ) -> Result<Vec<ChatConfigOption>, RuntimeError> {
+        let preset = get_codex_mode_preset(mode_id).ok_or_else(|| {
+            RuntimeError::invalid_request(format!("Unsupported Codex mode '{mode_id}'"))
+        })?;
+
+        let allow_bypass = self.state.lock().config.allow_bypass_permissions;
+
+        if preset.id == CODEX_FULL_ACCESS_UI_MODE && !allow_bypass {
+            return Err(RuntimeError::invalid_request(
+                "Bypass permissions is disabled for this Codex provider",
+            ));
+        }
+
+        self.sync_mode_to_thread(thread_id, preset.id).await?;
+
+        let mut guard = self.state.lock();
+
+        guard.config.mode_id = preset.id.to_string();
+
+        Ok(build_codex_config_options(&guard.config))
+    }
+
+    async fn apply_model_change(
+        &self,
+        thread_id: &str,
+        value: &str,
+    ) -> Result<Vec<ChatConfigOption>, RuntimeError> {
+        let next_model = value.trim();
+
+        if next_model.is_empty() {
+            return Err(RuntimeError::invalid_request("Model id cannot be empty"));
+        }
+
+        let (next_effort, active_turn_id) = {
+            let guard = self.state.lock();
+
+            let model_info = guard
+                .config
+                .models
+                .iter()
+                .find(|entry| entry.slug == next_model);
+
+            let effort = if let Some(info) = model_info {
+                if info.supported_efforts.is_empty() {
+                    None
+                } else if guard
+                    .config
+                    .current_effort
+                    .as_ref()
+                    .is_some_and(|cur| info.supported_efforts.contains(cur))
+                {
+                    guard.config.current_effort.clone()
+                } else {
+                    info.default_effort
+                        .clone()
+                        .or_else(|| info.supported_efforts.first().cloned())
+                }
+            } else {
+                guard.config.current_effort.clone()
+            };
+
+            let turn_id = guard
+                .active_turn
+                .as_ref()
+                .and_then(|turn| turn.turn_id.clone());
+
+            (effort, turn_id)
+        };
+
+        let mut params = Map::new();
+
+        params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+        params.insert("model".to_string(), Value::String(next_model.to_string()));
+
+        if let Some(ref effort) = next_effort {
+            params.insert("effort".to_string(), Value::String(effort.clone()));
+        }
+
+        match self
+            .server
+            .request("thread/settings/update", Value::Object(params))
+            .await
+        {
+            Ok(_) => {}
+            Err(error) if error.code() == DomainErrorCode::Unsupported => {}
+            Err(error) => return Err(error),
+        }
+
+        if let Some(turn_id) = active_turn_id {
+            let mut turn_params = Map::new();
+
+            turn_params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+            turn_params.insert("turnId".to_string(), Value::String(turn_id));
+            turn_params.insert("model".to_string(), Value::String(next_model.to_string()));
+
+            if let Some(ref effort) = next_effort {
+                turn_params.insert("effort".to_string(), Value::String(effort.clone()));
+            }
+
+            let _ = self
+                .server
+                .request("turn/settings/update", Value::Object(turn_params))
+                .await;
+        }
+
+        let mut guard = self.state.lock();
+
+        guard.config.current_model = Some(next_model.to_string());
+        guard.config.current_effort = next_effort;
+
+        Ok(build_codex_config_options(&guard.config))
+    }
+
+    async fn apply_effort_change(
+        &self,
+        thread_id: &str,
+        value: &str,
+    ) -> Result<Vec<ChatConfigOption>, RuntimeError> {
+        let next_effort = value.trim();
+
+        if next_effort.is_empty() {
+            return Err(RuntimeError::invalid_request(
+                "Reasoning effort cannot be empty",
+            ));
+        }
+
+        let active_turn_id = self
+            .state
+            .lock()
+            .active_turn
+            .as_ref()
+            .and_then(|turn| turn.turn_id.clone());
+
+        match self
+            .server
+            .request(
+                "thread/settings/update",
+                json!({
+                    "threadId": thread_id,
+                    "effort": next_effort,
+                }),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(error) if error.code() == DomainErrorCode::Unsupported => {}
+            Err(error) => return Err(error),
+        }
+
+        if let Some(turn_id) = active_turn_id {
+            let _ = self
+                .server
+                .request(
+                    "turn/settings/update",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "effort": next_effort,
+                    }),
+                )
+                .await;
+        }
+
+        let mut guard = self.state.lock();
+
+        guard.config.current_effort = Some(next_effort.to_string());
+
+        Ok(build_codex_config_options(&guard.config))
+    }
+}
+
+impl AgentClient for CodexClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async move {
+            let catalog = self.server.ensure_ready().await?;
+
+            {
+                let mut guard = self.state.lock();
+
+                if guard.closed {
+                    return Err(RuntimeError::not_ready("Codex client is closed"));
+                }
+
+                guard.initialized = true;
+                guard.config.models = catalog.models.clone();
+
+                if guard.config.current_model.is_none()
+                    && let Some(default_model) = catalog
+                        .models
+                        .iter()
+                        .find(|entry| entry.is_default)
+                        .or_else(|| catalog.models.first())
+                {
+                    guard.config.current_model = Some(default_model.slug.clone());
+
+                    if guard.config.current_effort.is_none() {
+                        guard.config.current_effort = default_model
+                            .default_effort
+                            .clone()
+                            .or_else(|| default_model.supported_efforts.first().cloned());
+                    }
+                }
+            }
+
+            Ok(InitializeOutcome {
+                agent_name: Some("Codex".to_string()),
+                agent_version: catalog.agent_version,
+                capabilities: ClientCapabilities {
+                    supports_images: true,
+                    supports_load: true,
+                    supports_resume: true,
+                    supports_fork: true,
+                    supports_list: true,
+                    steering_mode: Some(SteeringMode::Extension),
+                },
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+
+            if let Some(model) = self.state.lock().config.current_model.clone() {
+                params.insert("model".to_string(), Value::String(model));
+            }
+
+            let response = self
+                .server
+                .request("thread/start", Value::Object(params))
+                .await
+                .map_err(map_codex_error)?;
+
+            let thread_id = extract_response_thread_id(&response)?;
+            let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from(thread_id),
+                config_options,
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        self.resume_chat(external_chat_id, cwd, mcp_servers)
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+
+            params.insert(
+                "threadId".to_string(),
+                Value::String(external_chat_id.as_str().to_string()),
+            );
+
+            params.insert("excludeTurns".to_string(), Value::Bool(false));
+
+            let response = self
+                .server
+                .request("thread/resume", Value::Object(params))
+                .await
+                .map_err(|error| map_codex_resume_error(external_chat_id.as_str(), error))?;
+
+            let thread_id = extract_response_thread_id(&response)
+                .unwrap_or_else(|_| external_chat_id.as_str().to_string());
+
+            let (config_options, downgraded_bypass) =
+                self.bind_thread(&thread_id, cwd, &response, true);
+
+            if downgraded_bypass {
+                let _ = self
+                    .sync_mode_to_thread(&thread_id, CODEX_DEFAULT_MODE_ID)
+                    .await;
+            }
+
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from(thread_id),
+                config_options,
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        source_external_chat_id: ExternalChatId,
+        cwd: String,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+
+            params.insert(
+                "threadId".to_string(),
+                Value::String(source_external_chat_id.as_str().to_string()),
+            );
+
+            params.insert("excludeTurns".to_string(), Value::Bool(true));
+
+            let response = self
+                .server
+                .request("thread/fork", Value::Object(params))
+                .await
+                .map_err(map_codex_error)?;
+
+            let thread_id = extract_response_thread_id(&response)?;
+            let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from(thread_id),
+                config_options,
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn list_chats(
+        &self,
+        cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let mut params = Map::new();
+
+            if let Some(dir) = cwd.filter(|val| !val.trim().is_empty()) {
+                params.insert("cwd".to_string(), Value::String(dir));
+            }
+
+            let response = self
+                .server
+                .request("thread/list", Value::Object(params))
+                .await
+                .map_err(map_codex_error)?;
+
+            let entries = response
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            let listed = entries
+                .iter()
+                .filter_map(|entry| {
+                    let obj = entry.as_object()?;
+                    let id = obj.get("id")?.as_str()?.trim();
+
+                    if id.is_empty() {
+                        return None;
+                    }
+
+                    let title = obj
+                        .get("name")
+                        .or_else(|| obj.get("preview"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                        .map(str::to_string);
+
+                    let updated_at_ms = obj.get("updatedAt").and_then(Value::as_u64).map(|ts| {
+                        if ts < 1_000_000_000_000 {
+                            ts * 1000
+                        } else {
+                            ts
+                        }
+                    });
+
+                    Some(ListedExternalChat {
+                        external_chat_id: ExternalChatId::from(id),
+                        cwd: obj.get("cwd").and_then(Value::as_str).map(str::to_string),
+                        title,
+                        updated_at_ms,
+                    })
+                })
+                .collect();
+
+            Ok(listed)
+        })
+    }
+
+    fn send_prompt(
+        &self,
+        external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        Box::pin(async move {
+            let thread_id = external_chat_id.as_str().to_string();
+
+            let turn_params = {
+                let guard = self.state.lock();
+
+                if guard.closed {
+                    return Err(RuntimeError::not_ready("Codex client is closed"));
+                }
+
+                if !guard.initialized {
+                    return Err(RuntimeError::not_ready("Codex client is not initialized"));
+                }
+
+                if guard.active_turn.is_some() {
+                    return Err(RuntimeError::busy("Codex turn is already in progress"));
+                }
+
+                let preset = get_codex_mode_preset(&guard.config.mode_id)
+                    .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+                    .expect("default Codex mode preset exists");
+
+                let roots = if guard.active_cwd.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![guard.active_cwd.clone()]
+                };
+
+                let mut params = Map::new();
+
+                params.insert("threadId".to_string(), Value::String(thread_id.clone()));
+
+                params.insert(
+                    "input".to_string(),
+                    Value::Array(map_prompt_to_codex_inputs(&submission)),
+                );
+
+                params.insert(
+                    "approvalPolicy".to_string(),
+                    Value::String(preset.approval_policy.to_string()),
+                );
+
+                params.insert(
+                    "approvalsReviewer".to_string(),
+                    Value::String(preset.approvals_reviewer.to_string()),
+                );
+
+                params.insert(
+                    "sandboxPolicy".to_string(),
+                    build_codex_sandbox_policy(preset.sandbox_mode, &roots),
+                );
+
+                if let Some(ref model) = guard.config.current_model {
+                    params.insert("model".to_string(), Value::String(model.clone()));
+                }
+
+                if let Some(ref effort) = guard.config.current_effort {
+                    params.insert("effort".to_string(), Value::String(effort.clone()));
+                }
+
+                if preset.collaboration_mode == "plan"
+                    && let Some(ref model) = guard.config.current_model
+                {
+                    params.insert(
+                        "collaborationMode".to_string(),
+                        json!({
+                            "mode": "plan",
+                            "settings": {
+                                "model": model,
+                                "reasoning_effort": guard.config.current_effort,
+                                "developer_instructions": Value::Null,
+                            }
+                        }),
+                    );
+                }
+
+                Value::Object(params)
+            };
+
+            let pending_call = self
+                .server
+                .enqueue_request("turn/start", turn_params)
+                .await?;
+
+            let (done_tx, mut done_rx) = oneshot::channel();
+
+            {
+                let mut guard = self.state.lock();
+
+                if guard.closed {
+                    let _ = pending_call.cancel_token.cancel();
+
+                    return Err(RuntimeError::not_ready("Codex client is closed"));
+                }
+
+                if guard.active_turn.is_some() {
+                    let _ = pending_call.cancel_token.cancel();
+
+                    return Err(RuntimeError::busy("Codex turn is already in progress"));
+                }
+
+                guard.streamed_agent_items.clear();
+                guard.streamed_reasoning_items.clear();
+                guard.command_output_tails.clear();
+
+                guard.last_turn_usage = None;
+
+                guard.active_turn = Some(ActiveCodexTurn {
+                    thread_id: thread_id.clone(),
+                    turn_id: None,
+                    cancel_token: Some(pending_call.cancel_token),
+                    cancel_requested: false,
+                    interrupt_sent: false,
+                    done_tx: Some(done_tx),
+                });
+            }
+
+            let start_result = pending_call.response.await;
+
+            match start_result {
+                Ok(response) => {
+                    let resp_turn = response.get("turn").and_then(Value::as_object);
+
+                    let resp_turn_id = resp_turn
+                        .and_then(|obj| obj.get("id"))
+                        .and_then(Value::as_str)
+                        .or_else(|| response.get("turnId").and_then(Value::as_str))
+                        .map(str::to_string);
+
+                    let immediate_interrupt = {
+                        let mut guard = self.state.lock();
+
+                        if let Some(turn) = guard.active_turn.as_mut() {
+                            turn.cancel_token = None;
+
+                            if turn.turn_id.is_none() {
+                                turn.turn_id = resp_turn_id.clone();
+                            }
+
+                            if turn.cancel_requested
+                                && !turn.interrupt_sent
+                                && let Some(tid) = turn.turn_id.clone()
+                            {
+                                turn.interrupt_sent = true;
+
+                                Some((turn.thread_id.clone(), tid))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+
+                    if let Some((tid_thread, tid_turn)) = immediate_interrupt {
+                        let _ = self
+                            .server
+                            .request(
+                                "turn/interrupt",
+                                json!({ "threadId": tid_thread, "turnId": tid_turn }),
+                            )
+                            .await;
+                    }
+
+                    if let Some(turn_obj) = resp_turn
+                        && let Some(status) = turn_obj.get("status").and_then(Value::as_str)
+                        && matches!(status, "completed" | "interrupted" | "failed")
+                    {
+                        settle_turn_from_status(&self.state, turn_obj);
+                    }
+                }
+                Err(error) => {
+                    if let Ok(settled) = done_rx.try_recv() {
+                        return settled;
+                    }
+
+                    let mut guard = self.state.lock();
+
+                    guard.active_turn = None;
+
+                    drop(guard);
+
+                    return Err(map_codex_error(error));
+                }
+            }
+
+            done_rx.await.unwrap_or_else(|_| {
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::Cancelled,
+                    usage: None,
+                })
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            let interrupt_target = {
+                let mut guard = self.state.lock();
+
+                let Some(turn) = guard.active_turn.as_mut() else {
+                    return Ok(());
+                };
+
+                turn.cancel_requested = true;
+
+                if let Some(token) = turn.cancel_token.take()
+                    && token.cancel() == WriteCancelOutcome::RemovedFromQueue
+                {
+                    if let Some(mut finished) = guard.active_turn.take()
+                        && let Some(tx) = finished.done_tx.take()
+                    {
+                        let _ = tx.send(Ok(PromptOutcome {
+                            stop_reason: PromptStopReason::Cancelled,
+                            usage: None,
+                        }));
+                    }
+
+                    return Ok(());
+                }
+
+                if !turn.interrupt_sent
+                    && let Some(turn_id) = turn.turn_id.clone()
+                {
+                    turn.interrupt_sent = true;
+
+                    Some((turn.thread_id.clone(), turn_id))
+                } else {
+                    None
+                }
+            };
+
+            if let Some((thread_id, turn_id)) = interrupt_target {
+                let _ = self
+                    .server
+                    .request(
+                        "turn/interrupt",
+                        json!({
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                        }),
+                    )
+                    .await;
+            }
+
+            Ok(())
+        })
+    }
+
+    fn set_mode(
+        &self,
+        external_chat_id: ExternalChatId,
+        mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let _mutation_guard = self.config_mutation_lock.lock().await;
+
+            self.apply_mode_change(external_chat_id.as_str(), &mode_id)
+                .await?;
+
+            Ok(())
+        })
+    }
+
+    fn set_config_option(
+        &self,
+        external_chat_id: ExternalChatId,
+        config_id: String,
+        value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let _mutation_guard = self.config_mutation_lock.lock().await;
+            let thread_id = external_chat_id.as_str();
+
+            match config_id.as_str() {
+                "mode" => self.apply_mode_change(thread_id, &value).await,
+                "model" => self.apply_model_change(thread_id, &value).await,
+                "thought_level" | "reasoning_effort" | "effort" => {
+                    self.apply_effort_change(thread_id, &value).await
+                }
+                other => Err(RuntimeError::unsupported(format!(
+                    "Unsupported Codex config option '{other}'"
+                ))),
+            }
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            {
+                let mut guard = self.state.lock();
+
+                if guard.closed {
+                    return;
+                }
+
+                guard.closed = true;
+
+                if let Some(mut turn) = guard.active_turn.take() {
+                    if let Some(token) = turn.cancel_token.take() {
+                        let _ = token.cancel();
+                    }
+
+                    if let Some(tx) = turn.done_tx.take() {
+                        let _ = tx.send(Ok(PromptOutcome {
+                            stop_reason: PromptStopReason::Cancelled,
+                            usage: None,
+                        }));
+                    }
+                }
+
+                for (_, cancel_tx) in guard.pending_server_requests.drain() {
+                    let _ = cancel_tx.send(());
+                }
+            }
+
+            if let Some(handle) = self.pump_handle.lock().take() {
+                handle.abort();
+            }
+
+            self.server.detach_subscriber(self.subscriber_id);
+        })
+    }
+}
+
+fn spawn_message_pump(
+    server: Arc<CodexSharedServer>,
+    state: Arc<Mutex<CodexClientState>>,
+    mut server_rx: mpsc::UnboundedReceiver<CodexServerMessage>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(message) = server_rx.recv().await {
+            match message {
+                CodexServerMessage::Notification { method, params, .. } => {
+                    handle_notification(&server, &state, &events_tx, &method, &params);
+                }
+                CodexServerMessage::ServerRequest {
+                    id,
+                    method,
+                    params,
+                    responder,
+                    ..
+                } => {
+                    handle_server_request(&state, &events_tx, id, &method, &params, responder);
+                }
+                CodexServerMessage::ServerClosed { reason } => {
+                    let should_emit = {
+                        let mut guard = state.lock();
+
+                        if let Some(mut turn) = guard.active_turn.take()
+                            && let Some(tx) = turn.done_tx.take()
+                        {
+                            let _ = tx.send(Err(RuntimeError::not_ready(reason.clone())));
+                        }
+
+                        for (_, cancel_tx) in guard.pending_server_requests.drain() {
+                            let _ = cancel_tx.send(());
+                        }
+
+                        !guard.closed
+                    };
+
+                    if should_emit {
+                        let _ = events_tx.send(ClientEvent::Disconnected { reason });
+                    }
+
+                    break;
+                }
+            }
+        }
+    })
+}
+
+fn handle_notification(
+    server: &Arc<CodexSharedServer>,
+    state: &Arc<Mutex<CodexClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    method: &str,
+    params: &Value,
+) {
+    match method {
+        "item/agentMessage/delta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                && !delta.is_empty()
+            {
+                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                    state
+                        .lock()
+                        .streamed_agent_items
+                        .insert(item_id.to_string());
+                }
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: delta.to_string(),
+                });
+            }
+        }
+        "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+            if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                && !delta.is_empty()
+            {
+                if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
+                    state
+                        .lock()
+                        .streamed_reasoning_items
+                        .insert(item_id.to_string());
+                }
+
+                let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
+                    delta: delta.to_string(),
+                });
+            }
+        }
+        "item/commandExecution/outputDelta" => {
+            if let (Some(item_id), Some(delta)) = (
+                params.get("itemId").and_then(Value::as_str),
+                params.get("delta").and_then(Value::as_str),
+            ) && !delta.is_empty()
+            {
+                let updated_tail = {
+                    let mut guard = state.lock();
+
+                    let entry = guard
+                        .command_output_tails
+                        .entry(item_id.to_string())
+                        .or_default();
+
+                    entry.push_str(delta);
+
+                    if entry.len() > MAX_COMMAND_OUTPUT_TAIL_BYTES {
+                        let mut cut = entry.len() - MAX_COMMAND_OUTPUT_TAIL_BYTES;
+
+                        while !entry.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+
+                        entry.drain(..cut);
+                    }
+
+                    entry.clone()
+                };
+
+                let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                    tool_call_id: ToolCallId::from(item_id),
+                    name: Some("commandExecution".to_string()),
+                    title: None,
+                    tool_kind: Some(ToolCallKind::Execute),
+                    status: Some(ToolCallStatus::InProgress),
+                    locations: Vec::new(),
+                    diffs: Vec::new(),
+                    output_text: Some(updated_tail),
+                    exit_code: None,
+                }));
+            }
+        }
+        "item/started" => {
+            if let Some(item) = params.get("item").and_then(Value::as_object)
+                && let Some(event) = normalize_codex_item_started(item)
+            {
+                let _ = events_tx.send(event);
+            }
+        }
+        "item/completed" => {
+            let Some(item) = params.get("item").and_then(Value::as_object) else {
+                return;
+            };
+
+            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
+            let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+
+            match item_type {
+                "agentMessage" => {
+                    let already_streamed = state.lock().streamed_agent_items.contains(item_id);
+
+                    if !already_streamed
+                        && let Some(text) = item.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                            delta: text.to_string(),
+                        });
+                    }
+                }
+                "reasoning" => {
+                    let already_streamed = state.lock().streamed_reasoning_items.contains(item_id);
+
+                    if !already_streamed {
+                        let text = extract_reasoning_item_text(item);
+
+                        if !text.is_empty() {
+                            let _ = events_tx.send(ClientEvent::ThoughtTextDelta { delta: text });
+                        }
+                    }
+                }
+                _ => {
+                    let buffered = state.lock().command_output_tails.remove(item_id);
+
+                    if let Some(event) = normalize_codex_item_completed(item, buffered) {
+                        let _ = events_tx.send(event);
+                    }
+                }
+            }
+        }
+        "turn/started" => {
+            let turn_id = params
+                .get("turn")
+                .and_then(|val| val.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            let interrupt_target = {
+                let mut guard = state.lock();
+
+                if let Some(turn) = guard.active_turn.as_mut() {
+                    if turn.turn_id.is_none() {
+                        turn.turn_id = turn_id;
+                    }
+
+                    if turn.cancel_requested
+                        && !turn.interrupt_sent
+                        && let Some(tid) = turn.turn_id.clone()
+                    {
+                        turn.interrupt_sent = true;
+
+                        Some((turn.thread_id.clone(), tid))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+
+            if let Some((thread_id, tid)) = interrupt_target {
+                let shared_server = Arc::clone(server);
+
+                tokio::spawn(async move {
+                    let _ = shared_server
+                        .request(
+                            "turn/interrupt",
+                            json!({ "threadId": thread_id, "turnId": tid }),
+                        )
+                        .await;
+                });
+            }
+        }
+        "turn/completed" => {
+            if let Some(turn_obj) = params.get("turn").and_then(Value::as_object) {
+                settle_turn_from_status(state, turn_obj);
+            }
+        }
+        "turn/plan/updated" => {
+            let steps = normalize_codex_plan_steps(params.get("plan"));
+            let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
+        }
+        "thread/tokenUsage/updated" => {
+            if let Some(usage) = params
+                .get("tokenUsage")
+                .and_then(extract_codex_context_usage)
+            {
+                state.lock().last_turn_usage = Some(usage);
+
+                let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+            }
+        }
+        "serverRequest/resolved" => {
+            if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value)
+                && let Some(cancel_tx) = state.lock().pending_server_requests.remove(&req_id)
+            {
+                let _ = cancel_tx.send(());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_server_request(
+    state: &Arc<Mutex<CodexClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    id: JsonRpcId,
+    method: &str,
+    params: &Value,
+    responder: JsonRpcResponder,
+) {
+    match normalize_codex_server_request(method, params) {
+        CodexNormalizedServerRequest::Permission {
+            prompt,
+            decision_map,
+            kind,
+        } => {
+            let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            state
+                .lock()
+                .pending_server_requests
+                .insert(id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::PermissionRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                state.lock().pending_server_requests.remove(&id);
+
+                let _ = responder.respond_ok(build_codex_approval_response(
+                    PermissionDecision::Cancelled,
+                    &decision_map,
+                    &kind,
+                ));
+
+                return;
+            }
+
+            let state_clone = Arc::clone(state);
+
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel_rx => {}
+
+                    res = resp_rx => {
+                        state_clone.lock().pending_server_requests.remove(&id);
+
+                        let decision = res.unwrap_or(PermissionDecision::Cancelled);
+                        let payload = build_codex_approval_response(decision, &decision_map, &kind);
+                        let _ = responder.respond_ok(payload);
+                    }
+                }
+            });
+        }
+        CodexNormalizedServerRequest::UserInput {
+            prompt,
+            question_ids,
+        } => {
+            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            state
+                .lock()
+                .pending_server_requests
+                .insert(id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::QuestionRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                state.lock().pending_server_requests.remove(&id);
+
+                let _ = responder.respond_ok(build_codex_user_input_response(
+                    QuestionDecision::Cancelled,
+                    &question_ids,
+                ));
+
+                return;
+            }
+
+            let state_clone = Arc::clone(state);
+
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel_rx => {}
+
+                    res = resp_rx => {
+                        state_clone.lock().pending_server_requests.remove(&id);
+
+                        let decision = res.unwrap_or(QuestionDecision::Cancelled);
+                        let payload = build_codex_user_input_response(decision, &question_ids);
+                        let _ = responder.respond_ok(payload);
+                    }
+                }
+            });
+        }
+        CodexNormalizedServerRequest::McpElicitationForm(prompt) => {
+            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            state
+                .lock()
+                .pending_server_requests
+                .insert(id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::QuestionRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                state.lock().pending_server_requests.remove(&id);
+
+                let _ = responder.respond_ok(build_codex_mcp_question_response(
+                    QuestionDecision::Cancelled,
+                ));
+
+                return;
+            }
+
+            let state_clone = Arc::clone(state);
+
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel_rx => {}
+
+                    res = resp_rx => {
+                        state_clone.lock().pending_server_requests.remove(&id);
+
+                        let decision = res.unwrap_or(QuestionDecision::Cancelled);
+                        let payload = build_codex_mcp_question_response(decision);
+                        let _ = responder.respond_ok(payload);
+                    }
+                }
+            });
+        }
+        CodexNormalizedServerRequest::McpElicitationUrl(prompt) => {
+            let (resp_tx, resp_rx) = oneshot::channel::<UrlDecision>();
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+            state
+                .lock()
+                .pending_server_requests
+                .insert(id.clone(), cancel_tx);
+
+            if events_tx
+                .send(ClientEvent::UrlRequested {
+                    prompt,
+                    responder: resp_tx,
+                })
+                .is_err()
+            {
+                state.lock().pending_server_requests.remove(&id);
+
+                let _ = responder.respond_ok(build_codex_mcp_url_response(UrlDecision::Cancelled));
+
+                return;
+            }
+
+            let state_clone = Arc::clone(state);
+
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel_rx => {}
+
+                    res = resp_rx => {
+                        state_clone.lock().pending_server_requests.remove(&id);
+
+                        let decision = res.unwrap_or(UrlDecision::Cancelled);
+                        let payload = build_codex_mcp_url_response(decision);
+                        let _ = responder.respond_ok(payload);
+                    }
+                }
+            });
+        }
+        CodexNormalizedServerRequest::Unsupported => {
+            let _ =
+                responder.respond_error(-32601, &format!("Unsupported server request '{method}'"));
+        }
+    }
+}
+
+fn settle_turn_from_status(state: &Arc<Mutex<CodexClientState>>, turn_obj: &Map<String, Value>) {
+    let status = turn_obj
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("completed");
+
+    let (finished, usage) = {
+        let mut guard = state.lock();
+
+        (guard.active_turn.take(), guard.last_turn_usage)
+    };
+
+    let Some(mut turn) = finished else {
+        return;
+    };
+
+    let Some(done_tx) = turn.done_tx.take() else {
+        return;
+    };
+
+    let result = match status {
+        "completed" => Ok(PromptOutcome {
+            stop_reason: PromptStopReason::EndTurn,
+            usage,
+        }),
+        "interrupted" => Ok(PromptOutcome {
+            stop_reason: PromptStopReason::Cancelled,
+            usage,
+        }),
+        "failed" => {
+            let message = turn_obj
+                .get("error")
+                .and_then(|err| {
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| err.as_str())
+                })
+                .unwrap_or("Codex turn failed");
+
+            if is_codex_auth_error(message) {
+                Err(RuntimeError::auth_required(message))
+            } else {
+                Err(RuntimeError::internal(message))
+            }
+        }
+        _ => Ok(PromptOutcome {
+            stop_reason: PromptStopReason::Other,
+            usage,
+        }),
+    };
+
+    let _ = done_tx.send(result);
+}
+
+fn extract_response_thread_id(response: &Value) -> Result<String, RuntimeError> {
+    response
+        .get("thread")
+        .and_then(|t| t.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| response.get("threadId").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| RuntimeError::internal("Codex server response missing thread.id"))
+}
+
+fn map_codex_error(error: RuntimeError) -> RuntimeError {
+    if is_codex_auth_error(&error.to_string()) {
+        RuntimeError::auth_required(error.to_string())
+    } else {
+        error
+    }
+}
+
+fn map_codex_resume_error(thread_id: &str, error: RuntimeError) -> RuntimeError {
+    let message = error.to_string();
+    let lower = message.to_ascii_lowercase();
+
+    if lower.contains("not found")
+        || lower.contains("no rollout")
+        || lower.contains("unknown thread")
+        || lower.contains("does not exist")
+    {
+        return RuntimeError::not_found(format!(
+            "Codex thread '{thread_id}' could not be found: {message}"
+        ));
+    }
+
+    map_codex_error(error)
+}

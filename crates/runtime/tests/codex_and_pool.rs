@@ -1,0 +1,2143 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use nmt_protocol::chat::{
+    ChatPhase, QueuePauseReason, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+};
+use nmt_protocol::error::DomainErrorCode;
+use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
+use nmt_protocol::provider::{
+    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
+};
+use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::active_chat::ActiveChat;
+use nmt_runtime::agent_client::{
+    AgentClient, BoxFuture, PermissionDecision, PromptStopReason, PromptSubmission,
+    QuestionDecision, UrlDecision,
+};
+use nmt_runtime::app_runtime::{
+    AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
+    ResumeChatRequest,
+};
+use nmt_runtime::codex::{
+    CodexClient, CodexPoolKey, CodexProcessPool, CodexServerConfig, CodexServerConnector,
+    ConnectedCodexServer,
+};
+use nmt_runtime::error::RuntimeError;
+use nmt_runtime::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
+use nmt_runtime::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
+use nmt_storage::blob_store::BlobStore;
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::html_render_store::HtmlRenderStore;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, duplex, split};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep, timeout};
+
+struct FakeCodexServerControl {
+    crash_tx: Option<oneshot::Sender<()>>,
+}
+
+struct FakeCodexState {
+    spawn_count: AtomicUsize,
+    initialize_count: AtomicUsize,
+    connect_delay: Duration,
+    next_thread_num: AtomicUsize,
+    next_turn_num: AtomicUsize,
+    interrupts: Mutex<Vec<(String, String)>>,
+    settings_updates: Mutex<Vec<Value>>,
+    reject_next_settings_model: Mutex<Option<String>>,
+    server_replies: Mutex<HashMap<String, Value>>,
+    reply_waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    turn_interrupt_waiters: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    controls: Mutex<Vec<FakeCodexServerControl>>,
+    threads: Mutex<Vec<Value>>,
+}
+
+impl FakeCodexState {
+    fn new(connect_delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            spawn_count: AtomicUsize::new(0),
+            initialize_count: AtomicUsize::new(0),
+            connect_delay,
+            next_thread_num: AtomicUsize::new(1),
+            next_turn_num: AtomicUsize::new(1),
+            interrupts: Mutex::new(Vec::new()),
+            settings_updates: Mutex::new(Vec::new()),
+            reject_next_settings_model: Mutex::new(None),
+            server_replies: Mutex::new(HashMap::new()),
+            reply_waiters: Mutex::new(HashMap::new()),
+            turn_interrupt_waiters: Mutex::new(HashMap::new()),
+            controls: Mutex::new(Vec::new()),
+            threads: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn trigger_latest_crash(&self) {
+        if let Some(mut ctrl) = self.controls.lock().pop()
+            && let Some(tx) = ctrl.crash_tx.take()
+        {
+            let _ = tx.send(());
+        }
+    }
+}
+
+struct FakeCodexConnector {
+    state: Arc<FakeCodexState>,
+}
+
+impl CodexServerConnector for FakeCodexConnector {
+    fn connect(
+        &self,
+        config: &CodexServerConfig,
+    ) -> BoxFuture<'_, Result<ConnectedCodexServer, RuntimeError>> {
+        let state = Arc::clone(&self.state);
+        let transport_config = config.transport_config;
+
+        Box::pin(async move {
+            if !state.connect_delay.is_zero() {
+                sleep(state.connect_delay).await;
+            }
+
+            state.spawn_count.fetch_add(1, Ordering::SeqCst);
+
+            let (client_stream, server_stream) = duplex(512 * 1024);
+            let (client_read, client_write) = split(client_stream);
+            let (server_read, server_write) = split(server_stream);
+
+            let (crash_tx, crash_rx) = oneshot::channel();
+
+            state.controls.lock().push(FakeCodexServerControl {
+                crash_tx: Some(crash_tx),
+            });
+
+            spawn_fake_codex_server(server_read, server_write, state, crash_rx);
+
+            let (transport, incoming_rx) =
+                StdioLineTransport::start(client_read, client_write, transport_config);
+
+            Ok(ConnectedCodexServer {
+                transport,
+                incoming_rx,
+                process: None,
+            })
+        })
+    }
+}
+
+fn spawn_fake_codex_server<R, W>(
+    read_half: R,
+    mut write_half: W,
+    state: Arc<FakeCodexState>,
+    mut crash_rx: oneshot::Receiver<()>,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+
+    let writer_handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut crash_rx => {
+                    let _ = write_half.shutdown().await;
+
+                    break;
+                }
+
+                maybe_line = out_rx.recv() => {
+                    let Some(line) = maybe_line else {
+                        break;
+                    };
+
+                    if write_half.write_all(line.as_bytes()).await.is_err() {
+                        break;
+                    }
+
+                    if write_half.write_all(b"\n").await.is_err() {
+                        break;
+                    }
+
+                    if write_half.flush().await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+
+            let Ok(bytes) = reader.read_line(&mut line).await else {
+                break;
+            };
+
+            if bytes == 0 {
+                break;
+            }
+
+            let trimmed = line.trim();
+
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+
+            if msg.get("method").is_none()
+                && let Some(id_val) = msg.get("id")
+            {
+                let key = id_val.to_string();
+                let payload = msg.get("result").cloned().unwrap_or(Value::Null);
+
+                state
+                    .server_replies
+                    .lock()
+                    .insert(key.clone(), payload.clone());
+
+                if let Some(waiter) = state.reply_waiters.lock().remove(&key) {
+                    let _ = waiter.send(payload);
+                }
+
+                continue;
+            }
+
+            let method = msg
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+
+            let id = msg.get("id").cloned();
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+            match method.as_str() {
+                "initialize" => {
+                    state.initialize_count.fetch_add(1, Ordering::SeqCst);
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({ "userAgent": "codex/0.48.0 (darwin)" }),
+                        );
+                    }
+                }
+                "initialized" => {}
+                "model/list" => {
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "data": [
+                                    {
+                                        "id": "gpt-5.4-codex",
+                                        "model": "gpt-5.4-codex",
+                                        "displayName": "GPT-5.4 Codex",
+                                        "description": "Primary coding model",
+                                        "isDefault": true,
+                                        "defaultReasoningEffort": "medium",
+                                        "supportedReasoningEfforts": [
+                                            { "reasoningEffort": "low" },
+                                            { "reasoningEffort": "medium" },
+                                            { "reasoningEffort": "high" },
+                                            { "reasoningEffort": "xhigh" }
+                                        ]
+                                    },
+                                    {
+                                        "id": "gpt-5.3-mini",
+                                        "model": "gpt-5.3-mini",
+                                        "displayName": "GPT-5.3 Mini",
+                                        "isDefault": false,
+                                        "defaultReasoningEffort": "low",
+                                        "supportedReasoningEfforts": [
+                                            { "reasoningEffort": "low" },
+                                            { "reasoningEffort": "high" }
+                                        ]
+                                    }
+                                ]
+                            }),
+                        );
+                    }
+                }
+                "account/read" => {
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "requiresOpenaiAuth": true,
+                                "account": { "email": "dev@example.com" }
+                            }),
+                        );
+                    }
+                }
+                "thread/start" => {
+                    let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
+                    let thread_id = format!("thread-{num}");
+
+                    let cwd = params
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+
+                    let model = params
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .unwrap_or("gpt-5.4-codex")
+                        .to_string();
+
+                    state.threads.lock().push(json!({
+                        "id": thread_id,
+                        "cwd": cwd,
+                        "name": format!("Thread {num}"),
+                        "updatedAt": 1_700_000_000_u64 + (num as u64)
+                    }));
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "thread": { "id": thread_id },
+                                "model": model,
+                                "reasoningEffort": "medium",
+                                "approvalPolicy": params.get("approvalPolicy").cloned().unwrap_or(json!("on-request")),
+                                "approvalsReviewer": params.get("approvalsReviewer").cloned().unwrap_or(json!("auto_review")),
+                                "sandbox": { "type": "workspaceWrite" }
+                            }),
+                        );
+                    }
+                }
+                "thread/resume" => {
+                    let thread_id = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("missing")
+                        .to_string();
+
+                    if thread_id == "missing-thread" {
+                        if let Some(req_id) = id {
+                            send_rpc_err(&out_tx, req_id, -32004, "Thread not found: no rollout");
+                        }
+                    } else if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "thread": { "id": thread_id },
+                                "model": "gpt-5.4-codex",
+                                "reasoningEffort": "medium",
+                                "approvalPolicy": "on-request",
+                                "approvalsReviewer": "auto_review",
+                                "sandbox": { "type": "workspaceWrite" }
+                            }),
+                        );
+                    }
+                }
+                "thread/fork" => {
+                    let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
+                    let thread_id = format!("thread-fork-{num}");
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "thread": { "id": thread_id },
+                                "model": "gpt-5.4-codex",
+                                "reasoningEffort": "medium",
+                                "approvalPolicy": "on-request",
+                                "approvalsReviewer": "auto_review",
+                                "sandbox": { "type": "workspaceWrite" }
+                            }),
+                        );
+                    }
+                }
+                "thread/list" => {
+                    let filter_cwd = params.get("cwd").and_then(Value::as_str);
+
+                    let items: Vec<Value> = state
+                        .threads
+                        .lock()
+                        .iter()
+                        .filter(|entry| {
+                            filter_cwd.is_none_or(|dir| {
+                                entry.get("cwd").and_then(Value::as_str) == Some(dir)
+                            })
+                        })
+                        .cloned()
+                        .collect();
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({ "data": items }));
+                    }
+                }
+                "thread/settings/update" => {
+                    let rejected_model = state.reject_next_settings_model.lock().clone();
+                    let requested_model = params.get("model").and_then(Value::as_str);
+
+                    if rejected_model.as_deref().is_some()
+                        && requested_model == rejected_model.as_deref()
+                    {
+                        *state.reject_next_settings_model.lock() = None;
+
+                        if let Some(req_id) = id {
+                            send_rpc_err(&out_tx, req_id, -32602, "Rejected model update");
+                        }
+                    } else {
+                        state.settings_updates.lock().push(params);
+
+                        if let Some(req_id) = id {
+                            send_rpc_ok(&out_tx, req_id, json!({}));
+                        }
+                    }
+                }
+                "turn/settings/update" => {
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({}));
+                    }
+                }
+                "turn/interrupt" => {
+                    let thread_id = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    let turn_id = params
+                        .get("turnId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    state
+                        .interrupts
+                        .lock()
+                        .push((thread_id.clone(), turn_id.clone()));
+
+                    if let Some(waiter) = state.turn_interrupt_waiters.lock().remove(&turn_id) {
+                        let _ = waiter.send(());
+                    }
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({}));
+                    }
+                }
+                "turn/start" => {
+                    let thread_id = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    let turn_num = state.next_turn_num.fetch_add(1, Ordering::SeqCst);
+                    let turn_id = format!("turn-{turn_num}");
+
+                    let prompt_text = params
+                        .get("input")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|item| item.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    // Register interrupt waiter synchronously before replying to turn/start so
+                    // an immediate turn/interrupt cannot race ahead of turn execution.
+                    let (interrupt_tx, interrupt_rx) = oneshot::channel();
+
+                    state
+                        .turn_interrupt_waiters
+                        .lock()
+                        .insert(turn_id.clone(), interrupt_tx);
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(
+                            &out_tx,
+                            req_id,
+                            json!({
+                                "turn": {
+                                    "id": turn_id,
+                                    "status": "inProgress"
+                                }
+                            }),
+                        );
+                    }
+
+                    let out_clone = out_tx.clone();
+                    let state_clone = Arc::clone(&state);
+
+                    tokio::spawn(async move {
+                        run_fake_turn(
+                            &out_clone,
+                            &state_clone,
+                            &thread_id,
+                            &turn_id,
+                            &prompt_text,
+                            interrupt_rx,
+                        )
+                        .await;
+                    });
+                }
+                _ => {
+                    if let Some(req_id) = id {
+                        send_rpc_err(
+                            &out_tx,
+                            req_id,
+                            -32601,
+                            &format!("Unknown method '{method}'"),
+                        );
+                    }
+                }
+            }
+        }
+
+        writer_handle.abort();
+    });
+}
+
+async fn run_fake_turn(
+    out_tx: &mpsc::UnboundedSender<String>,
+    state: &Arc<FakeCodexState>,
+    thread_id: &str,
+    turn_id: &str,
+    prompt_text: &str,
+    mut interrupt_rx: oneshot::Receiver<()>,
+) {
+    send_rpc_notification(
+        out_tx,
+        "turn/started",
+        json!({
+            "threadId": thread_id,
+            "turn": { "id": turn_id, "status": "inProgress" }
+        }),
+    );
+
+    match prompt_text {
+        "run_full_turn" => {
+            send_rpc_notification(
+                out_tx,
+                "item/reasoning/summaryTextDelta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "reason-1",
+                    "delta": "Inspecting repository layout"
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "reason-1",
+                        "type": "reasoning",
+                        "summary": ["Inspecting repository layout"]
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/started",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "command": "cargo test --lib",
+                        "status": "inProgress"
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/commandExecution/outputDelta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "cmd-1",
+                    "delta": "running 12 tests\n"
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/commandExecution/outputDelta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "cmd-1",
+                    "delta": "test result: ok.\n"
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "cmd-1",
+                        "type": "commandExecution",
+                        "status": "completed",
+                        "exitCode": 0
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/started",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "edit-1",
+                        "type": "fileChange",
+                        "status": "inProgress",
+                        "changes": [{ "path": "src/main.rs" }]
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "edit-1",
+                        "type": "fileChange",
+                        "status": "completed",
+                        "changes": [
+                            {
+                                "path": "src/main.rs",
+                                "kind": { "type": "update" },
+                                "diff": "@@ -1 +1 @@\n-old\n+new\n"
+                            },
+                            {
+                                "path": "src/extra.rs",
+                                "kind": { "type": "add" },
+                                "diff": "pub fn extra() {}\n"
+                            }
+                        ]
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/started",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "mcp-1",
+                        "type": "mcpToolCall",
+                        "server": "niumaterm",
+                        "tool": "render_html",
+                        "status": "inProgress"
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "mcp-1",
+                        "type": "mcpToolCall",
+                        "server": "niumaterm",
+                        "tool": "render_html",
+                        "status": "completed",
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": "{\"renderId\":\"r-123\",\"title\":\"Chart\"}"
+                            }]
+                        }
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/plan/updated",
+                json!({
+                    "threadId": thread_id,
+                    "plan": [
+                        { "step": "Run unit tests", "status": "completed" },
+                        { "step": "Apply patch", "status": "inProgress" }
+                    ]
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "thread/tokenUsage/updated",
+                json!({
+                    "threadId": thread_id,
+                    "tokenUsage": {
+                        "modelContextWindow": 200_000,
+                        "last": { "totalTokens": 18_400 }
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-1",
+                    "delta": "Thread A "
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-1",
+                    "delta": "complete."
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/completed",
+                json!({
+                    "threadId": thread_id,
+                    "item": {
+                        "id": "msg-1",
+                        "type": "agentMessage",
+                        "text": "Thread A complete."
+                    }
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": { "id": turn_id, "status": "completed" }
+                }),
+            );
+        }
+        "interactive_turn" => {
+            let cmd_reply = request_from_client(
+                out_tx,
+                state,
+                json!(101),
+                "item/commandExecution/requestApproval",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "cmd-approve-1",
+                    "command": "rm -rf target/tmp"
+                }),
+            )
+            .await;
+
+            assert_eq!(cmd_reply["decision"], json!("acceptForSession"));
+
+            let file_reply = request_from_client(
+                out_tx,
+                state,
+                json!(102),
+                "item/fileChange/requestApproval",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "file-approve-1",
+                    "reason": "Write src/lib.rs"
+                }),
+            )
+            .await;
+
+            assert_eq!(file_reply["decision"], json!("accept"));
+
+            let perm_reply = request_from_client(
+                out_tx,
+                state,
+                json!(103),
+                "item/permissions/requestApproval",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "perm-approve-1",
+                    "reason": "Allow network read",
+                    "permissions": { "network": ["docs.rs"] }
+                }),
+            )
+            .await;
+
+            assert_eq!(perm_reply["scope"], json!("session"));
+            assert_eq!(perm_reply["permissions"], json!({ "network": ["docs.rs"] }));
+
+            let input_reply = request_from_client(
+                out_tx,
+                state,
+                json!(104),
+                "item/tool/requestUserInput",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "ask-1",
+                    "questions": [{
+                        "id": "env",
+                        "header": "Environment",
+                        "question": "Select deployment target",
+                        "options": [
+                            { "label": "staging", "description": "Staging cluster" },
+                            { "label": "prod", "description": "Production cluster" }
+                        ]
+                    }]
+                }),
+            )
+            .await;
+
+            assert_eq!(input_reply["answers"]["env"]["answers"], json!(["staging"]));
+
+            let url_reply = request_from_client(
+                out_tx,
+                state,
+                json!(105),
+                "mcpServer/elicitation/request",
+                json!({
+                    "threadId": thread_id,
+                    "mode": "url",
+                    "elicitationId": "elic-codex-1",
+                    "url": "https://auth.example.com/oauth",
+                    "message": "Authorize MCP connector"
+                }),
+            )
+            .await;
+
+            assert_eq!(url_reply["action"], json!("accept"));
+
+            // Also verify serverRequest/resolved cancels a pending request without waiting for reply.
+            send_rpc_server_request(
+                out_tx,
+                json!(106),
+                "item/commandExecution/requestApproval",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "cmd-auto-resolved",
+                    "command": "echo auto"
+                }),
+            );
+
+            sleep(Duration::from_millis(15)).await;
+
+            send_rpc_notification(
+                out_tx,
+                "serverRequest/resolved",
+                json!({
+                    "threadId": thread_id,
+                    "requestId": 106
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-interactive",
+                    "delta": "Interactive checks complete."
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": { "id": turn_id, "status": "completed" }
+                }),
+            );
+        }
+        "slow_turn" => {
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": "msg-slow",
+                    "delta": "Working on long calculation..."
+                }),
+            );
+
+            let interrupted = timeout(Duration::from_secs(5), &mut interrupt_rx)
+                .await
+                .is_ok();
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": {
+                        "id": turn_id,
+                        "status": if interrupted { "interrupted" } else { "completed" }
+                    }
+                }),
+            );
+        }
+        "auth_fail" => {
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": {
+                        "id": turn_id,
+                        "status": "failed",
+                        "error": { "message": "Unauthorized: run codex login to sign in" }
+                    }
+                }),
+            );
+        }
+        other => {
+            sleep(Duration::from_millis(10)).await;
+
+            send_rpc_notification(
+                out_tx,
+                "item/agentMessage/delta",
+                json!({
+                    "threadId": thread_id,
+                    "itemId": format!("msg-{turn_id}"),
+                    "delta": format!("Echo({thread_id}): {other}")
+                }),
+            );
+
+            send_rpc_notification(
+                out_tx,
+                "turn/completed",
+                json!({
+                    "threadId": thread_id,
+                    "turn": { "id": turn_id, "status": "completed" }
+                }),
+            );
+        }
+    }
+}
+
+async fn request_from_client(
+    out_tx: &mpsc::UnboundedSender<String>,
+    state: &Arc<FakeCodexState>,
+    id: Value,
+    method: &str,
+    params: Value,
+) -> Value {
+    let key = id.to_string();
+    let (tx, rx) = oneshot::channel();
+
+    state.reply_waiters.lock().insert(key, tx);
+
+    send_rpc_server_request(out_tx, id, method, params);
+
+    timeout(Duration::from_secs(5), rx)
+        .await
+        .expect("timed out waiting for client reply")
+        .expect("reply channel closed")
+}
+
+fn send_rpc_ok(out_tx: &mpsc::UnboundedSender<String>, id: Value, result: Value) {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+    .to_string();
+
+    let _ = out_tx.send(line);
+}
+
+fn send_rpc_err(out_tx: &mpsc::UnboundedSender<String>, id: Value, code: i32, message: &str) {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message },
+    })
+    .to_string();
+
+    let _ = out_tx.send(line);
+}
+
+fn send_rpc_notification(out_tx: &mpsc::UnboundedSender<String>, method: &str, params: Value) {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+
+    let _ = out_tx.send(line);
+}
+
+fn send_rpc_server_request(
+    out_tx: &mpsc::UnboundedSender<String>,
+    id: Value,
+    method: &str,
+    params: Value,
+) {
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+
+    let _ = out_tx.send(line);
+}
+
+fn make_codex_provider(
+    id: &str,
+    home_path: &str,
+    allow_bypass_permissions: bool,
+    env: Vec<ProviderEnvVar>,
+) -> ProviderConfig {
+    ProviderConfig {
+        id: ProviderId::from(id),
+        name: "Codex".to_string(),
+        icon: "codex".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Codex(CodexProviderOptions {
+            binary_path: "codex".to_string(),
+            home_path: home_path.to_string(),
+            allow_bypass_permissions,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env,
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 2,
+    }
+}
+
+async fn setup_codex_runtime(
+    state: Arc<FakeCodexState>,
+    idle_shutdown: Duration,
+) -> (
+    TempDir,
+    WorkspaceId,
+    String,
+    Arc<CodexProcessPool>,
+    Arc<AppRuntime>,
+) {
+    let dir = TempDir::new().expect("temp dir");
+    let workspace_dir = dir.path().join("workspace");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace");
+
+    let db = Arc::new(Mutex::new(
+        SqliteDatabase::open(dir.path().join("niumaterm.db")).expect("open db"),
+    ));
+
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
+
+    let workspace_id = WorkspaceId::from("ws-codex");
+    let cwd = workspace_dir.to_string_lossy().to_string();
+
+    db.lock()
+        .upsert_workspace(
+            &WorkspaceConfig {
+                id: workspace_id.clone(),
+                name: "Codex Workspace".to_string(),
+                root_path: cwd.clone(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: Some(ProviderId::from("codex")),
+                default_model: None,
+                default_thought_level: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            None,
+        )
+        .expect("insert workspace");
+
+    let connector = Arc::new(FakeCodexConnector { state });
+
+    let pool =
+        CodexProcessPool::with_options(connector, idle_shutdown, StdioTransportConfig::default());
+
+    let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
+        &pool,
+    )));
+
+    let mut config = AppRuntimeConfig::new(db, blobs, html_renders);
+
+    config.coalesce_ms = 5;
+    config.client_factory = Some(factory);
+
+    let runtime = AppRuntime::start(config).await.expect("start runtime");
+
+    (dir, workspace_id, cwd, pool, runtime)
+}
+
+async fn wait_for_phase(chat: &Arc<ActiveChat>, target: ChatPhase, limit: Duration) {
+    let deadline = Instant::now() + limit;
+
+    while Instant::now() < deadline {
+        if chat.phase() == target {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!(
+        "timed out waiting for phase {target:?}, last phase={:?}",
+        chat.phase()
+    );
+}
+
+async fn wait_for_turns(chat: &Arc<ActiveChat>, expected: usize, limit: Duration) {
+    let deadline = Instant::now() + limit;
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        let count = snap
+            .items
+            .iter()
+            .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
+            .count();
+
+        if count >= expected {
+            return;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for {expected} completed turns");
+}
+
+#[tokio::test]
+async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads() {
+    let state = FakeCodexState::new(Duration::from_millis(35));
+
+    let (_dir, workspace_id, cwd, pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_codex_provider("codex", "/tmp/codex-home", true, Vec::new());
+
+    let (r1, r2, r3) = tokio::join!(
+        runtime.create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("Chat A".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        }),
+        runtime.create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("Chat B".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        }),
+        runtime.create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("Chat C".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        }),
+    );
+
+    let chat_a = r1.expect("chat A");
+    let chat_b = r2.expect("chat B");
+    let chat_c = r3.expect("chat C");
+
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+    assert_eq!(state.initialize_count.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.pool_size(), 1);
+
+    let (snap_a, _) = chat_a.attach(None);
+
+    assert!(
+        snap_a
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| opt.id == "mode")
+    );
+    assert!(
+        snap_a
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| { opt.id == "model" && opt.current_value == "gpt-5.4-codex" })
+    );
+    assert!(
+        snap_a
+            .slots
+            .config_options
+            .iter()
+            .any(|opt| { opt.id == "thought_level" && opt.current_value == "medium" })
+    );
+
+    // Run full rich turn on Chat A and echo turn on Chat B simultaneously.
+    runtime
+        .submit_prompt(
+            &chat_a.chat_id(),
+            "run_full_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit A");
+
+    runtime
+        .submit_prompt(
+            &chat_b.chat_id(),
+            "only_for_b".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit B");
+
+    wait_for_turns(&chat_a, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat_a, ChatPhase::Ready, Duration::from_secs(5)).await;
+    wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    let (final_a, _) = chat_a.attach(None);
+    let (final_b, _) = chat_b.attach(None);
+
+    let assistant_a: String = final_a
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(assistant_a, "Thread A complete.");
+
+    let thought_a: String = final_a
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::Thought(item) => Some(item.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(thought_a, "Inspecting repository layout");
+
+    assert!(final_a.items.iter().any(|item| match item {
+        TranscriptItem::ToolCall(tc) => {
+            tc.name == "commandExecution"
+                && tc.status == ToolCallStatus::Completed
+                && tc.exit_code == Some(0)
+                && tc
+                    .output_text
+                    .as_deref()
+                    .is_some_and(|out| out.contains("test result: ok."))
+        }
+        _ => false,
+    }));
+
+    assert!(final_a.items.iter().any(|item| match item {
+        TranscriptItem::ToolCall(tc) => {
+            tc.name == "fileChange"
+                && tc.diffs.as_ref().is_some_and(|diffs| {
+                    diffs.len() == 2
+                        && diffs[0].change_kind == Some(ToolDiffChangeKind::Edited)
+                        && diffs[1].change_kind == Some(ToolDiffChangeKind::Added)
+                })
+        }
+        _ => false,
+    }));
+
+    assert!(final_a.items.iter().any(|item| match item {
+        TranscriptItem::ToolCall(tc) => {
+            tc.name == "niumaterm__render_html"
+                && tc
+                    .output_text
+                    .as_deref()
+                    .is_some_and(|out| out.contains("r-123"))
+        }
+        _ => false,
+    }));
+
+    assert_eq!(final_a.slots.plan.len(), 2);
+    assert_eq!(
+        final_a
+            .slots
+            .usage
+            .as_ref()
+            .map(|u| (u.used_tokens, u.window_tokens)),
+        Some((18_400, 200_000))
+    );
+
+    let assistant_b: String = final_b
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(assistant_b.contains("only_for_b"));
+    assert!(!assistant_b.contains("Thread A"));
+    assert!(final_b.slots.plan.is_empty());
+
+    // Verify list_chats directly via CodexClient on the same shared server, plus fork & resume.
+    let key = CodexPoolKey {
+        provider_id: provider.id.clone(),
+        binary_path: "codex".to_string(),
+        home_path: "/tmp/codex-home".to_string(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+    };
+
+    let shared = pool.acquire(key);
+    let (probe_client, _probe_rx) = CodexClient::new(shared);
+
+    probe_client.initialize().await.expect("probe init");
+
+    let listed = probe_client
+        .list_chats(Some(cwd.clone()))
+        .await
+        .expect("list threads");
+
+    assert_eq!(listed.len(), 3);
+
+    probe_client.close().await;
+
+    let forked = runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat_a.chat_id(),
+            provider: provider.clone(),
+            max_seq_inclusive: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("fork chat");
+
+    assert_ne!(forked.chat_id(), chat_a.chat_id());
+
+    runtime.hibernate_chat(&chat_c.chat_id()).await;
+
+    let resumed = runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: chat_c.chat_id(),
+            provider,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume chat");
+
+    assert_eq!(resumed.chat_id(), chat_c.chat_id());
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_millis(90)).await;
+
+    let provider = make_codex_provider("codex", "/tmp/codex-idle", true, Vec::new());
+
+    let chat_a = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("A".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create A");
+
+    let chat_b = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("B".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create B");
+
+    let key = CodexPoolKey {
+        provider_id: provider.id.clone(),
+        binary_path: "codex".to_string(),
+        home_path: "/tmp/codex-idle".to_string(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+    };
+
+    let shared_server = pool.acquire(key);
+
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+    assert_eq!(shared_server.active_subscriber_count(), 2);
+
+    // Closing Chat A must NOT terminate the shared server or disrupt Chat B.
+    runtime.close_chat(&chat_a.chat_id()).await;
+
+    assert_eq!(shared_server.active_subscriber_count(), 1);
+    assert!(shared_server.is_running());
+
+    runtime
+        .submit_prompt(
+            &chat_b.chat_id(),
+            "still_alive".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit B after closing A");
+
+    wait_for_turns(&chat_b, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat_b, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+
+    // Closing the last subscriber triggers idle teardown after 90ms.
+    runtime.close_chat(&chat_b.chat_id()).await;
+
+    assert_eq!(shared_server.active_subscriber_count(), 0);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+
+    while shared_server.is_running() && Instant::now() < deadline {
+        sleep(Duration::from_millis(15)).await;
+    }
+
+    assert!(
+        !shared_server.is_running(),
+        "expected shared server to tear down after idle timeout"
+    );
+
+    // Creating Chat C transparently spawns a fresh shared server.
+    let chat_c = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("C".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create C");
+
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
+    assert!(shared_server.is_running());
+
+    // Simulating unexpected EOF disconnects attached chats and lets new chats reconnect cleanly.
+    state.trigger_latest_crash();
+
+    wait_for_phase(&chat_c, ChatPhase::Error, Duration::from_secs(5)).await;
+
+    let chat_d = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider,
+            cwd,
+            title: Some("D".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create D after crash");
+
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 3);
+
+    runtime
+        .submit_prompt(
+            &chat_d.chat_id(),
+            "reconnected_ok".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit D");
+
+    wait_for_turns(&chat_d, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat_d, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    runtime.shutdown().await;
+
+    assert!(!shared_server.is_running());
+}
+
+#[tokio::test]
+async fn codex_approvals_user_input_elicitation_cancel_and_auth_error() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_codex_provider("codex", "/tmp/codex-interactive", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider,
+            cwd,
+            title: Some("Interactive".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "interactive_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit interactive");
+
+    // 1. Command approval -> acceptForSession
+    let perm_id_1 = wait_for_permission(&chat).await;
+
+    runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id_1,
+            PermissionDecision::Selected {
+                option_id: "accept_session".to_string(),
+            },
+        )
+        .expect("reply cmd approval");
+
+    // 2. File change approval -> accept
+    let perm_id_2 = wait_for_permission_ne(&chat, &perm_id_1).await;
+
+    runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id_2,
+            PermissionDecision::Selected {
+                option_id: "accept".to_string(),
+            },
+        )
+        .expect("reply file approval");
+
+    // 3. Sandbox permissions approval -> allow_session
+    let perm_id_3 = wait_for_permission_ne(&chat, &perm_id_2).await;
+
+    runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id_3,
+            PermissionDecision::Selected {
+                option_id: "allow_session".to_string(),
+            },
+        )
+        .expect("reply perm approval");
+
+    // 4. Tool user input question
+    let q_id = wait_for_question(&chat).await;
+
+    let mut answers = BTreeMap::new();
+
+    answers.insert("env".to_string(), json!("staging"));
+
+    runtime
+        .respond_question(&chat_id, &q_id, QuestionDecision::Accepted { answers })
+        .expect("reply user input");
+
+    // 5. MCP URL elicitation
+    let url_id = wait_for_url(&chat).await;
+
+    runtime
+        .respond_url(&chat_id, &url_id, UrlDecision::Accepted)
+        .expect("reply url elicitation");
+
+    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    // Request 106 was auto-resolved via serverRequest/resolved, so no reply should exist for it.
+    assert!(!state.server_replies.lock().contains_key("106"));
+
+    // 6. Interrupt turn and verify queued prompt pauses cleanly.
+    runtime
+        .submit_prompt(&chat_id, "slow_turn".to_string(), Vec::new(), Vec::new())
+        .expect("submit slow turn");
+
+    let wait_deadline = Instant::now() + Duration::from_secs(3);
+
+    while Instant::now() < wait_deadline {
+        let (snap, _) = chat.attach(None);
+
+        let has_delta = snap.items.iter().any(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => msg.text.contains("Working on long"),
+            _ => false,
+        });
+
+        if has_delta {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "queued_followup".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("queue followup");
+
+    runtime.cancel_turn(&chat_id).await.expect("cancel turn");
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert_eq!(state.interrupts.lock().len(), 1);
+
+    let (after_cancel, _) = chat.attach(None);
+
+    assert_eq!(
+        after_cancel
+            .slots
+            .queued_prompts
+            .as_ref()
+            .map_or(0, Vec::len),
+        1
+    );
+    assert_eq!(
+        after_cancel.slots.queue_paused_reason,
+        Some(QueuePauseReason::Cancelled)
+    );
+    assert!(after_cancel.items.iter().any(|item| matches!(
+        item,
+        TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Cancelled
+    )));
+
+    // 7. Auth failure transitions to AuthRequired.
+    runtime
+        .submit_prompt(&chat_id, "auth_fail".to_string(), Vec::new(), Vec::new())
+        .expect("submit auth fail");
+
+    wait_for_phase(&chat, ChatPhase::AuthRequired, Duration::from_secs(5)).await;
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_config_mutations_serialized_and_pool_key_isolation() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider_restricted =
+        make_codex_provider("codex-a", "/tmp/codex-home-a", false, Vec::new());
+
+    let provider_other_home = make_codex_provider(
+        "codex-b",
+        "/tmp/codex-home-b",
+        true,
+        vec![ProviderEnvVar {
+            id: "env-1".to_string(),
+            name: "CUSTOM_CODEX_FLAG".to_string(),
+            value: "1".to_string(),
+            enabled: true,
+            sensitive: false,
+            unset: None,
+            redacted: None,
+        }],
+    );
+
+    let chat_a = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider_restricted,
+            cwd: cwd.clone(),
+            title: Some("Restricted".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create restricted chat");
+
+    let chat_b = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: provider_other_home,
+            cwd,
+            title: Some("Other Home".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create second pool chat");
+
+    assert_eq!(pool.pool_size(), 2);
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
+
+    let chat_a_id = chat_a.chat_id();
+
+    // Bypass mode must be rejected when allow_bypass_permissions = false.
+    let bypass_err = runtime
+        .set_mode(&chat_a_id, "full-access".to_string())
+        .await
+        .expect_err("full-access should fail");
+
+    assert_eq!(bypass_err.code(), DomainErrorCode::InvalidRequest);
+
+    // Valid mode, model, and effort changes update config options cleanly.
+    runtime
+        .set_mode(&chat_a_id, "plan".to_string())
+        .await
+        .expect("set plan mode");
+
+    runtime
+        .set_config_option(&chat_a_id, "model".to_string(), "gpt-5.3-mini".to_string())
+        .await
+        .expect("set model");
+
+    runtime
+        .set_config_option(&chat_a_id, "thought_level".to_string(), "high".to_string())
+        .await
+        .expect("set effort");
+
+    // Failed server model update must not corrupt committed local model state.
+    *state.reject_next_settings_model.lock() = Some("gpt-5.4-codex".to_string());
+
+    let reject_err = runtime
+        .set_config_option(&chat_a_id, "model".to_string(), "gpt-5.4-codex".to_string())
+        .await
+        .expect_err("rejected model must fail");
+
+    assert_eq!(reject_err.code(), DomainErrorCode::InvalidRequest);
+
+    let (snap, _) = chat_a.attach(None);
+
+    assert!(
+        snap.slots
+            .config_options
+            .iter()
+            .any(|opt| { opt.id == "model" && opt.current_value == "gpt-5.3-mini" })
+    );
+    assert!(
+        snap.slots
+            .config_options
+            .iter()
+            .any(|opt| { opt.id == "thought_level" && opt.current_value == "high" })
+    );
+    assert_ne!(chat_a.chat_id(), chat_b.chat_id());
+
+    runtime.shutdown().await;
+
+    assert_eq!(pool.pool_size(), 0);
+}
+
+#[tokio::test]
+async fn json_rpc_queued_cancel_timeout_and_error_codes() {
+    let (client_stream, peer_stream) = duplex(1024);
+    let (client_read, client_write) = split(client_stream);
+
+    let (peer_read, mut peer_write) = split(peer_stream);
+
+    let transport_config = StdioTransportConfig {
+        max_frame_bytes: 2048,
+        max_write_queue_items: 16,
+        read_channel_capacity: 16,
+    };
+
+    let (transport, incoming_rx) =
+        StdioLineTransport::start(client_read, client_write, transport_config);
+
+    let (rpc, _events) = JsonRpcClient::start(transport, incoming_rx);
+
+    // 1. Oversized single request fails locally without closing the shared JSON-RPC client.
+    let huge = "x".repeat(4096);
+
+    let oversized_err = rpc
+        .request("echo", json!({ "data": huge }), DEFAULT_JSON_RPC_TIMEOUT)
+        .await
+        .expect_err("oversized payload must fail");
+
+    assert_eq!(oversized_err.code(), DomainErrorCode::InvalidRequest);
+    assert!(!rpc.is_closed());
+
+    // 2. Fill the tiny duplex pipe buffer so a subsequent enqueue stays queued and can be cancelled.
+    let filler = "a".repeat(800);
+
+    let _fill_1 = rpc
+        .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
+        .expect("fill 1");
+
+    let _fill_2 = rpc
+        .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
+        .expect("fill 2");
+
+    let _fill_3 = rpc
+        .enqueue_request("slow_fill", json!({ "p": filler }), Duration::from_secs(5))
+        .expect("fill 3");
+
+    let cancellable = rpc
+        .enqueue_request(
+            "never_sent",
+            json!({ "marker": "CANCEL_ME" }),
+            Duration::from_secs(5),
+        )
+        .expect("enqueue cancellable");
+
+    let outcome = cancellable.cancel_token.cancel();
+
+    assert_eq!(outcome, WriteCancelOutcome::RemovedFromQueue);
+
+    let cancel_err = cancellable
+        .response
+        .await
+        .expect_err("cancelled call must return error");
+
+    assert_eq!(cancel_err.code(), DomainErrorCode::InvalidRequest);
+
+    // Now start reading peer stream and respond selectively.
+    let seen_methods = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = Arc::clone(&seen_methods);
+
+    let peer_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_read);
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+
+            let Ok(bytes) = reader.read_line(&mut line).await else {
+                break;
+            };
+
+            if bytes == 0 {
+                break;
+            }
+
+            let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+
+            let method = msg
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+
+            let id = msg.get("id").cloned().unwrap_or(Value::Null);
+
+            seen_clone.lock().push(method.clone());
+
+            let reply = match method.as_str() {
+                "slow_fill" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                "hang_once" => continue,
+                "missing_method" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "Method not found" }
+                }),
+                "bad_params" => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": "Invalid params" }
+                }),
+                "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": { "pong": true } }),
+                _ => continue,
+            };
+
+            let encoded = format!("{reply}\n");
+            let _ = peer_write.write_all(encoded.as_bytes()).await;
+            let _ = peer_write.flush().await;
+        }
+    });
+
+    // 3. Per-request timeout fails only that call; client stays open for subsequent calls.
+    let timeout_err = rpc
+        .request("hang_once", json!({}), Duration::from_millis(50))
+        .await
+        .expect_err("hang_once must time out");
+
+    assert_eq!(timeout_err.code(), DomainErrorCode::Internal);
+    assert!(!rpc.is_closed());
+
+    // 4. JSON-RPC error code mapping.
+    let unsupported_err = rpc
+        .request("missing_method", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
+        .await
+        .expect_err("missing_method must fail");
+
+    assert_eq!(unsupported_err.code(), DomainErrorCode::Unsupported);
+
+    let invalid_err = rpc
+        .request("bad_params", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
+        .await
+        .expect_err("bad_params must fail");
+
+    assert_eq!(invalid_err.code(), DomainErrorCode::InvalidRequest);
+
+    // 5. Healthy request succeeds and cancelled method was never transmitted.
+    let ok = rpc
+        .request("ping", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
+        .await
+        .expect("ping must succeed");
+
+    assert_eq!(ok["pong"], json!(true));
+    assert!(!seen_methods.lock().iter().any(|m| m == "never_sent"));
+
+    rpc.close().await;
+    peer_task.abort();
+}
+
+#[tokio::test]
+async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let connector = Arc::new(FakeCodexConnector {
+        state: Arc::clone(&state),
+    });
+
+    let pool = CodexProcessPool::with_options(
+        connector,
+        Duration::from_secs(30),
+        StdioTransportConfig {
+            max_frame_bytes: 2048,
+            max_write_queue_items: 16,
+            read_channel_capacity: 64,
+        },
+    );
+
+    let key = CodexPoolKey {
+        provider_id: ProviderId::from("codex-iso"),
+        binary_path: "codex".to_string(),
+        home_path: "/tmp/codex-iso".to_string(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+    };
+
+    let server = pool.acquire(key);
+    let (client_a, _rx_a) = CodexClient::new(Arc::clone(&server));
+    let (client_b, _rx_b) = CodexClient::new(Arc::clone(&server));
+
+    client_a.initialize().await.expect("init A");
+    client_b.initialize().await.expect("init B");
+
+    let start_a = client_a
+        .start_chat("/tmp/ws".to_string(), Vec::new())
+        .await
+        .expect("start A");
+
+    let start_b = client_b
+        .start_chat("/tmp/ws".to_string(), Vec::new())
+        .await
+        .expect("start B");
+
+    // Oversized prompt on Client A must fail locally without tearing down shared server.
+    let huge_prompt = PromptSubmission {
+        text: "z".repeat(4096),
+        images: Vec::new(),
+        references: Vec::new(),
+    };
+
+    let err = client_a
+        .send_prompt(start_a.external_chat_id.clone(), huge_prompt)
+        .await
+        .expect_err("oversized prompt should fail");
+
+    assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+    assert!(server.is_running());
+
+    // Missing thread resume returns NotFound without breaking shared server.
+    let missing_err = client_a
+        .resume_chat(
+            ExternalChatId::from("missing-thread"),
+            "/tmp/ws".to_string(),
+            Vec::new(),
+        )
+        .await
+        .expect_err("missing thread should return not found");
+
+    assert_eq!(missing_err.code(), DomainErrorCode::NotFound);
+    assert!(server.is_running());
+
+    // Client B on the same shared server continues operating with zero reconnects.
+    let ok_prompt = PromptSubmission {
+        text: "still_healthy".to_string(),
+        images: Vec::new(),
+        references: Vec::new(),
+    };
+
+    let outcome = client_b
+        .send_prompt(start_b.external_chat_id.clone(), ok_prompt)
+        .await
+        .expect("client B turn must succeed");
+
+    assert_eq!(outcome.stop_reason, PromptStopReason::EndTurn);
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+
+    // Concurrent config mutations serialize cleanly without clobbering each other.
+    let (m_res, mod_res, eff_res) = tokio::join!(
+        client_b.set_config_option(
+            start_b.external_chat_id.clone(),
+            "mode".to_string(),
+            "plan".to_string(),
+        ),
+        client_b.set_config_option(
+            start_b.external_chat_id.clone(),
+            "model".to_string(),
+            "gpt-5.3-mini".to_string(),
+        ),
+        client_b.set_config_option(
+            start_b.external_chat_id.clone(),
+            "thought_level".to_string(),
+            "high".to_string(),
+        ),
+    );
+
+    m_res.expect("mode ok");
+    mod_res.expect("model ok");
+
+    let final_opts = eff_res.expect("effort ok");
+
+    assert!(
+        final_opts
+            .iter()
+            .any(|opt| opt.id == "mode" && opt.current_value == "plan")
+    );
+    assert!(
+        final_opts
+            .iter()
+            .any(|opt| opt.id == "model" && opt.current_value == "gpt-5.3-mini")
+    );
+    assert!(
+        final_opts
+            .iter()
+            .any(|opt| opt.id == "thought_level" && opt.current_value == "high")
+    );
+
+    client_a.close().await;
+    client_b.close().await;
+    pool.shutdown().await;
+}
+
+async fn wait_for_permission(chat: &Arc<ActiveChat>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        if let Some(prompt) = snap.slots.pending_permissions.first() {
+            return prompt.permission_request_id.clone();
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for pending permission prompt");
+}
+
+async fn wait_for_permission_ne(chat: &Arc<ActiveChat>, previous_id: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        if let Some(prompt) = snap.slots.pending_permissions.first()
+            && prompt.permission_request_id != previous_id
+        {
+            return prompt.permission_request_id.clone();
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for next permission prompt");
+}
+
+async fn wait_for_question(chat: &Arc<ActiveChat>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        if let Some(prompt) = snap
+            .slots
+            .pending_questions
+            .as_ref()
+            .and_then(|list| list.first())
+        {
+            return prompt.question_request_id.clone();
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for pending question prompt");
+}
+
+async fn wait_for_url(chat: &Arc<ActiveChat>) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        let (snap, _) = chat.attach(None);
+
+        if let Some(prompt) = snap
+            .slots
+            .pending_url_elicitations
+            .as_ref()
+            .and_then(|list| list.first())
+        {
+            return prompt.elicitation_request_id.clone();
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("timed out waiting for pending url prompt");
+}

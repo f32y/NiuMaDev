@@ -26,6 +26,7 @@ use crate::agent_client::{
 };
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
+use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 use crate::error::RuntimeError;
 use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
@@ -51,9 +52,35 @@ pub trait AgentClientFactory: Send + Sync {
         '_,
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     >;
+
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
-pub struct DefaultAgentClientFactory;
+pub struct DefaultAgentClientFactory {
+    codex_pool: Arc<CodexProcessPool>,
+}
+
+impl DefaultAgentClientFactory {
+    pub fn new() -> Self {
+        Self::with_codex_pool(CodexProcessPool::new(Arc::new(ProcessCodexConnector)))
+    }
+
+    pub fn with_codex_pool(codex_pool: Arc<CodexProcessPool>) -> Self {
+        Self { codex_pool }
+    }
+
+    pub fn codex_pool(&self) -> &Arc<CodexProcessPool> {
+        &self.codex_pool
+    }
+}
+
+impl Default for DefaultAgentClientFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl AgentClientFactory for DefaultAgentClientFactory {
     fn spawn_client(
@@ -64,28 +91,55 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     > {
         Box::pin(async move {
-            if let ProviderOptions::Claude(opts) = &request.provider.options {
-                let config_dir =
-                    (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
+            match &request.provider.options {
+                ProviderOptions::Claude(opts) => {
+                    let config_dir =
+                        (!opts.config_dir.trim().is_empty()).then(|| opts.config_dir.clone());
 
-                let (client, events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
-                    binary_path: opts.binary_path.clone(),
-                    config_dir,
-                    allow_bypass_permissions: opts.allow_bypass_permissions,
-                    extra_args: opts.extra_args.clone(),
-                    cwd: request.cwd,
-                    env_overrides: request.env_overrides,
-                    unset_env: request.unset_env,
-                    transport_config: StdioTransportConfig::default(),
-                });
+                    let (client, events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
+                        binary_path: opts.binary_path.clone(),
+                        config_dir,
+                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        extra_args: opts.extra_args.clone(),
+                        cwd: request.cwd,
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                        transport_config: StdioTransportConfig::default(),
+                    });
 
-                return Ok((client as SharedAgentClient, events_rx));
+                    Ok((client as SharedAgentClient, events_rx))
+                }
+                ProviderOptions::Codex(opts) => {
+                    let key = CodexPoolKey {
+                        provider_id: request.provider.id.clone(),
+                        binary_path: opts.binary_path.clone(),
+                        home_path: opts.home_path.clone(),
+                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        extra_args: opts.extra_args.clone(),
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                    };
+
+                    let server = self.codex_pool.acquire(key);
+                    let (client, events_rx) = CodexClient::new(server);
+
+                    Ok((client as SharedAgentClient, events_rx))
+                }
+                ProviderOptions::Antigravity(_)
+                | ProviderOptions::Acp(_)
+                | ProviderOptions::Dsh(_) => {
+                    let launch = build_acp_launch_config(&request)?;
+                    let (client, events_rx) = AcpClient::spawn(launch).await?;
+
+                    Ok((client as SharedAgentClient, events_rx))
+                }
             }
+        })
+    }
 
-            let launch = build_acp_launch_config(&request)?;
-            let (client, events_rx) = AcpClient::spawn(launch).await?;
-
-            Ok((client as SharedAgentClient, events_rx))
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.codex_pool.shutdown().await;
         })
     }
 }
@@ -161,7 +215,7 @@ impl AppRuntime {
 
         let client_factory = config
             .client_factory
-            .unwrap_or_else(|| Arc::new(DefaultAgentClientFactory));
+            .unwrap_or_else(|| Arc::new(DefaultAgentClientFactory::new()));
 
         Ok(Arc::new(Self {
             db: config.db,
@@ -816,6 +870,7 @@ impl AppRuntime {
             chat.close().await;
         }
 
+        self.client_factory.shutdown().await;
         self.mcp_server.shutdown().await;
     }
 

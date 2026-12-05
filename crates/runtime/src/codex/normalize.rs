@@ -1,0 +1,1483 @@
+use std::collections::BTreeMap;
+
+use nmt_protocol::chat::{
+    ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SubagentStatus,
+    SubagentSummary, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+    UrlPrompt,
+};
+use nmt_protocol::id::{SubagentId, ToolCallId};
+use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use serde_json::{Map, Value, json};
+use uuid::Uuid;
+
+use crate::active_chat::now_ms;
+use crate::agent_client::{
+    ClientEvent, PermissionDecision, PromptSubmission, QuestionDecision, ToolCallUpdateData,
+    UrlDecision,
+};
+
+pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
+pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
+pub const CODEX_BYPASS_PERMISSIONS_FLAG: &str = "--dangerously-bypass-approvals-and-sandbox";
+
+const MAX_DIFF_TEXT_CHARS: usize = 96_000;
+const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
+const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodexModePreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub approval_policy: &'static str,
+    pub approvals_reviewer: &'static str,
+    pub sandbox_mode: &'static str,
+    pub collaboration_mode: &'static str,
+}
+
+pub const CODEX_MODE_PRESETS: &[CodexModePreset] = &[
+    CodexModePreset {
+        id: "auto",
+        name: "Auto",
+        description: "Workspace-write sandbox with automatic approval review for safe actions.",
+        approval_policy: "on-request",
+        approvals_reviewer: "auto_review",
+        sandbox_mode: "workspace-write",
+        collaboration_mode: "default",
+    },
+    CodexModePreset {
+        id: "ask",
+        name: "Ask",
+        description: "Workspace-write sandbox that asks you before escalated actions.",
+        approval_policy: "on-request",
+        approvals_reviewer: "user",
+        sandbox_mode: "workspace-write",
+        collaboration_mode: "default",
+    },
+    CodexModePreset {
+        id: "read-only",
+        name: "Read-only",
+        description: "Read-only sandbox without file edits or unrestricted shell writes.",
+        approval_policy: "on-request",
+        approvals_reviewer: "user",
+        sandbox_mode: "read-only",
+        collaboration_mode: "default",
+    },
+    CodexModePreset {
+        id: "plan",
+        name: "Plan",
+        description: "Collaborative planning mode to design changes before execution.",
+        approval_policy: "on-request",
+        approvals_reviewer: "auto_review",
+        sandbox_mode: "workspace-write",
+        collaboration_mode: "plan",
+    },
+    CodexModePreset {
+        id: CODEX_FULL_ACCESS_UI_MODE,
+        name: "Full access",
+        description: "Bypass sandbox and approval prompts.",
+        approval_policy: "never",
+        approvals_reviewer: "user",
+        sandbox_mode: "danger-full-access",
+        collaboration_mode: "default",
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexModelDescriptor {
+    pub slug: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub supported_efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CodexConfigSnapshot {
+    pub mode_id: String,
+    pub models: Vec<CodexModelDescriptor>,
+    pub current_model: Option<String>,
+    pub current_effort: Option<String>,
+    pub allow_bypass_permissions: bool,
+}
+
+pub enum CodexNormalizedServerRequest {
+    Permission {
+        prompt: PermissionPrompt,
+        decision_map: BTreeMap<String, Value>,
+        kind: CodexApprovalKind,
+    },
+    UserInput {
+        prompt: QuestionPrompt,
+        question_ids: Vec<String>,
+    },
+    McpElicitationForm(QuestionPrompt),
+    McpElicitationUrl(UrlPrompt),
+    Unsupported,
+}
+
+#[derive(Clone, Debug)]
+pub enum CodexApprovalKind {
+    CommandOrFile,
+    Permissions { requested_permissions: Value },
+}
+
+pub fn get_codex_mode_preset(mode_id: &str) -> Option<CodexModePreset> {
+    let normalized = match mode_id {
+        "danger-full-access" | "yolo" | "bypassPermissions" => CODEX_FULL_ACCESS_UI_MODE,
+        other => other,
+    };
+
+    CODEX_MODE_PRESETS
+        .iter()
+        .copied()
+        .find(|preset| preset.id == normalized)
+}
+
+pub fn infer_codex_mode_id(
+    approval_policy: Option<&str>,
+    approvals_reviewer: Option<&str>,
+    sandbox_type: Option<&str>,
+    collaboration_mode: Option<&str>,
+) -> &'static str {
+    if collaboration_mode == Some("plan") {
+        return "plan";
+    }
+
+    if sandbox_type == Some("dangerFullAccess") && approval_policy == Some("never") {
+        return CODEX_FULL_ACCESS_UI_MODE;
+    }
+
+    if sandbox_type == Some("readOnly") {
+        return "read-only";
+    }
+
+    if approvals_reviewer == Some("user") {
+        return "ask";
+    }
+
+    "auto"
+}
+
+pub fn build_codex_sandbox_policy(sandbox_mode: &str, writable_roots: &[String]) -> Value {
+    match sandbox_mode {
+        "danger-full-access" => json!({ "type": "dangerFullAccess" }),
+        "read-only" => json!({ "type": "readOnly", "networkAccess": false }),
+        _ => json!({
+            "type": "workspaceWrite",
+            "writableRoots": writable_roots,
+            "networkAccess": false,
+            "excludeTmpdirEnvVar": false,
+            "excludeSlashTmp": false,
+        }),
+    }
+}
+
+pub fn parse_codex_models(response: &Value) -> Vec<CodexModelDescriptor> {
+    let Some(entries) = response.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut models = Vec::new();
+
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+
+        if obj.get("hidden").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+
+        let Some(slug) = obj
+            .get("model")
+            .or_else(|| obj.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        let display_name = obj
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .unwrap_or(slug)
+            .to_string();
+
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let supported_efforts = obj
+            .get("supportedReasoningEfforts")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("reasoningEffort")
+                            .and_then(Value::as_str)
+                            .or_else(|| item.as_str())
+                    })
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let default_effort = obj
+            .get("defaultReasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let is_default = obj
+            .get("isDefault")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        models.push(CodexModelDescriptor {
+            slug: slug.to_string(),
+            display_name,
+            description,
+            supported_efforts,
+            default_effort,
+            is_default,
+        });
+    }
+
+    models
+}
+
+pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatConfigOption> {
+    let mode_choices: Vec<ConfigSelectOption> = CODEX_MODE_PRESETS
+        .iter()
+        .filter(|preset| {
+            snapshot.allow_bypass_permissions || preset.id != CODEX_FULL_ACCESS_UI_MODE
+        })
+        .map(|preset| ConfigSelectOption {
+            value: preset.id.to_string(),
+            name: preset.name.to_string(),
+            description: Some(preset.description.to_string()),
+            is_custom: None,
+            is_favorite: None,
+        })
+        .collect();
+
+    let mut options = vec![ChatConfigOption {
+        id: "mode".to_string(),
+        name: "Mode".to_string(),
+        category: Some("mode".to_string()),
+        description: None,
+        option_type: ChatConfigOptionType::Select,
+        current_value: snapshot.mode_id.clone(),
+        options: mode_choices,
+    }];
+
+    if !snapshot.models.is_empty() {
+        let active_model = snapshot
+            .current_model
+            .as_deref()
+            .and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug))
+            .or_else(|| snapshot.models.iter().find(|m| m.is_default))
+            .unwrap_or(&snapshot.models[0]);
+
+        let model_choices: Vec<ConfigSelectOption> = snapshot
+            .models
+            .iter()
+            .map(|m| ConfigSelectOption {
+                value: m.slug.clone(),
+                name: m.display_name.clone(),
+                description: m.description.clone(),
+                is_custom: None,
+                is_favorite: None,
+            })
+            .collect();
+
+        options.push(ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: active_model.slug.clone(),
+            options: model_choices,
+        });
+
+        if !active_model.supported_efforts.is_empty() {
+            let effort_choices: Vec<ConfigSelectOption> = active_model
+                .supported_efforts
+                .iter()
+                .map(|effort| ConfigSelectOption {
+                    value: effort.clone(),
+                    name: effort_label(effort).to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                })
+                .collect();
+
+            let current_effort = snapshot
+                .current_effort
+                .clone()
+                .filter(|val| active_model.supported_efforts.contains(val))
+                .or_else(|| active_model.default_effort.clone())
+                .or_else(|| active_model.supported_efforts.first().cloned())
+                .unwrap_or_default();
+
+            options.push(ChatConfigOption {
+                id: "thought_level".to_string(),
+                name: "Reasoning".to_string(),
+                category: Some("thought_level".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: current_effort,
+                options: effort_choices,
+            });
+        }
+    }
+
+    options
+}
+
+pub fn map_prompt_to_codex_inputs(submission: &PromptSubmission) -> Vec<Value> {
+    let mut inputs = Vec::new();
+
+    if !submission.text.is_empty() {
+        inputs.push(json!({
+            "type": "text",
+            "text": submission.text,
+            "text_elements": [],
+        }));
+    }
+
+    for image in &submission.images {
+        if !image.base64_data.is_empty() {
+            let data_url = format!("data:{};base64,{}", image.media_type, image.base64_data);
+
+            inputs.push(json!({
+                "type": "image",
+                "url": data_url,
+            }));
+        }
+    }
+
+    for reference in &submission.references {
+        let path = if reference.absolute_path.is_empty() {
+            &reference.relative_path
+        } else {
+            &reference.absolute_path
+        };
+
+        inputs.push(json!({
+            "type": "mention",
+            "name": reference.relative_path,
+            "path": path,
+        }));
+    }
+
+    inputs
+}
+
+pub fn map_mcp_servers_to_codex_config(servers: &[McpServerConfig]) -> Option<Value> {
+    let mut map = Map::new();
+
+    for server in servers {
+        if !server.enabled {
+            continue;
+        }
+
+        let name = server.name.trim();
+
+        if name.is_empty() {
+            continue;
+        }
+
+        let entry = match &server.transport {
+            McpTransportConfig::Http { url, headers } => {
+                let mut obj = Map::new();
+
+                obj.insert("url".to_string(), Value::String(url.clone()));
+
+                if !headers.is_empty() {
+                    let mut hdrs = Map::new();
+
+                    for item in headers {
+                        hdrs.insert(item.name.clone(), Value::String(item.value.clone()));
+                    }
+
+                    obj.insert("http_headers".to_string(), Value::Object(hdrs));
+                }
+
+                Value::Object(obj)
+            }
+            McpTransportConfig::Stdio { command, args, env } => {
+                let mut obj = Map::new();
+
+                obj.insert("command".to_string(), Value::String(command.clone()));
+
+                if !args.is_empty() {
+                    obj.insert(
+                        "args".to_string(),
+                        Value::Array(args.iter().cloned().map(Value::String).collect()),
+                    );
+                }
+
+                if !env.is_empty() {
+                    let mut env_obj = Map::new();
+
+                    for item in env {
+                        env_obj.insert(item.name.clone(), Value::String(item.value.clone()));
+                    }
+
+                    obj.insert("env".to_string(), Value::Object(env_obj));
+                }
+
+                Value::Object(obj)
+            }
+            McpTransportConfig::Sse { .. } => continue,
+        };
+
+        map.insert(name.to_string(), entry);
+    }
+
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Object(map))
+    }
+}
+
+pub fn extract_codex_thread_id(params: &Value) -> Option<String> {
+    let obj = params.as_object()?;
+
+    for key in ["threadId", "thread_id", "conversationId"] {
+        if let Some(id) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+
+    obj.get("thread")
+        .and_then(Value::as_object)
+        .and_then(|thread| thread.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+pub fn parse_version_from_user_agent(user_agent: &str) -> Option<String> {
+    let (_, after_slash) = user_agent.split_once('/')?;
+
+    let version = after_slash
+        .split(|c: char| c.is_whitespace() || c == ')')
+        .next()?
+        .trim();
+
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
+    }
+}
+
+pub fn is_codex_auth_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+
+    lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("openai_api_key")
+        || lower.contains("codex login")
+        || lower.contains("sign in")
+}
+
+pub fn normalize_codex_plan_steps(raw: Option<&Value>) -> Vec<PlanStep> {
+    let Some(entries) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+
+            let content = obj
+                .get("step")
+                .or_else(|| obj.get("content"))
+                .and_then(Value::as_str)?
+                .trim();
+
+            if content.is_empty() {
+                return None;
+            }
+
+            let status = match obj.get("status").and_then(Value::as_str) {
+                Some("inProgress" | "in_progress") => PlanStepStatus::InProgress,
+                Some("completed") => PlanStepStatus::Completed,
+                _ => PlanStepStatus::Pending,
+            };
+
+            Some(PlanStep {
+                content: content.to_string(),
+                status,
+                priority: None,
+            })
+        })
+        .collect()
+}
+
+pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> {
+    let obj = token_usage.as_object()?;
+
+    let window = obj
+        .get("modelContextWindow")
+        .and_then(Value::as_u64)
+        .filter(|&val| val > 0)
+        .unwrap_or(200_000);
+
+    let used = obj
+        .get("last")
+        .or_else(|| obj.get("total"))
+        .and_then(Value::as_object)
+        .and_then(|entry| entry.get("totalTokens"))
+        .and_then(Value::as_u64)?;
+
+    if used == 0 {
+        return None;
+    }
+
+    Some(ContextUsage {
+        used_tokens: used,
+        window_tokens: window,
+    })
+}
+
+pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientEvent> {
+    let item_id = item.get("id").and_then(Value::as_str)?;
+    let item_type = item.get("type").and_then(Value::as_str)?;
+
+    match item_type {
+        "commandExecution" => {
+            let command = item
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("shell command");
+
+            let title = format!("Run {}", truncate_chars(command.trim(), 80));
+
+            Some(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from(item_id),
+                name: "commandExecution".to_string(),
+                title,
+                tool_kind: ToolCallKind::Execute,
+                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                locations: Vec::new(),
+            })
+        }
+        "fileChange" => {
+            let locations = extract_file_change_locations(item.get("changes"));
+
+            let title = locations
+                .first()
+                .map(|loc| format!("Edit {}", loc.path))
+                .unwrap_or_else(|| "Edit files".to_string());
+
+            Some(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from(item_id),
+                name: "fileChange".to_string(),
+                title,
+                tool_kind: ToolCallKind::Edit,
+                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                locations,
+            })
+        }
+        "mcpToolCall" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            let qualified = format!("{server}__{tool}");
+
+            Some(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from(item_id),
+                name: qualified.clone(),
+                title: qualified,
+                tool_kind: ToolCallKind::Other,
+                status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
+                locations: Vec::new(),
+            })
+        }
+        "webSearch" => {
+            let query = item.get("query").and_then(Value::as_str).unwrap_or("");
+
+            let title = if query.is_empty() {
+                "Web search".to_string()
+            } else {
+                format!("Search: {}", truncate_chars(query, 80))
+            };
+
+            Some(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from(item_id),
+                name: "webSearch".to_string(),
+                title,
+                tool_kind: ToolCallKind::Fetch,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+            })
+        }
+        "imageView" => {
+            let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+
+            Some(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from(item_id),
+                name: "imageView".to_string(),
+                title: format!("View {path}"),
+                tool_kind: ToolCallKind::Read,
+                status: ToolCallStatus::InProgress,
+                locations: if path.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ToolLocation {
+                        path: path.to_string(),
+                        line: None,
+                    }]
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn normalize_codex_item_completed(
+    item: &Map<String, Value>,
+    buffered_command_output: Option<String>,
+) -> Option<ClientEvent> {
+    let item_id = item.get("id").and_then(Value::as_str)?;
+    let item_type = item.get("type").and_then(Value::as_str)?;
+
+    match item_type {
+        "commandExecution" => {
+            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
+
+            let exit_code = item
+                .get("exitCode")
+                .and_then(Value::as_i64)
+                .and_then(|val| i32::try_from(val).ok());
+
+            let output = item
+                .get("aggregatedOutput")
+                .and_then(Value::as_str)
+                .filter(|val| !val.is_empty())
+                .map(|val| truncate_chars(val, MAX_TOOL_OUTPUT_CHARS))
+                .or(buffered_command_output);
+
+            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from(item_id),
+                name: Some("commandExecution".to_string()),
+                title: None,
+                tool_kind: Some(ToolCallKind::Execute),
+                status: Some(status),
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                output_text: output,
+                exit_code,
+            }))
+        }
+        "fileChange" => {
+            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
+            let diffs = extract_file_change_diffs(item.get("changes"));
+            let locations = extract_file_change_locations(item.get("changes"));
+
+            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from(item_id),
+                name: Some("fileChange".to_string()),
+                title: None,
+                tool_kind: Some(ToolCallKind::Edit),
+                status: Some(status),
+                locations,
+                diffs,
+                output_text: None,
+                exit_code: None,
+            }))
+        }
+        "mcpToolCall" => {
+            let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
+            let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
+            let qualified = format!("{server}__{tool}");
+            let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
+            let output_text = extract_mcp_tool_result_text(item.get("result"), item.get("error"));
+
+            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from(item_id),
+                name: Some(qualified),
+                title: None,
+                tool_kind: Some(ToolCallKind::Other),
+                status: Some(status),
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                output_text,
+                exit_code: None,
+            }))
+        }
+        "webSearch" | "imageView" => Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            tool_call_id: ToolCallId::from(item_id),
+            name: Some(item_type.to_string()),
+            title: None,
+            tool_kind: None,
+            status: Some(ToolCallStatus::Completed),
+            locations: Vec::new(),
+            diffs: Vec::new(),
+            output_text: None,
+            exit_code: None,
+        })),
+        "collabAgentToolCall" | "subAgentActivity" => {
+            normalize_codex_subagent_item(item).map(ClientEvent::SubagentUpserted)
+        }
+        _ => None,
+    }
+}
+
+pub fn extract_reasoning_item_text(item: &Map<String, Value>) -> String {
+    for key in ["summary", "content"] {
+        if let Some(entries) = item.get(key).and_then(Value::as_array) {
+            let parts: Vec<&str> = entries
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|val| !val.is_empty())
+                .collect();
+
+            if !parts.is_empty() {
+                return parts.join("\n\n");
+            }
+        }
+    }
+
+    String::new()
+}
+
+pub fn normalize_codex_server_request(
+    method: &str,
+    params: &Value,
+) -> CodexNormalizedServerRequest {
+    let Some(obj) = params.as_object() else {
+        return CodexNormalizedServerRequest::Unsupported;
+    };
+
+    match method {
+        "item/commandExecution/requestApproval" => {
+            let item_id = obj
+                .get("itemId")
+                .or_else(|| obj.get("callId"))
+                .and_then(Value::as_str)
+                .unwrap_or("cmd-approval");
+
+            let command = obj
+                .get("command")
+                .and_then(Value::as_str)
+                .or_else(|| obj.get("reason").and_then(Value::as_str))
+                .unwrap_or("Execute shell command");
+
+            let mut decision_map = BTreeMap::new();
+
+            decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
+
+            decision_map.insert(
+                "accept_session".to_string(),
+                Value::String("acceptForSession".to_string()),
+            );
+
+            decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
+
+            let prompt = PermissionPrompt {
+                permission_request_id: Uuid::new_v4().to_string(),
+                tool_call_id: ToolCallId::from(item_id),
+                title: format!("Run {}", truncate_chars(command, 80)),
+                tool_kind: ToolCallKind::Execute,
+                is_question: false,
+                raw_input_preview: Some(truncate_chars(command, MAX_RAW_INPUT_PREVIEW_CHARS)),
+                options: vec![
+                    PermissionOption {
+                        option_id: "accept".to_string(),
+                        name: "Allow once".to_string(),
+                        kind: PermissionOptionKind::AllowOnce,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "accept_session".to_string(),
+                        name: "Allow for session".to_string(),
+                        kind: PermissionOptionKind::AllowAlways,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "decline".to_string(),
+                        name: "Deny".to_string(),
+                        kind: PermissionOptionKind::RejectOnce,
+                        warning: None,
+                    },
+                ],
+                subagent_id: None,
+                subagent_label: None,
+            };
+
+            CodexNormalizedServerRequest::Permission {
+                prompt,
+                decision_map,
+                kind: CodexApprovalKind::CommandOrFile,
+            }
+        }
+        "item/fileChange/requestApproval" => {
+            let item_id = obj
+                .get("itemId")
+                .or_else(|| obj.get("callId"))
+                .and_then(Value::as_str)
+                .unwrap_or("file-approval");
+
+            let reason = obj
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Apply file edits");
+
+            let mut decision_map = BTreeMap::new();
+
+            decision_map.insert("accept".to_string(), Value::String("accept".to_string()));
+
+            decision_map.insert(
+                "accept_session".to_string(),
+                Value::String("acceptForSession".to_string()),
+            );
+
+            decision_map.insert("decline".to_string(), Value::String("decline".to_string()));
+
+            let prompt = PermissionPrompt {
+                permission_request_id: Uuid::new_v4().to_string(),
+                tool_call_id: ToolCallId::from(item_id),
+                title: truncate_chars(reason, 80),
+                tool_kind: ToolCallKind::Edit,
+                is_question: false,
+                raw_input_preview: obj
+                    .get("grantRoot")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                options: vec![
+                    PermissionOption {
+                        option_id: "accept".to_string(),
+                        name: "Allow once".to_string(),
+                        kind: PermissionOptionKind::AllowOnce,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "accept_session".to_string(),
+                        name: "Allow for session".to_string(),
+                        kind: PermissionOptionKind::AllowAlways,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "decline".to_string(),
+                        name: "Deny".to_string(),
+                        kind: PermissionOptionKind::RejectOnce,
+                        warning: None,
+                    },
+                ],
+                subagent_id: None,
+                subagent_label: None,
+            };
+
+            CodexNormalizedServerRequest::Permission {
+                prompt,
+                decision_map,
+                kind: CodexApprovalKind::CommandOrFile,
+            }
+        }
+        "item/permissions/requestApproval" => {
+            let item_id = obj
+                .get("itemId")
+                .and_then(Value::as_str)
+                .unwrap_or("perm-approval");
+
+            let reason = obj
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("Grant additional sandbox permissions");
+
+            let requested_permissions = obj
+                .get("permissions")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+
+            let prompt = PermissionPrompt {
+                permission_request_id: Uuid::new_v4().to_string(),
+                tool_call_id: ToolCallId::from(item_id),
+                title: truncate_chars(reason, 80),
+                tool_kind: ToolCallKind::Other,
+                is_question: false,
+                raw_input_preview: serde_json::to_string_pretty(&requested_permissions)
+                    .ok()
+                    .map(|val| truncate_chars(&val, MAX_RAW_INPUT_PREVIEW_CHARS)),
+                options: vec![
+                    PermissionOption {
+                        option_id: "allow_turn".to_string(),
+                        name: "Allow for turn".to_string(),
+                        kind: PermissionOptionKind::AllowOnce,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "allow_session".to_string(),
+                        name: "Allow for session".to_string(),
+                        kind: PermissionOptionKind::AllowAlways,
+                        warning: None,
+                    },
+                    PermissionOption {
+                        option_id: "decline".to_string(),
+                        name: "Deny".to_string(),
+                        kind: PermissionOptionKind::RejectOnce,
+                        warning: None,
+                    },
+                ],
+                subagent_id: None,
+                subagent_label: None,
+            };
+
+            CodexNormalizedServerRequest::Permission {
+                prompt,
+                decision_map: BTreeMap::new(),
+                kind: CodexApprovalKind::Permissions {
+                    requested_permissions,
+                },
+            }
+        }
+        "item/tool/requestUserInput" => parse_codex_user_input_request(obj),
+        "mcpServer/elicitation/request" => parse_codex_mcp_elicitation(obj),
+        _ => CodexNormalizedServerRequest::Unsupported,
+    }
+}
+
+pub fn build_codex_approval_response(
+    decision: PermissionDecision,
+    decision_map: &BTreeMap<String, Value>,
+    kind: &CodexApprovalKind,
+) -> Value {
+    match kind {
+        CodexApprovalKind::CommandOrFile => match decision {
+            PermissionDecision::Selected { option_id } => {
+                let mapped = decision_map
+                    .get(&option_id)
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("decline".to_string()));
+
+                json!({ "decision": mapped })
+            }
+            PermissionDecision::Cancelled => json!({ "decision": "cancel" }),
+        },
+        CodexApprovalKind::Permissions {
+            requested_permissions,
+        } => match decision {
+            PermissionDecision::Selected { option_id } if option_id == "allow_turn" => json!({
+                "permissions": requested_permissions,
+                "scope": "turn",
+            }),
+            PermissionDecision::Selected { option_id } if option_id == "allow_session" => json!({
+                "permissions": requested_permissions,
+                "scope": "session",
+            }),
+            _ => json!({
+                "permissions": {},
+                "scope": "turn",
+            }),
+        },
+    }
+}
+
+pub fn build_codex_user_input_response(
+    decision: QuestionDecision,
+    question_ids: &[String],
+) -> Value {
+    let mut answers_obj = Map::new();
+
+    if let QuestionDecision::Accepted { answers } = decision {
+        for qid in question_ids {
+            if let Some(raw) = answers.get(qid) {
+                let values: Vec<Value> = match raw {
+                    Value::String(s) if !s.trim().is_empty() => vec![Value::String(s.clone())],
+                    Value::Array(items) => items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| Value::String(s.to_string()))
+                        .collect(),
+                    other if !other.is_null() => vec![Value::String(other.to_string())],
+                    _ => Vec::new(),
+                };
+
+                answers_obj.insert(qid.clone(), json!({ "answers": values }));
+            }
+        }
+    }
+
+    json!({ "answers": Value::Object(answers_obj) })
+}
+
+pub fn build_codex_mcp_question_response(decision: QuestionDecision) -> Value {
+    match decision {
+        QuestionDecision::Accepted { answers } => {
+            let content: Map<String, Value> = answers.into_iter().collect();
+
+            json!({
+                "action": "accept",
+                "content": Value::Object(content),
+                "_meta": Value::Null,
+            })
+        }
+        QuestionDecision::Declined => json!({
+            "action": "decline",
+            "content": Value::Null,
+            "_meta": Value::Null,
+        }),
+        QuestionDecision::Cancelled => json!({
+            "action": "cancel",
+            "content": Value::Null,
+            "_meta": Value::Null,
+        }),
+    }
+}
+
+pub fn build_codex_mcp_url_response(decision: UrlDecision) -> Value {
+    let action = match decision {
+        UrlDecision::Accepted => "accept",
+        UrlDecision::Declined => "decline",
+        UrlDecision::Cancelled => "cancel",
+    };
+
+    json!({
+        "action": action,
+        "content": Value::Null,
+        "_meta": Value::Null,
+    })
+}
+
+fn parse_codex_user_input_request(obj: &Map<String, Value>) -> CodexNormalizedServerRequest {
+    let Some(raw_questions) = obj.get("questions").and_then(Value::as_array) else {
+        return CodexNormalizedServerRequest::Unsupported;
+    };
+
+    let mut fields = Vec::new();
+    let mut question_ids = Vec::new();
+
+    for (idx, raw) in raw_questions.iter().enumerate() {
+        let Some(q) = raw.as_object() else {
+            continue;
+        };
+
+        let id = q
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("q_{idx}"));
+
+        let prompt = q
+            .get("question")
+            .and_then(Value::as_str)
+            .unwrap_or(&id)
+            .to_string();
+
+        let header = q.get("header").and_then(Value::as_str).map(str::to_string);
+
+        let options: Vec<QuestionOption> = q
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|opts| {
+                opts.iter()
+                    .filter_map(|opt| {
+                        let opt_obj = opt.as_object()?;
+                        let label = opt_obj.get("label")?.as_str()?.trim();
+
+                        if label.is_empty() {
+                            return None;
+                        }
+
+                        Some(QuestionOption {
+                            id: label.to_string(),
+                            label: label.to_string(),
+                            description: opt_obj
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            recommended: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let input_kind = if options.is_empty() {
+            QuestionFieldKind::Text
+        } else {
+            QuestionFieldKind::SingleSelect
+        };
+
+        question_ids.push(id.clone());
+
+        fields.push(QuestionField {
+            id,
+            header,
+            prompt,
+            input_kind,
+            options,
+            required: true,
+            allow_other: q.get("isOther").and_then(Value::as_bool).unwrap_or(true),
+            other_placeholder: None,
+            default_value: None,
+            min_length: None,
+            min_items: None,
+            max_items: None,
+        });
+    }
+
+    if fields.is_empty() {
+        return CodexNormalizedServerRequest::Unsupported;
+    }
+
+    let prompt = QuestionPrompt {
+        question_request_id: Uuid::new_v4().to_string(),
+        source: QuestionPromptSource::ElicitationForm,
+        tool_call_id: obj
+            .get("itemId")
+            .and_then(Value::as_str)
+            .map(ToolCallId::from),
+        message: None,
+        questions: fields,
+        subagent_id: None,
+        subagent_label: None,
+    };
+
+    CodexNormalizedServerRequest::UserInput {
+        prompt,
+        question_ids,
+    }
+}
+
+fn parse_codex_mcp_elicitation(obj: &Map<String, Value>) -> CodexNormalizedServerRequest {
+    let mode = obj.get("mode").and_then(Value::as_str).unwrap_or("form");
+
+    let message = obj
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    if mode == "url" {
+        let Some(url) = obj
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            return CodexNormalizedServerRequest::Unsupported;
+        };
+
+        let Some(display_host) = validate_http_url_host(url) else {
+            return CodexNormalizedServerRequest::Unsupported;
+        };
+
+        let elicitation_id = obj
+            .get("elicitationId")
+            .and_then(Value::as_str)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        return CodexNormalizedServerRequest::McpElicitationUrl(UrlPrompt {
+            elicitation_request_id: Uuid::new_v4().to_string(),
+            elicitation_id,
+            tool_call_id: None,
+            message,
+            url: url.to_string(),
+            display_host,
+            subagent_id: None,
+            subagent_label: None,
+        });
+    }
+
+    let Some(props) = obj
+        .get("requestedSchema")
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+    else {
+        return CodexNormalizedServerRequest::Unsupported;
+    };
+
+    let mut fields = Vec::new();
+
+    for (key, raw_field) in props {
+        let Some(field_obj) = raw_field.as_object() else {
+            continue;
+        };
+
+        let prompt = field_obj
+            .get("description")
+            .or_else(|| field_obj.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or(key)
+            .to_string();
+
+        fields.push(QuestionField {
+            id: key.clone(),
+            header: field_obj
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            prompt,
+            input_kind: QuestionFieldKind::Text,
+            options: Vec::new(),
+            required: false,
+            allow_other: false,
+            other_placeholder: None,
+            default_value: None,
+            min_length: None,
+            min_items: None,
+            max_items: None,
+        });
+    }
+
+    if fields.is_empty() {
+        return CodexNormalizedServerRequest::Unsupported;
+    }
+
+    CodexNormalizedServerRequest::McpElicitationForm(QuestionPrompt {
+        question_request_id: Uuid::new_v4().to_string(),
+        source: QuestionPromptSource::ElicitationForm,
+        tool_call_id: None,
+        message: (!message.trim().is_empty()).then_some(message),
+        questions: fields,
+        subagent_id: None,
+        subagent_label: None,
+    })
+}
+
+fn map_codex_item_status(raw: Option<&str>) -> ToolCallStatus {
+    match raw {
+        Some("completed") => ToolCallStatus::Completed,
+        Some("failed") => ToolCallStatus::Failed,
+        Some("declined") => ToolCallStatus::Cancelled,
+        _ => ToolCallStatus::InProgress,
+    }
+}
+
+fn extract_file_change_locations(changes: Option<&Value>) -> Vec<ToolLocation> {
+    let Some(entries) = changes.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.get("path")?.as_str()?.trim();
+
+            (!path.is_empty()).then(|| ToolLocation {
+                path: path.to_string(),
+                line: None,
+            })
+        })
+        .collect()
+}
+
+fn extract_file_change_diffs(changes: Option<&Value>) -> Vec<ToolDiff> {
+    let Some(entries) = changes.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut diffs = Vec::new();
+
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+
+        let Some(path) = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        let raw_diff = obj.get("diff").and_then(Value::as_str).unwrap_or("");
+
+        let kind_str = obj
+            .get("kind")
+            .and_then(|k| k.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or("update");
+
+        let change_kind = match kind_str {
+            "add" => ToolDiffChangeKind::Added,
+            "delete" => ToolDiffChangeKind::Deleted,
+            _ => ToolDiffChangeKind::Edited,
+        };
+
+        let truncated = raw_diff.chars().count() > MAX_DIFF_TEXT_CHARS;
+
+        let new_text = if truncated {
+            truncate_chars(raw_diff, MAX_DIFF_TEXT_CHARS)
+        } else {
+            raw_diff.to_string()
+        };
+
+        diffs.push(ToolDiff {
+            path: path.to_string(),
+            old_text: None,
+            new_text,
+            change_kind: Some(change_kind),
+            truncated: truncated.then_some(true),
+        });
+    }
+
+    diffs
+}
+
+fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -> Option<String> {
+    if let Some(err_msg) = error
+        .and_then(Value::as_object)
+        .and_then(|obj| obj.get("message"))
+        .and_then(Value::as_str)
+        .filter(|val| !val.trim().is_empty())
+    {
+        return Some(truncate_chars(err_msg, MAX_TOOL_OUTPUT_CHARS));
+    }
+
+    let result_obj = result.and_then(Value::as_object)?;
+
+    if let Some(entries) = result_obj.get("content").and_then(Value::as_array) {
+        let mut parts = Vec::new();
+
+        for entry in entries {
+            if let Some(text) = entry.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                parts.push(text.to_string());
+            }
+        }
+
+        if !parts.is_empty() {
+            return Some(truncate_chars(&parts.join("\n"), MAX_TOOL_OUTPUT_CHARS));
+        }
+    }
+
+    result_obj
+        .get("structuredContent")
+        .filter(|val| !val.is_null())
+        .and_then(|val| serde_json::to_string(val).ok())
+        .map(|text| truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS))
+}
+
+fn normalize_codex_subagent_item(item: &Map<String, Value>) -> Option<SubagentSummary> {
+    let subagent_id = item
+        .get("agentThreadId")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            item.get("receiverThreadIds")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+        })
+        .or_else(|| item.get("id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())?;
+
+    let label = item
+        .get("agentNickname")
+        .or_else(|| item.get("agentRole"))
+        .or_else(|| item.get("tool"))
+        .and_then(Value::as_str)
+        .unwrap_or("Codex Subagent")
+        .to_string();
+
+    let status = match item.get("status").and_then(Value::as_str) {
+        Some("completed") => SubagentStatus::Completed,
+        Some("failed") => SubagentStatus::Failed,
+        Some("interrupted" | "stopped" | "declined") => SubagentStatus::Stopped,
+        _ => SubagentStatus::Running,
+    };
+
+    let now = now_ms();
+
+    Some(SubagentSummary {
+        subagent_id: SubagentId::from(subagent_id),
+        parent_subagent_id: None,
+        group_id: "default".to_string(),
+        turn: 0,
+        label,
+        agent_type: item
+            .get("agentRole")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        model: item
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        effort: item
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        status,
+        started_at_ms: now,
+        settled_at_ms: matches!(
+            status,
+            SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped
+        )
+        .then_some(now),
+        tokens: None,
+        current_operation: None,
+        can_stop: Some(status == SubagentStatus::Running),
+        has_transcript: Some(true),
+    })
+}
+
+fn effort_label(effort: &str) -> &'static str {
+    match effort {
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => "Default",
+    }
+}
+
+fn validate_http_url_host(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+
+    let authority = rest.split('/').next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next().map(|h| format!("{h}]"))?
+    } else {
+        host_port.split(':').next()?.to_string()
+    };
+
+    if host.trim().is_empty() {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+
+    text.chars().take(max_chars).collect()
+}
