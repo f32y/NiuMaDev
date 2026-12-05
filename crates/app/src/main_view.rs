@@ -716,7 +716,7 @@ impl Render for MainView {
             ActiveSurface::Workspace => {
                 PaneSlot::fill(self.workspace_pane.clone()).into_any_element()
             }
-            ActiveSurface::Gallery | ActiveSurface::Settings | ActiveSurface::Baseline => {
+            ActiveSurface::Gallery | ActiveSurface::Settings => {
                 PaneSlot::fill(self.preview_pane.clone()).into_any_element()
             }
         };

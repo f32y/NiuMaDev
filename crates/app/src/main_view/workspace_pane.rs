@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, Window, div, px,
 };
 use nmt_protocol::chat::ChatPhase;
@@ -17,15 +17,13 @@ use nmt_ui::{
 };
 
 use super::{INSET_MARGIN, ShellOverlayState};
-use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, MAX_CACHED_BACKGROUND_VIEWS};
-use crate::runtime_bridge::DEFAULT_HISTORY_TAIL_SIZE;
+use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary};
 
 pub(crate) struct WorkspacePane {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
     selected_provider_id: Option<ProviderId>,
-    cached_history_count: usize,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -38,13 +36,11 @@ impl WorkspacePane {
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
-        let cached_history_count = load_history_count(&store, &last_slice, cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let next = store.read(cx).active_content_slice();
 
             if this.last_slice != next {
-                this.cached_history_count = load_history_count(&store, &next, cx);
                 this.last_slice = next;
 
                 cx.notify();
@@ -59,7 +55,6 @@ impl WorkspacePane {
             overlays,
             last_slice,
             selected_provider_id,
-            cached_history_count,
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -112,55 +107,122 @@ impl WorkspacePane {
             );
         }
 
-        let workspace_summary = if let Some(ws) = &active_ws {
-            format!("{}  ({})", ws.name, ws.root_path)
-        } else if workspaces.is_empty() {
-            tr!(cx, "workspace.none").to_string()
-        } else {
-            workspaces[0].name.clone()
-        };
-
         let mut actions = div().flex().items_center().gap(px(10.0)).pt(px(8.0));
 
         if active_ws_id.is_some() {
-            actions = actions.child(
-                Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
-                    .primary()
-                    .icon(IconName::Plus)
-                    .on_click(move |_event, _window, cx| {
-                        let result = store_start.update(cx, |store, cx| {
-                            store.create_chat(
-                                active_ws_id.clone(),
-                                provider_for_start.clone(),
-                                None,
-                                cx,
-                            )
-                        });
-
-                        if let Err(err) = result {
-                            overlays_start.update(cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    "Could not start conversation",
-                                    Some(err.to_string().into()),
+            actions = actions
+                .child(
+                    Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(move |_event, _window, cx| {
+                            let result = store_start.update(cx, |store, cx| {
+                                store.create_chat(
+                                    active_ws_id.clone(),
+                                    provider_for_start.clone(),
+                                    None,
                                     cx,
-                                );
+                                )
                             });
-                        }
+
+                            if let Err(err) = result {
+                                overlays_start.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Could not start conversation",
+                                        Some(err.to_string().into()),
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
+                        .secondary()
+                        .icon(IconName::Folder)
+                        .on_click(move |_event, _window, cx| {
+                            overlays_add.update(cx, |overlays, cx| {
+                                overlays.open_add_workspace(cx);
+                            });
+                        }),
+                );
+        } else {
+            actions = actions.child(
+                Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
+                    .primary()
+                    .icon(IconName::Folder)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_add.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
                     }),
             );
         }
 
-        actions = actions.child(
-            Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
-                .secondary()
-                .icon(IconName::Folder)
-                .on_click(move |_event, _window, cx| {
-                    overlays_add.update(cx, |overlays, cx| {
-                        overlays.open_add_workspace(cx);
-                    });
-                }),
-        );
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .w_full()
+            .max_w(px(560.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "chat.welcome_title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "chat.welcome_subtitle")),
+                    ),
+            );
+
+        if let Some(ws) = &active_ws {
+            content = content.child(
+                Card::new().padding(14.0).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .child(
+                                    Icon::new(IconName::Folder)
+                                        .size(px(15.0))
+                                        .color(theme.fg_muted),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_size(px(13.0))
+                                        .text_color(theme.fg_secondary)
+                                        .child(format!("{}  ({})", ws.name, ws.root_path)),
+                                ),
+                        )
+                        .child(
+                            Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
+                                .tone(UiTone::Neutral),
+                        ),
+                ),
+            );
+        }
 
         div()
             .flex()
@@ -169,74 +231,7 @@ impl WorkspacePane {
             .justify_center()
             .size_full()
             .p(px(28.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.0))
-                    .w_full()
-                    .max_w(px(560.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(22.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.fg_primary)
-                                    .child(tr!(cx, "chat.welcome_title")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(theme.fg_muted)
-                                    .child(tr!(cx, "chat.welcome_subtitle")),
-                            ),
-                    )
-                    .child(
-                        Card::new().padding(14.0).child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .min_w_0()
-                                        .child(
-                                            Icon::new(IconName::Folder)
-                                                .size(px(15.0))
-                                                .color(theme.fg_muted),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .text_size(px(13.0))
-                                                .text_color(theme.fg_secondary)
-                                                .child(workspace_summary),
-                                        ),
-                                )
-                                .child(
-                                    Badge::new(tr!(
-                                        cx,
-                                        "workspace.count",
-                                        count = workspaces.len()
-                                    ))
-                                    .tone(UiTone::Neutral),
-                                ),
-                        ),
-                    )
-                    .child(provider_grid)
-                    .child(actions),
-            )
+            .child(content.child(provider_grid).child(actions))
     }
 
     fn render_hibernated(
@@ -367,14 +362,6 @@ impl WorkspacePane {
             ChatPhase::Closed => (tr!(cx, "chat.phase_closed"), UiTone::Neutral),
         };
 
-        let runtime_badge = if self.last_slice.runtime_ready {
-            Badge::new(tr!(cx, "chat.runtime_connected")).tone(UiTone::Ok)
-        } else if self.last_slice.runtime_error.is_some() {
-            Badge::new(tr!(cx, "chat.runtime_local_only")).tone(UiTone::Warn)
-        } else {
-            Badge::new(tr!(cx, "chat.runtime_starting")).tone(UiTone::Neutral)
-        };
-
         let logo = ProviderLogo::resolve(Some(chat.provider_kind), None);
 
         div()
@@ -430,25 +417,7 @@ impl WorkspacePane {
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(Badge::new(provider_label).tone(UiTone::Accent))
-                                        .child(runtime_badge)
-                                        .child(
-                                            Badge::new(tr!(
-                                                cx,
-                                                "chat.persisted_items",
-                                                count = self.cached_history_count
-                                            ))
-                                            .tone(UiTone::Neutral),
-                                        )
-                                        .child(
-                                            Badge::new(tr!(
-                                                cx,
-                                                "chat.lru_slots",
-                                                used = self.last_slice.cached_background_views,
-                                                max = MAX_CACHED_BACKGROUND_VIEWS
-                                            ))
-                                            .tone(UiTone::Neutral),
-                                        ),
+                                        .child(Badge::new(provider_label).tone(UiTone::Accent)),
                                 )
                                 .child(
                                     div().text_size(px(12.0)).text_color(theme.fg_muted).child(
@@ -530,16 +499,4 @@ impl Render for WorkspacePane {
             .bg(cx.theme().bg_frame)
             .child(InsetCanvas::new().child(body))
     }
-}
-
-fn load_history_count(store: &Entity<AppStore>, slice: &ActiveContentSlice, cx: &App) -> usize {
-    let Some(chat) = &slice.active_chat else {
-        return 0;
-    };
-
-    store
-        .read(cx)
-        .bridge()
-        .load_history_tail(&chat.chat_id, DEFAULT_HISTORY_TAIL_SIZE)
-        .map_or(0, |page| page.total_items)
 }

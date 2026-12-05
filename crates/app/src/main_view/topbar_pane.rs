@@ -345,14 +345,12 @@ impl Render for TopbarPane {
 
         if let Some(position) = self.more_menu_pos {
             let store_gallery = self.store.clone();
-            let store_baseline = self.store.clone();
             let store_settings = self.store.clone();
             let overlays_add_ws = self.overlays.clone();
             let this_for_dismiss = cx.entity().clone();
             let this_close_1 = cx.entity().clone();
             let this_close_2 = cx.entity().clone();
             let this_close_3 = cx.entity().clone();
-            let this_close_4 = cx.entity().clone();
 
             let items = vec![
                 ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
@@ -378,19 +376,8 @@ impl Render for TopbarPane {
                     });
                 })
                 .with_icon(IconName::Palette),
-                ContextMenuItem::action(tr!(cx, "nav.baseline"), move |_window, cx| {
-                    this_close_3.update(cx, |this, cx| {
-                        this.more_menu_pos = None;
-                        cx.notify();
-                    });
-
-                    store_baseline.update(cx, |store, cx| {
-                        store.set_surface(ActiveSurface::Baseline, cx);
-                    });
-                })
-                .with_icon(IconName::Cpu),
                 ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
-                    this_close_4.update(cx, |this, cx| {
+                    this_close_3.update(cx, |this, cx| {
                         this.more_menu_pos = None;
                         cx.notify();
                     });
@@ -435,7 +422,6 @@ impl TopbarPane {
                 ActiveSurface::Workspace => SharedString::new_static(""),
                 ActiveSurface::Gallery => tr!(cx, "nav.gallery"),
                 ActiveSurface::Settings => tr!(cx, "nav.settings"),
-                ActiveSurface::Baseline => tr!(cx, "nav.baseline"),
             };
 
             let store_home = self.store.clone();

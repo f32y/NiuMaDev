@@ -635,38 +635,23 @@ impl Render for SidebarPane {
 
         let mut list_content = div().flex().flex_col().gap(px(10.0)).pb(px(12.0));
 
-        if self.last_slice.workspaces.is_empty() {
+        for workspace in &self.last_slice.workspaces {
+            let collapsed = self
+                .last_slice
+                .collapsed_workspaces
+                .iter()
+                .any(|id| id == &workspace.id);
+
+            let ws_chats: Vec<&ChatSummary> = self
+                .last_slice
+                .chats
+                .iter()
+                .filter(|chat| chat.workspace_id == workspace.id)
+                .collect();
+
             list_content = list_content.child(
-                div()
-                    .px(px(10.0))
-                    .py(px(12.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "workspace.none")),
+                self.render_workspace_group(workspace, &ws_chats, collapsed, current_ms, cx),
             );
-        } else {
-            for workspace in &self.last_slice.workspaces {
-                let collapsed = self
-                    .last_slice
-                    .collapsed_workspaces
-                    .iter()
-                    .any(|id| id == &workspace.id);
-
-                let ws_chats: Vec<&ChatSummary> = self
-                    .last_slice
-                    .chats
-                    .iter()
-                    .filter(|chat| chat.workspace_id == workspace.id)
-                    .collect();
-
-                list_content = list_content.child(
-                    self.render_workspace_group(workspace, &ws_chats, collapsed, current_ms, cx),
-                );
-            }
         }
 
         list_content = list_content.child(

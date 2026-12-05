@@ -33,7 +33,6 @@ pub enum ActiveSurface {
     Workspace,
     Gallery,
     Settings,
-    Baseline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

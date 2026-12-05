@@ -1230,10 +1230,10 @@ impl ContentPane {
             )
             .child(voice_group)
             .child(appearance_group)
+            .child(self.render_diagnostics_group(cx))
     }
 
-    fn render_baseline(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render_diagnostics_group(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
 
         let memory_text = self.memory_snapshot.map_or_else(
@@ -1247,38 +1247,13 @@ impl ContentPane {
             Badge::new("Starting...").tone(UiTone::Warn)
         };
 
-        let profiling_badge = if nmt_profiling::is_compiled_in() {
-            Badge::new("Compiled In").tone(UiTone::Ok)
-        } else {
-            Badge::new("Zero-Cost Off").tone(UiTone::Neutral)
-        };
-
         div()
             .flex()
             .flex_col()
-            .w_full()
-            .max_w(px(560.0))
-            .gap(px(18.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child("NiumaTerm v3 · Native GPUI Baseline"),
-                    )
-                    .child(
-                        div().text_size(px(13.0)).text_color(theme.fg_muted).child(
-                            "Single-process Rust + GPUI runtime metrics and memory controls.",
-                        ),
-                    ),
-            )
+            .gap(px(10.0))
             .child(
                 SettingGroup::new()
+                    .title("Diagnostics")
                     .row(
                         SettingRow::new("Window Bootstrap")
                             .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
@@ -1287,8 +1262,7 @@ impl ContentPane {
                         SettingRow::new("Live Process RSS")
                             .control(Badge::new(memory_text).tone(UiTone::Accent)),
                     )
-                    .row(SettingRow::new("Tokio Runtime").control(tokio_badge))
-                    .row(SettingRow::new("Profiling Hooks").control(profiling_badge)),
+                    .row(SettingRow::new("Tokio Runtime").control(tokio_badge)),
             )
             .child(
                 div()
@@ -1484,7 +1458,6 @@ impl Render for ContentPane {
                 self.render_gallery(cx).into_any_element()
             }
             ActiveSurface::Settings => self.render_settings(cx).into_any_element(),
-            ActiveSurface::Baseline => self.render_baseline(cx).into_any_element(),
         };
 
         let mut root = div()
