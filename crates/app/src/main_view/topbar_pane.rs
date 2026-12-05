@@ -3,7 +3,10 @@ use gpui::{
     Subscription, Window, WindowControlArea, div, px,
 };
 use nmt_protocol::state::ResolvedLocale;
-use nmt_ui::{ActiveLocale, ActiveTheme, Button, IconButton, IconName, Theme, UiLocale, UiSize};
+use nmt_ui::{
+    ActiveLocale, ActiveTheme, Button, IconButton, IconName, Theme, UiLocale, UiSize, tooltip_text,
+    tooltip_with_shortcut,
+};
 
 use super::{MainViewState, PreviewSection, SIDEBAR_WIDTH};
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
@@ -80,6 +83,7 @@ impl Render for TopbarPane {
                         IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
                             .size(UiSize::Sm)
                             .ghost()
+                            .tooltip(tooltip_with_shortcut("Toggle sidebar", "Cmd+B"))
                             .on_click(move |_event, _window, cx| {
                                 state_for_sidebar.update(cx, |state, cx| {
                                     state.sidebar_open = !sidebar_open;
@@ -137,6 +141,7 @@ impl Render for TopbarPane {
                                 IconButton::new("topbar-toggle-theme", appearance_icon)
                                     .size(UiSize::Sm)
                                     .ghost()
+                                    .tooltip(tooltip_text("Toggle appearance"))
                                     .on_click(move |_event, _window, cx| {
                                         state_for_theme.update(cx, |state, cx| {
                                             state.toggle_quick_appearance(cx);

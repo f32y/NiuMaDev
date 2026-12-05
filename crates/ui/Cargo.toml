@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 gpui.workspace = true
 nmt_protocol.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

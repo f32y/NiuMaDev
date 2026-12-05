@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use gpui_tokio::Tokio;
@@ -9,10 +10,13 @@ use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Banner, Button, Card, Checkbox, Chip, ChoiceCard,
-    Collapsible, ColorSwatchPill, ContextUsageRing, Disableable, IconButton, IconName, InsetCanvas,
-    Kbd, ProgressBar, ProviderIcon, ProviderLogo, Radio, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Selectable, SettingFooterLink, SettingGroup, SettingRow, Spinner,
-    StatusDot, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone,
+    Collapsible, ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing,
+    Disableable, IconButton, IconName, InsetCanvas, Kbd, ModalDialog, ProgressBar, ProviderIcon,
+    ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, Selectable, SettingFooterLink, SettingGroup, SettingRow, Slider, Spinner,
+    StatusDot, SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast,
+    ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiSize, UiTone, tooltip_text,
+    tooltip_with_shortcut,
 };
 
 use super::{AppearanceChoice, INSET_MARGIN, LayoutPreset, MainViewState, PreviewSection};
@@ -32,14 +36,32 @@ enum ActiveSelect {
     SettingsLocalPermission,
     SettingsRemotePermission,
     SettingsThemePreset,
+    SettingsMicrophone,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveDialog {
+    PreviewModal,
+    DeleteConfirm,
 }
 
 pub(crate) struct ContentPane {
     state: Entity<MainViewState>,
+    scroll_handle: ScrollHandle,
+    toasts: Entity<ToastQueue>,
+    search_input: Entity<TextInputView>,
+    text_input: Entity<TextInputView>,
+    password_input: Entity<TextInputView>,
+    prompt_area: Entity<TextAreaView>,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     tokio_ready: bool,
     open_select: Option<ActiveSelect>,
+    open_dialog: Option<ActiveDialog>,
+    context_menu_pos: Option<Point<Pixels>>,
+    toast_cycle: usize,
+    volume_percent: f32,
+    microphone_index: usize,
     gallery_select_index: usize,
     gallery_radio_index: usize,
     gallery_toggle: bool,
@@ -71,21 +93,98 @@ impl ContentPane {
             });
         });
 
-        let state_sub = cx.observe(&state, |this, _state, cx| {
+        let toasts = cx.new(|_| ToastQueue::new());
+
+        let search_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .search()
+                .placeholder("Search settings")
+        });
+
+        let text_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .placeholder("Type English or Chinese (IME), press Enter to test...")
+        });
+
+        let password_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .masked(true)
+                .value("sk-nmt-demo-token")
+                .placeholder("API token")
+        });
+
+        let prompt_area = cx.new(|cx| {
+            TextAreaView::new(cx)
+                .min_lines(2)
+                .max_lines(6)
+                .placeholder("Ask anything... (Shift+Enter for newline)")
+        });
+
+        let prompt_area_for_state = prompt_area.clone();
+
+        let state_sub = cx.observe(&state, move |this, state, cx| {
             this.open_select = None;
+
+            let shortcut = if state.read(cx).send_shortcut_index == 1 {
+                SubmitShortcut::CmdEnter
+            } else {
+                SubmitShortcut::Enter
+            };
+
+            prompt_area_for_state.update(cx, |area, cx| {
+                area.set_submit_shortcut(shortcut, cx);
+            });
 
             cx.notify();
         });
 
+        let toasts_sub = cx.observe(&toasts, |_this, _toasts, cx| cx.notify());
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
+        let input_submit_sub =
+            cx.subscribe(&text_input, |this, _input, event: &TextInputEvent, cx| {
+                if let TextInputEvent::Submit(value) = event {
+                    let message = if value.is_empty() {
+                        SharedString::new_static("(empty input)")
+                    } else {
+                        value.clone()
+                    };
+
+                    this.push_toast(ToastTone::Success, "Submitted TextInput", Some(message), cx);
+                }
+            });
+
+        let area_submit_sub =
+            cx.subscribe(&prompt_area, |this, _area, event: &TextInputEvent, cx| {
+                if let TextInputEvent::Submit(value) = event {
+                    let preview = if value.is_empty() {
+                        SharedString::new_static("(empty message)")
+                    } else {
+                        value.clone()
+                    };
+
+                    this.push_toast(ToastTone::Info, "Composer submitted", Some(preview), cx);
+                }
+            });
+
         Self {
             state,
+            scroll_handle: ScrollHandle::new(),
+            toasts,
+            search_input,
+            text_input,
+            password_input,
+            prompt_area,
             cold_start_duration,
             memory_snapshot,
             tokio_ready: false,
             open_select: None,
+            open_dialog: None,
+            context_menu_pos: None,
+            toast_cycle: 0,
+            volume_percent: 100.0,
+            microphone_index: 0,
             gallery_select_index: 1,
             gallery_radio_index: 0,
             gallery_toggle: true,
@@ -96,7 +195,14 @@ impl ContentPane {
             remote_permission_index: 3,
             settings_advanced_open: false,
             _tokio_probe_task,
-            _subscriptions: vec![state_sub, theme_sub, locale_sub],
+            _subscriptions: vec![
+                state_sub,
+                toasts_sub,
+                theme_sub,
+                locale_sub,
+                input_submit_sub,
+                area_submit_sub,
+            ],
         }
     }
 
@@ -104,9 +210,51 @@ impl ContentPane {
         self.tokio_ready
     }
 
+    fn push_toast(
+        &mut self,
+        tone: ToastTone,
+        title: impl Into<SharedString>,
+        description: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toasts.update(cx, |queue, cx| {
+            queue.push(tone, title, description, cx);
+        });
+    }
+
+    fn push_demo_toast(&mut self, cx: &mut Context<Self>) {
+        let (tone, title, desc) = match self.toast_cycle % 4 {
+            0 => (
+                ToastTone::Info,
+                "Synced workspace index",
+                "Scanned 420 files in 9 ms.",
+            ),
+            1 => (
+                ToastTone::Success,
+                "Saved appearance preferences",
+                "Onyx tokens applied across all panes.",
+            ),
+            2 => (
+                ToastTone::Warning,
+                "Context window at 78%",
+                "Consider starting a fresh chat soon.",
+            ),
+            _ => (
+                ToastTone::Error,
+                "Command approval declined",
+                "Operation cancelled before execution.",
+            ),
+        };
+
+        self.toast_cycle += 1;
+
+        self.push_toast(tone, title, Some(SharedString::new_static(desc)), cx);
+    }
+
     fn set_open_select(&mut self, target: ActiveSelect, open: bool, cx: &mut Context<Self>) {
         if open {
             self.open_select = Some(target);
+            self.context_menu_pos = None;
         } else if self.open_select == Some(target) {
             self.open_select = None;
         }
@@ -138,6 +286,7 @@ impl ContentPane {
         let radio_idx = self.gallery_radio_index;
         let select_idx = self.gallery_select_index;
         let select_open = self.open_select == Some(ActiveSelect::GalleryPermission);
+        let volume = self.volume_percent;
 
         let mut provider_grid = div().flex().flex_wrap().gap(px(8.0));
 
@@ -199,7 +348,7 @@ impl ContentPane {
                                     .gap(px(6.0))
                                     .child(Badge::new("55 Lucide").tone(UiTone::Neutral))
                                     .child(Badge::new("14 Providers").tone(UiTone::Accent))
-                                    .child(Badge::new("3 PaneSlots").tone(UiTone::Ok)),
+                                    .child(Badge::new("IME + Overlays").tone(UiTone::Ok)),
                             ),
                     )
                     .child(
@@ -207,7 +356,135 @@ impl ContentPane {
                             .text_size(px(13.0))
                             .text_color(theme.fg_muted)
                             .child(
-                                "Native GPUI Onyx design tokens, capsule pills, dropdowns, and controls.",
+                                "Onyx design primitives, Chinese IME inputs, modals, menus, toasts, and overlay scrollbars.",
+                            ),
+                    ),
+            )
+            .child(
+                Card::new()
+                    .padding(16.0)
+                    .child(section_heading("Text Inputs, Search & Multi-line IME", theme))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .pt(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(10.0))
+                                    .w_full()
+                                    .child(div().w(px(220.0)).child(self.search_input.clone()))
+                                    .child(div().flex_1().child(self.text_input.clone())),
+                            )
+                            .child(div().w(px(260.0)).child(self.password_input.clone()))
+                            .child(self.prompt_area.clone()),
+                    ),
+            )
+            .child(
+                Card::new()
+                    .padding(16.0)
+                    .child(section_heading("Overlays, Modals, Menus, Toasts & Slider", theme))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(12.0))
+                            .child(
+                                Button::new("gallery-open-modal", "Open Modal")
+                                    .primary()
+                                    .tooltip(tooltip_with_shortcut("Open Antigravity modal", "Esc"))
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.open_dialog = Some(ActiveDialog::PreviewModal);
+
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("gallery-open-confirm", "Confirm Delete")
+                                    .danger()
+                                    .icon(IconName::Trash)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.open_dialog = Some(ActiveDialog::DeleteConfirm);
+
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("gallery-open-toast", "Show Toast")
+                                    .secondary()
+                                    .icon(IconName::Bell)
+                                    .tooltip(tooltip_text("Push a timed notification toast"))
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.push_demo_toast(cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("gallery-context-menu-zone")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .h(px(32.0))
+                                    .px(px(12.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                                    .bg(theme.bg_panel)
+                                    .text_size(px(12.5))
+                                    .text_color(theme.fg_secondary)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                                            cx.stop_propagation();
+
+                                            this.open_select = None;
+                                            this.context_menu_pos = Some(event.position);
+
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                                            cx.stop_propagation();
+
+                                            this.open_select = None;
+                                            this.context_menu_pos = Some(event.position);
+
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child("Click / Right-click Menu"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(14.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.fg_primary)
+                                    .child("Volume"),
+                            )
+                            .child(
+                                Slider::new("gallery-volume-slider", volume, 0.0, 100.0)
+                                    .step(1.0)
+                                    .width(px(180.0))
+                                    .value_label(format!("{}%", volume.round() as i32))
+                                    .on_change(cx.listener(|this, &val, _window, cx| {
+                                        this.volume_percent = val;
+
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
@@ -250,12 +527,21 @@ impl ContentPane {
                             .items_center()
                             .gap(px(8.0))
                             .pt(px(12.0))
-                            .child(IconButton::new("ib-ghost", IconName::Search).ghost())
-                            .child(IconButton::new("ib-soft", IconName::Paperclip).soft())
+                            .child(
+                                IconButton::new("ib-ghost", IconName::Search)
+                                    .ghost()
+                                    .tooltip(tooltip_with_shortcut("Search", "Cmd+K")),
+                            )
+                            .child(
+                                IconButton::new("ib-soft", IconName::Paperclip)
+                                    .soft()
+                                    .tooltip(tooltip_text("Attach image")),
+                            )
                             .child(
                                 IconButton::new("ib-send", IconName::ArrowUp)
                                     .primary()
-                                    .rounded_full(),
+                                    .rounded_full()
+                                    .tooltip(tooltip_with_shortcut("Send", "Enter")),
                             )
                             .child(Spinner::new().size(px(16.0)).color(theme.accent)),
                     ),
@@ -503,9 +789,12 @@ impl ContentPane {
         let advanced_open = self.settings_advanced_open;
         let local_perm_idx = self.local_permission_index;
         let remote_perm_idx = self.remote_permission_index;
+        let mic_idx = self.microphone_index;
+        let volume = self.volume_percent;
         let local_perm_open = self.open_select == Some(ActiveSelect::SettingsLocalPermission);
         let remote_perm_open = self.open_select == Some(ActiveSelect::SettingsRemotePermission);
         let preset_open = self.open_select == Some(ActiveSelect::SettingsThemePreset);
+        let mic_open = self.open_select == Some(ActiveSelect::SettingsMicrophone);
 
         let state_kw = self.state.clone();
         let state_se = self.state.clone();
@@ -600,21 +889,79 @@ impl ContentPane {
             permissions_group = permissions_group.row(
                 SettingRow::new("Active Theme")
                     .description("Pre-resolved Hsla global tokens; zero CSS parsing per frame.")
+                    .control(Badge::new(theme.name.clone()).tone(UiTone::Accent)),
+            );
+        }
+
+        let voice_group = SettingGroup::new()
+            .title("Voice mode")
+            .row(
+                SettingRow::new("Voice")
+                    .description("The voice used in Voice mode.")
                     .control(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .text_color(theme.fg_muted)
-                                    .child(theme.name.clone()),
+                                    .child("Not set"),
                             )
-                            .child(Button::new("settings-change-theme", "Change").secondary()),
+                            .child(
+                                Button::new("settings-voice-change", "Change")
+                                    .secondary()
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.open_dialog = Some(ActiveDialog::PreviewModal);
+
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .row(
+                SettingRow::new("Microphone")
+                    .description("Input device for voice mode and dictation.")
+                    .control(
+                        Select::new(
+                            "settings-mic-select",
+                            vec![
+                                SelectOption::new("System default"),
+                                SelectOption::new("MacBook Pro Microphone"),
+                                SelectOption::new("Studio USB Audio"),
+                            ],
+                            mic_idx,
+                            mic_open,
+                        )
+                        .min_width(px(164.0))
+                        .on_open_change(cx.listener(|this, &open, _window, cx| {
+                            this.set_open_select(ActiveSelect::SettingsMicrophone, open, cx);
+                        }))
+                        .on_select(cx.listener(
+                            |this, &index, _window, cx| {
+                                this.microphone_index = index;
+
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .row(
+                SettingRow::new("Volume")
+                    .description("How loud the assistant voice is.")
+                    .control(
+                        Slider::new("settings-volume-slider", volume, 0.0, 100.0)
+                            .step(1.0)
+                            .width(px(168.0))
+                            .value_label(format!("{}%", volume.round() as i32))
+                            .on_change(cx.listener(|this, &val, _window, cx| {
+                                this.volume_percent = val;
+
+                                cx.notify();
+                            })),
                     ),
             );
-        }
 
         let appearance_group = SettingGroup::new()
             .title(strings.appearance)
@@ -872,6 +1219,7 @@ impl ContentPane {
                             ),
                     ),
             )
+            .child(voice_group)
             .child(appearance_group)
     }
 
@@ -959,6 +1307,164 @@ impl ContentPane {
                     ),
             )
     }
+
+    fn render_active_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.open_dialog?;
+        let entity_close = cx.entity();
+        let entity_confirm = cx.entity();
+
+        match dialog {
+            ActiveDialog::PreviewModal => {
+                let entity_done = cx.entity();
+
+                Some(
+                    ModalDialog::new("gallery-preview-modal")
+                        .width(px(500.0))
+                        .title("Configure Voice & Model")
+                        .subtitle("ModalDialog floats cleanly above all PaneSlot surfaces.")
+                        .on_close(move |_window, cx| {
+                            entity_close.update(cx, |this, cx| {
+                                this.open_dialog = None;
+
+                                cx.notify();
+                            });
+                        })
+                        .body(
+                            SettingGroup::new()
+                                .row(
+                                    SettingRow::new("Active Engine")
+                                        .description("Native single-process Rust runtime.")
+                                        .control(Badge::new("GPUI Metal").tone(UiTone::Accent)),
+                                )
+                                .row(
+                                    SettingRow::new("IME Support")
+                                        .description("UTF-16 marked range & candidate bounds.")
+                                        .control(Badge::new("Enabled").tone(UiTone::Ok)),
+                                ),
+                        )
+                        .footer(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(Button::new("modal-cancel", "Close").secondary().on_click(
+                                    move |_event, _window, cx| {
+                                        entity_done.update(cx, |this, cx| {
+                                            this.open_dialog = None;
+
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    Button::new("modal-save", "Save Changes")
+                                        .primary()
+                                        .on_click(move |_event, _window, cx| {
+                                            entity_confirm.update(cx, |this, cx| {
+                                                this.open_dialog = None;
+
+                                                this.push_toast(
+                                                    ToastTone::Success,
+                                                    "Modal changes saved",
+                                                    None,
+                                                    cx,
+                                                );
+
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+            ActiveDialog::DeleteConfirm => Some(
+                ConfirmDialog::new(
+                    "gallery-confirm-delete",
+                    "Delete conversation?",
+                    "This removes local transcript history and cached attachments for this chat.",
+                )
+                .confirm_label("Delete")
+                .cancel_label("Cancel")
+                .destructive(true)
+                .on_cancel(move |_window, cx| {
+                    entity_close.update(cx, |this, cx| {
+                        this.open_dialog = None;
+
+                        cx.notify();
+                    });
+                })
+                .on_confirm(move |_window, cx| {
+                    entity_confirm.update(cx, |this, cx| {
+                        this.open_dialog = None;
+
+                        this.push_toast(
+                            ToastTone::Error,
+                            "Conversation deleted",
+                            Some(SharedString::new_static(
+                                "Simulated destructive confirmation.",
+                            )),
+                            cx,
+                        );
+
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+            ),
+        }
+    }
+
+    fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pos = self.context_menu_pos?;
+        let entity_copy = cx.entity();
+        let entity_rename = cx.entity();
+        let entity_delete = cx.entity();
+        let entity_dismiss = cx.entity();
+
+        Some(
+            ContextMenu::new(
+                "gallery-context-menu",
+                pos,
+                vec![
+                    ContextMenuItem::section("Chat Actions"),
+                    ContextMenuItem::action("Rename Chat", move |_window, cx| {
+                        entity_rename.update(cx, |this, cx| {
+                            this.push_toast(ToastTone::Info, "Rename triggered", None, cx);
+                        });
+                    })
+                    .with_icon(IconName::Pencil)
+                    .with_shortcut("F2"),
+                    ContextMenuItem::action("Copy Link", move |_window, cx| {
+                        entity_copy.update(cx, |this, cx| {
+                            this.push_toast(ToastTone::Success, "Copied to clipboard", None, cx);
+                        });
+                    })
+                    .with_icon(IconName::Copy)
+                    .with_shortcut("Cmd+C"),
+                    ContextMenuItem::Separator,
+                    ContextMenuItem::action("Delete Chat", move |_window, cx| {
+                        entity_delete.update(cx, |this, cx| {
+                            this.open_dialog = Some(ActiveDialog::DeleteConfirm);
+
+                            cx.notify();
+                        });
+                    })
+                    .with_icon(IconName::Trash)
+                    .with_shortcut("Cmd+Del")
+                    .danger(),
+                ],
+            )
+            .on_dismiss(move |_window, cx| {
+                entity_dismiss.update(cx, |this, cx| {
+                    this.context_menu_pos = None;
+
+                    cx.notify();
+                });
+            })
+            .into_any_element(),
+        )
+    }
 }
 
 impl Render for ContentPane {
@@ -971,7 +1477,7 @@ impl Render for ContentPane {
             PreviewSection::Baseline => self.render_baseline(cx).into_any_element(),
         };
 
-        div()
+        let mut root = div()
             .flex()
             .flex_1()
             .size_full()
@@ -982,17 +1488,38 @@ impl Render for ContentPane {
             .child(
                 InsetCanvas::new().child(
                     div()
-                        .id("main-canvas-scroll")
+                        .relative()
                         .flex()
-                        .flex_col()
-                        .items_center()
+                        .flex_1()
                         .size_full()
-                        .overflow_y_scroll()
-                        .px(px(28.0))
-                        .py(px(28.0))
-                        .child(inner),
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("main-canvas-scroll")
+                                .track_scroll(&self.scroll_handle)
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .size_full()
+                                .overflow_y_scroll()
+                                .px(px(28.0))
+                                .py(px(28.0))
+                                .child(inner),
+                        )
+                        .child(Scrollbar::vertical(self.scroll_handle.clone())),
                 ),
             )
+            .child(ToastViewport::new(self.toasts.clone()));
+
+        if let Some(dialog) = self.render_active_dialog(cx) {
+            root = root.child(dialog);
+        }
+
+        if let Some(menu) = self.render_context_menu(cx) {
+            root = root.child(menu);
+        }
+
+        root
     }
 }
 

@@ -1,0 +1,248 @@
+use std::rc::Rc;
+
+use gpui::{
+    Anchor, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, px,
+};
+
+use crate::assets::IconName;
+use crate::icon::Icon;
+use crate::theme::ActiveTheme;
+
+type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub enum ContextMenuItem {
+    Action {
+        label: SharedString,
+        icon: Option<IconName>,
+        shortcut: Option<SharedString>,
+        danger: bool,
+        disabled: bool,
+        on_click: Option<ActionHandler>,
+    },
+    Section(SharedString),
+    Separator,
+}
+
+impl ContextMenuItem {
+    pub fn action(
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::Action {
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            danger: false,
+            disabled: false,
+            on_click: Some(Rc::new(on_click)),
+        }
+    }
+
+    pub fn with_icon(mut self, icon: IconName) -> Self {
+        if let Self::Action { icon: slot, .. } = &mut self {
+            *slot = Some(icon);
+        }
+
+        self
+    }
+
+    pub fn with_shortcut(mut self, shortcut: impl Into<SharedString>) -> Self {
+        if let Self::Action { shortcut: slot, .. } = &mut self {
+            *slot = Some(shortcut.into());
+        }
+
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        if let Self::Action { danger, .. } = &mut self {
+            *danger = true;
+        }
+
+        self
+    }
+
+    pub fn disabled(mut self, is_disabled: bool) -> Self {
+        if let Self::Action { disabled, .. } = &mut self {
+            *disabled = is_disabled;
+        }
+
+        self
+    }
+
+    pub fn section(label: impl Into<SharedString>) -> Self {
+        Self::Section(label.into())
+    }
+}
+
+/// Floating context menu anchored at a window coordinate with automatic viewport clamping.
+#[derive(IntoElement)]
+pub struct ContextMenu {
+    id: SharedString,
+    position: Point<Pixels>,
+    items: Vec<ContextMenuItem>,
+    min_width: Pixels,
+    on_dismiss: Option<ActionHandler>,
+}
+
+impl ContextMenu {
+    pub fn new(
+        id: impl Into<SharedString>,
+        position: Point<Pixels>,
+        items: Vec<ContextMenuItem>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            position,
+            items,
+            min_width: px(196.0),
+            on_dismiss: None,
+        }
+    }
+
+    pub fn min_width(mut self, width: Pixels) -> Self {
+        self.min_width = width;
+
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+
+        self
+    }
+}
+
+impl RenderOnce for ContextMenu {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control;
+        let danger_hover_bg = theme.danger_soft;
+
+        let mut menu = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .min_w(self.min_width)
+            .p(px(5.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border_strong)
+            .bg(theme.bg_popover)
+            .shadow(theme.shadow_popover.clone())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                cx.stop_propagation();
+            });
+
+        if let Some(dismiss) = self.on_dismiss.as_ref().map(Rc::clone) {
+            menu = menu.on_mouse_down_out(move |_event, window, cx| dismiss(window, cx));
+        }
+
+        for (index, item) in self.items.into_iter().enumerate() {
+            match item {
+                ContextMenuItem::Separator => {
+                    menu = menu.child(
+                        div()
+                            .w_full()
+                            .h(px(1.0))
+                            .my(px(3.0))
+                            .bg(theme.border_subtle),
+                    );
+                }
+                ContextMenuItem::Section(title) => {
+                    menu = menu.child(
+                        div()
+                            .px(px(10.0))
+                            .pt(px(6.0))
+                            .pb(px(3.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(title),
+                    );
+                }
+                ContextMenuItem::Action {
+                    label,
+                    icon,
+                    shortcut,
+                    danger,
+                    disabled,
+                    on_click,
+                } => {
+                    let fg = if danger {
+                        theme.danger
+                    } else {
+                        theme.fg_primary
+                    };
+
+                    let icon_color = if danger { theme.danger } else { theme.fg_muted };
+
+                    let row_hover = if danger { danger_hover_bg } else { hover_bg };
+
+                    let mut left = div().flex().items_center().gap(px(8.0)).min_w_0();
+
+                    if let Some(icon_name) = icon {
+                        left = left.child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
+                    }
+
+                    left = left.child(div().text_size(px(13.0)).text_color(fg).child(label));
+
+                    let mut row = div()
+                        .id((self.id.clone(), index))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(16.0))
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .child(left);
+
+                    if let Some(shortcut_text) = shortcut {
+                        row = row.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme.fg_muted)
+                                .child(shortcut_text),
+                        );
+                    }
+
+                    if disabled {
+                        row = row.opacity(0.45);
+                    } else {
+                        let dismiss = self.on_dismiss.as_ref().map(Rc::clone);
+
+                        row = row
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(row_hover))
+                            .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                                cx.stop_propagation();
+
+                                if let Some(handler) = &on_click {
+                                    handler(window, cx);
+                                }
+
+                                if let Some(dismiss_fn) = &dismiss {
+                                    dismiss_fn(window, cx);
+                                }
+                            });
+                    }
+
+                    menu = menu.child(row);
+                }
+            }
+        }
+
+        deferred(
+            anchored()
+                .position(self.position)
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(menu),
+        )
+        .with_priority(40)
+    }
+}

@@ -6,20 +6,29 @@ pub use crate::checkbox::Checkbox;
 pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::Collapsible;
 pub use crate::color_swatch::ColorSwatchPill;
+pub use crate::context_menu::{ContextMenu, ContextMenuItem};
 pub use crate::i18n::{ActiveLocale, UiLocale, UiStrings};
 pub use crate::icon::{Icon, ProviderIcon, Spinner};
+pub use crate::modal::{ConfirmDialog, ModalDialog};
 pub use crate::pane_slot::PaneSlot;
 pub use crate::progress::{ContextUsageRing, ProgressBar};
 pub use crate::radio::Radio;
+pub use crate::scrollbar::Scrollbar;
 pub use crate::segmented_control::{SegmentOption, SegmentedControl};
 pub use crate::select::{Select, SelectAlign, SelectOption};
 pub use crate::setting_group::{SettingFooterLink, SettingGroup, SettingRow};
+pub use crate::slider::Slider;
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
+pub use crate::text_area::TextAreaView;
+pub use crate::text_buffer::{SubmitShortcut, TextInputEvent, bind_input_keys};
+pub use crate::text_input::TextInputView;
 pub use crate::theme::{
     ActiveTheme, DiffThemeColors, MotionConfig, Theme, ThemeContrast, TypographyScale, blend_hsla,
     contrast_foreground, hex_hsla, is_dark_window, parse_css_color, rgba_hsla,
 };
+pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};
 pub use crate::toggle_switch::ToggleSwitch;
+pub use crate::tooltip::{TooltipView, tooltip_text, tooltip_with_shortcut};
 
 pub mod assets;
 pub mod badge;
@@ -29,23 +38,33 @@ pub mod checkbox;
 pub mod choice_card;
 pub mod collapsible;
 pub mod color_swatch;
+pub mod context_menu;
 pub mod i18n;
 pub mod icon;
+pub mod modal;
 pub mod pane_slot;
 pub mod progress;
 pub mod radio;
+pub mod scrollbar;
 pub mod segmented_control;
 pub mod select;
 pub mod setting_group;
+pub mod slider;
 pub mod styled_ext;
+pub mod text_area;
+pub mod text_buffer;
+pub mod text_input;
 pub mod theme;
+pub mod toast;
 pub mod toggle_switch;
+pub mod tooltip;
 
 use gpui::{App, WindowAppearance};
 use nmt_protocol::state::ResolvedLocale;
 
-/// Initializes `nmt_ui` globals (`Theme` and `UiLocale`) on the GPUI application context.
+/// Initializes `nmt_ui` globals (`Theme`, `UiLocale`) and text input keybindings.
 pub fn init(cx: &mut App, appearance: WindowAppearance, locale: ResolvedLocale) {
     Theme::init(cx, appearance);
     UiLocale::init(cx, locale);
+    bind_input_keys(cx);
 }

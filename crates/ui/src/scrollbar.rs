@@ -1,0 +1,197 @@
+use gpui::{
+    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, ScrollHandle, Styled, Window,
+    canvas, point, px, quad, size,
+};
+
+use crate::theme::ActiveTheme;
+
+const TRACK_HIT_WIDTH: f32 = 12.0;
+const THUMB_WIDTH: f32 = 6.0;
+const THUMB_RIGHT_INSET: f32 = 3.0;
+const TRACK_VERTICAL_INSET: f32 = 4.0;
+const MIN_THUMB_HEIGHT: f32 = 28.0;
+
+struct ScrollbarState {
+    hovered: bool,
+    drag_grab_offset_y: Option<Pixels>,
+}
+
+/// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle`.
+/// Automatically hides when content fits within the viewport and supports track click and thumb drag.
+#[derive(IntoElement)]
+pub struct Scrollbar {
+    handle: ScrollHandle,
+}
+
+impl Scrollbar {
+    pub fn vertical(handle: ScrollHandle) -> Self {
+        Self { handle }
+    }
+}
+
+impl RenderOnce for Scrollbar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let color_idle = theme.scrollbar_thumb;
+        let color_hover = theme.scrollbar_thumb_hover;
+        let color_active = theme.scrollbar_thumb_active;
+
+        let state = window.use_state(cx, |_, _| ScrollbarState {
+            hovered: false,
+            drag_grab_offset_y: None,
+        });
+
+        let handle = self.handle;
+
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _prepaint, window, cx| {
+                let max_scroll_y = f32::from(handle.max_offset().y);
+
+                if max_scroll_y <= 0.5 {
+                    return;
+                }
+
+                let track_top = bounds.top() + px(TRACK_VERTICAL_INSET);
+
+                let track_height =
+                    (bounds.size.height - px(TRACK_VERTICAL_INSET * 2.0)).max(px(1.0));
+
+                let track_height_f32 = f32::from(track_height);
+                let viewport_height = f32::from(handle.bounds().size.height).max(track_height_f32);
+                let content_height = viewport_height + max_scroll_y;
+
+                let thumb_height_f32 = ((viewport_height / content_height) * track_height_f32)
+                    .clamp(MIN_THUMB_HEIGHT, track_height_f32);
+
+                let scrollable_track = (track_height_f32 - thumb_height_f32).max(1.0);
+                let current_scroll_y = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y);
+                let scroll_ratio = (current_scroll_y / max_scroll_y).clamp(0.0, 1.0);
+                let thumb_y = track_top + px(scrollable_track * scroll_ratio);
+
+                let thumb_bounds = Bounds::new(
+                    point(
+                        bounds.right() - px(THUMB_RIGHT_INSET + THUMB_WIDTH),
+                        thumb_y,
+                    ),
+                    size(px(THUMB_WIDTH), px(thumb_height_f32)),
+                );
+
+                let (is_dragging, is_hovered) = {
+                    let s = state.read(cx);
+
+                    (s.drag_grab_offset_y.is_some(), s.hovered)
+                };
+
+                let thumb_color = if is_dragging {
+                    color_active
+                } else if is_hovered {
+                    color_hover
+                } else {
+                    color_idle
+                };
+
+                window.paint_quad(quad(
+                    thumb_bounds,
+                    Corners::all(px(THUMB_WIDTH * 0.5)),
+                    thumb_color,
+                    Edges::default(),
+                    Hsla::transparent_black(),
+                    BorderStyle::default(),
+                ));
+
+                let scroll_to_thumb_top = {
+                    let handle = handle.clone();
+
+                    move |desired_thumb_top: f32, window: &mut Window| {
+                        let rel =
+                            (desired_thumb_top - f32::from(track_top)).clamp(0.0, scrollable_track);
+
+                        let ratio = rel / scrollable_track;
+                        let current_x = handle.offset().x;
+
+                        handle.set_offset(point(current_x, px(-(ratio * max_scroll_y))));
+
+                        window.refresh();
+                    }
+                };
+
+                let state_down = state.clone();
+                let scroll_down = scroll_to_thumb_top.clone();
+
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !bounds.contains(&event.position)
+                    {
+                        return;
+                    }
+
+                    cx.stop_propagation();
+
+                    if event.position.y >= thumb_bounds.top()
+                        && event.position.y <= thumb_bounds.bottom()
+                    {
+                        let grab = event.position.y - thumb_bounds.top();
+
+                        state_down.update(cx, |s, _| s.drag_grab_offset_y = Some(grab));
+                    } else {
+                        let centered_top = f32::from(event.position.y) - thumb_height_f32 * 0.5;
+
+                        scroll_down(centered_top, window);
+
+                        state_down.update(cx, |s, _| {
+                            s.drag_grab_offset_y = Some(px(thumb_height_f32 * 0.5));
+                        });
+                    }
+                });
+
+                let state_move = state.clone();
+                let scroll_move = scroll_to_thumb_top;
+
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+
+                    let grab = state_move.read(cx).drag_grab_offset_y;
+
+                    if let Some(grab_offset) = grab {
+                        let desired_top = f32::from(event.position.y - grab_offset);
+
+                        scroll_move(desired_top, window);
+
+                        return;
+                    }
+
+                    let over = bounds.contains(&event.position);
+
+                    if state_move.read(cx).hovered != over {
+                        state_move.update(cx, |s, _| s.hovered = over);
+
+                        window.refresh();
+                    }
+                });
+
+                let state_up = state.clone();
+
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && state_up.read(cx).drag_grab_offset_y.is_some()
+                    {
+                        state_up.update(cx, |s, _| s.drag_grab_offset_y = None);
+
+                        window.refresh();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .w(px(TRACK_HIT_WIDTH))
+    }
+}

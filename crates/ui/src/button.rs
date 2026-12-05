@@ -1,6 +1,6 @@
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyView, App, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::assets::IconName;
@@ -9,6 +9,8 @@ use crate::styled_ext::{Disableable, Selectable, UiSize};
 use crate::theme::{ActiveTheme, Theme};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonVariant {
@@ -35,6 +37,7 @@ pub struct Button {
     disabled: bool,
     selected: bool,
     on_click: Option<ClickHandler>,
+    tooltip: Option<TooltipBuilder>,
 }
 
 impl Button {
@@ -51,6 +54,7 @@ impl Button {
             disabled: false,
             selected: false,
             on_click: None,
+            tooltip: None,
         }
     }
 
@@ -140,6 +144,12 @@ impl Button {
 
         self
     }
+
+    pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(builder));
+
+        self
+    }
 }
 
 impl Disableable for Button {
@@ -207,6 +217,10 @@ impl RenderOnce for Button {
             }
         }
 
+        if let Some(builder) = self.tooltip {
+            element = element.tooltip(move |window, cx| builder(window, cx));
+        }
+
         if self.loading {
             element = element.child(Spinner::new().size(self.size.icon_size()).color(style.fg));
         } else if let Some(icon) = self.leading_icon {
@@ -236,6 +250,7 @@ pub struct IconButton {
     disabled: bool,
     selected: bool,
     on_click: Option<ClickHandler>,
+    tooltip: Option<TooltipBuilder>,
 }
 
 impl IconButton {
@@ -249,6 +264,7 @@ impl IconButton {
             disabled: false,
             selected: false,
             on_click: None,
+            tooltip: None,
         }
     }
 
@@ -299,6 +315,12 @@ impl IconButton {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_click = Some(Box::new(handler));
+
+        self
+    }
+
+    pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(builder));
 
         self
     }
@@ -359,6 +381,10 @@ impl RenderOnce for IconButton {
             if let Some(handler) = self.on_click {
                 element = element.on_click(move |event, window, cx| handler(event, window, cx));
             }
+        }
+
+        if let Some(builder) = self.tooltip {
+            element = element.tooltip(move |window, cx| builder(window, cx));
         }
 
         element.child(
