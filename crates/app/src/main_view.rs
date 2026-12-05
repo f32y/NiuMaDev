@@ -17,10 +17,14 @@ use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::window::{MACOS_TITLEBAR_LEFT_INSET, TITLEBAR_HEIGHT};
 
+const SIDEBAR_WIDTH: f32 = 232.0;
+const INSET_MARGIN: f32 = 8.0;
+const CANVAS_RADIUS: f32 = 12.0;
+
 struct MainViewPalette {
-    bg_app: Rgba,
-    bg_panel: Rgba,
-    bg_elevated: Rgba,
+    bg_frame: Rgba,
+    bg_canvas: Rgba,
+    bg_control: Rgba,
     border_subtle: Rgba,
     fg_primary: Rgba,
     fg_muted: Rgba,
@@ -33,25 +37,25 @@ impl MainViewPalette {
     fn for_appearance(appearance: WindowAppearance) -> Self {
         if is_dark_appearance(appearance) {
             Self {
-                bg_app: rgb(0x0e1015),
-                bg_panel: rgb(0x171b24),
-                bg_elevated: rgb(0x1e2430),
-                border_subtle: rgb(0x262d3d),
-                fg_primary: rgb(0xeef1f7),
-                fg_muted: rgb(0x98a2b3),
-                accent: rgb(0x3b82f6),
+                bg_frame: rgb(0x111317),
+                bg_canvas: rgb(0x181b21),
+                bg_control: rgb(0x232730),
+                border_subtle: rgb(0x282d37),
+                fg_primary: rgb(0xf2f4f8),
+                fg_muted: rgb(0x8e96a4),
+                accent: rgb(0x5b9bf0),
                 accent_fg: rgb(0xffffff),
                 ok: rgb(0x22c55e),
             }
         } else {
             Self {
-                bg_app: rgb(0xffffff),
-                bg_panel: rgb(0xffffff),
-                bg_elevated: rgb(0xf3f4f6),
-                border_subtle: rgb(0xe5e7eb),
-                fg_primary: rgb(0x111827),
-                fg_muted: rgb(0x6b7280),
-                accent: rgb(0x2563eb),
+                bg_frame: rgb(0xf8f9fa),
+                bg_canvas: rgb(0xffffff),
+                bg_control: rgb(0xf1f3f5),
+                border_subtle: rgb(0xe6e8ec),
+                fg_primary: rgb(0x0a0a0c),
+                fg_muted: rgb(0x68707c),
+                accent: rgb(0x2f75c3),
                 accent_fg: rgb(0xffffff),
                 ok: rgb(0x16a34a),
             }
@@ -116,7 +120,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn render_titlebar(
+    fn render_topbar(
         &self,
         appearance: WindowAppearance,
         palette: &MainViewPalette,
@@ -136,31 +140,131 @@ impl MainView {
         div()
             .flex()
             .items_center()
-            .justify_between()
             .w_full()
             .h(px(TITLEBAR_HEIGHT))
-            .pl(left_inset)
-            .pr(px(16.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_panel)
+            .bg(palette.bg_frame)
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.fg_primary)
-                    .child("NiumaTerm v3"),
+                    .w(px(SIDEBAR_WIDTH))
+                    .pl(left_inset)
+                    .flex()
+                    .items_center(),
             )
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .bg(palette.bg_elevated)
-                    .text_size(px(11.0))
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_between()
+                    .pr(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(13.0))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.fg_primary)
+                                    .child("NiumaTerm"),
+                            )
+                            .child(div().text_color(palette.fg_muted).child("/"))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.fg_primary)
+                                    .child("Native GPUI Baseline"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .bg(palette.bg_control)
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.fg_muted)
+                            .child(mode_label),
+                    ),
+            )
+    }
+
+    fn render_sidebar(&self, palette: &MainViewPalette) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .px(px(10.0))
+            .pb(px(12.0))
+            .bg(palette.bg_frame)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(palette.bg_control)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette.fg_primary)
+                            .child("+  New Chat"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(2.0))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.fg_muted)
+                                    .child("NiumaTerm"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .bg(palette.bg_control)
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.fg_primary)
+                                    .child("Native GPUI Baseline")
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(palette.fg_muted)
+                                            .child("now"),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(8.0))
+                    .text_size(px(13.0))
                     .text_color(palette.fg_muted)
-                    .child(mode_label),
+                    .child("Settings"),
             )
     }
 
@@ -169,6 +273,7 @@ impl MainView {
         label: &'static str,
         value: String,
         accent_ok: bool,
+        show_divider: bool,
     ) -> impl IntoElement {
         let value_color = if accent_ok {
             palette.ok
@@ -176,26 +281,30 @@ impl MainView {
             palette.fg_primary
         };
 
-        div()
+        let mut row = div()
             .flex()
             .items_center()
             .justify_between()
-            .py(px(6.0))
-            .border_b_1()
-            .border_color(palette.border_subtle)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(palette.fg_muted)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(value_color)
-                    .child(value),
-            )
+            .px(px(16.0))
+            .py(px(11.0));
+
+        if show_divider {
+            row = row.border_b_1().border_color(palette.border_subtle);
+        }
+
+        row.child(
+            div()
+                .text_size(px(13.0))
+                .text_color(palette.fg_muted)
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(value_color)
+                .child(value),
+        )
     }
 }
 
@@ -226,126 +335,144 @@ impl Render for MainView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(palette.bg_app)
+            .bg(palette.bg_frame)
             .text_color(palette.fg_primary)
-            .child(self.render_titlebar(appearance, &palette))
+            .child(self.render_topbar(appearance, &palette))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .p(px(24.0))
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_sidebar(&palette))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .w(px(460.0))
-                            .p(px(24.0))
-                            .rounded(px(16.0))
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .bg(palette.bg_panel)
-                            .gap(px(12.0))
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pr(px(INSET_MARGIN))
+                            .pb(px(INSET_MARGIN))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(palette.fg_primary)
-                                            .child("NiumaTerm v3 · 原生 GPUI 基线窗口"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(palette.fg_muted)
-                                            .child("你好，字体与窗口基线验证 / Native Rust + GPUI"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(8.0))
-                                    .rounded(px(8.0))
-                                    .bg(palette.bg_elevated)
-                                    .font_family("SF Mono")
-                                    .text_size(px(12.0))
-                                    .text_color(palette.fg_primary)
-                                    .child("cargo run -p nmt_app --bin NiumaTerm"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(Self::render_metric_row(
-                                        &palette,
-                                        "Window Bootstrap",
-                                        cold_start_ms,
-                                        false,
-                                    ))
-                                    .child(Self::render_metric_row(
-                                        &palette,
-                                        "Live Process RSS",
-                                        memory_text,
-                                        false,
-                                    ))
-                                    .child(Self::render_metric_row(
-                                        &palette,
-                                        "Tokio Runtime",
-                                        tokio_text,
-                                        self.tokio_ready,
-                                    ))
-                                    .child(Self::render_metric_row(
-                                        &palette,
-                                        "Profiling Hooks",
-                                        profiling_text,
-                                        nmt_profiling::is_compiled_in(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
+                                    .flex_1()
+                                    .size_full()
                                     .items_center()
-                                    .justify_end()
-                                    .gap(px(8.0))
-                                    .pt(px(4.0))
+                                    .justify_center()
+                                    .rounded(px(CANVAS_RADIUS))
+                                    .border_1()
+                                    .border_color(palette.border_subtle)
+                                    .bg(palette.bg_canvas)
+                                    .p(px(28.0))
                                     .child(
                                         div()
-                                            .id("refresh-rss-button")
-                                            .px(px(12.0))
-                                            .py(px(6.0))
-                                            .rounded(px(8.0))
-                                            .border_1()
-                                            .border_color(palette.border_subtle)
-                                            .bg(palette.bg_elevated)
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.fg_primary)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                                this.refresh_memory(cx);
-                                            }))
-                                            .child("Refresh RSS"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("reclaim-memory-button")
-                                            .px(px(12.0))
-                                            .py(px(6.0))
-                                            .rounded(px(8.0))
-                                            .bg(palette.accent)
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(palette.accent_fg)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                                this.reclaim_and_refresh(cx);
-                                            }))
-                                            .child("Reclaim Memory"),
+                                            .flex()
+                                            .flex_col()
+                                            .w(px(480.0))
+                                            .gap(px(16.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(18.0))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(palette.fg_primary)
+                                                            .child("NiumaTerm v3 · 原生 GPUI 基线"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.0))
+                                                            .text_color(palette.fg_muted)
+                                                            .child(
+                                                                "一体外框 + 圆角内嵌画布视觉基线 / Native Rust + GPUI",
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .rounded(px(12.0))
+                                                    .border_1()
+                                                    .border_color(palette.border_subtle)
+                                                    .bg(palette.bg_canvas)
+                                                    .child(Self::render_metric_row(
+                                                        &palette,
+                                                        "Window Bootstrap",
+                                                        cold_start_ms,
+                                                        false,
+                                                        true,
+                                                    ))
+                                                    .child(Self::render_metric_row(
+                                                        &palette,
+                                                        "Live Process RSS",
+                                                        memory_text,
+                                                        false,
+                                                        true,
+                                                    ))
+                                                    .child(Self::render_metric_row(
+                                                        &palette,
+                                                        "Tokio Runtime",
+                                                        tokio_text,
+                                                        self.tokio_ready,
+                                                        true,
+                                                    ))
+                                                    .child(Self::render_metric_row(
+                                                        &palette,
+                                                        "Profiling Hooks",
+                                                        profiling_text,
+                                                        nmt_profiling::is_compiled_in(),
+                                                        false,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_end()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .id("refresh-rss-button")
+                                                            .px(px(14.0))
+                                                            .py(px(7.0))
+                                                            .rounded_full()
+                                                            .bg(palette.bg_control)
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(palette.fg_primary)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(
+                                                                |this, _event, _window, cx| {
+                                                                    this.refresh_memory(cx);
+                                                                },
+                                                            ))
+                                                            .child("Refresh RSS"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("reclaim-memory-button")
+                                                            .px(px(14.0))
+                                                            .py(px(7.0))
+                                                            .rounded_full()
+                                                            .bg(palette.accent)
+                                                            .text_size(px(12.0))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(palette.accent_fg)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(
+                                                                |this, _event, _window, cx| {
+                                                                    this.reclaim_and_refresh(cx);
+                                                                },
+                                                            ))
+                                                            .child("Reclaim Memory"),
+                                                    ),
+                                            ),
                                     ),
                             ),
                     ),

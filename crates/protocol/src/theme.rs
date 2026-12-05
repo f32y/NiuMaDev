@@ -198,7 +198,7 @@ pub struct AccentPreset {
 
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
     AccentPreset {
-        id: "#2563eb",
+        id: "#2f75c3",
         label: "Blue",
     },
     AccentPreset {
@@ -674,15 +674,15 @@ fn default_theme_file() -> CustomThemeFile {
         variants: ThemeVariants {
             light: Some(ThemeVariantConfig {
                 colors: ThemeColorPalette {
-                    bg_app: "#ffffff".to_string(),
-                    bg_sidebar: "#f7f8fa".to_string(),
+                    bg_app: "#f8f9fa".to_string(),
+                    bg_sidebar: "#f8f9fa".to_string(),
                     bg_panel: "#ffffff".to_string(),
-                    fg_primary: "#111827".to_string(),
-                    accent: "#2563eb".to_string(),
-                    bg_elevated: Some("#f3f4f6".to_string()),
-                    border_subtle: Some("#e5e7eb".to_string()),
-                    border_strong: Some("#d1d5db".to_string()),
-                    fg_muted: Some("#6b7280".to_string()),
+                    fg_primary: "#0a0a0c".to_string(),
+                    accent: "#2f75c3".to_string(),
+                    bg_elevated: Some("#f1f3f5".to_string()),
+                    border_subtle: Some("#e6e8ec".to_string()),
+                    border_strong: Some("#d5d9e0".to_string()),
+                    fg_muted: Some("#68707c".to_string()),
                     accent_fg: Some("#ffffff".to_string()),
                     accent_soft: None,
                     ok: Some("#16a34a".to_string()),
@@ -691,7 +691,7 @@ fn default_theme_file() -> CustomThemeFile {
                 },
                 code: Some(ThemeCodeConfig {
                     shiki_theme: Some("github-light".to_string()),
-                    bg: Some("#f7f8fa".to_string()),
+                    bg: Some("#f4f6f8".to_string()),
                 }),
                 diff: Some(ThemeDiffConfig {
                     add_bg: Some("rgba(22, 163, 74, 0.11)".to_string()),
@@ -702,21 +702,21 @@ fn default_theme_file() -> CustomThemeFile {
                     del_fg: Some("#b91c1c".to_string()),
                 }),
                 chrome: Some(ThemeChromeConfig {
-                    window_bg: Some("#ffffff".to_string()),
-                    title_bar_symbol: Some("#334155".to_string()),
+                    window_bg: Some("#f8f9fa".to_string()),
+                    title_bar_symbol: Some("#4b5563".to_string()),
                 }),
             }),
             dark: Some(ThemeVariantConfig {
                 colors: ThemeColorPalette {
-                    bg_app: "#0e1015".to_string(),
-                    bg_sidebar: "#13161d".to_string(),
-                    bg_panel: "#171b24".to_string(),
-                    fg_primary: "#eef1f7".to_string(),
-                    accent: "#3b82f6".to_string(),
-                    bg_elevated: Some("#1e2430".to_string()),
-                    border_subtle: Some("#262d3d".to_string()),
-                    border_strong: Some("#364055".to_string()),
-                    fg_muted: Some("#98a2b3".to_string()),
+                    bg_app: "#111317".to_string(),
+                    bg_sidebar: "#111317".to_string(),
+                    bg_panel: "#181b21".to_string(),
+                    fg_primary: "#f2f4f8".to_string(),
+                    accent: "#5b9bf0".to_string(),
+                    bg_elevated: Some("#232730".to_string()),
+                    border_subtle: Some("#282d37".to_string()),
+                    border_strong: Some("#383f4d".to_string()),
+                    fg_muted: Some("#8e96a4".to_string()),
                     accent_fg: Some("#ffffff".to_string()),
                     accent_soft: None,
                     ok: Some("#22c55e".to_string()),
@@ -725,7 +725,7 @@ fn default_theme_file() -> CustomThemeFile {
                 },
                 code: Some(ThemeCodeConfig {
                     shiki_theme: Some("github-dark".to_string()),
-                    bg: Some("#13161d".to_string()),
+                    bg: Some("#14171d".to_string()),
                 }),
                 diff: Some(ThemeDiffConfig {
                     add_bg: Some("rgba(34, 197, 94, 0.13)".to_string()),
@@ -736,7 +736,7 @@ fn default_theme_file() -> CustomThemeFile {
                     del_fg: Some("#f87171".to_string()),
                 }),
                 chrome: Some(ThemeChromeConfig {
-                    window_bg: Some("#0e1015".to_string()),
+                    window_bg: Some("#111317".to_string()),
                     title_bar_symbol: Some("#cbd5e1".to_string()),
                 }),
             }),
