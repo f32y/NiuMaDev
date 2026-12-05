@@ -1,24 +1,33 @@
 //! Single-process bridge connecting the GPUI foreground thread to SQLite storage and
 //! the Tokio-hosted `AppRuntime`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
 use nmt_protocol::chat::{ChatPatch, ChatPhase, ChatSnapshot, ViewCursor, ViewSlots};
 use nmt_protocol::id::{ChatId, ExternalChatId, WorkspaceId};
-use nmt_protocol::provider::ProviderConfig;
+use nmt_protocol::provider::{ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
+use nmt_protocol::trust::{
+    RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
+    WorkspaceTrustPrepareResult,
+};
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig, WorkspaceGitBranch};
+use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
 };
-use nmt_runtime::workspace::{GitBranchReader, WorkspaceFileIndex, read_git_branch_for_dir};
+use nmt_runtime::workspace::{
+    GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceTrustEnvOptions,
+    approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust, read_git_branch_for_dir,
+};
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
@@ -54,6 +63,7 @@ pub struct HydratedShellState {
 
 struct RuntimeBridgeInner {
     data_dir: Option<PathBuf>,
+    trust_agent_home: Option<PathBuf>,
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
@@ -94,7 +104,7 @@ impl RuntimeBridge {
         let html_renders = HtmlRenderStore::open(data_dir.join("html-renders"))
             .context("failed to open html render store directory")?;
 
-        Self::from_parts(Some(data_dir), db, blobs, html_renders, None)
+        Self::from_parts(Some(data_dir), None, db, blobs, html_renders, None)
     }
 
     /// Opens an in-memory SQLite database backed by `scratch_dir` for fast isolated tests.
@@ -112,12 +122,21 @@ impl RuntimeBridge {
         let db = SqliteDatabase::open_in_memory().context("failed to open in-memory SQLite")?;
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
+        let trust_agent_home = Some(scratch_dir.join("agent-home"));
 
-        Self::from_parts(None, db, blobs, html_renders, client_factory)
+        Self::from_parts(
+            None,
+            trust_agent_home,
+            db,
+            blobs,
+            html_renders,
+            client_factory,
+        )
     }
 
     fn from_parts(
         data_dir: Option<PathBuf>,
+        trust_agent_home: Option<PathBuf>,
         db: SqliteDatabase,
         blobs: BlobStore,
         html_renders: HtmlRenderStore,
@@ -128,6 +147,7 @@ impl RuntimeBridge {
         Ok(Self {
             inner: Arc::new(RuntimeBridgeInner {
                 data_dir,
+                trust_agent_home,
                 db: Arc::new(Mutex::new(db)),
                 blobs: Arc::new(blobs),
                 html_renders: Arc::new(html_renders),
@@ -650,6 +670,124 @@ impl RuntimeBridge {
         active.resume_queue()?;
 
         Ok(())
+    }
+
+    pub fn respond_permission(
+        &self,
+        chat_id: &ChatId,
+        permission_request_id: &str,
+        decision: PermissionDecision,
+    ) -> Result<()> {
+        let runtime = self.runtime().context("runtime is not ready")?;
+
+        runtime
+            .respond_permission(chat_id, permission_request_id, decision)
+            .map_err(|err| anyhow!("{err}"))
+    }
+
+    pub fn respond_question(
+        &self,
+        chat_id: &ChatId,
+        question_request_id: &str,
+        decision: QuestionDecision,
+    ) -> Result<()> {
+        let runtime = self.runtime().context("runtime is not ready")?;
+
+        runtime
+            .respond_question(chat_id, question_request_id, decision)
+            .map_err(|err| anyhow!("{err}"))
+    }
+
+    pub fn respond_url(
+        &self,
+        chat_id: &ChatId,
+        elicitation_request_id: &str,
+        decision: UrlDecision,
+    ) -> Result<()> {
+        let runtime = self.runtime().context("runtime is not ready")?;
+
+        runtime
+            .respond_url(chat_id, elicitation_request_id, decision)
+            .map_err(|err| anyhow!("{err}"))
+    }
+
+    pub fn prepare_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider_kind: ProviderKind,
+        global_auto_pre_trust: bool,
+    ) -> WorkspaceTrustPrepareResult {
+        let stored_trust = self
+            .inner
+            .db
+            .lock()
+            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .ok()
+            .flatten();
+
+        let env_opts = self.trust_env_options();
+
+        prepare_workspace_pre_trust(
+            workspace,
+            provider_kind,
+            global_auto_pre_trust,
+            stored_trust.as_ref(),
+            &env_opts,
+        )
+    }
+
+    pub fn approve_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider_kind: ProviderKind,
+        global_auto_pre_trust: bool,
+        bundle_hash: String,
+        files: Vec<RepoScriptFileDigest>,
+        mode: RepoScriptApprovalMode,
+    ) -> WorkspaceTrustApproveResult {
+        let existing = self
+            .inner
+            .db
+            .lock()
+            .get_repo_script_trust(&workspace.id, WORKSPACE_PRETRUST_TARGET_KEY)
+            .ok()
+            .flatten();
+
+        let env_opts = self.trust_env_options();
+        let db = Arc::clone(&self.inner.db);
+
+        approve_workspace_scripts_and_pre_trust(
+            workspace,
+            Some(provider_kind),
+            global_auto_pre_trust,
+            existing.as_ref(),
+            bundle_hash,
+            files,
+            mode,
+            now_ms(),
+            |record| {
+                let _ = db.lock().upsert_repo_script_trust(record);
+            },
+            &env_opts,
+        )
+    }
+
+    fn trust_env_options(&self) -> WorkspaceTrustEnvOptions {
+        if let Some(agent_home) = &self.inner.trust_agent_home {
+            let mut env_map = BTreeMap::new();
+
+            env_map.insert("HOME".to_string(), agent_home.to_string_lossy().to_string());
+
+            WorkspaceTrustEnvOptions {
+                agent_home: Some(agent_home.clone()),
+                env: env_map,
+            }
+        } else {
+            WorkspaceTrustEnvOptions {
+                agent_home: None,
+                env: env::vars().collect(),
+            }
+        }
     }
 
     /// Reads the Git branch for `cwd` once on GPUI's background executor without spawning a subprocess.

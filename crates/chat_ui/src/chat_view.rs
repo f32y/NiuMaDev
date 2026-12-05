@@ -523,15 +523,38 @@ impl ChatView {
             return None;
         }
 
+        let waiting_input = self
+            .slots
+            .pending_questions
+            .as_ref()
+            .is_some_and(|list| !list.is_empty())
+            || self
+                .slots
+                .pending_url_elicitations
+                .as_ref()
+                .is_some_and(|list| !list.is_empty());
+
+        let waiting_approval = self.slots.phase == ChatPhase::AwaitingPermission
+            || !self.slots.pending_permissions.is_empty()
+            || waiting_input;
+
         Some(PendingStatusInput {
             label: self.pending_status_label.clone(),
             started_at_ms: self.effective_turn_started_at_ms(),
             stopping: self.slots.phase == ChatPhase::Cancelling,
+            waiting_approval,
+            waiting_input,
         })
     }
 
+    fn should_tick_elapsed(&self) -> bool {
+        self.is_turn_active()
+            && self.slots.phase != ChatPhase::AwaitingPermission
+            && self.slots.pending_permissions.is_empty()
+    }
+
     fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
-        if !self.is_turn_active() {
+        if !self.should_tick_elapsed() {
             self.elapsed_ticker = None;
 
             return;
@@ -547,7 +570,7 @@ impl ChatView {
 
                 let keep_running = this
                     .update(cx, |this, cx| {
-                        if !this.is_turn_active() {
+                        if !this.should_tick_elapsed() {
                             this.elapsed_ticker = None;
 
                             return false;
@@ -877,19 +900,33 @@ impl ChatView {
                 if self.slots.plan != *plan {
                     self.slots.plan = plan.clone();
                     summary.items_changed = true;
+                    summary.composer_slots_changed = true;
                 }
             }
             ViewSlotPatch::PendingPermissions(perms) => {
-                self.slots.pending_permissions = perms.clone();
-                summary.composer_slots_changed = true;
+                if self.slots.pending_permissions != *perms {
+                    self.slots.pending_permissions = perms.clone();
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::PendingQuestions(questions) => {
-                self.slots.pending_questions = Some(questions.clone());
-                summary.composer_slots_changed = true;
+                let next = Some(questions.clone());
+
+                if self.slots.pending_questions != next {
+                    self.slots.pending_questions = next;
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::PendingUrlElicitations(urls) => {
-                self.slots.pending_url_elicitations = Some(urls.clone());
-                summary.composer_slots_changed = true;
+                let next = Some(urls.clone());
+
+                if self.slots.pending_url_elicitations != next {
+                    self.slots.pending_url_elicitations = next;
+                    summary.items_changed = true;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::Usage(usage) => {
                 if self.slots.usage != *usage {
@@ -1323,29 +1360,56 @@ impl ChatView {
             PreparedRow::SubagentGroup(group) => render_subagent_group_row(group, cx),
             PreparedRow::BackgroundTaskGroup(group) => render_background_task_group_row(group, cx),
             PreparedRow::PendingStatus(status) => {
-                let label = if status.stopping {
-                    tr!(cx, "chat.stopping")
-                } else if let Some(custom) = &status.label {
-                    custom.clone()
-                } else if let Some(started_at) = status.started_at_ms {
-                    let duration = format_elapsed_duration(now_ms().saturating_sub(started_at));
+                if status.waiting_approval {
+                    let theme = cx.theme();
 
-                    tr!(cx, "chat.working_for", duration = duration)
+                    let (icon, label, color) = if status.waiting_input {
+                        (IconName::Info, tr!(cx, "chat.waiting_input"), theme.accent)
+                    } else {
+                        (
+                            IconName::Shield,
+                            tr!(cx, "chat.phase_waiting_approval"),
+                            theme.warn,
+                        )
+                    };
+
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .min_h(px(24.0))
+                        .my(px(6.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(Icon::new(icon).size(px(13.0)).color(color))
+                        .child(label)
+                        .into_any_element()
                 } else {
-                    tr!(cx, "chat.working")
-                };
+                    let label = if status.stopping {
+                        tr!(cx, "chat.stopping")
+                    } else if let Some(custom) = &status.label {
+                        custom.clone()
+                    } else if let Some(started_at) = status.started_at_ms {
+                        let duration = format_elapsed_duration(now_ms().saturating_sub(started_at));
 
-                div()
-                    .flex()
-                    .items_center()
-                    .min_h(px(24.0))
-                    .my(px(6.0))
-                    .child(
-                        ShimmerText::new(status.key.clone(), label)
-                            .active(true)
-                            .font_size(px(13.0)),
-                    )
-                    .into_any_element()
+                        tr!(cx, "chat.working_for", duration = duration)
+                    } else {
+                        tr!(cx, "chat.working")
+                    };
+
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(24.0))
+                        .my(px(6.0))
+                        .child(
+                            ShimmerText::new(status.key.clone(), label)
+                                .active(true)
+                                .font_size(px(13.0)),
+                        )
+                        .into_any_element()
+                }
             }
         };
 

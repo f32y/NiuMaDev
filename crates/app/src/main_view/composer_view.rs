@@ -2,6 +2,7 @@
 //! selectors, context usage ring, send/stop circular button, and queued prompts stack.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -9,7 +10,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::chat::{
-    ChatConfigOption, ChatPhase, ContextUsage, QueuePauseReason, QueuedPromptItem, ViewSlots,
+    ChatConfigOption, ChatPhase, ContextUsage, PermissionPrompt, PlanStep, QuestionPrompt,
+    QueuePauseReason, QueuedPromptItem, UrlPrompt, ViewSlots,
 };
 use nmt_protocol::id::ProviderId;
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
@@ -17,6 +19,7 @@ use nmt_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
     SendShortcut,
 };
+use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, ContextUsageRing, Icon, IconName,
     OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, Select, SelectAlign,
@@ -24,18 +27,40 @@ use nmt_ui::{
     tooltip_text, tr,
 };
 
+use super::prompt_cards::{
+    QuestionCardHandlers, QuestionDraftState, estimate_prompt_stack_height, render_permission_card,
+    render_plan_bar, render_question_card, render_url_card,
+};
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::shortcuts::send_shortcut_label;
 
 #[derive(Clone, Debug)]
 pub enum ComposerEvent {
-    SubmitPrompt { text: String, steer: bool },
+    SubmitPrompt {
+        text: String,
+        steer: bool,
+    },
     CancelTurn,
     SelectProvider(ProviderId),
-    SetConfigOption { config_id: String, value: String },
+    SetConfigOption {
+        config_id: String,
+        value: String,
+    },
     SetMode(String),
     RemoveQueuedPrompt(String),
     ResumeQueue,
+    RespondPermission {
+        request_id: String,
+        decision: PermissionDecision,
+    },
+    RespondQuestion {
+        request_id: String,
+        decision: QuestionDecision,
+    },
+    RespondUrl {
+        request_id: String,
+        decision: UrlDecision,
+    },
     HeightChanged(Pixels),
 }
 
@@ -49,6 +74,10 @@ pub struct ComposerSessionState {
     pub usage: Option<ContextUsage>,
     pub queued_prompts: Vec<QueuedPromptItem>,
     pub queue_paused_reason: Option<QueuePauseReason>,
+    pub pending_permissions: Vec<PermissionPrompt>,
+    pub pending_questions: Vec<QuestionPrompt>,
+    pub pending_url_elicitations: Vec<UrlPrompt>,
+    pub plan: Vec<PlanStep>,
     pub last_error: Option<String>,
 }
 
@@ -68,6 +97,10 @@ impl ComposerSessionState {
             usage: slots.usage,
             queued_prompts: slots.queued_prompts.clone().unwrap_or_default(),
             queue_paused_reason: slots.queue_paused_reason,
+            pending_permissions: slots.pending_permissions.clone(),
+            pending_questions: slots.pending_questions.clone().unwrap_or_default(),
+            pending_url_elicitations: slots.pending_url_elicitations.clone().unwrap_or_default(),
+            plan: slots.plan.clone(),
             last_error: slots.last_error.clone(),
         }
     }
@@ -87,6 +120,8 @@ pub(crate) struct ComposerView {
     session: ComposerSessionState,
     input: Entity<TextAreaView>,
     dropdown: AnimatedPresence<ActiveDropdown>,
+    question_draft: Option<QuestionDraftState>,
+    plan_expanded: bool,
     last_reported_height: Pixels,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
@@ -164,6 +199,7 @@ impl ComposerView {
         let initial_height = compute_composer_height(
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
+            false,
         );
 
         Self {
@@ -171,6 +207,8 @@ impl ComposerView {
             session: ComposerSessionState::default(),
             input,
             dropdown: AnimatedPresence::closed(),
+            question_draft: None,
+            plan_expanded: false,
             last_reported_height: initial_height,
             render_count: Cell::new(0),
             _subscriptions: vec![input_sub, store_sub, theme_sub, locale_sub],
@@ -178,7 +216,11 @@ impl ComposerView {
     }
 
     pub fn desired_height(&self, cx: &App) -> Pixels {
-        compute_composer_height(self.input.read(cx).desired_height(), &self.session)
+        compute_composer_height(
+            self.input.read(cx).desired_height(),
+            &self.session,
+            self.plan_expanded,
+        )
     }
 
     fn report_height_if_changed(&mut self, cx: &mut Context<Self>) {
@@ -221,10 +263,137 @@ impl ComposerView {
         if self.session != next {
             self.session = next;
 
+            self.sync_question_draft(cx);
+
+            if self.session.plan.is_empty() {
+                self.plan_expanded = false;
+            }
+
             self.report_height_if_changed(cx);
 
             cx.notify();
         }
+    }
+
+    fn sync_question_draft(&mut self, cx: &mut Context<Self>) {
+        match self.session.pending_questions.first() {
+            Some(prompt) => {
+                let needs_init = self
+                    .question_draft
+                    .as_ref()
+                    .is_none_or(|draft| draft.request_id() != prompt.question_request_id);
+
+                if needs_init {
+                    self.question_draft = Some(QuestionDraftState::new(prompt, cx));
+                }
+            }
+            None => {
+                self.question_draft = None;
+            }
+        }
+    }
+
+    fn toggle_plan_expanded(&mut self, cx: &mut Context<Self>) {
+        self.plan_expanded = !self.plan_expanded;
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+    }
+
+    fn render_active_prompt_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if let Some(prompt) = self.session.pending_permissions.first() {
+            let entity = cx.entity().clone();
+
+            return Some(render_permission_card(
+                prompt,
+                self.session.pending_permissions.len(),
+                Rc::new(move |request_id, decision, _window, cx| {
+                    entity.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::RespondPermission {
+                            request_id,
+                            decision,
+                        });
+                    });
+                }),
+                cx,
+            ));
+        }
+
+        if let Some(prompt) = self.session.pending_questions.first()
+            && let Some(draft) = &self.question_draft
+        {
+            let entity_single = cx.entity().clone();
+            let entity_multi = cx.entity().clone();
+            let entity_bool = cx.entity().clone();
+            let entity_resp = cx.entity().clone();
+
+            let handlers = QuestionCardHandlers {
+                on_select_single: Rc::new(move |field_id, option_id, _window, cx| {
+                    entity_single.update(cx, |this, cx| {
+                        if let Some(draft) = this.question_draft.as_mut() {
+                            draft.select_single(&field_id, option_id);
+                        }
+
+                        cx.notify();
+                    });
+                }),
+                on_toggle_multi: Rc::new(move |field_id, option_id, max_items, _window, cx| {
+                    entity_multi.update(cx, |this, cx| {
+                        if let Some(draft) = this.question_draft.as_mut() {
+                            draft.toggle_multi(&field_id, &option_id, max_items);
+                        }
+
+                        cx.notify();
+                    });
+                }),
+                on_set_boolean: Rc::new(move |field_id, val, _window, cx| {
+                    entity_bool.update(cx, |this, cx| {
+                        if let Some(draft) = this.question_draft.as_mut() {
+                            draft.set_boolean(&field_id, val);
+                        }
+
+                        cx.notify();
+                    });
+                }),
+                on_respond: Rc::new(move |request_id, decision, _window, cx| {
+                    entity_resp.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::RespondQuestion {
+                            request_id,
+                            decision,
+                        });
+                    });
+                }),
+            };
+
+            return Some(render_question_card(
+                prompt,
+                self.session.pending_questions.len(),
+                draft,
+                handlers,
+                cx,
+            ));
+        }
+
+        if let Some(prompt) = self.session.pending_url_elicitations.first() {
+            let entity = cx.entity().clone();
+
+            return Some(render_url_card(
+                prompt,
+                self.session.pending_url_elicitations.len(),
+                Rc::new(move |request_id, decision, _window, cx| {
+                    entity.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::RespondUrl {
+                            request_id,
+                            decision,
+                        });
+                    });
+                }),
+                cx,
+            ));
+        }
+
+        None
     }
 
     pub fn submit_current(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -734,6 +903,27 @@ impl Render for ComposerView {
             ChatWidthPreference::Full => {}
         }
 
+        if let Some(prompt_card) = self.render_active_prompt_card(cx) {
+            column = column.child(prompt_card);
+        }
+
+        if let Some(plan_bar) = render_plan_bar(
+            &self.session.plan,
+            self.plan_expanded,
+            {
+                let entity = cx.entity().clone();
+
+                Rc::new(move |_window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.toggle_plan_expanded(cx);
+                    });
+                })
+            },
+            cx,
+        ) {
+            column = column.child(plan_bar);
+        }
+
         if let Some(error_msg) = &self.session.last_error
             && !error_msg.trim().is_empty()
         {
@@ -820,9 +1010,21 @@ fn find_config_option<'a>(
         })
 }
 
-fn compute_composer_height(textarea_height: Pixels, session: &ComposerSessionState) -> Pixels {
+fn compute_composer_height(
+    textarea_height: Pixels,
+    session: &ComposerSessionState,
+    plan_expanded: bool,
+) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
     let mut height = 52.0 + f32::from(textarea_height);
+
+    height += estimate_prompt_stack_height(
+        &session.pending_permissions,
+        &session.pending_questions,
+        &session.pending_url_elicitations,
+        &session.plan,
+        plan_expanded,
+    );
 
     if session
         .last_error

@@ -95,6 +95,7 @@ pub struct WorkGroupRow {
     pub key: SharedString,
     pub turn: u32,
     pub streaming: bool,
+    pub waiting_approval: bool,
     pub outcome: Option<TurnOutcome>,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
@@ -171,6 +172,8 @@ pub struct PendingStatusInput {
     pub label: Option<SharedString>,
     pub started_at_ms: Option<u64>,
     pub stopping: bool,
+    pub waiting_approval: bool,
+    pub waiting_input: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +182,8 @@ pub struct PendingStatusRow {
     pub label: Option<SharedString>,
     pub started_at_ms: Option<u64>,
     pub stopping: bool,
+    pub waiting_approval: bool,
+    pub waiting_input: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -549,6 +554,9 @@ impl TranscriptGrouper {
                         && !has_following_content
                         && pending_users.is_empty();
 
+                    let group_waiting_approval = is_active_tail
+                        && pending_status.is_some_and(|status| status.waiting_approval);
+
                     let group_outcome = (!has_following_content).then_some(turn_outcome).flatten();
 
                     let cached = build_or_reuse_work_group(
@@ -556,6 +564,7 @@ impl TranscriptGrouper {
                         item_turn,
                         next_item_ts,
                         is_active_tail,
+                        group_waiting_approval,
                         group_outcome,
                         show_plan_done,
                         show_plan_total,
@@ -683,6 +692,8 @@ impl TranscriptGrouper {
             status.label.hash(&mut hasher);
             status.started_at_ms.hash(&mut hasher);
             status.stopping.hash(&mut hasher);
+            status.waiting_approval.hash(&mut hasher);
+            status.waiting_input.hash(&mut hasher);
 
             let fp = hasher.finish();
 
@@ -696,6 +707,8 @@ impl TranscriptGrouper {
                     label: status.label.clone(),
                     started_at_ms: status.started_at_ms,
                     stopping: status.stopping,
+                    waiting_approval: status.waiting_approval,
+                    waiting_input: status.waiting_input,
                 }))
             };
 
@@ -966,6 +979,7 @@ fn build_or_reuse_work_group(
     turn: u32,
     next_item_ts: Option<u64>,
     is_active_tail: bool,
+    waiting_approval: bool,
     outcome: Option<TurnOutcome>,
     plan_completed: usize,
     plan_total: usize,
@@ -979,6 +993,7 @@ fn build_or_reuse_work_group(
     turn.hash(&mut hasher);
     next_item_ts.hash(&mut hasher);
     is_active_tail.hash(&mut hasher);
+    waiting_approval.hash(&mut hasher);
     outcome.map(|status| status as u8).hash(&mut hasher);
     plan_completed.hash(&mut hasher);
     plan_total.hash(&mut hasher);
@@ -1054,6 +1069,7 @@ fn build_or_reuse_work_group(
         key: key.clone(),
         turn,
         streaming,
+        waiting_approval: streaming && waiting_approval,
         outcome,
         started_at_ms,
         ended_at_ms,

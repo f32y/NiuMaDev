@@ -3,6 +3,7 @@
 
 mod composer_view;
 mod content_view;
+mod prompt_cards;
 mod quick_search_dialog;
 mod settings_dialog;
 mod sidebar_view;

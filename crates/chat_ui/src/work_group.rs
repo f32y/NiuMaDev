@@ -54,7 +54,18 @@ pub fn render_work_group(
 
     let elapsed_label = format_elapsed_duration(elapsed_ms);
 
-    let header_title: AnyElement = if row.streaming {
+    let header_title: AnyElement = if row.streaming && row.waiting_approval {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.warn)
+            .child(Icon::new(IconName::Shield).size(px(13.0)).color(theme.warn))
+            .child(tr!(cx, "chat.phase_waiting_approval"))
+            .into_any_element()
+    } else if row.streaming {
         let label = tr!(cx, "chat.working_for", duration = elapsed_label);
 
         ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)

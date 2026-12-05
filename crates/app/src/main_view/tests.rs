@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,23 +9,27 @@ use gpui::{
 use gpui_tokio::Tokio;
 use nmt_chat_ui::PreparedRow;
 use nmt_protocol::chat::{
-    AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UserMessageItem,
-    ViewCursor, ViewOp, ViewSlots,
+    AssistantMessageItem, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, PermissionOption,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt,
+    UserMessageItem, ViewCursor, ViewOp, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ToolCallId, TranscriptItemId};
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, PromptOutcome, PromptStopReason, PromptSubmission, SharedAgentClient,
-    ToolCallUpdateData,
+    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
+    QuestionDecision, SharedAgentClient, ToolCallUpdateData, UrlDecision,
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
 use nmt_ui::{ActiveLocale, ActiveTheme, OverlayMotion};
+use parking_lot::Mutex;
+use serde_json::Value;
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 
 use crate::app_store::{
@@ -1628,5 +1633,660 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     assert!(
         store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
         "clicking workspace header label should still collapse the workspace list"
+    );
+}
+
+#[derive(Default)]
+struct InteractiveOutcomes {
+    permission: Option<PermissionDecision>,
+    question: Option<QuestionDecision>,
+    url: Option<UrlDecision>,
+    prompt_count: usize,
+}
+
+struct MockInteractiveClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    outcomes: Arc<Mutex<InteractiveOutcomes>>,
+}
+
+impl AgentClient for MockInteractiveClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                agent_name: Some("InteractiveMock".to_string()),
+                agent_version: Some("1.0".to_string()),
+                capabilities: ClientCapabilities::default(),
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("ext-interactive-1"),
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let tx = self.events_tx.clone();
+        let outcomes = Arc::clone(&self.outcomes);
+
+        Box::pin(async move {
+            outcomes.lock().prompt_count += 1;
+
+            let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                PlanStep {
+                    content: "Inspect command".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Await confirmation".to_string(),
+                    status: PlanStepStatus::InProgress,
+                    priority: None,
+                },
+            ]));
+
+            let _ = tx.send(ClientEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from("tc-perm-1"),
+                name: "run_command".to_string(),
+                title: "ls -la".to_string(),
+                tool_kind: ToolCallKind::Execute,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+            });
+
+            // 1. Permission approval roundtrip.
+            let (perm_tx, perm_rx) = oneshot::channel();
+
+            let _ = tx.send(ClientEvent::PermissionRequested {
+                prompt: PermissionPrompt {
+                    permission_request_id: "perm-req-1".to_string(),
+                    tool_call_id: ToolCallId::from("tc-perm-1"),
+                    title: "Run ls -la".to_string(),
+                    tool_kind: ToolCallKind::Execute,
+                    is_question: false,
+                    raw_input_preview: Some("ls -la".to_string()),
+                    options: vec![
+                        PermissionOption {
+                            option_id: "allow_once".to_string(),
+                            name: "Allow once".to_string(),
+                            kind: PermissionOptionKind::AllowOnce,
+                            warning: None,
+                        },
+                        PermissionOption {
+                            option_id: "reject_once".to_string(),
+                            name: "Deny".to_string(),
+                            kind: PermissionOptionKind::RejectOnce,
+                            warning: None,
+                        },
+                    ],
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: perm_tx,
+            });
+
+            let perm_decision = perm_rx.await.unwrap_or(PermissionDecision::Cancelled);
+
+            outcomes.lock().permission = Some(perm_decision);
+
+            // 2. Question form roundtrip.
+            let (q_tx, q_rx) = oneshot::channel();
+
+            let _ = tx.send(ClientEvent::QuestionRequested {
+                prompt: QuestionPrompt {
+                    question_request_id: "q-req-1".to_string(),
+                    source: QuestionPromptSource::ElicitationForm,
+                    tool_call_id: None,
+                    message: Some("Choose deployment target".to_string()),
+                    questions: vec![QuestionField {
+                        id: "target".to_string(),
+                        header: Some("Target".to_string()),
+                        prompt: "Select environment".to_string(),
+                        input_kind: QuestionFieldKind::SingleSelect,
+                        options: vec![
+                            QuestionOption {
+                                id: "staging".to_string(),
+                                label: "Staging".to_string(),
+                                description: Some("Safe preview".to_string()),
+                                recommended: Some(true),
+                            },
+                            QuestionOption {
+                                id: "prod".to_string(),
+                                label: "Production".to_string(),
+                                description: None,
+                                recommended: None,
+                            },
+                        ],
+                        required: true,
+                        allow_other: false,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    }],
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: q_tx,
+            });
+
+            let q_decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
+
+            outcomes.lock().question = Some(q_decision);
+
+            // 3. URL elicitation roundtrip.
+            let (url_tx, url_rx) = oneshot::channel();
+
+            let _ = tx.send(ClientEvent::UrlRequested {
+                prompt: UrlPrompt {
+                    elicitation_request_id: "url-req-1".to_string(),
+                    elicitation_id: "elicit-1".to_string(),
+                    tool_call_id: None,
+                    message: "Authorize OAuth sign-in".to_string(),
+                    url: "https://example.com/oauth".to_string(),
+                    display_host: "example.com".to_string(),
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: url_tx,
+            });
+
+            let url_decision = url_rx.await.unwrap_or(UrlDecision::Cancelled);
+
+            outcomes.lock().url = Some(url_decision);
+
+            let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from("tc-perm-1"),
+                name: None,
+                title: None,
+                tool_kind: None,
+                status: Some(ToolCallStatus::Completed),
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                output_text: Some("ok".to_string()),
+                exit_code: Some(0),
+            }));
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                delta: "All interactive prompts handled.".to_string(),
+            });
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _config_id: String,
+        _value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct MockInteractiveFactory {
+    outcomes: Arc<Mutex<InteractiveOutcomes>>,
+}
+
+impl AgentClientFactory for MockInteractiveFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let outcomes = Arc::clone(&self.outcomes);
+
+        Box::pin(async move {
+            let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+            let client: SharedAgentClient = Arc::new(MockInteractiveClient {
+                events_tx,
+                outcomes,
+            });
+
+            Ok((client, events_rx))
+        })
+    }
+}
+
+#[gpui::test]
+async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let outcomes = Arc::new(Mutex::new(InteractiveOutcomes::default()));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        dir.path(),
+        Some(Arc::new(MockInteractiveFactory {
+            outcomes: Arc::clone(&outcomes),
+        })),
+    )
+    .expect("open interactive runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(bridge.runtime().is_some());
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Interactive".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Prompts".to_string()), cx)
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Run interactive flow", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    // Wait for PermissionPrompt card + PlanBar to render.
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("permission-prompt-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("permission-prompt-card").is_some(),
+        "PermissionPromptCard must appear when AwaitingPermission"
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-plan-bar").is_some(),
+        "PlanBar must appear once PlanUpdated arrives"
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-plan-steps").is_none(),
+        "PlanBar step list must be unmounted while collapsed"
+    );
+
+    // Toggle PlanBar open and closed.
+    let plan_toggle = visual_cx
+        .debug_bounds("composer-plan-toggle")
+        .expect("plan toggle bounds");
+
+    visual_cx.simulate_click(plan_toggle.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-plan-steps").is_some());
+
+    let plan_toggle_open = visual_cx
+        .debug_bounds("composer-plan-toggle")
+        .expect("plan toggle open bounds");
+
+    visual_cx.simulate_click(plan_toggle_open.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-plan-steps").is_none());
+
+    // Verify WorkGroup reports waiting_approval while permission is pending.
+    let waiting_flag = view.read_with(visual_cx, |v, cx| {
+        let chat = v
+            .workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat");
+
+        chat.read(cx)
+            .rows()
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(wg) if wg.waiting_approval))
+    });
+
+    assert!(
+        waiting_flag,
+        "WorkGroup must show waiting_approval while permission is pending"
+    );
+
+    // Approve permission via the Allow once button.
+    let allow_bounds = visual_cx
+        .debug_bounds("permission-opt:allow_once")
+        .expect("allow_once button bounds");
+
+    visual_cx.simulate_click(allow_bounds.center(), Modifiers::none());
+
+    // Wait for QuestionPrompt card to appear.
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("question-prompt-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(visual_cx.debug_bounds("question-prompt-card").is_some());
+
+    assert_eq!(
+        outcomes.lock().permission,
+        Some(PermissionDecision::Selected {
+            option_id: "allow_once".to_string(),
+        })
+    );
+
+    // Select Production option and submit.
+    let prod_bounds = visual_cx
+        .debug_bounds("question-opt:target:prod")
+        .expect("prod radio bounds");
+
+    visual_cx.simulate_click(prod_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let submit_bounds = visual_cx
+        .debug_bounds("question-submit-btn")
+        .expect("question submit bounds");
+
+    visual_cx.simulate_click(submit_bounds.center(), Modifiers::none());
+
+    // Wait for UrlPrompt card to appear.
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("url-prompt-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(visual_cx.debug_bounds("url-prompt-card").is_some());
+
+    let mut expected_answers = BTreeMap::new();
+
+    expected_answers.insert("target".to_string(), Value::String("prod".to_string()));
+
+    assert_eq!(
+        outcomes.lock().question,
+        Some(QuestionDecision::Accepted {
+            answers: expected_answers,
+        })
+    );
+
+    // Decline URL prompt and verify turn completes cleanly.
+    let decline_bounds = visual_cx
+        .debug_bounds("url-decline-btn")
+        .expect("url decline bounds");
+
+    visual_cx.simulate_click(decline_bounds.center(), Modifiers::none());
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        let done = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|chat| chat.read(cx).slots().phase == ChatPhase::Ready)
+        });
+
+        if done && outcomes.lock().url.is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(outcomes.lock().url, Some(UrlDecision::Declined));
+    assert!(visual_cx.debug_bounds("url-prompt-card").is_none());
+}
+
+#[gpui::test]
+async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::write(
+        project_dir.path().join(".mcp.json"),
+        "{\"mcpServers\":{\"local\":{\"command\":\"node\"}}}\n",
+    )
+    .expect("write .mcp.json");
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(MockStreamingFactory)),
+    )
+    .expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("ScriptedRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Trust Check".to_string()),
+                cx,
+            )
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Hello scripted repo", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:workspace-trust-modal")
+            .is_some(),
+        "WorkspaceTrust modal must open when repo contains unapproved .mcp.json"
+    );
+
+    let approve_bounds = visual_cx
+        .debug_bounds("trust-approve-btn")
+        .expect("approve trust button bounds");
+
+    visual_cx.simulate_click(approve_bounds.center(), Modifiers::none());
+
+    // Wait for deferred prompt submission to complete its streamed turn.
+    let mut completed = false;
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        completed = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|chat| {
+                    chat.read(cx)
+                        .rows()
+                        .iter()
+                        .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                })
+        });
+
+        if completed {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        completed,
+        "approving WorkspaceTrust modal must dispatch the deferred prompt and complete the turn"
     );
 }

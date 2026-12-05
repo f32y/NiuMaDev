@@ -5,24 +5,31 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, px,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window,
+    div, px,
 };
 use nmt_chat_ui::{ChatView, ChatViewEvent};
 use nmt_protocol::chat::{ChatPatch, ChatPhase};
-use nmt_protocol::id::{ChatId, ProviderId};
+use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmt_protocol::provider::ProviderConfig;
+use nmt_protocol::trust::{
+    RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
+};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
-    ActiveTheme, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas, PaneSlot,
-    Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
+    ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas,
+    OverlayMotion, PaneSlot, Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
+use super::prompt_cards::{PendingTrustApproval, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary};
@@ -48,6 +55,7 @@ pub(crate) struct WorkspaceView {
     cached_views: HashMap<ChatId, CachedChatEntry>,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
+    pending_trust: AnimatedPresence<PendingTrustApproval>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,6 +104,7 @@ impl WorkspaceView {
             cached_views: HashMap::new(),
             active_chat_id: None,
             last_git_cwd: None,
+            pending_trust: AnimatedPresence::closed(),
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, composer_sub, theme_sub, locale_sub],
         };
@@ -626,40 +635,48 @@ impl WorkspaceView {
                     composer.clear_draft(window, cx);
                 });
 
-                let overlays = self.overlays.downgrade();
-                let store_weak = self.store.downgrade();
-                let chat_id_for_err = chat.chat_id.clone();
-                let prompt_text = text.clone();
+                if !is_live && let Some(workspace) = self.last_slice.active_workspace.clone() {
+                    let auto_pre_trust =
+                        self.store.read(cx).preferences().auto_pre_trust_workspaces;
 
-                bridge.submit_prompt(
+                    if let WorkspaceTrustPrepareResult::NeedsApproval {
+                        bundle_hash,
+                        previously_approved,
+                        files,
+                        ..
+                    } =
+                        bridge.prepare_workspace_trust(&workspace, provider.kind(), auto_pre_trust)
+                    {
+                        self.pending_trust.open(
+                            PendingTrustApproval {
+                                workspace,
+                                chat_id: chat.chat_id,
+                                workspace_id: chat.workspace_id,
+                                provider,
+                                text: text.clone(),
+                                steer: *steer,
+                                optimistic_entry,
+                                bundle_hash,
+                                previously_approved,
+                                files,
+                            },
+                            cx,
+                        );
+
+                        cx.notify();
+
+                        return;
+                    }
+                }
+
+                self.dispatch_prompt_submission(
                     chat.chat_id,
                     chat.workspace_id,
                     provider,
-                    prompt_text,
+                    text.clone(),
                     *steer,
+                    optimistic_entry,
                     cx,
-                    move |result, async_cx| {
-                        if let Err(err) = result {
-                            if let Some((pane_weak, optimistic_id)) = optimistic_entry {
-                                let _ = pane_weak.update(async_cx, |pane, cx| {
-                                    pane.rollback_optimistic_user_message(&optimistic_id, cx);
-                                });
-                            }
-
-                            let _ = store_weak.update(async_cx, |store, cx| {
-                                store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
-                            });
-
-                            let _ = overlays.update(async_cx, |overlays, cx| {
-                                overlays.push_toast(
-                                    ToastTone::Error,
-                                    "Failed to send message",
-                                    Some(SharedString::from(err)),
-                                    cx,
-                                );
-                            });
-                        }
-                    },
                 );
             }
             ComposerEvent::CancelTurn => {
@@ -773,7 +790,204 @@ impl WorkspaceView {
                     });
                 }
             }
+            ComposerEvent::RespondPermission {
+                request_id,
+                decision,
+            } => {
+                if let Some(chat_id) = &self.active_chat_id
+                    && let Err(err) = self.store.read(cx).bridge().respond_permission(
+                        chat_id,
+                        request_id,
+                        decision.clone(),
+                    )
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to submit approval",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ComposerEvent::RespondQuestion {
+                request_id,
+                decision,
+            } => {
+                if let Some(chat_id) = &self.active_chat_id
+                    && let Err(err) = self.store.read(cx).bridge().respond_question(
+                        chat_id,
+                        request_id,
+                        decision.clone(),
+                    )
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to submit response",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ComposerEvent::RespondUrl {
+                request_id,
+                decision,
+            } => {
+                if let Some(chat_id) = &self.active_chat_id
+                    && let Err(err) = self
+                        .store
+                        .read(cx)
+                        .bridge()
+                        .respond_url(chat_id, request_id, *decision)
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to respond to link request",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_prompt_submission(
+        &mut self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        provider: ProviderConfig,
+        text: String,
+        steer: bool,
+        optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = self.store.read(cx).bridge().clone();
+        let overlays = self.overlays.downgrade();
+        let store_weak = self.store.downgrade();
+        let chat_id_for_err = chat_id.clone();
+
+        bridge.submit_prompt(
+            chat_id,
+            workspace_id,
+            provider,
+            text,
+            steer,
+            cx,
+            move |result, async_cx| {
+                if let Err(err) = result {
+                    if let Some((pane_weak, optimistic_id)) = optimistic_entry {
+                        let _ = pane_weak.update(async_cx, |pane, cx| {
+                            pane.rollback_optimistic_user_message(&optimistic_id, cx);
+                        });
+                    }
+
+                    let _ = store_weak.update(async_cx, |store, cx| {
+                        store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
+                    });
+
+                    let _ = overlays.update(async_cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to send message",
+                            Some(SharedString::from(err)),
+                            cx,
+                        );
+                    });
+                }
+            },
+        );
+    }
+
+    fn resolve_workspace_trust(
+        &mut self,
+        approval: Option<RepoScriptApprovalMode>,
+        continue_prompt: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = self
+            .pending_trust
+            .current()
+            .map(|(pending, _)| pending.clone());
+
+        self.pending_trust.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |this| &mut this.pending_trust,
+            cx,
+        );
+
+        let Some(pending) = pending else {
+            return;
+        };
+
+        if !continue_prompt {
+            if let Some((pane_weak, optimistic_id)) = pending.optimistic_entry {
+                let _ = pane_weak.update(cx, |pane, cx| {
+                    pane.rollback_optimistic_user_message(&optimistic_id, cx);
+                });
+            }
+
+            let chat_id = pending.chat_id.clone();
+
+            self.store.update(cx, |store, cx| {
+                store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
+            });
+
+            if let Some(entry) = self.cached_views.get(&pending.chat_id) {
+                let slots = entry.pane.read(cx).slots().clone();
+
+                let next_state = ComposerSessionState::from_slots(
+                    pending.provider.id.clone(),
+                    pending.provider.kind(),
+                    false,
+                    &slots,
+                );
+
+                self.composer.update(cx, |composer, cx| {
+                    composer.sync_session(next_state, cx);
+                });
+            }
+
+            return;
+        }
+
+        if let Some(mode) = approval {
+            let bridge = self.store.read(cx).bridge().clone();
+            let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;
+
+            let digests: Vec<RepoScriptFileDigest> = pending
+                .files
+                .iter()
+                .map(|file| RepoScriptFileDigest {
+                    display_path: file.display_path.clone(),
+                    sha256: file.sha256.clone(),
+                })
+                .collect();
+
+            let _ = bridge.approve_workspace_trust(
+                &pending.workspace,
+                pending.provider.kind(),
+                auto_pre_trust,
+                pending.bundle_hash,
+                digests,
+                mode,
+            );
+        }
+
+        self.dispatch_prompt_submission(
+            pending.chat_id,
+            pending.workspace_id,
+            pending.provider,
+            pending.text,
+            pending.steer,
+            pending.optimistic_entry,
+            cx,
+        );
     }
 
     fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
@@ -1090,11 +1304,40 @@ impl Render for WorkspaceView {
             Some(chat) => self.render_active_chat(chat).into_any_element(),
         };
 
-        div()
+        let mut root = div()
             .size_full()
             .pr(px(INSET_MARGIN))
             .pb(px(INSET_MARGIN))
             .bg(cx.theme().bg_frame)
-            .child(InsetCanvas::new().child(body))
+            .child(InsetCanvas::new().child(body));
+
+        if let Some((pending, open)) = self.pending_trust.current() {
+            let entity_approve = cx.entity().clone();
+            let entity_without = cx.entity().clone();
+            let entity_cancel = cx.entity().clone();
+
+            root = root.child(render_workspace_trust_modal(
+                pending,
+                open,
+                Rc::new(move |mode, _window, cx| {
+                    entity_approve.update(cx, |this, cx| {
+                        this.resolve_workspace_trust(Some(mode), true, cx);
+                    });
+                }),
+                Rc::new(move |_window, cx| {
+                    entity_without.update(cx, |this, cx| {
+                        this.resolve_workspace_trust(None, true, cx);
+                    });
+                }),
+                Rc::new(move |_window, cx| {
+                    entity_cancel.update(cx, |this, cx| {
+                        this.resolve_workspace_trust(None, false, cx);
+                    });
+                }),
+                cx,
+            ));
+        }
+
+        root
     }
 }
