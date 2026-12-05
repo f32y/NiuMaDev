@@ -36,6 +36,16 @@ pub use crate::minimap::{
     resolve_turn_from_pointer,
 };
 pub use crate::plan_card::{render_plan_card, render_plan_dots_indicator};
+pub use crate::selection::{
+    DetectedTarget, RegisteredTextSegment, SelectableTextElement, SelectionPoint,
+    SelectionRegistry, SelectionRenderContext, TextSegmentId, TranscriptSelection,
+    classify_markdown_href, compute_range_rects, detect_target_from_selection, expand_line_range,
+    expand_word_range, extract_selected_text, format_quote_block,
+};
+pub use crate::selection_menu::{
+    LinkMenuCallbacks, LinkMenuState, SelectionMenuAction, SelectionMenuCallbacks,
+    render_link_menu, render_selection_menu,
+};
 
 pub mod chat_view;
 pub mod diff_card;
@@ -46,5 +56,7 @@ pub mod highlight;
 pub mod markdown;
 pub mod minimap;
 pub mod plan_card;
+pub mod selection;
+pub mod selection_menu;
 pub mod user_bubble;
 pub mod work_group;

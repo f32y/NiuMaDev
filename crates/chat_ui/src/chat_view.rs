@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FollowMode, FontWeight,
-    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, canvas, div, list, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, canvas, div, list,
+    px,
 };
 use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
@@ -38,15 +40,30 @@ use crate::minimap::{
     merge_outline_with_loaded_turns, resolve_active_turn_index,
 };
 use crate::plan_card::render_plan_card;
+use crate::selection::{
+    DetectedTarget, SelectionRegistry, SelectionRenderContext, TranscriptSelection,
+    classify_markdown_href, compute_range_rects, detect_target_from_selection,
+    extract_selected_text,
+};
+use crate::selection_menu::{
+    LinkMenuCallbacks, LinkMenuState, SelectionMenuCallbacks, render_link_menu,
+    render_selection_menu,
+};
 use crate::user_bubble::render_user_bubble;
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
 const LIST_OVERDRAW_PX: f32 = 400.0;
+const DRAG_SELECTION_THRESHOLD_PX: f32 = 3.0;
+const AUTO_SCROLL_EDGE_PX: f32 = 28.0;
+const AUTO_SCROLL_STEP_PX: f32 = 16.0;
 
 #[derive(Clone, Debug)]
 pub enum ChatViewEvent {
     CopyText(SharedString),
+    QuoteSelection(SharedString),
+    AddFileReference(SharedString),
+    OpenUrl(SharedString),
     OpenFile(SharedString),
     RevealFile(SharedString),
     ForkTurn {
@@ -175,6 +192,8 @@ pub struct PatchApplySummary {
 pub struct ChatView {
     chat_id: ChatId,
     workspace_name: SharedString,
+    workspace_root: Option<SharedString>,
+    focus_handle: FocusHandle,
     list_state: ListState,
     grouper: TranscriptGrouper,
     items: Vec<TranscriptItem>,
@@ -203,6 +222,15 @@ pub struct ChatView {
     minimap_left_gutter_px: f32,
     minimap_viewport_height_px: f32,
     frame_row_bounds: Rc<RefCell<Vec<(usize, f32, f32)>>>,
+    selection: Option<TranscriptSelection>,
+    dragging_selection: bool,
+    drag_origin: Option<Point<Pixels>>,
+    selection_menu_open: bool,
+    link_menu: Option<LinkMenuState>,
+    selection_registry: Rc<RefCell<SelectionRegistry>>,
+    last_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
+    auto_scroll_pointer: Rc<Cell<Option<Point<Pixels>>>>,
+    auto_scroll_task: Option<Task<()>>,
     loading_older_history: bool,
     metrics_tracker: TurnMetricsTracker,
     elapsed_ticker: Option<Task<()>>,
@@ -211,6 +239,12 @@ pub struct ChatView {
 }
 
 impl EventEmitter<ChatViewEvent> for ChatView {}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
 
 impl ChatView {
     pub fn new(
@@ -283,10 +317,13 @@ impl ChatView {
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let focus_handle = cx.focus_handle();
 
         Self {
             chat_id,
             workspace_name: workspace_name.into(),
+            workspace_root: None,
+            focus_handle,
             list_state,
             grouper: TranscriptGrouper::new(),
             items: Vec::new(),
@@ -315,6 +352,15 @@ impl ChatView {
             minimap_left_gutter_px: 80.0,
             minimap_viewport_height_px: 640.0,
             frame_row_bounds: Rc::new(RefCell::new(Vec::with_capacity(32))),
+            selection: None,
+            dragging_selection: false,
+            drag_origin: None,
+            selection_menu_open: false,
+            link_menu: None,
+            selection_registry: Rc::new(RefCell::new(SelectionRegistry::default())),
+            last_viewport_bounds: Rc::new(Cell::new(Bounds::default())),
+            auto_scroll_pointer: Rc::new(Cell::new(None)),
+            auto_scroll_task: None,
             loading_older_history: false,
             metrics_tracker: TurnMetricsTracker::default(),
             elapsed_ticker: None,
@@ -453,6 +499,463 @@ impl ChatView {
 
     pub fn reset_render_count(&self) {
         self.render_count.set(0);
+    }
+
+    pub fn set_workspace_root(&mut self, root: Option<SharedString>) {
+        self.workspace_root = root;
+    }
+
+    pub fn selection(&self) -> Option<&TranscriptSelection> {
+        self.selection.as_ref()
+    }
+
+    pub fn selected_text(&self) -> String {
+        let Some(selection) = &self.selection else {
+            return String::new();
+        };
+
+        extract_selected_text(
+            self.grouper.rows(),
+            selection,
+            &self.expanded_code_blocks,
+            &self.expanded_work_groups,
+            &self.semantic_groups,
+            &self.expanded_tool_steps,
+        )
+    }
+
+    pub fn is_selection_menu_open(&self) -> bool {
+        self.selection_menu_open
+    }
+
+    pub fn active_link_menu(&self) -> Option<&LinkMenuState> {
+        self.link_menu.as_ref()
+    }
+
+    pub fn segment_bounds(&self, row_index: usize, segment_index: u32) -> Option<Bounds<Pixels>> {
+        self.selection_registry
+            .borrow()
+            .segments()
+            .iter()
+            .find(|seg| seg.row_index == row_index && seg.id.segment_index == segment_index)
+            .map(|seg| seg.bounds)
+    }
+
+    pub fn link_bounds(&self, href_substr: &str) -> Option<Bounds<Pixels>> {
+        let registry = self.selection_registry.borrow();
+
+        for seg in registry.segments() {
+            for (range, href) in &seg.links {
+                if href.contains(href_substr) {
+                    let rects = compute_range_rects(&seg.layout, seg.text.as_ref(), range.clone());
+
+                    if let Some(first) = rects.first().copied() {
+                        return Some(first);
+                    }
+                }
+            }
+        }
+
+        None
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let changed = self.selection.take().is_some()
+            || self.selection_menu_open
+            || self.link_menu.take().is_some()
+            || self.dragging_selection;
+
+        self.dragging_selection = false;
+        self.drag_origin = None;
+        self.selection_menu_open = false;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_floating_menus(&mut self, cx: &mut Context<Self>) {
+        let changed = self.selection_menu_open || self.link_menu.take().is_some();
+
+        self.selection_menu_open = false;
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn resolve_relative_path(&self, file_path: &str) -> Option<SharedString> {
+        let root = self.workspace_root.as_deref()?;
+        let root_trimmed = root.trim_end_matches(['/', '\\']);
+
+        if root_trimmed.is_empty() {
+            return None;
+        }
+
+        if let Some(rest) = file_path.strip_prefix(root_trimmed) {
+            let trimmed = rest.trim_start_matches(['/', '\\']);
+
+            if !trimmed.is_empty() {
+                return Some(SharedString::from(trimmed.to_string()));
+            }
+        }
+
+        let is_abs = file_path.starts_with('/')
+            || file_path.starts_with('~')
+            || (file_path.len() >= 3
+                && file_path.as_bytes()[0].is_ascii_alphabetic()
+                && file_path.as_bytes()[1] == b':');
+
+        if !is_abs {
+            let clean = file_path.trim_start_matches("./");
+
+            if !clean.is_empty() {
+                return Some(SharedString::from(clean.to_string()));
+            }
+        }
+
+        None
+    }
+
+    fn resolve_full_path(&self, file_path: &str) -> SharedString {
+        let is_abs = file_path.starts_with('/')
+            || file_path.starts_with('~')
+            || (file_path.len() >= 3
+                && file_path.as_bytes()[0].is_ascii_alphabetic()
+                && file_path.as_bytes()[1] == b':');
+
+        if is_abs {
+            return SharedString::from(file_path.to_string());
+        }
+
+        if let Some(root) = self.workspace_root.as_deref() {
+            let root_trimmed = root.trim_end_matches(['/', '\\']);
+            let clean = file_path.trim_start_matches("./");
+
+            if !root_trimmed.is_empty() && !clean.is_empty() {
+                return SharedString::from(format!("{root_trimmed}/{clean}"));
+            }
+        }
+
+        SharedString::from(file_path.to_string())
+    }
+
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+
+        let had_overlay = self.link_menu.take().is_some() || self.selection_menu_open;
+
+        self.selection_menu_open = false;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        if event.click_count >= 2 {
+            self.dragging_selection = false;
+            self.drag_origin = None;
+
+            let expanded = self
+                .selection_registry
+                .borrow()
+                .expand_click_selection(event.position, event.click_count);
+
+            if let Some(sel) = expanded {
+                self.selection = Some(sel);
+                self.selection_menu_open = !self.selected_text().trim().is_empty();
+
+                cx.notify();
+
+                return;
+            }
+        }
+
+        let hit = self
+            .selection_registry
+            .borrow()
+            .hit_test_point(event.position);
+
+        let had_selection = self.selection.take().is_some();
+
+        self.drag_origin = Some(event.position);
+
+        if let Some(pt) = hit {
+            self.selection = Some(TranscriptSelection {
+                anchor: pt.clone(),
+                focus: pt,
+            });
+
+            self.dragging_selection = true;
+        } else {
+            self.dragging_selection = false;
+        }
+
+        if had_overlay || had_selection {
+            cx.notify();
+        }
+    }
+
+    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.dragging_selection {
+            return;
+        }
+
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.finish_drag(event.position, event.modifiers.platform, cx);
+
+            return;
+        }
+
+        let moved_enough = self.drag_origin.is_some_and(|origin| {
+            let dx = f32::from(event.position.x - origin.x);
+            let dy = f32::from(event.position.y - origin.y);
+
+            dx.hypot(dy) > DRAG_SELECTION_THRESHOLD_PX
+        });
+
+        if !moved_enough {
+            return;
+        }
+
+        self.update_drag_focus(event.position, cx);
+        self.sync_drag_auto_scroll(event.position, cx);
+    }
+
+    fn handle_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if !self.dragging_selection && self.drag_origin.is_none() {
+            return;
+        }
+
+        self.finish_drag(event.position, event.modifiers.platform, cx);
+    }
+
+    fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(next_focus) = self.selection_registry.borrow().hit_test_point(pos) else {
+            return;
+        };
+
+        if let Some(selection) = self.selection.as_mut()
+            && selection.focus != next_focus
+        {
+            selection.focus = next_focus;
+            self.selection_menu_open = false;
+
+            cx.notify();
+        }
+    }
+
+    fn sync_drag_auto_scroll(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let bounds = self.last_viewport_bounds.get();
+
+        if bounds.size.height <= px(0.0) {
+            return;
+        }
+
+        let top_edge = bounds.top() + px(AUTO_SCROLL_EDGE_PX);
+        let bottom_edge = bounds.bottom() - px(AUTO_SCROLL_EDGE_PX);
+        let near_edge = pos.y < top_edge || pos.y > bottom_edge;
+
+        if !near_edge {
+            self.auto_scroll_pointer.set(None);
+
+            self.auto_scroll_task = None;
+
+            return;
+        }
+
+        self.auto_scroll_pointer.set(Some(pos));
+
+        if self.auto_scroll_task.is_some() {
+            return;
+        }
+
+        let pointer_cell = Rc::clone(&self.auto_scroll_pointer);
+        let bounds_cell = Rc::clone(&self.last_viewport_bounds);
+
+        self.auto_scroll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+
+                let Some(pointer) = pointer_cell.get() else {
+                    break;
+                };
+
+                let vp = bounds_cell.get();
+
+                let delta = if pointer.y < vp.top() + px(AUTO_SCROLL_EDGE_PX) {
+                    -px(AUTO_SCROLL_STEP_PX)
+                } else if pointer.y > vp.bottom() - px(AUTO_SCROLL_EDGE_PX) {
+                    px(AUTO_SCROLL_STEP_PX)
+                } else {
+                    break;
+                };
+
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if !this.dragging_selection {
+                            this.auto_scroll_task = None;
+
+                            return false;
+                        }
+
+                        this.list_state.scroll_by(delta);
+                        this.update_drag_focus(pointer, cx);
+
+                        cx.notify();
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn finish_drag(&mut self, pos: Point<Pixels>, platform_modifier: bool, cx: &mut Context<Self>) {
+        let origin = self.drag_origin.take();
+
+        self.dragging_selection = false;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        let drag_distance = origin.map_or(0.0, |start| {
+            let dx = f32::from(pos.x - start.x);
+            let dy = f32::from(pos.y - start.y);
+
+            dx.hypot(dy)
+        });
+
+        if drag_distance <= DRAG_SELECTION_THRESHOLD_PX {
+            self.selection = None;
+            self.selection_menu_open = false;
+
+            if let Some((href, anchor_bounds)) = self.selection_registry.borrow().hit_test_link(pos)
+                && let Some(target) = classify_markdown_href(href.as_ref())
+            {
+                if platform_modifier {
+                    self.open_detected_target(&target, cx);
+                } else {
+                    let relative_path = match &target {
+                        DetectedTarget::LocalFile { file_path, .. } => {
+                            self.resolve_relative_path(file_path.as_ref())
+                        }
+                        DetectedTarget::ExternalUrl { .. } => None,
+                    };
+
+                    self.link_menu = Some(LinkMenuState {
+                        target,
+                        relative_path,
+                        anchor_bounds,
+                    });
+                }
+            }
+
+            cx.notify();
+
+            return;
+        }
+
+        self.update_drag_focus(pos, cx);
+
+        let text = self.selected_text();
+
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|sel| !sel.is_collapsed())
+            && !text.trim().is_empty()
+        {
+            self.selection_menu_open = true;
+        } else {
+            self.selection = None;
+            self.selection_menu_open = false;
+        }
+
+        cx.notify();
+    }
+
+    fn open_detected_target(&self, target: &DetectedTarget, cx: &mut Context<Self>) {
+        match target {
+            DetectedTarget::LocalFile { file_path, .. } => {
+                cx.emit(ChatViewEvent::OpenFile(file_path.clone()));
+            }
+            DetectedTarget::ExternalUrl { url, .. } => {
+                cx.emit(ChatViewEvent::OpenUrl(url.clone()));
+            }
+        }
+    }
+
+    fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+
+        if key == "escape" {
+            if self.link_menu.take().is_some() {
+                cx.stop_propagation();
+
+                cx.notify();
+
+                return;
+            }
+
+            if self.selection.is_some() || self.selection_menu_open {
+                cx.stop_propagation();
+                self.clear_selection(cx);
+
+                return;
+            }
+        }
+
+        let copy_mod = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform
+        } else {
+            event.keystroke.modifiers.control
+        };
+
+        if copy_mod
+            && key.eq_ignore_ascii_case("c")
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && self
+                .selection
+                .as_ref()
+                .is_some_and(|sel| !sel.is_collapsed())
+        {
+            let text = self.selected_text();
+
+            if !text.is_empty() {
+                cx.stop_propagation();
+
+                self.selection_menu_open = false;
+
+                cx.emit(ChatViewEvent::CopyText(SharedString::from(text)));
+                cx.notify();
+            }
+        }
+    }
+
+    fn reconcile_selection_after_rows_changed(&mut self) {
+        if let Some(selection) = self.selection.as_mut()
+            && !selection.reconcile_row_indices(self.grouper.rows())
+        {
+            self.selection = None;
+            self.selection_menu_open = false;
+        }
     }
 
     fn clear_pinned_jump(&mut self) {
@@ -916,6 +1419,11 @@ impl ChatView {
         let update = self.reconcile_rows();
 
         self.apply_list_update(update, true);
+
+        self.selection = None;
+        self.selection_menu_open = false;
+        self.link_menu = None;
+
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
@@ -1082,6 +1590,7 @@ impl ChatView {
             let update = self.reconcile_rows();
 
             self.apply_list_update(update, false);
+            self.reconcile_selection_after_rows_changed();
             self.sync_elapsed_ticker(cx);
 
             if minimap_turns_dirty {
@@ -1306,6 +1815,7 @@ impl ChatView {
         let update = self.reconcile_rows();
 
         self.apply_list_update(update, false);
+        self.reconcile_selection_after_rows_changed();
         self.rebuild_minimap_turns(cx);
 
         cx.notify();
@@ -1545,6 +2055,15 @@ impl ChatView {
         };
 
         let active_target = self.active_action_target();
+        let selection_bg = cx.theme().accent.opacity(0.24);
+
+        let sel_ctx = SelectionRenderContext::new(
+            row.key().clone(),
+            index,
+            self.selection.as_ref(),
+            selection_bg,
+            Rc::clone(&self.selection_registry),
+        );
 
         let agent_hover_target = match row.as_ref() {
             PreparedRow::AssistantMarkdown(assistant) => {
@@ -1585,6 +2104,7 @@ impl ChatView {
                     user,
                     now_ms(),
                     show_actions,
+                    Some(&sel_ctx),
                     on_hover,
                     Some(Rc::new(move |text, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
@@ -1620,6 +2140,7 @@ impl ChatView {
                 let md_ctx = MarkdownRenderContext {
                     row_key: assistant.key.as_ref(),
                     expanded_code_blocks: &self.expanded_code_blocks,
+                    selection: Some(&sel_ctx),
                     on_copy_code: Some(Rc::new(move |code, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::CopyText(code));
@@ -1658,6 +2179,7 @@ impl ChatView {
                     semantic_groups: &self.semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
+                    selection: Some(&sel_ctx),
                     on_toggle_group: Some(Rc::new(move |key, _window, cx| {
                         entity_group.update(cx, |this, cx| {
                             this.toggle_work_group(key, cx);
@@ -1766,8 +2288,8 @@ impl ChatView {
             PreparedRow::TurnInterrupted(interrupted) => {
                 render_turn_interrupted_row(interrupted, cx)
             }
-            PreparedRow::Notice(notice) => render_notice_row(notice, cx),
-            PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, cx),
+            PreparedRow::Notice(notice) => render_notice_row(notice, Some(&sel_ctx), cx),
+            PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, Some(&sel_ctx), cx),
             PreparedRow::SubagentGroup(group) => render_subagent_group_row(group, cx),
             PreparedRow::BackgroundTaskGroup(group) => render_background_task_group_row(group, cx),
             PreparedRow::PendingStatus(status) => {
@@ -1946,11 +2468,31 @@ impl Render for ChatView {
 
         let mut container = div()
             .id("chat-view-container")
+            .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .overflow_hidden()
-            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, _cx| {
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.handle_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                this.handle_mouse_move(event, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                    this.handle_mouse_up(event, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.handle_key_down(event, cx);
+            }))
+            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
                 this.clear_pinned_jump();
+                this.dismiss_floating_menus(cx);
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !*hovered {
@@ -1960,13 +2502,16 @@ impl Render for ChatView {
 
         let track_minimap = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
 
-        if has_plan_card || track_minimap {
+        {
             let reset_tracker = Rc::clone(&self.plan_card_bounds);
             let reset_rows = Rc::clone(&self.frame_row_bounds);
+            let reset_selection = Rc::clone(&self.selection_registry);
 
             container = container.child(
                 canvas(
                     move |_bounds, _window, _cx| {
+                        reset_selection.borrow_mut().clear();
+
                         if has_plan_card {
                             reset_tracker.set(None);
                         }
@@ -1984,15 +2529,18 @@ impl Render for ChatView {
 
         container = container.child(transcript_list);
 
-        if has_plan_card || track_minimap {
+        {
             let read_tracker = Rc::clone(&self.plan_card_bounds);
             let read_rows = Rc::clone(&self.frame_row_bounds);
+            let viewport_cell = Rc::clone(&self.last_viewport_bounds);
             let list_handle = self.list_state.clone();
             let weak_probe = cx.weak_entity();
 
             container = container.child(
                 canvas(
                     move |viewport_bounds, _window, cx| {
+                        viewport_cell.set(viewport_bounds);
+
                         if viewport_bounds.size.height <= px(0.0) {
                             return;
                         }
@@ -2178,17 +2726,242 @@ impl Render for ChatView {
             );
         }
 
+        if self.selection_menu_open
+            && let Some(selection) = &self.selection
+            && !selection.is_collapsed()
+        {
+            let selected_text = self.selected_text();
+
+            if !selected_text.trim().is_empty()
+                && let Some(anchor_bounds) = self
+                    .selection_registry
+                    .borrow()
+                    .selection_anchor_bounds(selection)
+            {
+                let detected = detect_target_from_selection(&selected_text);
+                let copy_text = SharedString::from(selected_text.clone());
+                let quote_text = SharedString::from(selected_text);
+
+                let entity_copy = cx.entity().clone();
+                let entity_quote = cx.entity().clone();
+
+                let on_open_file = match &detected {
+                    Some(DetectedTarget::LocalFile { file_path, .. }) => {
+                        let entity_open = cx.entity().clone();
+                        let path = file_path.clone();
+
+                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                            let path = path.clone();
+
+                            entity_open.update(cx, |this, cx| {
+                                this.dismiss_floating_menus(cx);
+
+                                cx.emit(ChatViewEvent::OpenFile(path));
+                            });
+                        })
+                            as Rc<dyn Fn(&mut Window, &mut App)>)
+                    }
+                    _ => None,
+                };
+
+                let on_add_reference = match &detected {
+                    Some(DetectedTarget::LocalFile { file_path, .. }) => {
+                        let entity_ref = cx.entity().clone();
+                        let path = file_path.clone();
+
+                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                            let path = path.clone();
+
+                            entity_ref.update(cx, |this, cx| {
+                                this.clear_selection(cx);
+
+                                cx.emit(ChatViewEvent::AddFileReference(path));
+                            });
+                        })
+                            as Rc<dyn Fn(&mut Window, &mut App)>)
+                    }
+                    _ => None,
+                };
+
+                let on_open_url = match &detected {
+                    Some(DetectedTarget::ExternalUrl { url, .. }) => {
+                        let entity_url = cx.entity().clone();
+                        let url = url.clone();
+
+                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                            let url = url.clone();
+
+                            entity_url.update(cx, |this, cx| {
+                                this.dismiss_floating_menus(cx);
+
+                                cx.emit(ChatViewEvent::OpenUrl(url));
+                            });
+                        })
+                            as Rc<dyn Fn(&mut Window, &mut App)>)
+                    }
+                    _ => None,
+                };
+
+                let callbacks = SelectionMenuCallbacks {
+                    on_copy: Rc::new(move |_window, cx| {
+                        let text = copy_text.clone();
+
+                        entity_copy.update(cx, |this, cx| {
+                            this.dismiss_floating_menus(cx);
+
+                            cx.emit(ChatViewEvent::CopyText(text));
+                        });
+                    }),
+                    on_quote: Rc::new(move |_window, cx| {
+                        let text = quote_text.clone();
+
+                        entity_quote.update(cx, |this, cx| {
+                            this.clear_selection(cx);
+
+                            cx.emit(ChatViewEvent::QuoteSelection(text));
+                        });
+                    }),
+                    on_open_file,
+                    on_add_reference,
+                    on_open_url,
+                };
+
+                container = container.child(render_selection_menu(
+                    anchor_bounds,
+                    self.last_viewport_bounds.get(),
+                    detected.as_ref(),
+                    callbacks,
+                    cx,
+                ));
+            }
+        }
+
+        if let Some(link_state) = &self.link_menu {
+            let entity_open = cx.entity().clone();
+            let entity_copy = cx.entity().clone();
+            let entity_dismiss = cx.entity().clone();
+
+            let open_target = link_state.target.clone();
+
+            let primary_copy_text = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    self.resolve_full_path(file_path.as_ref())
+                }
+                DetectedTarget::ExternalUrl { url, .. } => url.clone(),
+            };
+
+            let on_reveal = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    let entity_rev = cx.entity().clone();
+                    let path = file_path.clone();
+
+                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let path = path.clone();
+
+                        entity_rev.update(cx, |this, cx| {
+                            this.dismiss_floating_menus(cx);
+
+                            cx.emit(ChatViewEvent::RevealFile(path));
+                        });
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>)
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
+            let on_add_reference = match &link_state.target {
+                DetectedTarget::LocalFile { file_path, .. } => {
+                    let entity_ref = cx.entity().clone();
+                    let path = file_path.clone();
+
+                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let path = path.clone();
+
+                        entity_ref.update(cx, |this, cx| {
+                            this.dismiss_floating_menus(cx);
+
+                            cx.emit(ChatViewEvent::AddFileReference(path));
+                        });
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>)
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
+            let on_copy_relative = link_state.relative_path.as_ref().map(|rel| {
+                let entity_rel = cx.entity().clone();
+                let rel = rel.clone();
+
+                Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    let rel = rel.clone();
+
+                    entity_rel.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::CopyText(rel));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>
+            });
+
+            let callbacks = LinkMenuCallbacks {
+                on_open_default: Rc::new(move |_window, cx| {
+                    let target = open_target.clone();
+
+                    entity_open.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+                        this.open_detected_target(&target, cx);
+                    });
+                }),
+                on_reveal,
+                on_add_reference,
+                on_copy_primary: Rc::new(move |_window, cx| {
+                    let text = primary_copy_text.clone();
+
+                    entity_copy.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::CopyText(text));
+                    });
+                }),
+                on_copy_relative,
+                on_dismiss: Rc::new(move |_window, cx| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+                    });
+                }),
+            };
+
+            container = container.child(render_link_menu(link_state, callbacks, cx));
+        }
+
         container.into_any_element()
     }
 }
 
-fn render_notice_row(notice: &NoticeRow, cx: &App) -> AnyElement {
+fn render_notice_row(
+    notice: &NoticeRow,
+    selection: Option<&SelectionRenderContext<'_>>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
 
     let (icon, fg, bg) = match notice.level {
         NoticeLevel::Info => (IconName::Info, theme.fg_secondary, theme.bg_control),
         NoticeLevel::Warning => (IconName::TriangleAlert, theme.warn, theme.warn_soft),
         NoticeLevel::Error => (IconName::CircleAlert, theme.danger, theme.danger_soft),
+    };
+
+    let msg_el: AnyElement = if !notice.message.is_empty()
+        && let Some(sel_ctx) = selection
+    {
+        sel_ctx
+            .wrap_text(
+                StyledText::new(notice.message.clone()),
+                notice.message.clone(),
+                Vec::new(),
+                None,
+            )
+            .into_any_element()
+    } else {
+        notice.message.clone().into_any_element()
     };
 
     div()
@@ -2209,11 +2982,15 @@ fn render_notice_row(notice: &NoticeRow, cx: &App) -> AnyElement {
                 .pt(px(2.0))
                 .child(Icon::new(icon).size(px(14.0)).color(fg)),
         )
-        .child(div().flex_1().min_w_0().child(notice.message.clone()))
+        .child(div().flex_1().min_w_0().child(msg_el))
         .into_any_element()
 }
 
-fn render_question_answer_row(qa: &QuestionAnswerRow, cx: &App) -> AnyElement {
+fn render_question_answer_row(
+    qa: &QuestionAnswerRow,
+    selection: Option<&SelectionRenderContext<'_>>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
 
     let outcome_label = match qa.outcome {
@@ -2252,22 +3029,48 @@ fn render_question_answer_row(qa: &QuestionAnswerRow, cx: &App) -> AnyElement {
         );
 
     for entry in &qa.entries {
+        let q_el: AnyElement = if !entry.question.is_empty()
+            && let Some(sel_ctx) = selection
+        {
+            sel_ctx
+                .wrap_text(
+                    StyledText::new(entry.question.clone()),
+                    SharedString::from(entry.question.clone()),
+                    Vec::new(),
+                    None,
+                )
+                .into_any_element()
+        } else {
+            entry.question.clone().into_any_element()
+        };
+
+        let a_el: AnyElement = if !entry.answer.is_empty()
+            && let Some(sel_ctx) = selection
+        {
+            sel_ctx
+                .wrap_text(
+                    StyledText::new(entry.answer.clone()),
+                    SharedString::from(entry.answer.clone()),
+                    Vec::new(),
+                    None,
+                )
+                .into_any_element()
+        } else {
+            entry.answer.clone().into_any_element()
+        };
+
         body = body.child(
             div()
                 .flex()
                 .items_baseline()
                 .gap(px(6.0))
                 .text_size(px(12.5))
-                .child(
-                    div()
-                        .text_color(theme.fg_muted)
-                        .child(entry.question.clone()),
-                )
+                .child(div().text_color(theme.fg_muted).child(q_el))
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_primary)
-                        .child(entry.answer.clone()),
+                        .child(a_el),
                 ),
         );
     }

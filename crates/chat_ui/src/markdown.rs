@@ -15,6 +15,7 @@ use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tr};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
+use crate::selection::SelectionRenderContext;
 
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
 
@@ -830,6 +831,7 @@ pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)
 pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
+    pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
 }
@@ -886,7 +888,7 @@ fn render_markdown_block(
                 .line_height(px(font_size * 1.4))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
-                .child(render_styled_spans(spans, theme))
+                .child(render_selectable_spans(spans, ctx, theme))
                 .into_any_element()
         }
         MarkdownBlock::Paragraph(spans) => div()
@@ -894,7 +896,7 @@ fn render_markdown_block(
             .text_size(px(chat_size))
             .line_height(chat_line_height)
             .text_color(theme.fg_primary)
-            .child(render_styled_spans(spans, theme))
+            .child(render_selectable_spans(spans, ctx, theme))
             .into_any_element(),
         MarkdownBlock::CodeBlock {
             language,
@@ -962,7 +964,7 @@ fn render_markdown_block(
                             .text_size(px(chat_size))
                             .line_height(chat_line_height)
                             .text_color(theme.fg_primary)
-                            .child(render_styled_spans(&item.spans, theme)),
+                            .child(render_selectable_spans(&item.spans, ctx, theme)),
                     );
                 }
 
@@ -1014,7 +1016,7 @@ fn render_markdown_block(
 
             inner.into_any_element()
         }
-        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, theme),
+        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, ctx, theme),
         MarkdownBlock::ThematicBreak => div()
             .w_full()
             .h(px(1.0))
@@ -1022,6 +1024,31 @@ fn render_markdown_block(
             .bg(theme.border_subtle)
             .into_any_element(),
     }
+}
+
+fn render_selectable_spans(
+    spans: &StyledSpans,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+) -> AnyElement {
+    let styled = render_styled_spans(spans, theme);
+
+    let Some(sel_ctx) = ctx.selection else {
+        return styled.into_any_element();
+    };
+
+    let links: Vec<(Range<usize>, SharedString)> = spans
+        .runs
+        .iter()
+        .filter_map(|run| match &run.kind {
+            InlineSpanKind::Link(href) => Some((run.range.clone(), href.clone())),
+            _ => None,
+        })
+        .collect();
+
+    sel_ctx
+        .wrap_text(styled, spans.text.clone(), links, None)
+        .into_any_element()
 }
 
 fn render_styled_spans(spans: &StyledSpans, theme: &Theme) -> StyledText {
@@ -1125,11 +1152,19 @@ fn render_code_block(
         pending_highlights,
     );
 
-    let code_body_el: AnyElement = match highlighted_runs {
-        Some(runs) if !runs.is_empty() => StyledText::new(visible_code)
-            .with_highlights(runs.iter().cloned())
-            .into_any_element(),
-        _ => visible_code.into_any_element(),
+    let code_styled = match highlighted_runs {
+        Some(runs) if !runs.is_empty() => {
+            StyledText::new(visible_code.clone()).with_highlights(runs.iter().cloned())
+        }
+        _ => StyledText::new(visible_code.clone()),
+    };
+
+    let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
+        sel_ctx
+            .wrap_text(code_styled, visible_code, Vec::new(), language.cloned())
+            .into_any_element()
+    } else {
+        code_styled.into_any_element()
     };
 
     let hover_bg = theme.bg_control_hover;
@@ -1237,7 +1272,12 @@ fn render_code_block(
     card.into_any_element()
 }
 
-fn render_table(headers: &[StyledSpans], rows: &[Vec<StyledSpans>], theme: &Theme) -> AnyElement {
+fn render_table(
+    headers: &[StyledSpans],
+    rows: &[Vec<StyledSpans>],
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+) -> AnyElement {
     let mut table = div()
         .flex()
         .flex_col()
@@ -1265,7 +1305,7 @@ fn render_table(headers: &[StyledSpans], rows: &[Vec<StyledSpans>], theme: &Them
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg_primary)
-                    .child(render_styled_spans(cell, theme)),
+                    .child(render_selectable_spans(cell, ctx, theme)),
             );
         }
 
@@ -1288,7 +1328,7 @@ fn render_table(headers: &[StyledSpans], rows: &[Vec<StyledSpans>], theme: &Them
                     .py(px(7.0))
                     .text_size(px(13.0))
                     .text_color(theme.fg_primary)
-                    .child(render_styled_spans(cell, theme)),
+                    .child(render_selectable_spans(cell, ctx, theme)),
             );
         }
 

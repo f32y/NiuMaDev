@@ -211,6 +211,23 @@ impl TextAreaView {
         cx.notify();
     }
 
+    pub fn set_text_and_emit(
+        &mut self,
+        value: impl AsRef<str>,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.set_text(value);
+
+        if let Some(window) = window {
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+
+        cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
+
+        cx.notify();
+    }
+
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.buffer.clear() {
             window.notify_text_input_changed(&self.focus_handle);

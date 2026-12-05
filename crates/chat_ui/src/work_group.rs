@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmt_ui::{
@@ -16,6 +16,7 @@ use nmt_ui::{
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 use crate::highlight::HighlightRequest;
+use crate::selection::SelectionRenderContext;
 
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
 
@@ -29,6 +30,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub semantic_groups: &'a AnimatedDisclosureSet,
     pub expanded_steps: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
+    pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub on_toggle_group: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
     pub on_toggle_step: Option<WorkToggleHandler>,
@@ -307,17 +309,34 @@ fn render_work_step(
     let hover_fg = theme.fg_primary;
 
     match step {
-        WorkStep::Thought { text, .. } => div()
-            .w_full()
-            .pl(px(10.0))
-            .py(px(2.0))
-            .border_l_2()
-            .border_color(theme.border_subtle)
-            .text_size(px(13.0))
-            .line_height(px(20.0))
-            .text_color(theme.fg_muted)
-            .child(text.clone())
-            .into_any_element(),
+        WorkStep::Thought { text, .. } => {
+            let text_el: AnyElement = if !text.is_empty()
+                && let Some(sel_ctx) = ctx.selection
+            {
+                sel_ctx
+                    .wrap_text(
+                        StyledText::new(text.clone()),
+                        text.clone(),
+                        Vec::new(),
+                        None,
+                    )
+                    .into_any_element()
+            } else {
+                text.clone().into_any_element()
+            };
+
+            div()
+                .w_full()
+                .pl(px(10.0))
+                .py(px(2.0))
+                .border_l_2()
+                .border_color(theme.border_subtle)
+                .text_size(px(13.0))
+                .line_height(px(20.0))
+                .text_color(theme.fg_muted)
+                .child(text_el)
+                .into_any_element()
+        }
         WorkStep::Command {
             id,
             summary,
@@ -715,6 +734,24 @@ fn render_work_step(
     }
 }
 
+/// Formats truncated command output identically for rendering and selection extraction.
+pub fn format_command_output_display(text: &SharedString) -> SharedString {
+    let all_lines: Vec<&str> = text.lines().collect();
+
+    if all_lines.len() > INITIAL_OUTPUT_PREVIEW_LINES {
+        let mut head = all_lines[..INITIAL_OUTPUT_PREVIEW_LINES].join("\n");
+
+        head.push_str(&format!(
+            "\n... ({} more lines)",
+            all_lines.len() - INITIAL_OUTPUT_PREVIEW_LINES
+        ));
+
+        SharedString::from(head)
+    } else {
+        text.clone()
+    }
+}
+
 fn render_command_output_box(
     id: &SharedString,
     output: Option<&SharedString>,
@@ -737,20 +774,21 @@ fn render_command_output_box(
             .into_any_element();
     };
 
-    let all_lines: Vec<&str> = text.lines().collect();
-    let truncated = all_lines.len() > INITIAL_OUTPUT_PREVIEW_LINES;
+    let display_text = format_command_output_display(text);
 
-    let display_text = if truncated {
-        let mut head = all_lines[..INITIAL_OUTPUT_PREVIEW_LINES].join("\n");
-
-        head.push_str(&format!(
-            "\n... ({} more lines)",
-            all_lines.len() - INITIAL_OUTPUT_PREVIEW_LINES
-        ));
-
-        SharedString::from(head)
+    let output_el: AnyElement = if !display_text.is_empty()
+        && let Some(sel_ctx) = ctx.selection
+    {
+        sel_ctx
+            .wrap_text(
+                StyledText::new(display_text.clone()),
+                display_text,
+                Vec::new(),
+                None,
+            )
+            .into_any_element()
     } else {
-        text.clone()
+        display_text.into_any_element()
     };
 
     let hover_bg = theme.bg_control_hover;
@@ -810,7 +848,7 @@ fn render_command_output_box(
                 .text_size(px(11.5))
                 .line_height(px(17.0))
                 .text_color(theme.fg_secondary)
-                .child(display_text),
+                .child(output_el),
         )
         .into_any_element()
 }

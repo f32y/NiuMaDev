@@ -5,12 +5,13 @@ use std::rc::Rc;
 use gpui::{
     AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
-    Window, div, px, relative, svg,
+    StyledText, Window, div, px, relative, svg,
 };
 use nmt_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
 
 use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
 use crate::grouper::UserRow;
+use crate::selection::SelectionRenderContext;
 
 pub type UserCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
@@ -25,6 +26,7 @@ pub fn render_user_bubble(
     row: &UserRow,
     now_ms: u64,
     show_actions: bool,
+    selection: Option<&SelectionRenderContext<'_>>,
     on_hover: Option<UserHoverHandler>,
     on_copy: Option<UserCopyHandler>,
     cx: &App,
@@ -100,12 +102,25 @@ pub fn render_user_bubble(
     }
 
     if !row.text.is_empty() {
+        let text_el: AnyElement = if let Some(sel_ctx) = selection {
+            sel_ctx
+                .wrap_text(
+                    StyledText::new(row.text.clone()),
+                    row.text.clone(),
+                    Vec::new(),
+                    None,
+                )
+                .into_any_element()
+        } else {
+            row.text.clone().into_any_element()
+        };
+
         bubble_body = bubble_body.child(
             div()
                 .text_size(px(chat_size))
                 .line_height(chat_line_height)
                 .text_color(theme.fg_primary)
-                .child(row.text.clone()),
+                .child(text_el),
         );
     }
 

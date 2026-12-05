@@ -80,7 +80,20 @@
     "unchanged_lines": "省略 %{count} 行未改动",
     "diff_truncated": "差异内容过长，已截断显示",
     "minimap_turn_counter": "#%{index} / %{total}",
-    "minimap_loading": "加载中..."
+    "minimap_loading": "加载中...",
+    "quote": "引用",
+    "open_link": "打开链接",
+    "open_mail": "发送邮件",
+    "add_reference": "添加引用",
+    "open_in_browser": "在浏览器中打开",
+    "open_in_mail": "在邮件应用中打开",
+    "copy_url": "复制链接",
+    "copy_path": "复制路径",
+    "copy_relative_path": "复制相对路径",
+    "quoted_to_input": "已引用到输入框",
+    "added_reference": "已添加引用 @%{path}",
+    "reference_exists": "已在引用列表中",
+    "reference_not_found": "工作区中未找到该文件"
   },
   "composer": {
     "placeholder_enter": "输入消息...（Enter 发送，Shift+Enter 换行）",

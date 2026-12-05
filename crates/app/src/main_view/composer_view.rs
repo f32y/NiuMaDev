@@ -15,6 +15,7 @@ use gpui::{
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Subscription, Window, anchored, deferred, div, img, point, px,
 };
+use nmt_chat_ui::format_quote_block;
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ContextUsage, FileReference,
     FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
@@ -404,6 +405,88 @@ impl ComposerView {
         self.report_height_if_changed(cx);
 
         cx.notify();
+    }
+
+    /// Inserts a formatted Markdown blockquote into the draft input and focuses the composer.
+    pub fn insert_quote(
+        &mut self,
+        raw_text: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let formatted = format_quote_block(raw_text);
+
+        if formatted.is_empty() {
+            return false;
+        }
+
+        let current = self.input.read(cx).text().to_string();
+
+        let next = if current.trim().is_empty() {
+            formatted
+        } else if current.ends_with("\n\n") {
+            format!("{current}{formatted}")
+        } else if current.ends_with('\n') {
+            format!("{current}\n{formatted}")
+        } else {
+            format!("{current}\n\n{formatted}")
+        };
+
+        self.input.update(cx, |input, cx| {
+            input.set_text_and_emit(next, window.as_deref(), cx);
+        });
+
+        if let Some(window) = window {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+
+        true
+    }
+
+    /// Adds a workspace `@` file reference chip, returning `false` if already present.
+    pub fn add_file_reference(
+        &mut self,
+        file_ref: FileReference,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .references
+            .iter()
+            .any(|existing| existing.absolute_path == file_ref.absolute_path)
+        {
+            if let Some(window) = window {
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
+
+            return false;
+        }
+
+        self.references.push(file_ref);
+
+        if let Some(window) = window {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn draft_text_for_test(&self, cx: &App) -> String {
+        self.input.read(cx).text().to_string()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn references_for_test(&self) -> &[FileReference] {
+        &self.references
     }
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
-    point, px,
+    Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext, VisualTestContext,
+    WindowAppearance, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{MINIMAP_RESTING_MAX_BARS, PreparedRow};
@@ -3559,5 +3559,290 @@ async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
     assert_eq!(
         minimap_renders, 0,
         "streaming append_text frames must not re-render MinimapView"
+    );
+}
+
+#[gpui::test]
+async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("sel-repo");
+
+    fs::create_dir_all(workspace_dir.join("src")).expect("create workspace src dir");
+    fs::write(workspace_dir.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                workspace_dir.to_string_lossy().to_string(),
+                Some("SelRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Selection Chat".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer_view) = view.read_with(visual_cx, |v, cx| {
+        let ws = v.workspace_view().read(cx);
+
+        (
+            ws.active_chat_view().expect("active chat view"),
+            ws.composer_view().clone(),
+        )
+    });
+
+    let md = concat!(
+        "Intro paragraph with [src/main.rs](src/main.rs) and [Zed](https://zed.dev).\n\n",
+        "```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n",
+        "Closing paragraph text.\n\n",
+        "src/main.rs\n\n",
+        "https://zed.dev/docs"
+    );
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-sel-1"),
+                        turn: 1,
+                        text: "Review the code".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-sel-1"),
+                        turn: 1,
+                        text: md.to_string(),
+                        streaming: false,
+                        images: None,
+                        created_at_ms: 1500,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Selection Chat".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Drag across paragraph 0 -> code block 1 -> paragraph 2 inside row 1.
+    let p0_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
+        .expect("paragraph 0 bounds");
+
+    let p2_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 2))
+        .expect("paragraph 2 bounds");
+
+    let drag_start = point(p0_bounds.left() + px(4.0), p0_bounds.center().y);
+    let drag_end = point(p2_bounds.right() - px(4.0), p2_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let cross_text = chat_view.read_with(visual_cx, |pane, _| pane.selected_text());
+
+    assert!(
+        cross_text.contains("Intro paragraph")
+            && cross_text.contains("fn main()")
+            && cross_text.contains("Closing"),
+        "cross-block selection must span paragraph, code block, and closing paragraph: got {cross_text:?}"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-menu")
+            .is_some(),
+        "SelectionMenu must open on mouse up"
+    );
+    assert!(visual_cx.debug_bounds("selection-menu-copy").is_some());
+    assert!(visual_cx.debug_bounds("selection-menu-quote").is_some());
+    assert!(visual_cx.debug_bounds("selection-menu-open-file").is_none());
+
+    // Keyboard Cmd+C / Ctrl+C copies selection directly to clipboard.
+    let copy_stroke = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+
+    visual_cx.simulate_keystrokes(copy_stroke);
+    visual_cx.run_until_parked();
+
+    let clip_text = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("clipboard must contain copied selection");
+
+    assert_eq!(clip_text, cross_text);
+
+    // Drag again and click Quote -> inserts formatted blockquote into Composer.
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let quote_btn = visual_cx
+        .debug_bounds("selection-menu-quote")
+        .expect("quote button bounds");
+
+    visual_cx.simulate_click(quote_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let draft_after_quote = composer_view.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx));
+
+    assert!(
+        draft_after_quote.starts_with("> ") && draft_after_quote.contains("fn main()"),
+        "Quote must insert Markdown blockquote into Composer: got {draft_after_quote:?}"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-menu")
+            .is_none(),
+        "Quote must dismiss SelectionMenu"
+    );
+
+    // 2. Selecting a local file path shows Open File + Add @Ref and adds a workspace reference.
+    let path_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 3))
+        .expect("local path paragraph bounds");
+
+    let path_start = point(path_bounds.left() + px(1.0), path_bounds.center().y);
+    let path_end = point(path_bounds.right() - px(1.0), path_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(path_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(path_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(path_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("selection-menu-open-file").is_some(),
+        "local file selection must expose Open File"
+    );
+
+    let add_ref_btn = visual_cx
+        .debug_bounds("selection-menu-add-ref")
+        .expect("local file selection must expose Add @Ref");
+
+    visual_cx.simulate_click(add_ref_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Poll briefly for background Tokio file resolution to deliver the @Ref chip.
+    for _ in 0..20 {
+        let count = composer_view.read_with(visual_cx, |c, _| c.references_for_test().len());
+
+        if count > 0 {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+
+        visual_cx.run_until_parked();
+    }
+
+    let refs = composer_view.read_with(visual_cx, |c, _| c.references_for_test().to_vec());
+
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].relative_path, "src/main.rs");
+
+    // 3. Selecting an external URL shows Open Link.
+    let url_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 4))
+        .expect("url paragraph bounds");
+
+    let url_start = point(url_bounds.left() + px(1.0), url_bounds.center().y);
+    let url_end = point(url_bounds.right() - px(1.0), url_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(url_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(url_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(url_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("selection-menu-open-link").is_some(),
+        "URL selection must expose Open Link"
+    );
+
+    // 4. Left-clicking an inline local Markdown link opens LinkMenu with local file actions.
+    let local_link_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.link_bounds("src/main.rs"))
+        .expect("local link bounds");
+
+    visual_cx.simulate_click(local_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-open-file").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-reveal").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-add-ref").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-copy-path").is_some());
+
+    let copy_rel_btn = visual_cx
+        .debug_bounds("link-menu-copy-relative")
+        .expect("local link inside workspace must show Copy relative path");
+
+    visual_cx.simulate_click(copy_rel_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
+
+    let copied_rel = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("clipboard must contain relative path");
+
+    assert_eq!(copied_rel, "src/main.rs");
+
+    // 5. Left-clicking an inline external Markdown link opens external LinkMenu; Escape dismisses.
+    let ext_link_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.link_bounds("https://zed.dev"))
+        .expect("external link bounds");
+
+    visual_cx.simulate_click(ext_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-open-external").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-copy-url").is_some());
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("transcript-link-menu").is_none(),
+        "Escape must dismiss LinkMenu"
     );
 }

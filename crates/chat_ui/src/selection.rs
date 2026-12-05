@@ -1,0 +1,1636 @@
+//! Cross-paragraph and cross-code-block transcript selection model, `SelectableTextElement`,
+//! smart link/file path detection, and document-level text extraction.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::ops::Range;
+use std::panic::Location;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size, StyledText, TextLayout,
+    Window, fill, point, px,
+};
+use nmt_ui::AnimatedDisclosureSet;
+
+use crate::grouper::{PreparedRow, WorkStep};
+use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock};
+use crate::work_group::format_command_output_display;
+
+const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
+
+/// Unique logical identity for one selectable text block inside a transcript row.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TextSegmentId {
+    pub row_key: SharedString,
+    pub segment_index: u32,
+}
+
+/// Logical document coordinate inside the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectionPoint {
+    pub row_key: SharedString,
+    pub row_index: usize,
+    pub segment_index: u32,
+    pub byte_offset: usize,
+}
+
+impl SelectionPoint {
+    fn sort_key(&self) -> (usize, u32, usize) {
+        (self.row_index, self.segment_index, self.byte_offset)
+    }
+}
+
+/// Active document selection spanning one or more segments and rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptSelection {
+    pub anchor: SelectionPoint,
+    pub focus: SelectionPoint,
+}
+
+impl TranscriptSelection {
+    pub fn ordered(&self) -> (&SelectionPoint, &SelectionPoint) {
+        if self.anchor.sort_key() <= self.focus.sort_key() {
+            (&self.anchor, &self.focus)
+        } else {
+            (&self.focus, &self.anchor)
+        }
+    }
+
+    pub fn is_collapsed(&self) -> bool {
+        self.anchor.row_index == self.focus.row_index
+            && self.anchor.segment_index == self.focus.segment_index
+            && self.anchor.byte_offset == self.focus.byte_offset
+    }
+
+    /// Computes the byte range selected inside a specific segment, if any.
+    pub fn range_for_segment(
+        &self,
+        row_index: usize,
+        segment_index: u32,
+        text_len: usize,
+    ) -> Option<Range<usize>> {
+        if self.is_collapsed() || text_len == 0 {
+            return None;
+        }
+
+        let (start, end) = self.ordered();
+        let pos = (row_index, segment_index);
+        let start_seg = (start.row_index, start.segment_index);
+        let end_seg = (end.row_index, end.segment_index);
+
+        if pos < start_seg || pos > end_seg {
+            return None;
+        }
+
+        let from = if pos == start_seg {
+            start.byte_offset.min(text_len)
+        } else {
+            0
+        };
+
+        let to = if pos == end_seg {
+            end.byte_offset.min(text_len)
+        } else {
+            text_len
+        };
+
+        (from < to).then_some(from..to)
+    }
+
+    /// Updates `row_index` fields after rows shift (e.g. history prepend).
+    /// Returns `false` if either endpoint row no longer exists.
+    pub fn reconcile_row_indices(&mut self, rows: &[Arc<PreparedRow>]) -> bool {
+        let anchor_ix = rows
+            .iter()
+            .position(|row| row.key() == &self.anchor.row_key);
+
+        let focus_ix = rows.iter().position(|row| row.key() == &self.focus.row_key);
+
+        match (anchor_ix, focus_ix) {
+            (Some(a), Some(f)) => {
+                self.anchor.row_index = a;
+                self.focus.row_index = f;
+
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Geometry and layout metadata captured for one visible text segment during prepaint.
+pub struct RegisteredTextSegment {
+    pub id: TextSegmentId,
+    pub row_index: usize,
+    pub layout: TextLayout,
+    pub text: SharedString,
+    pub bounds: Bounds<Pixels>,
+    pub links: Vec<(Range<usize>, SharedString)>,
+    pub code_language: Option<SharedString>,
+}
+
+/// Per-frame registry of visible selectable text segments inside `ChatView`.
+#[derive(Default)]
+pub struct SelectionRegistry {
+    segments: Vec<RegisteredTextSegment>,
+}
+
+impl SelectionRegistry {
+    pub fn clear(&mut self) {
+        self.segments.clear();
+    }
+
+    pub fn push(&mut self, segment: RegisteredTextSegment) {
+        self.segments.push(segment);
+    }
+
+    pub fn segments(&self) -> &[RegisteredTextSegment] {
+        &self.segments
+    }
+
+    /// Resolves a window-space pointer position to the nearest logical `SelectionPoint`.
+    pub fn hit_test_point(&self, pos: Point<Pixels>) -> Option<SelectionPoint> {
+        if self.segments.is_empty() {
+            return None;
+        }
+
+        // First prefer an exact bounding-box hit (handles multi-column table cells cleanly).
+        if let Some(seg) = self.segments.iter().find(|seg| seg.bounds.contains(&pos)) {
+            let offset = clamped_index_for_position(&seg.layout, &seg.text, pos);
+
+            return Some(SelectionPoint {
+                row_key: seg.id.row_key.clone(),
+                row_index: seg.row_index,
+                segment_index: seg.id.segment_index,
+                byte_offset: offset,
+            });
+        }
+
+        // Check segments whose vertical band contains `pos.y`, picking the horizontally closest one.
+        let mut same_band: Option<(&RegisteredTextSegment, f32)> = None;
+
+        for seg in &self.segments {
+            if pos.y >= seg.bounds.top() && pos.y <= seg.bounds.bottom() {
+                let dx = if pos.x < seg.bounds.left() {
+                    f32::from(seg.bounds.left() - pos.x)
+                } else if pos.x > seg.bounds.right() {
+                    f32::from(pos.x - seg.bounds.right())
+                } else {
+                    0.0
+                };
+
+                if same_band.is_none_or(|(_, best_dx)| dx < best_dx) {
+                    same_band = Some((seg, dx));
+                }
+            }
+        }
+
+        if let Some((seg, _)) = same_band {
+            let offset = if pos.x < seg.bounds.left() {
+                let probe = point(seg.bounds.left(), pos.y);
+
+                clamped_index_for_position(&seg.layout, &seg.text, probe)
+            } else {
+                let probe = point(seg.bounds.right(), pos.y);
+
+                clamped_index_for_position(&seg.layout, &seg.text, probe)
+            };
+
+            return Some(SelectionPoint {
+                row_key: seg.id.row_key.clone(),
+                row_index: seg.row_index,
+                segment_index: seg.id.segment_index,
+                byte_offset: offset,
+            });
+        }
+
+        // Pointer sits in vertical space above, below, or between segments.
+        let mut above: Option<&RegisteredTextSegment> = None;
+        let mut below: Option<&RegisteredTextSegment> = None;
+
+        for seg in &self.segments {
+            if seg.bounds.bottom() < pos.y {
+                if above.is_none_or(|prev| seg.bounds.bottom() > prev.bounds.bottom()) {
+                    above = Some(seg);
+                }
+            } else if seg.bounds.top() > pos.y
+                && below.is_none_or(|prev| seg.bounds.top() < prev.bounds.top())
+            {
+                below = Some(seg);
+            }
+        }
+
+        match (above, below) {
+            (None, Some(first)) => Some(SelectionPoint {
+                row_key: first.id.row_key.clone(),
+                row_index: first.row_index,
+                segment_index: first.id.segment_index,
+                byte_offset: 0,
+            }),
+            (Some(last), None) => Some(SelectionPoint {
+                row_key: last.id.row_key.clone(),
+                row_index: last.row_index,
+                segment_index: last.id.segment_index,
+                byte_offset: last.text.len(),
+            }),
+            (Some(prev), Some(next)) => {
+                let dist_prev = f32::from(pos.y - prev.bounds.bottom());
+                let dist_next = f32::from(next.bounds.top() - pos.y);
+
+                if dist_prev <= dist_next {
+                    Some(SelectionPoint {
+                        row_key: prev.id.row_key.clone(),
+                        row_index: prev.row_index,
+                        segment_index: prev.id.segment_index,
+                        byte_offset: prev.text.len(),
+                    })
+                } else {
+                    Some(SelectionPoint {
+                        row_key: next.id.row_key.clone(),
+                        row_index: next.row_index,
+                        segment_index: next.id.segment_index,
+                        byte_offset: 0,
+                    })
+                }
+            }
+            (None, None) => None,
+        }
+    }
+
+    /// Checks whether a pointer click hit an inline Markdown link directly.
+    pub fn hit_test_link(&self, pos: Point<Pixels>) -> Option<(SharedString, Bounds<Pixels>)> {
+        for seg in &self.segments {
+            if seg.links.is_empty() || !seg.bounds.contains(&pos) {
+                continue;
+            }
+
+            let Ok(byte_ix) = seg.layout.index_for_position(pos) else {
+                continue;
+            };
+
+            for (range, href) in &seg.links {
+                if range.contains(&byte_ix) {
+                    let anchor_bounds = union_bounds(&compute_range_rects(
+                        &seg.layout,
+                        seg.text.as_ref(),
+                        range.clone(),
+                    ))
+                    .unwrap_or(seg.bounds);
+
+                    return Some((href.clone(), anchor_bounds));
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Expands a click point to word boundaries (double-click) or line/paragraph (triple-click).
+    pub fn expand_click_selection(
+        &self,
+        pos: Point<Pixels>,
+        click_count: usize,
+    ) -> Option<TranscriptSelection> {
+        let seg = self.segments.iter().find(|seg| seg.bounds.contains(&pos))?;
+        let offset = clamped_index_for_position(&seg.layout, &seg.text, pos);
+
+        let (start_byte, end_byte) = if click_count >= 3 {
+            expand_line_range(seg.text.as_ref(), offset)
+        } else {
+            expand_word_range(seg.text.as_ref(), offset)
+        };
+
+        if start_byte >= end_byte {
+            return None;
+        }
+
+        Some(TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: seg.id.row_key.clone(),
+                row_index: seg.row_index,
+                segment_index: seg.id.segment_index,
+                byte_offset: start_byte,
+            },
+            focus: SelectionPoint {
+                row_key: seg.id.row_key.clone(),
+                row_index: seg.row_index,
+                segment_index: seg.id.segment_index,
+                byte_offset: end_byte,
+            },
+        })
+    }
+
+    /// Computes the window-space bounding box covering all visible highlighted quads.
+    pub fn selection_anchor_bounds(
+        &self,
+        selection: &TranscriptSelection,
+    ) -> Option<Bounds<Pixels>> {
+        let mut rects = Vec::new();
+
+        for seg in &self.segments {
+            if let Some(range) =
+                selection.range_for_segment(seg.row_index, seg.id.segment_index, seg.text.len())
+            {
+                rects.extend(compute_range_rects(&seg.layout, seg.text.as_ref(), range));
+            }
+        }
+
+        union_bounds(&rects)
+    }
+
+    /// Returns the shell code block language if the entire selection lies inside a single
+    /// shell code block segment (used for contextual actions).
+    pub fn single_code_block_language(
+        &self,
+        selection: &TranscriptSelection,
+    ) -> Option<SharedString> {
+        let (start, end) = selection.ordered();
+
+        if start.row_index != end.row_index || start.segment_index != end.segment_index {
+            return None;
+        }
+
+        self.segments
+            .iter()
+            .find(|seg| {
+                seg.row_index == start.row_index && seg.id.segment_index == start.segment_index
+            })
+            .and_then(|seg| seg.code_language.clone())
+    }
+}
+
+/// Per-row context threaded through row renderers to allocate monotonic segment indices and
+/// project active selection highlight ranges onto `SelectableTextElement`s.
+pub struct SelectionRenderContext<'a> {
+    pub row_key: SharedString,
+    pub row_index: usize,
+    pub selection: Option<&'a TranscriptSelection>,
+    pub selection_bg: Hsla,
+    pub registry: Rc<RefCell<SelectionRegistry>>,
+    next_segment: Cell<u32>,
+}
+
+impl<'a> SelectionRenderContext<'a> {
+    pub fn new(
+        row_key: SharedString,
+        row_index: usize,
+        selection: Option<&'a TranscriptSelection>,
+        selection_bg: Hsla,
+        registry: Rc<RefCell<SelectionRegistry>>,
+    ) -> Self {
+        Self {
+            row_key,
+            row_index,
+            selection,
+            selection_bg,
+            registry,
+            next_segment: Cell::new(0),
+        }
+    }
+
+    pub fn wrap_text(
+        &self,
+        styled_text: StyledText,
+        text: SharedString,
+        links: Vec<(Range<usize>, SharedString)>,
+        code_language: Option<SharedString>,
+    ) -> SelectableTextElement {
+        let segment_index = self.next_segment.get();
+
+        self.next_segment.set(segment_index + 1);
+
+        let selection_range = self
+            .selection
+            .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
+
+        SelectableTextElement {
+            styled_text,
+            segment_id: TextSegmentId {
+                row_key: self.row_key.clone(),
+                segment_index,
+            },
+            row_index: self.row_index,
+            text,
+            links,
+            code_language,
+            selection_range,
+            selection_bg: self.selection_bg,
+            registry: Rc::clone(&self.registry),
+        }
+    }
+}
+
+/// Custom GPUI `Element` wrapping `StyledText` to register frame text geometry, show native
+/// text/link cursors, and paint pixel-accurate multi-line selection backgrounds beneath glyphs.
+pub struct SelectableTextElement {
+    styled_text: StyledText,
+    segment_id: TextSegmentId,
+    row_index: usize,
+    text: SharedString,
+    links: Vec<(Range<usize>, SharedString)>,
+    code_language: Option<SharedString>,
+    selection_range: Option<Range<usize>>,
+    selection_bg: Hsla,
+    registry: Rc<RefCell<SelectionRegistry>>,
+}
+
+pub struct SelectableTextPrepaint {
+    text_hitbox: Hitbox,
+    link_hitboxes: Vec<Hitbox>,
+    selection_rects: Vec<Bounds<Pixels>>,
+}
+
+impl Element for SelectableTextElement {
+    type RequestLayoutState = ();
+
+    type PrepaintState = SelectableTextPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.styled_text
+            .request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout_state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled_text
+            .prepaint(id, inspector_id, bounds, layout_state, window, cx);
+
+        let layout = self.styled_text.layout().clone();
+
+        let text_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+
+        let mut link_hitboxes = Vec::new();
+
+        if !self.links.is_empty() {
+            for (range, _) in &self.links {
+                for rect in compute_range_rects(&layout, self.text.as_ref(), range.clone()) {
+                    link_hitboxes.push(window.insert_hitbox(rect, HitboxBehavior::Normal));
+                }
+            }
+        }
+
+        let selection_rects = self
+            .selection_range
+            .as_ref()
+            .map(|range| compute_range_rects(&layout, self.text.as_ref(), range.clone()))
+            .unwrap_or_default();
+
+        self.registry.borrow_mut().push(RegisteredTextSegment {
+            id: self.segment_id.clone(),
+            row_index: self.row_index,
+            layout,
+            text: self.text.clone(),
+            bounds,
+            links: self.links.clone(),
+            code_language: self.code_language.clone(),
+        });
+
+        SelectableTextPrepaint {
+            text_hitbox,
+            link_hitboxes,
+            selection_rects,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _layout_state: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.set_cursor_style(CursorStyle::IBeam, &prepaint.text_hitbox);
+
+        for link_hitbox in &prepaint.link_hitboxes {
+            window.set_cursor_style(CursorStyle::PointingHand, link_hitbox);
+        }
+
+        let layout = self.styled_text.layout();
+        let _ = layout.paint_background(window, cx);
+
+        for rect in &prepaint.selection_rects {
+            window.paint_quad(fill(*rect, self.selection_bg).corner_radii(Corners::all(px(3.0))));
+        }
+
+        let _ = layout.paint_foreground(window, cx);
+    }
+}
+
+/// Computes exact per-visual-line highlight rectangles for `byte_range` inside `layout`.
+pub fn compute_range_rects(
+    layout: &TextLayout,
+    text: &str,
+    byte_range: Range<usize>,
+) -> Vec<Bounds<Pixels>> {
+    if text.is_empty() || byte_range.start >= byte_range.end {
+        return Vec::new();
+    }
+
+    let sel_start = floor_char_boundary(text, byte_range.start.min(text.len()));
+    let sel_end = floor_char_boundary(text, byte_range.end.min(text.len()));
+
+    if sel_start >= sel_end {
+        return Vec::new();
+    }
+
+    let bounds = layout.bounds();
+    let line_height = layout.line_height();
+    let line_layouts = layout.line_layouts();
+
+    let mut rects = Vec::new();
+    let mut logical_origin_y = bounds.origin.y;
+    let mut logical_start_byte = 0usize;
+
+    for wrapped_line in &line_layouts {
+        let logical_len = wrapped_line.len();
+        let logical_end_byte = logical_start_byte + logical_len;
+        let wrap_count = wrapped_line.wrap_boundaries.len();
+
+        if sel_end > logical_start_byte && sel_start <= logical_end_byte {
+            let local_start = sel_start.saturating_sub(logical_start_byte);
+            let local_end = (sel_end - logical_start_byte).min(logical_len);
+            let includes_trailing_newline = sel_end > logical_end_byte;
+
+            for vis_ix in 0..=wrap_count {
+                let (vis_start_idx, vis_start_x) = if vis_ix == 0 {
+                    (0usize, Pixels::ZERO)
+                } else {
+                    let boundary = wrapped_line.wrap_boundaries[vis_ix - 1];
+
+                    match wrapped_line
+                        .unwrapped_layout
+                        .runs
+                        .get(boundary.run_ix)
+                        .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+                    {
+                        Some(glyph) => (glyph.index, glyph.position.x),
+                        None => (0, Pixels::ZERO),
+                    }
+                };
+
+                let (vis_end_idx, vis_end_x) = if vis_ix < wrap_count {
+                    let boundary = wrapped_line.wrap_boundaries[vis_ix];
+
+                    match wrapped_line
+                        .unwrapped_layout
+                        .runs
+                        .get(boundary.run_ix)
+                        .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+                    {
+                        Some(glyph) => (glyph.index, glyph.position.x),
+                        None => (logical_len, wrapped_line.unwrapped_layout.width),
+                    }
+                } else {
+                    (logical_len, wrapped_line.unwrapped_layout.width)
+                };
+
+                let hl_start = local_start.max(vis_start_idx);
+                let hl_end = local_end.min(vis_end_idx);
+                let vis_y = logical_origin_y + line_height * (vis_ix as f32);
+
+                if hl_start < hl_end {
+                    let start_x = wrapped_line.unwrapped_layout.x_for_index(hl_start) - vis_start_x;
+
+                    let end_x = if hl_end == vis_end_idx {
+                        vis_end_x - vis_start_x
+                    } else {
+                        wrapped_line.unwrapped_layout.x_for_index(hl_end) - vis_start_x
+                    };
+
+                    let width = (end_x - start_x).max(px(2.0));
+
+                    rects.push(Bounds::new(
+                        point(bounds.origin.x + start_x, vis_y),
+                        Size::new(width, line_height),
+                    ));
+                } else if logical_len == 0 && vis_ix == 0 && includes_trailing_newline {
+                    rects.push(Bounds::new(
+                        point(bounds.origin.x, vis_y),
+                        Size::new(px(6.0), line_height),
+                    ));
+                }
+            }
+        }
+
+        logical_origin_y += wrapped_line.size(line_height).height;
+        logical_start_byte = logical_end_byte + 1;
+    }
+
+    rects
+}
+
+fn union_bounds(rects: &[Bounds<Pixels>]) -> Option<Bounds<Pixels>> {
+    let first = *rects.first()?;
+
+    let mut left = f32::from(first.left());
+    let mut top = f32::from(first.top());
+    let mut right = f32::from(first.right());
+    let mut bottom = f32::from(first.bottom());
+
+    for rect in &rects[1..] {
+        left = left.min(f32::from(rect.left()));
+        top = top.min(f32::from(rect.top()));
+        right = right.max(f32::from(rect.right()));
+        bottom = bottom.max(f32::from(rect.bottom()));
+    }
+
+    Some(Bounds::from_corners(
+        point(px(left), px(top)),
+        point(px(right), px(bottom)),
+    ))
+}
+
+fn clamped_index_for_position(layout: &TextLayout, text: &str, pos: Point<Pixels>) -> usize {
+    let raw = match layout.index_for_position(pos) {
+        Ok(ix) | Err(ix) => ix,
+    };
+
+    floor_char_boundary(text, raw.min(text.len()))
+}
+
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+
+    index
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || is_cjk(ch)
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+    )
+}
+
+pub fn expand_word_range(text: &str, byte_offset: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+
+    let offset = floor_char_boundary(text, byte_offset.min(text.len()));
+
+    let pivot_char = text[offset..]
+        .chars()
+        .next()
+        .or_else(|| text[..offset].chars().next_back());
+
+    let Some(pivot) = pivot_char else {
+        return (0, 0);
+    };
+
+    let target_word = is_word_char(pivot);
+    let target_cjk = is_cjk(pivot);
+
+    let mut start = offset;
+
+    if text[offset..].is_empty()
+        && let Some(prev) = text[..offset].chars().next_back()
+    {
+        start = offset - prev.len_utf8();
+    }
+
+    while start > 0 {
+        let Some(prev) = text[..start].chars().next_back() else {
+            break;
+        };
+
+        let matches = if target_cjk {
+            is_cjk(prev)
+        } else if target_word {
+            is_word_char(prev) && !is_cjk(prev)
+        } else {
+            !is_word_char(prev) && !prev.is_whitespace()
+        };
+
+        if !matches {
+            break;
+        }
+
+        start -= prev.len_utf8();
+    }
+
+    let mut end = start;
+
+    for ch in text[start..].chars() {
+        let matches = if target_cjk {
+            is_cjk(ch)
+        } else if target_word {
+            is_word_char(ch) && !is_cjk(ch)
+        } else {
+            !is_word_char(ch) && !ch.is_whitespace()
+        };
+
+        if !matches {
+            break;
+        }
+
+        end += ch.len_utf8();
+    }
+
+    if start == end && offset < text.len() {
+        let ch_len = text[offset..].chars().next().map_or(0, char::len_utf8);
+
+        return (offset, offset + ch_len);
+    }
+
+    (start, end)
+}
+
+pub fn expand_line_range(text: &str, byte_offset: usize) -> (usize, usize) {
+    if text.is_empty() {
+        return (0, 0);
+    }
+
+    let offset = floor_char_boundary(text, byte_offset.min(text.len()));
+    let start = text[..offset].rfind('\n').map_or(0, |pos| pos + 1);
+
+    let end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |rel| offset + rel);
+
+    (start, end)
+}
+
+/// Extracted selectable text piece mirroring the exact render order inside a `PreparedRow`.
+#[derive(Clone, Debug)]
+struct RowTextPiece {
+    text: SharedString,
+    join_before: &'static str,
+}
+
+/// Extracts complete text for `selection` directly from `PreparedRow` entries, even when
+/// intermediate rows or endpoints have scrolled out of the `ListState` viewport.
+pub fn extract_selected_text(
+    rows: &[Arc<PreparedRow>],
+    selection: &TranscriptSelection,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &AnimatedDisclosureSet,
+    semantic_groups: &AnimatedDisclosureSet,
+    expanded_tool_steps: &AnimatedDisclosureSet,
+) -> String {
+    if selection.is_collapsed() || rows.is_empty() {
+        return String::new();
+    }
+
+    let (start, end) = selection.ordered();
+    let row_from = start.row_index.min(rows.len() - 1);
+    let row_to = end.row_index.min(rows.len() - 1);
+
+    let mut output = String::new();
+
+    for (row_idx, row) in rows.iter().enumerate().take(row_to + 1).skip(row_from) {
+        let pieces = collect_row_text_pieces(
+            row.as_ref(),
+            expanded_code_blocks,
+            expanded_work_groups,
+            semantic_groups,
+            expanded_tool_steps,
+        );
+
+        let mut row_started = false;
+
+        for (seg_idx, piece) in pieces.iter().enumerate() {
+            let Some(range) =
+                selection.range_for_segment(row_idx, seg_idx as u32, piece.text.len())
+            else {
+                continue;
+            };
+
+            let slice_start = floor_char_boundary(piece.text.as_ref(), range.start);
+            let slice_end = floor_char_boundary(piece.text.as_ref(), range.end);
+
+            if slice_start >= slice_end {
+                continue;
+            }
+
+            if !output.is_empty() {
+                if row_started {
+                    output.push_str(piece.join_before);
+                } else {
+                    output.push_str("\n\n");
+                }
+            }
+
+            output.push_str(&piece.text[slice_start..slice_end]);
+
+            row_started = true;
+        }
+    }
+
+    output
+}
+
+fn collect_row_text_pieces(
+    row: &PreparedRow,
+    expanded_code_blocks: &HashSet<SharedString>,
+    expanded_work_groups: &AnimatedDisclosureSet,
+    semantic_groups: &AnimatedDisclosureSet,
+    expanded_tool_steps: &AnimatedDisclosureSet,
+) -> Vec<RowTextPiece> {
+    let mut pieces = Vec::new();
+
+    match row {
+        PreparedRow::UserMessage(user) => {
+            if !user.text.is_empty() {
+                pieces.push(RowTextPiece {
+                    text: user.text.clone(),
+                    join_before: "\n\n",
+                });
+            }
+        }
+        PreparedRow::AssistantMarkdown(assistant) => {
+            for (block_idx, block) in assistant.blocks.iter().enumerate() {
+                collect_markdown_block_pieces(
+                    block,
+                    block_idx,
+                    assistant.key.as_ref(),
+                    expanded_code_blocks,
+                    &mut pieces,
+                );
+            }
+        }
+        PreparedRow::WorkGroup(group) => {
+            if expanded_work_groups.is_mounted(&group.key) {
+                for semantic in &group.semantic_groups {
+                    if !semantic_groups.is_mounted(&semantic.id) {
+                        continue;
+                    }
+
+                    for step in &semantic.steps {
+                        match step {
+                            WorkStep::Thought { text, .. } => {
+                                if !text.is_empty() {
+                                    pieces.push(RowTextPiece {
+                                        text: text.clone(),
+                                        join_before: "\n\n",
+                                    });
+                                }
+                            }
+                            WorkStep::Command {
+                                id,
+                                output: Some(output),
+                                ..
+                            }
+                            | WorkStep::GenericTool {
+                                id,
+                                output: Some(output),
+                                ..
+                            } if expanded_tool_steps.is_mounted(id) => {
+                                let display = format_command_output_display(output);
+
+                                if !display.is_empty() {
+                                    pieces.push(RowTextPiece {
+                                        text: display,
+                                        join_before: "\n\n",
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        PreparedRow::Notice(notice) => {
+            if !notice.message.is_empty() {
+                pieces.push(RowTextPiece {
+                    text: notice.message.clone(),
+                    join_before: "\n\n",
+                });
+            }
+        }
+        PreparedRow::QuestionAnswer(qa) => {
+            for entry in &qa.entries {
+                if !entry.question.is_empty() {
+                    pieces.push(RowTextPiece {
+                        text: SharedString::from(entry.question.clone()),
+                        join_before: "\n",
+                    });
+                }
+
+                if !entry.answer.is_empty() {
+                    pieces.push(RowTextPiece {
+                        text: SharedString::from(entry.answer.clone()),
+                        join_before: ": ",
+                    });
+                }
+            }
+        }
+        PreparedRow::PlanCard(_)
+        | PreparedRow::TurnInterrupted(_)
+        | PreparedRow::TurnFooter(_)
+        | PreparedRow::SubagentGroup(_)
+        | PreparedRow::BackgroundTaskGroup(_)
+        | PreparedRow::PendingStatus(_) => {}
+    }
+
+    pieces
+}
+
+fn collect_markdown_block_pieces(
+    block: &MarkdownBlock,
+    block_idx: usize,
+    row_key: &str,
+    expanded_code_blocks: &HashSet<SharedString>,
+    out: &mut Vec<RowTextPiece>,
+) {
+    match block {
+        MarkdownBlock::Heading { spans, .. } | MarkdownBlock::Paragraph(spans) => {
+            out.push(RowTextPiece {
+                text: spans.text.clone(),
+                join_before: "\n\n",
+            });
+        }
+        MarkdownBlock::CodeBlock {
+            code,
+            line_count,
+            is_closed,
+            ..
+        } => {
+            let block_key = SharedString::from(format!("{row_key}-code-{block_idx}"));
+            let is_expanded = expanded_code_blocks.contains(&block_key);
+
+            let visible_code =
+                if *is_closed && !is_expanded && *line_count > INITIAL_VISIBLE_CODE_LINES {
+                    let truncated: String = code
+                        .lines()
+                        .take(INITIAL_VISIBLE_CODE_LINES)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    SharedString::from(truncated)
+                } else {
+                    code.clone()
+                };
+
+            out.push(RowTextPiece {
+                text: visible_code,
+                join_before: "\n\n",
+            });
+        }
+        MarkdownBlock::List { items, .. } => {
+            for (item_idx, item) in items.iter().enumerate() {
+                collect_list_item_pieces(
+                    item,
+                    block_idx,
+                    item_idx,
+                    row_key,
+                    expanded_code_blocks,
+                    out,
+                );
+            }
+        }
+        MarkdownBlock::BlockQuote(children) => {
+            for (idx, child) in children.iter().enumerate() {
+                collect_markdown_block_pieces(
+                    child,
+                    block_idx * 17 + idx + 1,
+                    row_key,
+                    expanded_code_blocks,
+                    out,
+                );
+            }
+        }
+        MarkdownBlock::Table { headers, rows } => {
+            for (col_idx, header) in headers.iter().enumerate() {
+                out.push(RowTextPiece {
+                    text: header.text.clone(),
+                    join_before: if col_idx == 0 { "\n\n" } else { "\t" },
+                });
+            }
+
+            for row in rows {
+                for (col_idx, cell) in row.iter().enumerate() {
+                    out.push(RowTextPiece {
+                        text: cell.text.clone(),
+                        join_before: if col_idx == 0 { "\n" } else { "\t" },
+                    });
+                }
+            }
+        }
+        MarkdownBlock::ThematicBreak => {}
+    }
+}
+
+fn collect_list_item_pieces(
+    item: &ListItemBlock,
+    block_idx: usize,
+    item_idx: usize,
+    row_key: &str,
+    expanded_code_blocks: &HashSet<SharedString>,
+    out: &mut Vec<RowTextPiece>,
+) {
+    if !item.spans.is_empty() {
+        out.push(RowTextPiece {
+            text: item.spans.text.clone(),
+            join_before: "\n",
+        });
+    }
+
+    for (child_idx, child) in item.children.iter().enumerate() {
+        collect_markdown_block_pieces(
+            child,
+            block_idx * 31 + item_idx * 7 + child_idx + 1,
+            row_key,
+            expanded_code_blocks,
+            out,
+        );
+    }
+}
+
+/// Formats selected text as a standard Markdown blockquote ready for Composer insertion.
+pub fn format_quote_block(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
+
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::with_capacity(trimmed.len() + 16);
+
+    for (idx, line) in trimmed.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+
+        if line.trim().is_empty() {
+            out.push('>');
+        } else {
+            out.push_str("> ");
+            out.push_str(line);
+        }
+    }
+
+    out.push_str("\n\n");
+
+    out
+}
+
+/// Contextual target detected from either a Markdown link `href` or selected transcript text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DetectedTarget {
+    LocalFile {
+        raw: SharedString,
+        file_path: SharedString,
+        display_path: SharedString,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    ExternalUrl {
+        url: SharedString,
+        is_mailto: bool,
+    },
+}
+
+/// Classifies an inline Markdown link `href` into either an external URL/mailto or a local path.
+pub fn classify_markdown_href(raw_href: &str) -> Option<DetectedTarget> {
+    let trimmed = raw_href.trim();
+
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Some(DetectedTarget::ExternalUrl {
+            url: SharedString::from(trimmed.to_string()),
+            is_mailto: false,
+        });
+    }
+
+    if lower.starts_with("mailto:") {
+        return Some(DetectedTarget::ExternalUrl {
+            url: SharedString::from(trimmed.to_string()),
+            is_mailto: true,
+        });
+    }
+
+    parse_local_file_target(trimmed, true)
+}
+
+/// Inspects selected plain text to detect a single external URL, email, or local file path.
+pub fn detect_target_from_selection(raw_text: &str) -> Option<DetectedTarget> {
+    let candidate = strip_selection_wrappers(raw_text);
+
+    if candidate.len() < 2
+        || candidate.len() > MAX_DETECTION_CANDIDATE_CHARS
+        || candidate.contains('\n')
+        || candidate.contains('\r')
+    {
+        return None;
+    }
+
+    let lower = candidate.to_ascii_lowercase();
+
+    if (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !candidate.chars().any(char::is_whitespace)
+    {
+        return Some(DetectedTarget::ExternalUrl {
+            url: SharedString::from(candidate),
+            is_mailto: false,
+        });
+    }
+
+    if lower.starts_with("mailto:") && !candidate.chars().any(char::is_whitespace) {
+        return Some(DetectedTarget::ExternalUrl {
+            url: SharedString::from(candidate),
+            is_mailto: true,
+        });
+    }
+
+    if looks_like_email(&candidate) {
+        return Some(DetectedTarget::ExternalUrl {
+            url: SharedString::from(format!("mailto:{candidate}")),
+            is_mailto: true,
+        });
+    }
+
+    parse_local_file_target(&candidate, false)
+}
+
+fn strip_selection_wrappers(raw: &str) -> String {
+    let mut value = raw.trim();
+
+    for (open, close) in [
+        ('`', '`'),
+        ('"', '"'),
+        ('\'', '\''),
+        ('(', ')'),
+        ('[', ']'),
+        ('<', '>'),
+    ] {
+        if value.len() > 2 && value.starts_with(open) && value.ends_with(close) {
+            value = value[1..value.len() - 1].trim();
+
+            break;
+        }
+    }
+
+    value
+        .trim_end_matches([',', ';', '。', '，', '；', '、'])
+        .trim()
+        .to_string()
+}
+
+fn looks_like_email(candidate: &str) -> bool {
+    if candidate.chars().any(char::is_whitespace) || candidate.contains('/') {
+        return false;
+    }
+
+    let Some((local, domain)) = candidate.split_once('@') else {
+        return false;
+    };
+
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+}
+
+fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedTarget> {
+    if candidate.len() > MAX_DETECTION_CANDIDATE_CHARS {
+        return None;
+    }
+
+    let stripped = if let Some(rest) = candidate
+        .strip_prefix("file://")
+        .or_else(|| candidate.strip_prefix("FILE://"))
+    {
+        if rest.is_empty() {
+            return None;
+        }
+
+        rest
+    } else {
+        // Reject other URI schemes (e.g. javascript:, data:) while keeping Windows drive letters.
+        if let Some(colon) = candidate.find(':') {
+            let prefix = &candidate[..colon];
+
+            let is_win_drive = prefix.len() == 1
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && candidate[colon + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch == '\\' || ch == '/');
+
+            let is_scheme = !prefix.is_empty()
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'));
+
+            if is_scheme && !is_win_drive && !from_href {
+                // Allow bare filename:line like `main.rs:42` where prefix contains a dot.
+                if !prefix.contains('.') {
+                    return None;
+                }
+            } else if is_scheme && !is_win_drive && from_href && !prefix.contains('.') {
+                return None;
+            }
+        }
+
+        candidate
+    };
+
+    let (base_path, line, column) = split_location_suffix(stripped);
+
+    if base_path.is_empty()
+        || base_path
+            .chars()
+            .any(|ch| matches!(ch, '<' | '>' | '"' | '|' | '?' | '*' | '`'))
+    {
+        return None;
+    }
+
+    let has_location = line.is_some();
+
+    if !from_href && !looks_like_local_path(base_path, has_location) {
+        return None;
+    }
+
+    let display_path = match (line, column) {
+        (Some(l), Some(c)) => format!("{base_path}:{l}:{c}"),
+        (Some(l), None) => format!("{base_path}:{l}"),
+        _ => base_path.to_string(),
+    };
+
+    Some(DetectedTarget::LocalFile {
+        raw: SharedString::from(candidate.to_string()),
+        file_path: SharedString::from(base_path.to_string()),
+        display_path: SharedString::from(display_path),
+        line,
+        column,
+    })
+}
+
+fn split_location_suffix(input: &str) -> (&str, Option<u32>, Option<u32>) {
+    if let Some((base, fragment)) = input.split_once('#')
+        && !base.is_empty()
+    {
+        let clean = fragment.trim_start_matches(['L', 'l']);
+
+        if let Some((line_part, rest)) = clean.split_once(['C', 'c', ':']) {
+            if let Ok(line) = line_part.parse::<u32>() {
+                let col_str = rest.split('-').next().unwrap_or(rest);
+                let col = col_str.parse::<u32>().ok();
+
+                return (base, Some(line), col);
+            }
+        } else {
+            let line_str = clean.split('-').next().unwrap_or(clean);
+
+            if let Ok(line) = line_str.parse::<u32>() {
+                return (base, Some(line), None);
+            }
+        }
+    }
+
+    // Parse trailing `:line` or `:line:col` (e.g. `src/main.rs:42:8`).
+    if let Some((before_last, last_seg)) = input.rsplit_once(':')
+        && !before_last.is_empty()
+        && !before_last.ends_with('/')
+        && !before_last.ends_with('\\')
+    {
+        let last_clean = last_seg.split('-').next().unwrap_or(last_seg);
+
+        if let Ok(last_num) = last_clean.parse::<u32>() {
+            if let Some((base, prev_seg)) = before_last.rsplit_once(':')
+                && !base.is_empty()
+                && !base.ends_with('/')
+                && !base.ends_with('\\')
+                && let Ok(line_num) = prev_seg.parse::<u32>()
+            {
+                return (base, Some(line_num), Some(last_num));
+            }
+
+            return (before_last, Some(last_num), None);
+        }
+    }
+
+    (input, None, None)
+}
+
+fn looks_like_local_path(base_path: &str, has_location: bool) -> bool {
+    if base_path.chars().any(char::is_whitespace) {
+        // Only allow whitespace in Windows drive absolute paths like `C:\My Folder\file.rs`.
+        let is_win_abs = base_path.len() >= 4
+            && base_path.as_bytes()[0].is_ascii_alphabetic()
+            && base_path.as_bytes()[1] == b':'
+            && matches!(base_path.as_bytes()[2], b'\\' | b'/');
+
+        if !is_win_abs {
+            return false;
+        }
+    }
+
+    // Windows absolute path.
+    if base_path.len() >= 4
+        && base_path.as_bytes()[0].is_ascii_alphabetic()
+        && base_path.as_bytes()[1] == b':'
+        && matches!(base_path.as_bytes()[2], b'\\' | b'/')
+    {
+        return true;
+    }
+
+    // Dot-relative or home-relative paths (`./README.md`, `../src/lib.rs`, `~/foo`).
+    if base_path.starts_with("./") || base_path.starts_with("../") || base_path.starts_with("~/") {
+        return base_path.len() > 2;
+    }
+
+    // POSIX absolute path (reject single-segment slash commands like `/help` unless it has ext/line).
+    if base_path.starts_with('/') && !base_path.starts_with("//") {
+        let segments: Vec<&str> = base_path.split('/').filter(|s| !s.is_empty()).collect();
+
+        if segments.is_empty() {
+            return false;
+        }
+
+        let last = segments[segments.len() - 1];
+
+        return segments.len() >= 2 || has_known_extension(last) || has_location;
+    }
+
+    // Relative path with path separators (`crates/chat_ui/src/minimap.rs`).
+    if base_path.contains('/') || base_path.contains('\\') {
+        let segments: Vec<&str> = base_path
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if segments.len() < 2 {
+            return false;
+        }
+
+        // Reject pure numeric dates/ratios like `2026/12/05` or `1/2`.
+        if segments
+            .iter()
+            .all(|seg| seg.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+
+        let last = segments[segments.len() - 1];
+
+        return has_known_extension(last) || has_location || segments.len() >= 3;
+    }
+
+    // Bare filename (`Cargo.toml`, `README.md`, `minimap.rs:42`).
+    let lower = base_path.to_ascii_lowercase();
+
+    if matches!(
+        lower.as_str(),
+        "node.js"
+            | "next.js"
+            | "react.js"
+            | "vue.js"
+            | "nuxt.js"
+            | "three.js"
+            | "d3.js"
+            | "express.js"
+            | "electron.js"
+    ) {
+        return false;
+    }
+
+    has_known_extension(base_path)
+}
+
+fn has_known_extension(filename: &str) -> bool {
+    let Some((stem, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+
+    if stem.is_empty() || ext.is_empty() || ext.len() > 12 {
+        return false;
+    }
+
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "ts"
+            | "tsx"
+            | "mts"
+            | "cts"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "json"
+            | "jsonc"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "md"
+            | "mdx"
+            | "css"
+            | "scss"
+            | "html"
+            | "htm"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "pdf"
+            | "sql"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "py"
+            | "go"
+            | "java"
+            | "kt"
+            | "cpp"
+            | "cc"
+            | "cxx"
+            | "hpp"
+            | "h"
+            | "c"
+            | "cs"
+            | "rb"
+            | "php"
+            | "swift"
+            | "vue"
+            | "svelte"
+            | "txt"
+            | "xml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "lock"
+            | "env"
+            | "zig"
+            | "lua"
+            | "wgsl"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::id::TranscriptItemId;
+
+    use super::*;
+    use crate::grouper::{AssistantRow, UserRow};
+    use crate::markdown::parse_markdown_blocks;
+
+    #[test]
+    fn word_and_line_expansion_handle_ascii_and_cjk() {
+        let text = "hello_world 你好世界\nsecond line here";
+
+        let (s, e) = expand_word_range(text, 3);
+
+        assert_eq!(&text[s..e], "hello_world");
+
+        let cjk_pos = text.find('好').expect("cjk char");
+        let (cs, ce) = expand_word_range(text, cjk_pos);
+
+        assert_eq!(&text[cs..ce], "你好世界");
+
+        let line2_pos = text.find("line").expect("second line");
+        let (ls, le) = expand_line_range(text, line2_pos);
+
+        assert_eq!(&text[ls..le], "second line here");
+    }
+
+    #[test]
+    fn format_quote_block_prefixes_lines_and_appends_blank_line() {
+        assert_eq!(
+            format_quote_block("hello\n\nworld"),
+            "> hello\n>\n> world\n\n"
+        );
+        assert_eq!(format_quote_block("   "), "");
+    }
+
+    #[test]
+    fn smart_detector_classifies_urls_emails_and_local_paths() {
+        assert_eq!(
+            detect_target_from_selection("`crates/chat_ui/src/minimap.rs:120:4`"),
+            Some(DetectedTarget::LocalFile {
+                raw: SharedString::from("crates/chat_ui/src/minimap.rs:120:4"),
+                file_path: SharedString::from("crates/chat_ui/src/minimap.rs"),
+                display_path: SharedString::from("crates/chat_ui/src/minimap.rs:120:4"),
+                line: Some(120),
+                column: Some(4),
+            })
+        );
+
+        assert_eq!(
+            detect_target_from_selection("https://zed.dev/docs"),
+            Some(DetectedTarget::ExternalUrl {
+                url: SharedString::from("https://zed.dev/docs"),
+                is_mailto: false,
+            })
+        );
+
+        assert_eq!(
+            detect_target_from_selection("dev@example.com"),
+            Some(DetectedTarget::ExternalUrl {
+                url: SharedString::from("mailto:dev@example.com"),
+                is_mailto: true,
+            })
+        );
+
+        assert_eq!(detect_target_from_selection("/help"), None);
+        assert_eq!(detect_target_from_selection("Node.js"), None);
+        assert_eq!(detect_target_from_selection("2026/12/05"), None);
+        assert_eq!(
+            detect_target_from_selection("plain selected sentence"),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_selected_text_spans_user_bubble_paragraphs_and_code_block() {
+        let user_row = Arc::new(PreparedRow::UserMessage(UserRow {
+            key: SharedString::from("u-1"),
+            item_id: TranscriptItemId::from("u-1"),
+            turn: 1,
+            text: SharedString::from("Inspect foo()"),
+            attachments: Vec::new(),
+            references: Vec::new(),
+            created_at_ms: 1000,
+        }));
+
+        let md = "First paragraph.\n\n```rust\nfn foo() {}\n```\n\nClosing note.";
+        let blocks = Arc::new(parse_markdown_blocks(md, false));
+
+        let assistant_row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
+            key: SharedString::from("a-1"),
+            item_id: TranscriptItemId::from("a-1"),
+            turn: 1,
+            raw_text: SharedString::from(md),
+            blocks,
+            streaming: false,
+            created_at_ms: 1500,
+        }));
+
+        let rows = vec![user_row, assistant_row];
+
+        let selection = TranscriptSelection {
+            anchor: SelectionPoint {
+                row_key: SharedString::from("u-1"),
+                row_index: 0,
+                segment_index: 0,
+                byte_offset: 8,
+            },
+            focus: SelectionPoint {
+                row_key: SharedString::from("a-1"),
+                row_index: 1,
+                segment_index: 2,
+                byte_offset: 7,
+            },
+        };
+
+        let extracted = extract_selected_text(
+            &rows,
+            &selection,
+            &HashSet::new(),
+            &AnimatedDisclosureSet::new(),
+            &AnimatedDisclosureSet::new(),
+            &AnimatedDisclosureSet::new(),
+        );
+
+        assert_eq!(
+            extracted,
+            "foo()\n\nFirst paragraph.\n\nfn foo() {}\n\nClosing"
+        );
+    }
+}

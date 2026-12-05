@@ -279,10 +279,29 @@ impl WorkspaceView {
             .map(|ws| ws.name.clone())
             .unwrap_or_else(|| chat.cwd.clone());
 
+        let workspace_root = self
+            .last_slice
+            .active_workspace
+            .as_ref()
+            .map(|ws| SharedString::from(ws.root_path.clone()))
+            .or_else(|| {
+                (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
+            });
+
         let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
+            existing.pane.update(cx, |pane, _cx| {
+                pane.set_workspace_root(workspace_root.clone());
+            });
+
             (existing.pane, existing._pane_sub)
         } else {
-            let pane = cx.new(|cx| ChatView::new(chat_id.clone(), workspace_name, chat_width, cx));
+            let pane = cx.new(|cx| {
+                let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
+
+                view.set_workspace_root(workspace_root.clone());
+
+                view
+            });
 
             let sub = cx.subscribe(&pane, |this, _pane, event, cx| {
                 this.handle_chat_view_event(event, cx);
@@ -475,6 +494,113 @@ impl WorkspaceView {
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
                 });
+            }
+            ChatViewEvent::QuoteSelection(text) => {
+                let text = text.clone();
+                let composer = self.composer.clone();
+                let overlays = self.overlays.clone();
+
+                let inserted = composer.update(cx, |composer, cx| {
+                    composer.insert_quote(text.as_ref(), None, cx)
+                });
+
+                if inserted {
+                    let focus_handle = composer.read(cx).input_focus_handle(cx);
+
+                    cx.defer(move |cx| {
+                        if let Some(handle) = cx
+                            .active_window()
+                            .or_else(|| cx.windows().into_iter().next())
+                        {
+                            let _ = handle.update(cx, |_root, window, cx| {
+                                window.notify_text_input_changed(&focus_handle);
+                                window.focus(&focus_handle, cx);
+                            });
+                        }
+                    });
+
+                    overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Success,
+                            tr!(cx, "chat.quoted_to_input"),
+                            None,
+                            cx,
+                        );
+                    });
+                }
+            }
+            ChatViewEvent::AddFileReference(raw_path) => {
+                let Some(workspace) = self.last_slice.active_workspace.clone() else {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Warning,
+                            tr!(cx, "chat.reference_not_found"),
+                            None,
+                            cx,
+                        );
+                    });
+
+                    return;
+                };
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let composer = self.composer.clone();
+                let overlays = self.overlays.clone();
+                let raw_path = raw_path.to_string();
+
+                bridge.resolve_workspace_file_ref(workspace, raw_path, cx, move |resolved, cx| {
+                    let Some(file_ref) = resolved else {
+                        overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Warning,
+                                tr!(cx, "chat.reference_not_found"),
+                                None,
+                                cx,
+                            );
+                        });
+
+                        return;
+                    };
+
+                    let rel_path = file_ref.relative_path.clone();
+
+                    let win_handle = cx.update(|cx| {
+                        cx.active_window()
+                            .or_else(|| cx.windows().into_iter().next())
+                    });
+
+                    let added = if let Some(handle) = win_handle {
+                        handle
+                            .update(cx, |_root, window, cx| {
+                                composer.update(cx, |composer, cx| {
+                                    composer.add_file_reference(file_ref, Some(window), cx)
+                                })
+                            })
+                            .unwrap_or(false)
+                    } else {
+                        composer.update(cx, |composer, cx| {
+                            composer.add_file_reference(file_ref, None, cx)
+                        })
+                    };
+
+                    overlays.update(cx, |overlays, cx| {
+                        if added {
+                            let title = tr!(cx, "chat.added_reference", path = rel_path.as_str());
+
+                            overlays.push_toast(ToastTone::Success, title, None, cx);
+                        } else {
+                            overlays.push_toast(
+                                ToastTone::Info,
+                                tr!(cx, "chat.reference_exists"),
+                                None,
+                                cx,
+                            );
+                        }
+                    });
+                });
+            }
+            ChatViewEvent::OpenUrl(url) => {
+                cx.open_url(url.as_ref());
             }
             ChatViewEvent::OpenFile(raw_path) => {
                 let resolved = self.resolve_diff_path(raw_path.as_ref());

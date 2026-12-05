@@ -80,7 +80,20 @@
     "unchanged_lines": "%{count} unchanged lines",
     "diff_truncated": "Diff truncated for performance",
     "minimap_turn_counter": "#%{index} / %{total}",
-    "minimap_loading": "Loading..."
+    "minimap_loading": "Loading...",
+    "quote": "Quote",
+    "open_link": "Open link",
+    "open_mail": "Send email",
+    "add_reference": "Add @Ref",
+    "open_in_browser": "Open in browser",
+    "open_in_mail": "Open in Mail",
+    "copy_url": "Copy link",
+    "copy_path": "Copy path",
+    "copy_relative_path": "Copy relative path",
+    "quoted_to_input": "Quoted to input",
+    "added_reference": "Added @%{path}",
+    "reference_exists": "Already in references",
+    "reference_not_found": "File not found in workspace"
   },
   "composer": {
     "placeholder_enter": "Ask anything... (Enter to send, Shift+Enter for new line)",
