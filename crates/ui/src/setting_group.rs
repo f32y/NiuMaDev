@@ -5,6 +5,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::icon::Icon;
+use crate::styled_ext::UiSize;
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -188,6 +189,7 @@ impl RenderOnce for SettingRow {
                 .justify_between()
                 .gap(px(12.0))
                 .w_full()
+                .min_h(UiSize::Xs.height())
                 .child(labels);
 
             if let Some(action) = self.header_action {

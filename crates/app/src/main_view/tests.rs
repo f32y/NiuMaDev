@@ -638,6 +638,27 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         "accent swatches must fit inside modal card width: swatches={swatches_bounds:?}, modal={modal_bounds:?}"
     );
 
+    let swatches_y_before = f32::from(swatches_bounds.origin.y);
+
+    store.update(visual_cx, |store, cx| {
+        store.set_accent_color(Some("#8B5CF6"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let swatches_y_after = f32::from(
+        visual_cx
+            .debug_bounds("settings-accent-swatches")
+            .expect("accent swatches after custom accent")
+            .origin
+            .y,
+    );
+
+    assert!(
+        (swatches_y_after - swatches_y_before).abs() < 0.01,
+        "showing Reset button must not shift accent swatches vertically: before={swatches_y_before}, after={swatches_y_after}"
+    );
+
     store.update(visual_cx, |store, cx| {
         store.set_auto_pre_trust_workspaces(false, cx);
         store.set_notify_on_turn_complete(true, cx);
