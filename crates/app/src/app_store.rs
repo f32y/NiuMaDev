@@ -375,6 +375,7 @@ impl AppStore {
 
         store.apply_theme(cx);
         store.apply_locale(cx);
+        cx.set_reduce_motion(store.preferences.reduce_motion);
 
         store
     }
@@ -1252,6 +1253,23 @@ impl AppStore {
         self.persist_preferences(AppPreferencesPatch {
             notify_on_turn_complete: Some(enabled),
             notify_on_approval: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_reduce_motion(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.reduce_motion == enabled {
+            return;
+        }
+
+        self.preferences.reduce_motion = enabled;
+
+        cx.set_reduce_motion(enabled);
+
+        self.persist_preferences(AppPreferencesPatch {
+            reduce_motion: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{TestAppContext, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
@@ -441,4 +441,123 @@ async fn quick_search_dialog_renders_centered_filters_and_selects_match(cx: &mut
         Some(chat_alpha.chat_id)
     );
     assert!(!overlays.read_with(visual_cx, |overlays, _| overlays.quick_search_open));
+}
+
+#[gpui::test]
+async fn sidebar_toggle_animates_width_smoothly_and_respects_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let open_width = f32::from(
+        visual_cx
+            .debug_bounds("main-sidebar-animated-wrapper")
+            .expect("sidebar wrapper bounds")
+            .size
+            .width,
+    );
+
+    assert!(open_width >= SIDEBAR_MIN_WIDTH);
+
+    store.update(visual_cx, |store, cx| {
+        store.toggle_sidebar(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(50));
+
+    let frame_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        frame_callbacks > 0,
+        "sidebar toggle spring should schedule animation frames"
+    );
+
+    let mid_width = f32::from(
+        visual_cx
+            .debug_bounds("main-sidebar-animated-wrapper")
+            .expect("mid-collapse sidebar bounds")
+            .size
+            .width,
+    );
+
+    assert!(
+        mid_width > 5.0 && mid_width < open_width - 5.0,
+        "sidebar width should animate smoothly mid-collapse, got {mid_width} (from {open_width})"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        settled_callbacks, 0,
+        "settled sidebar spring must not schedule idle frames"
+    );
+
+    let closed_width = f32::from(
+        visual_cx
+            .debug_bounds("main-sidebar-animated-wrapper")
+            .expect("collapsed sidebar bounds")
+            .size
+            .width,
+    );
+
+    assert!(
+        closed_width <= 0.5,
+        "sidebar width should settle to 0px, got {closed_width}"
+    );
+
+    // With reduce_motion enabled, reopening snaps immediately without waiting on frames.
+    store.update(visual_cx, |store, cx| {
+        store.set_reduce_motion(true, cx);
+        store.toggle_sidebar(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        reduced_callbacks, 0,
+        "reduce_motion must skip sidebar animation frames"
+    );
+
+    let snapped_width = f32::from(
+        visual_cx
+            .debug_bounds("main-sidebar-animated-wrapper")
+            .expect("reopened sidebar bounds")
+            .size
+            .width,
+    );
+
+    assert!(
+        (snapped_width - open_width).abs() < 1.0,
+        "reduce_motion should snap sidebar immediately back to {open_width}, got {snapped_width}"
+    );
 }

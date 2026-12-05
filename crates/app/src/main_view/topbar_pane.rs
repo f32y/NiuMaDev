@@ -4,9 +4,10 @@
 use std::cell::Cell;
 
 use gpui::{
-    AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, px,
+    AnimationExt, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    SharedString, SpringAnimation, SpringPlayback, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowControlArea, div, px,
 };
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
@@ -16,7 +17,7 @@ use nmt_ui::{
     tooltip_with_shortcut, tr,
 };
 
-use super::ShellOverlayState;
+use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{ActiveSurface, AppStore, TopbarSlice};
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 
@@ -27,6 +28,7 @@ pub(crate) struct TopbarPane {
     rename_chat_id: Option<ChatId>,
     rename_input: Entity<TextInputView>,
     more_menu_pos: Option<Point<Pixels>>,
+    animate_left_zone: bool,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -46,6 +48,12 @@ impl TopbarPane {
             let next = store.read(cx).topbar_slice(cx);
 
             if this.last_slice != next {
+                if next.sidebar_open != this.last_slice.sidebar_open {
+                    this.animate_left_zone = true;
+                } else if next.sidebar_width_px != this.last_slice.sidebar_width_px {
+                    this.animate_left_zone = false;
+                }
+
                 if this.rename_chat_id.as_ref() != next.chat_id.as_ref() {
                     this.rename_chat_id = None;
                 }
@@ -83,6 +91,7 @@ impl TopbarPane {
             rename_chat_id: None,
             rename_input,
             more_menu_pos: None,
+            animate_left_zone: false,
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub, rename_sub],
         }
@@ -191,71 +200,84 @@ impl Render for TopbarPane {
 
         let breadcrumb = self.render_breadcrumb(&slice, cx);
 
+        let left_zone_playback = if self.animate_left_zone {
+            SpringPlayback::Running
+        } else {
+            SpringPlayback::Completed
+        };
+
+        let left_zone = div()
+            .flex_shrink_0()
+            .pl(left_inset)
+            .pr(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(
+                IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .tooltip(tooltip_with_shortcut(
+                        tr!(cx, "nav.toggle_sidebar"),
+                        "Cmd+B",
+                    ))
+                    .on_click(move |_event, _window, cx| {
+                        store_sidebar.update(cx, |store, cx| {
+                            store.toggle_sidebar(cx);
+                        });
+                    }),
+            )
+            .child(
+                IconButton::new("topbar-nav-back", IconName::ArrowLeft)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .disabled(!slice.can_go_back)
+                    .tooltip(tooltip_text(tr!(cx, "nav.back")))
+                    .on_click(move |_event, _window, cx| {
+                        store_back.update(cx, |store, cx| {
+                            store.go_back(cx);
+                        });
+                    }),
+            )
+            .child(
+                IconButton::new("topbar-nav-forward", IconName::ArrowRight)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .disabled(!slice.can_go_forward)
+                    .tooltip(tooltip_text(tr!(cx, "nav.forward")))
+                    .on_click(move |_event, _window, cx| {
+                        store_forward.update(cx, |store, cx| {
+                            store.go_forward(cx);
+                        });
+                    }),
+            )
+            .child(
+                IconButton::new("topbar-quick-search", IconName::Search)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .tooltip(tooltip_with_shortcut(tr!(cx, "nav.quick_search"), "Cmd+K"))
+                    .on_click(move |_event, _window, cx| {
+                        overlays_search.update(cx, |overlays, cx| {
+                            overlays.open_quick_search(cx);
+                        });
+                    }),
+            )
+            .with_spring(
+                "topbar-left-zone-spring",
+                SpringAnimation::new(SIDEBAR_SPRING)
+                    .to(left_zone_width)
+                    .with_epsilon(0.5)
+                    .playback(left_zone_playback),
+                |zone, current_width: Pixels| zone.w(current_width.max(px(0.0))),
+            );
+
         let mut root = div()
             .flex()
             .items_center()
             .size_full()
             .bg(theme.bg_frame)
             .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .w(left_zone_width)
-                    .flex_shrink_0()
-                    .pl(left_inset)
-                    .pr(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(
-                        IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_with_shortcut(
-                                tr!(cx, "nav.toggle_sidebar"),
-                                "Cmd+B",
-                            ))
-                            .on_click(move |_event, _window, cx| {
-                                store_sidebar.update(cx, |store, cx| {
-                                    store.toggle_sidebar(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-nav-back", IconName::ArrowLeft)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .disabled(!slice.can_go_back)
-                            .tooltip(tooltip_text(tr!(cx, "nav.back")))
-                            .on_click(move |_event, _window, cx| {
-                                store_back.update(cx, |store, cx| {
-                                    store.go_back(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-nav-forward", IconName::ArrowRight)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .disabled(!slice.can_go_forward)
-                            .tooltip(tooltip_text(tr!(cx, "nav.forward")))
-                            .on_click(move |_event, _window, cx| {
-                                store_forward.update(cx, |store, cx| {
-                                    store.go_forward(cx);
-                                });
-                            }),
-                    )
-                    .child(
-                        IconButton::new("topbar-quick-search", IconName::Search)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_with_shortcut(tr!(cx, "nav.quick_search"), "Cmd+K"))
-                            .on_click(move |_event, _window, cx| {
-                                overlays_search.update(cx, |overlays, cx| {
-                                    overlays.open_quick_search(cx);
-                                });
-                            }),
-                    ),
-            )
+            .child(left_zone)
             .child(
                 div()
                     .flex()

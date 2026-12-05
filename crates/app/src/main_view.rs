@@ -14,8 +14,9 @@ use std::env;
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Window, div, px,
+    AnimationExt, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
+    SpringConfig, SpringPlayback, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
@@ -37,6 +38,7 @@ use crate::runtime_bridge::RuntimeBridge;
 use crate::window::TITLEBAR_HEIGHT;
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
+pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(380.0, 39.0, 1.0);
 
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
@@ -144,6 +146,7 @@ pub struct MainView {
     ws_name_input: Entity<TextInputView>,
     add_workspace_was_open: bool,
     quick_search_was_open: bool,
+    animate_sidebar: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,6 +204,12 @@ impl MainView {
             let next = store.read(cx).shell_layout_slice();
 
             if this.layout_slice != next {
+                if next.sidebar_open != this.layout_slice.sidebar_open {
+                    this.animate_sidebar = true;
+                } else if next.sidebar_width_px != this.layout_slice.sidebar_width_px {
+                    this.animate_sidebar = false;
+                }
+
                 this.layout_slice = next;
 
                 cx.notify();
@@ -286,6 +295,7 @@ impl MainView {
             ws_name_input,
             add_workspace_was_open: false,
             quick_search_was_open: false,
+            animate_sidebar: false,
             _subscriptions: vec![
                 store_sub,
                 overlay_sub,
@@ -630,33 +640,76 @@ impl Render for MainView {
         let sidebar_width = self.layout_slice.sidebar_width_px as f32;
         let active_surface = self.layout_slice.active_surface;
 
-        let mut body = div().flex().flex_1().min_h_0().w_full().overflow_hidden();
+        let sidebar_target_width = if sidebar_open {
+            px(sidebar_width)
+        } else {
+            px(0.0)
+        };
+
+        let sidebar_playback = if self.animate_sidebar {
+            SpringPlayback::Running
+        } else {
+            SpringPlayback::Completed
+        };
+
+        let sidebar_entity = self.sidebar.clone();
+
+        let animated_sidebar = div()
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .with_spring(
+                "main-sidebar-width-spring",
+                SpringAnimation::new(SIDEBAR_SPRING)
+                    .to(sidebar_target_width)
+                    .with_epsilon(0.5)
+                    .playback(sidebar_playback),
+                move |container, current_width: Pixels| {
+                    let clamped = f32::from(current_width).max(0.0);
+
+                    let mut wrapper = container
+                        .debug_selector(|| "main-sidebar-animated-wrapper".to_string())
+                        .w(px(clamped));
+
+                    if clamped > 0.5 {
+                        wrapper = wrapper.child(PaneSlot::width(sidebar_entity, px(sidebar_width)));
+                    }
+
+                    wrapper
+                },
+            );
+
+        let mut body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(animated_sidebar);
 
         if sidebar_open {
             let store_live = self.store.clone();
             let store_commit = self.store.clone();
 
-            body = body
-                .child(PaneSlot::width(self.sidebar.clone(), px(sidebar_width)))
-                .child(
-                    ResizableSplit::horizontal(
-                        "main-sidebar-split",
-                        sidebar_width,
-                        SIDEBAR_MIN_WIDTH,
-                        SIDEBAR_MAX_WIDTH,
-                        SIDEBAR_DEFAULT_WIDTH,
-                    )
-                    .on_resize(move |next_width, _window, cx| {
-                        store_live.update(cx, |store, cx| {
-                            store.set_sidebar_width_live(next_width, cx);
-                        });
-                    })
-                    .on_resize_end(move |final_width, _window, cx| {
-                        store_commit.update(cx, |store, cx| {
-                            store.commit_sidebar_width(final_width, cx);
-                        });
-                    }),
-                );
+            body = body.child(
+                ResizableSplit::horizontal(
+                    "main-sidebar-split",
+                    sidebar_width,
+                    SIDEBAR_MIN_WIDTH,
+                    SIDEBAR_MAX_WIDTH,
+                    SIDEBAR_DEFAULT_WIDTH,
+                )
+                .on_resize(move |next_width, _window, cx| {
+                    store_live.update(cx, |store, cx| {
+                        store.set_sidebar_width_live(next_width, cx);
+                    });
+                })
+                .on_resize_end(move |final_width, _window, cx| {
+                    store_commit.update(cx, |store, cx| {
+                        store.commit_sidebar_width(final_width, cx);
+                    });
+                }),
+            );
         }
 
         let main_slot = match active_surface {
@@ -678,9 +731,11 @@ impl Render for MainView {
             .bg(theme.bg_frame)
             .text_color(theme.fg_primary)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.modifiers.secondary(cx)
-                    && event.keystroke.key.eq_ignore_ascii_case("k")
-                {
+                if !event.keystroke.modifiers.secondary(cx) {
+                    return;
+                }
+
+                if event.keystroke.key.eq_ignore_ascii_case("k") {
                     cx.stop_propagation();
 
                     this.overlays.update(cx, |overlays, cx| {
@@ -689,6 +744,12 @@ impl Render for MainView {
                         } else {
                             overlays.open_quick_search(cx);
                         }
+                    });
+                } else if event.keystroke.key.eq_ignore_ascii_case("b") {
+                    cx.stop_propagation();
+
+                    this.store.update(cx, |store, cx| {
+                        store.toggle_sidebar(cx);
                     });
                 }
             }))

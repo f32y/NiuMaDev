@@ -10,7 +10,7 @@ use gpui::{
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
     MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, SubmitShortcut, TextAreaView,
-    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
 };
 
 #[gpui::test]
@@ -280,5 +280,137 @@ fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut Test
     assert!(
         f32::from(modal_bounds.origin.x) > 200.0,
         "modal dialog must be horizontally centered, got {modal_bounds:?}"
+    );
+}
+
+struct ToggleSpringTestView {
+    checked: bool,
+}
+
+impl Render for ToggleSpringTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p(px(10.0))
+            .child(ToggleSwitch::new("anim-toggle", self.checked))
+    }
+}
+
+#[gpui::test]
+fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let window = cx.open_window(size(px(200.0), px(100.0)), |_window, _cx| {
+        ToggleSpringTestView { checked: false }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    let off_x = f32::from(
+        visual_cx
+            .debug_bounds("toggle-switch-thumb")
+            .expect("thumb bounds")
+            .origin
+            .x,
+    );
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.checked = true;
+
+            cx.notify();
+        })
+        .expect("toggle on");
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let frame_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        frame_callbacks > 0,
+        "active toggle spring should schedule animation frames"
+    );
+
+    let mid_x = f32::from(
+        visual_cx
+            .debug_bounds("toggle-switch-thumb")
+            .expect("mid-flight thumb bounds")
+            .origin
+            .x,
+    );
+
+    assert!(
+        mid_x > off_x + 1.0 && mid_x < off_x + 15.0,
+        "toggle thumb should animate mid-flight between {off_x} and {}, got {mid_x}",
+        off_x + 16.0
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let settled_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        settled_callbacks, 0,
+        "settled toggle spring must not schedule idle frames"
+    );
+
+    let on_x = f32::from(
+        visual_cx
+            .debug_bounds("toggle-switch-thumb")
+            .expect("settled thumb bounds")
+            .origin
+            .x,
+    );
+
+    assert!(
+        (on_x - (off_x + 16.0)).abs() < 0.5,
+        "toggle thumb should settle at {}, got {on_x}",
+        off_x + 16.0
+    );
+
+    // Enabling reduce_motion snaps directly to the target without intermediate motion.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.checked = false;
+
+            cx.notify();
+        })
+        .expect("toggle off under reduce_motion");
+
+    visual_cx.run_until_parked();
+
+    let reduced_callbacks = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        reduced_callbacks, 0,
+        "reduce_motion must skip animation frames"
+    );
+
+    let snapped_x = f32::from(
+        visual_cx
+            .debug_bounds("toggle-switch-thumb")
+            .expect("snapped thumb bounds")
+            .origin
+            .x,
+    );
+
+    assert!(
+        (snapped_x - off_x).abs() < 0.5,
+        "reduce_motion should snap thumb back to {off_x}, got {snapped_x}"
     );
 }
