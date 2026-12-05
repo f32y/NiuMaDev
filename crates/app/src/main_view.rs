@@ -18,8 +18,8 @@ use gpui::{
 };
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Button, ConfirmDialog, ModalDialog, OverlayHost, OverlayLayer,
-    PaneSlot, ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
+    ActiveTheme, Button, ConfirmDialog, ModalDialog, OverlayHost, OverlayLayer, PaneSlot,
+    ResizableSplit, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, tr,
 };
 
 use self::content_pane::ContentPane;
@@ -160,11 +160,11 @@ impl MainView {
         let workspace_pane = cx.new(|cx| WorkspacePane::new(store.clone(), overlays.clone(), cx));
         let preview_pane = cx.new(|cx| ContentPane::new(started_at, store.clone(), cx));
 
-        let ws_path_input = cx
-            .new(|cx| TextInputView::new(cx).placeholder(cx.strings().workspace_path_placeholder));
+        let ws_path_input =
+            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
 
-        let ws_name_input = cx
-            .new(|cx| TextInputView::new(cx).placeholder(cx.strings().workspace_name_placeholder));
+        let ws_name_input =
+            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.name_placeholder")));
 
         let store_for_boot = store.downgrade();
 
@@ -301,7 +301,7 @@ impl MainView {
 
                     overlays.push_toast(
                         ToastTone::Success,
-                        "Workspace added",
+                        tr!(cx, "workspace.added_toast"),
                         Some(SharedString::from(workspace.name)),
                         cx,
                     );
@@ -311,7 +311,7 @@ impl MainView {
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(
                         ToastTone::Error,
-                        "Invalid workspace",
+                        tr!(cx, "workspace.invalid_toast"),
                         Some(SharedString::from(err.to_string())),
                         cx,
                     );
@@ -321,7 +321,6 @@ impl MainView {
     }
 
     fn render_overlays(&self, cx: &Context<Self>) -> OverlayHost {
-        let strings = cx.strings();
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
         let add_workspace_open = overlays_ref.add_workspace_open;
@@ -339,8 +338,8 @@ impl MainView {
 
             let modal = ModalDialog::new("add-workspace-modal")
                 .width(px(460.0))
-                .title(strings.add_workspace)
-                .subtitle("Enter a local project directory path to organize conversations.")
+                .title(tr!(cx, "workspace.add"))
+                .subtitle(tr!(cx, "workspace.add_subtitle"))
                 .body(
                     div()
                         .flex()
@@ -355,7 +354,7 @@ impl MainView {
                                     div()
                                         .text_size(px(12.0))
                                         .text_color(cx.theme().fg_secondary)
-                                        .child("Directory path"),
+                                        .child(tr!(cx, "workspace.directory_path")),
                                 )
                                 .child(path_input),
                         )
@@ -368,7 +367,7 @@ impl MainView {
                                     div()
                                         .text_size(px(12.0))
                                         .text_color(cx.theme().fg_secondary)
-                                        .child("Display name"),
+                                        .child(tr!(cx, "workspace.display_name")),
                                 )
                                 .child(name_input),
                         ),
@@ -379,7 +378,7 @@ impl MainView {
                         .items_center()
                         .gap(px(8.0))
                         .child(
-                            Button::new("add-workspace-cancel", strings.cancel)
+                            Button::new("add-workspace-cancel", tr!(cx, "common.cancel"))
                                 .secondary()
                                 .on_click(move |_event, _window, cx| {
                                     overlays_cancel.update(cx, |overlays, cx| {
@@ -388,7 +387,7 @@ impl MainView {
                                 }),
                         )
                         .child(
-                            Button::new("add-workspace-confirm", strings.add_workspace)
+                            Button::new("add-workspace-confirm", tr!(cx, "workspace.add"))
                                 .primary()
                                 .on_click(move |_event, window, cx| {
                                     this_submit.update(cx, |this, cx| {
@@ -413,11 +412,11 @@ impl MainView {
 
             let confirm = ConfirmDialog::new(
                 "confirm-delete-chat",
-                strings.delete_chat_title,
-                format!("{} ({})", strings.delete_chat_message, title),
+                tr!(cx, "confirm.delete_chat_title"),
+                tr!(cx, "confirm.delete_chat_message", title = title),
             )
-            .confirm_label(strings.delete)
-            .cancel_label(strings.cancel)
+            .confirm_label(tr!(cx, "common.delete"))
+            .cancel_label(tr!(cx, "common.cancel"))
             .destructive(true)
             .on_confirm(move |_window, cx| {
                 let result = store_del.update(cx, |store, cx| store.delete_chat(&chat_id, cx));
@@ -449,11 +448,11 @@ impl MainView {
 
             let confirm = ConfirmDialog::new(
                 "confirm-delete-workspace",
-                format!("Remove workspace \"{name}\"?"),
-                "Removes the workspace and its saved conversations from NiumaTerm without deleting files on disk.",
+                tr!(cx, "confirm.delete_workspace_title", name = name),
+                tr!(cx, "confirm.delete_workspace_message"),
             )
-            .confirm_label(strings.delete)
-            .cancel_label(strings.cancel)
+            .confirm_label(tr!(cx, "common.delete"))
+            .cancel_label(tr!(cx, "common.cancel"))
             .destructive(true)
             .on_confirm(move |_window, cx| {
                 let result =

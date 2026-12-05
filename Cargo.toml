@@ -58,6 +58,7 @@ nmt_ui = { path = "crates/ui" }
 parking_lot = "0.12"
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
+rust-i18n = "4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

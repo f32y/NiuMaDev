@@ -16,7 +16,7 @@ use nmt_ui::{
     SelectOption, Selectable, SettingFooterLink, SettingGroup, SettingRow, Slider, Spinner,
     StatusDot, SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, Theme, ThemeContrast,
     ToastQueue, ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiSize, UiTone, tooltip_text,
-    tooltip_with_shortcut,
+    tooltip_with_shortcut, tr,
 };
 
 use super::INSET_MARGIN;
@@ -291,7 +291,6 @@ impl ContentPane {
 
     fn render_gallery(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let collapsible_open = self.gallery_collapsible_open;
         let toggle_on = self.gallery_toggle;
         let checkbox_on = self.gallery_checkbox;
@@ -352,7 +351,7 @@ impl ContentPane {
                                     .text_size(px(20.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.fg_primary)
-                                    .child(strings.gallery),
+                                    .child(tr!(cx, "nav.gallery")),
                             )
                             .child(
                                 div()
@@ -768,7 +767,6 @@ impl ContentPane {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let locale = cx.ui_locale();
         let store = self.store.read(cx);
         let prefs = store.preferences();
@@ -980,10 +978,10 @@ impl ContentPane {
             );
 
         let appearance_group = SettingGroup::new()
-            .title(strings.appearance)
+            .title(tr!(cx, "settings.appearance"))
             .subtitle("Live preview of global Theme and UiLocale updates across all panes.")
             .row(
-                SettingRow::new(strings.theme).control(
+                SettingRow::new(tr!(cx, "settings.theme")).control(
                     SegmentedControl::new(
                         "settings-appearance",
                         vec![
@@ -1007,12 +1005,12 @@ impl ContentPane {
                 ),
             )
             .row(
-                SettingRow::new(strings.contrast).control(
+                SettingRow::new(tr!(cx, "settings.contrast")).control(
                     SegmentedControl::new(
                         "settings-contrast",
                         vec![
-                            SegmentOption::text(strings.contrast_default),
-                            SegmentOption::text(strings.contrast_strong),
+                            SegmentOption::text(tr!(cx, "settings.contrast_default")),
+                            SegmentOption::text(tr!(cx, "settings.contrast_strong")),
                         ],
                         contrast_index,
                     )
@@ -1059,7 +1057,7 @@ impl ContentPane {
                 ),
             )
             .row(
-                SettingRow::new(strings.language).control(
+                SettingRow::new(tr!(cx, "settings.language")).control(
                     SegmentedControl::new(
                         "settings-locale",
                         vec![SegmentOption::text("EN"), SegmentOption::text("中文")],
@@ -1098,7 +1096,7 @@ impl ContentPane {
                             .text_size(px(20.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.fg_primary)
-                            .child(strings.general),
+                            .child(tr!(cx, "settings.general")),
                     )
                     .child(
                         div()
@@ -1155,14 +1153,14 @@ impl ContentPane {
                 SettingGroup::new()
                     .title("Input Box")
                     .row(
-                        SettingRow::new(strings.queued_messages)
+                        SettingRow::new(tr!(cx, "settings.queued_messages"))
                             .description("Configure when follow-up messages are sent.")
                             .control(
                                 SegmentedControl::new(
                                     "settings-queued",
                                     vec![
-                                        SegmentOption::text(strings.queue_option),
-                                        SegmentOption::text(strings.steer_option),
+                                        SegmentOption::text(tr!(cx, "settings.queue_option")),
+                                        SegmentOption::text(tr!(cx, "settings.steer_option")),
                                     ],
                                     queued_index,
                                 )
@@ -1180,7 +1178,7 @@ impl ContentPane {
                             ),
                     )
                     .row(
-                        SettingRow::new(strings.send_message)
+                        SettingRow::new(tr!(cx, "settings.send_message"))
                             .description("Choose which key sends a message in the chat composer.")
                             .control(
                                 SegmentedControl::new(
@@ -1236,7 +1234,6 @@ impl ContentPane {
 
     fn render_baseline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
 
         let memory_text = self.memory_snapshot.map_or_else(
@@ -1300,7 +1297,7 @@ impl ContentPane {
                     .justify_end()
                     .gap(px(8.0))
                     .child(
-                        Button::new("refresh-rss-button", strings.refresh_rss)
+                        Button::new("refresh-rss-button", tr!(cx, "settings.refresh_rss"))
                             .size(UiSize::Md)
                             .secondary()
                             .icon(IconName::RefreshCw)
@@ -1309,7 +1306,7 @@ impl ContentPane {
                             })),
                     )
                     .child(
-                        Button::new("reclaim-memory-button", strings.reclaim_memory)
+                        Button::new("reclaim-memory-button", tr!(cx, "settings.reclaim_memory"))
                             .size(UiSize::Md)
                             .primary()
                             .on_click(cx.listener(|this, _event, _window, cx| {

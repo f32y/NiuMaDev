@@ -12,8 +12,8 @@ use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::ProviderId;
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas,
-    ProviderIcon, ProviderLogo, Selectable, Theme, ToastTone, UiLocale, UiSize, UiTone,
+    ActiveTheme, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas, ProviderIcon,
+    ProviderLogo, Selectable, Theme, ToastTone, UiLocale, UiSize, UiTone, tr,
 };
 
 use super::{INSET_MARGIN, ShellOverlayState};
@@ -72,7 +72,6 @@ impl WorkspacePane {
 
     fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let store_ref = self.store.read(cx);
         let workspaces = store_ref.workspaces().to_vec();
         let providers = store_ref.providers().to_vec();
@@ -116,7 +115,7 @@ impl WorkspacePane {
         let workspace_summary = if let Some(ws) = &active_ws {
             format!("{}  ({})", ws.name, ws.root_path)
         } else if workspaces.is_empty() {
-            strings.no_workspaces_yet.to_string()
+            tr!(cx, "workspace.none").to_string()
         } else {
             workspaces[0].name.clone()
         };
@@ -125,7 +124,7 @@ impl WorkspacePane {
 
         if active_ws_id.is_some() {
             actions = actions.child(
-                Button::new("welcome-start-chat", strings.new_chat)
+                Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
                     .primary()
                     .icon(IconName::Plus)
                     .on_click(move |_event, _window, cx| {
@@ -153,7 +152,7 @@ impl WorkspacePane {
         }
 
         actions = actions.child(
-            Button::new("welcome-add-workspace", strings.add_workspace)
+            Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
                 .secondary()
                 .icon(IconName::Folder)
                 .on_click(move |_event, _window, cx| {
@@ -187,13 +186,13 @@ impl WorkspacePane {
                                     .text_size(px(22.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.fg_primary)
-                                    .child(strings.welcome_title),
+                                    .child(tr!(cx, "chat.welcome_title")),
                             )
                             .child(
                                 div()
                                     .text_size(px(13.0))
                                     .text_color(theme.fg_muted)
-                                    .child(strings.welcome_subtitle),
+                                    .child(tr!(cx, "chat.welcome_subtitle")),
                             ),
                     )
                     .child(
@@ -226,8 +225,12 @@ impl WorkspacePane {
                                         ),
                                 )
                                 .child(
-                                    Badge::new(format!("{} workspaces", workspaces.len()))
-                                        .tone(UiTone::Neutral),
+                                    Badge::new(tr!(
+                                        cx,
+                                        "workspace.count",
+                                        count = workspaces.len()
+                                    ))
+                                    .tone(UiTone::Neutral),
                                 ),
                         ),
                     )
@@ -243,7 +246,6 @@ impl WorkspacePane {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let chat_id = chat.chat_id.clone();
         let store_resume = self.store.clone();
 
@@ -293,7 +295,7 @@ impl WorkspacePane {
                                             .text_size(px(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.fg_primary)
-                                            .child(strings.hibernated_title),
+                                            .child(tr!(cx, "chat.hibernated_title")),
                                     )
                                     .child(
                                         div()
@@ -305,7 +307,7 @@ impl WorkspacePane {
                                         div()
                                             .text_size(px(12.0))
                                             .text_color(theme.fg_muted)
-                                            .child(strings.hibernated_subtitle),
+                                            .child(tr!(cx, "chat.hibernated_subtitle")),
                                     ),
                             )
                             .child(
@@ -319,7 +321,7 @@ impl WorkspacePane {
                                     }),
                             )
                             .child(
-                                Button::new("hibernated-resume-btn", strings.resume_chat)
+                                Button::new("hibernated-resume-btn", tr!(cx, "chat.resume"))
                                     .primary()
                                     .icon(IconName::Play)
                                     .on_click(move |_event, _window, cx| {
@@ -340,7 +342,6 @@ impl WorkspacePane {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let store_fork = self.store.clone();
         let store_hib = self.store.clone();
         let overlays_fork = self.overlays.clone();
@@ -354,22 +355,24 @@ impl WorkspacePane {
             .unwrap_or_else(|| chat.provider_kind.as_str().to_string());
 
         let (phase_label, phase_tone) = match chat.phase {
-            ChatPhase::Idle | ChatPhase::Ready => ("Ready", UiTone::Neutral),
-            ChatPhase::Starting | ChatPhase::Replaying => ("Starting", UiTone::Accent),
-            ChatPhase::Prompting => ("Working", UiTone::Accent),
-            ChatPhase::Cancelling => ("Stopping", UiTone::Warn),
-            ChatPhase::AwaitingPermission => ("Waiting approval", UiTone::Warn),
-            ChatPhase::AuthRequired => ("Auth required", UiTone::Warn),
-            ChatPhase::Error => ("Error", UiTone::Danger),
-            ChatPhase::Closed => ("Closed", UiTone::Neutral),
+            ChatPhase::Idle | ChatPhase::Ready => (tr!(cx, "chat.phase_ready"), UiTone::Neutral),
+            ChatPhase::Starting | ChatPhase::Replaying => {
+                (tr!(cx, "chat.phase_starting"), UiTone::Accent)
+            }
+            ChatPhase::Prompting => (tr!(cx, "chat.phase_working"), UiTone::Accent),
+            ChatPhase::Cancelling => (tr!(cx, "chat.phase_stopping"), UiTone::Warn),
+            ChatPhase::AwaitingPermission => (tr!(cx, "chat.phase_waiting_approval"), UiTone::Warn),
+            ChatPhase::AuthRequired => (tr!(cx, "chat.phase_auth_required"), UiTone::Warn),
+            ChatPhase::Error => (tr!(cx, "chat.phase_error"), UiTone::Danger),
+            ChatPhase::Closed => (tr!(cx, "chat.phase_closed"), UiTone::Neutral),
         };
 
         let runtime_badge = if self.last_slice.runtime_ready {
-            Badge::new("Runtime connected").tone(UiTone::Ok)
+            Badge::new(tr!(cx, "chat.runtime_connected")).tone(UiTone::Ok)
         } else if self.last_slice.runtime_error.is_some() {
-            Badge::new("Local SQLite mode").tone(UiTone::Warn)
+            Badge::new(tr!(cx, "chat.runtime_local_only")).tone(UiTone::Warn)
         } else {
-            Badge::new("Starting runtime").tone(UiTone::Neutral)
+            Badge::new(tr!(cx, "chat.runtime_starting")).tone(UiTone::Neutral)
         };
 
         let logo = ProviderLogo::resolve(Some(chat.provider_kind), None);
@@ -430,17 +433,19 @@ impl WorkspacePane {
                                         .child(Badge::new(provider_label).tone(UiTone::Accent))
                                         .child(runtime_badge)
                                         .child(
-                                            Badge::new(format!(
-                                                "{} persisted items",
-                                                self.cached_history_count
+                                            Badge::new(tr!(
+                                                cx,
+                                                "chat.persisted_items",
+                                                count = self.cached_history_count
                                             ))
                                             .tone(UiTone::Neutral),
                                         )
                                         .child(
-                                            Badge::new(format!(
-                                                "LRU {}/{}",
-                                                self.last_slice.cached_background_views,
-                                                MAX_CACHED_BACKGROUND_VIEWS
+                                            Badge::new(tr!(
+                                                cx,
+                                                "chat.lru_slots",
+                                                used = self.last_slice.cached_background_views,
+                                                max = MAX_CACHED_BACKGROUND_VIEWS
                                             ))
                                             .tone(UiTone::Neutral),
                                         ),
@@ -459,7 +464,7 @@ impl WorkspacePane {
                                         .gap(px(8.0))
                                         .pt(px(4.0))
                                         .child(
-                                            Button::new("chat-shell-fork", strings.fork_chat)
+                                            Button::new("chat-shell-fork", tr!(cx, "chat.fork"))
                                                 .size(UiSize::Sm)
                                                 .secondary()
                                                 .icon(IconName::GitFork)
@@ -482,15 +487,20 @@ impl WorkspacePane {
                                                 }),
                                         )
                                         .child(
-                                            Button::new("chat-shell-hibernate", strings.hibernate)
-                                                .size(UiSize::Sm)
-                                                .ghost()
-                                                .icon(IconName::Moon)
-                                                .on_click(move |_event, _window, cx| {
+                                            Button::new(
+                                                "chat-shell-hibernate",
+                                                tr!(cx, "chat.hibernate"),
+                                            )
+                                            .size(UiSize::Sm)
+                                            .ghost()
+                                            .icon(IconName::Moon)
+                                            .on_click(
+                                                move |_event, _window, cx| {
                                                     store_hib.update(cx, |store, cx| {
                                                         store.hibernate_chat(&chat_id_hib, cx);
                                                     });
-                                                }),
+                                                },
+                                            ),
                                         ),
                                 ),
                         ),

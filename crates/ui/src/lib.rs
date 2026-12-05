@@ -7,7 +7,10 @@ pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::Collapsible;
 pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{ContextMenu, ContextMenuItem};
-pub use crate::i18n::{ActiveLocale, UiLocale, UiStrings};
+pub use crate::i18n::{
+    ActiveLocale, UiLocale, locale_code, translate_dynamic_for, translate_for, translate_shared,
+    translate_shared_args, translate_shared_args_for, translate_shared_for,
+};
 pub use crate::icon::{Icon, ProviderIcon, Spinner};
 pub use crate::modal::{ConfirmDialog, ModalDialog};
 pub use crate::overlay_host::{
@@ -69,6 +72,9 @@ pub mod tooltip;
 
 use gpui::{App, WindowAppearance};
 use nmt_protocol::state::ResolvedLocale;
+use rust_i18n::i18n;
+
+i18n!("locales", fallback = "en");
 
 /// Initializes `nmt_ui` globals (`Theme`, `UiLocale`) and text input keybindings.
 pub fn init(cx: &mut App, appearance: WindowAppearance, locale: ResolvedLocale) {

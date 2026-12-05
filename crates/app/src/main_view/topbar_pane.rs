@@ -11,9 +11,9 @@ use gpui::{
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Button, ContextMenu, ContextMenuItem, Disableable, IconButton,
-    IconName, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, tooltip_text,
-    tooltip_with_shortcut,
+    ActiveTheme, Button, ContextMenu, ContextMenuItem, Disableable, IconButton, IconName,
+    TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, tooltip_text,
+    tooltip_with_shortcut, tr,
 };
 
 use super::ShellOverlayState;
@@ -38,7 +38,9 @@ impl TopbarPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let last_slice = store.read(cx).topbar_slice(cx);
-        let rename_input = cx.new(|cx| TextInputView::new(cx).placeholder("Conversation title"));
+
+        let rename_input =
+            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "chat.title_placeholder")));
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let next = store.read(cx).topbar_slice(cx);
@@ -152,7 +154,6 @@ impl Render for TopbarPane {
         self.render_count.set(self.render_count.get() + 1);
 
         let theme = cx.theme();
-        let strings = cx.strings();
         let slice = self.last_slice.clone();
         let is_dark = theme.is_dark();
 
@@ -209,7 +210,10 @@ impl Render for TopbarPane {
                         IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
                             .size(UiSize::Sm)
                             .ghost()
-                            .tooltip(tooltip_with_shortcut("Toggle sidebar", "Cmd+B"))
+                            .tooltip(tooltip_with_shortcut(
+                                tr!(cx, "nav.toggle_sidebar"),
+                                "Cmd+B",
+                            ))
                             .on_click(move |_event, _window, cx| {
                                 store_sidebar.update(cx, |store, cx| {
                                     store.toggle_sidebar(cx);
@@ -221,7 +225,7 @@ impl Render for TopbarPane {
                             .size(UiSize::Sm)
                             .ghost()
                             .disabled(!slice.can_go_back)
-                            .tooltip(tooltip_text(strings.back))
+                            .tooltip(tooltip_text(tr!(cx, "nav.back")))
                             .on_click(move |_event, _window, cx| {
                                 store_back.update(cx, |store, cx| {
                                     store.go_back(cx);
@@ -233,7 +237,7 @@ impl Render for TopbarPane {
                             .size(UiSize::Sm)
                             .ghost()
                             .disabled(!slice.can_go_forward)
-                            .tooltip(tooltip_text(strings.forward))
+                            .tooltip(tooltip_text(tr!(cx, "nav.forward")))
                             .on_click(move |_event, _window, cx| {
                                 store_forward.update(cx, |store, cx| {
                                     store.go_forward(cx);
@@ -244,15 +248,13 @@ impl Render for TopbarPane {
                         IconButton::new("topbar-quick-search", IconName::Search)
                             .size(UiSize::Sm)
                             .ghost()
-                            .tooltip(tooltip_with_shortcut("Quick search", "Cmd+K"))
+                            .tooltip(tooltip_with_shortcut(tr!(cx, "nav.quick_search"), "Cmd+K"))
                             .on_click(move |_event, _window, cx| {
                                 overlays_search.update(cx, |overlays, cx| {
                                     overlays.push_toast(
                                         ToastTone::Info,
-                                        "Quick search",
-                                        Some(SharedString::new_static(
-                                            "Search across workspaces and conversations.",
-                                        )),
+                                        tr!(cx, "nav.quick_search"),
+                                        Some(tr!(cx, "nav.quick_search_hint")),
                                         cx,
                                     );
                                 });
@@ -291,7 +293,7 @@ impl Render for TopbarPane {
                                 IconButton::new("topbar-toggle-theme", appearance_icon)
                                     .size(UiSize::Sm)
                                     .ghost()
-                                    .tooltip(tooltip_text("Toggle appearance"))
+                                    .tooltip(tooltip_text(tr!(cx, "nav.toggle_appearance")))
                                     .on_click(move |_event, _window, cx| {
                                         store_theme.update(cx, |store, cx| {
                                             store.toggle_quick_appearance(cx);
@@ -318,7 +320,7 @@ impl Render for TopbarPane {
                                         )
                                         .size(UiSize::Sm)
                                         .ghost()
-                                        .tooltip(tooltip_text("More options")),
+                                        .tooltip(tooltip_text(tr!(cx, "nav.more_options"))),
                                     ),
                             ),
                     ),
@@ -336,7 +338,7 @@ impl Render for TopbarPane {
             let this_close_4 = cx.entity().clone();
 
             let items = vec![
-                ContextMenuItem::action(strings.add_workspace, move |_window, cx| {
+                ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
                     this_close_1.update(cx, |this, cx| {
                         this.more_menu_pos = None;
                         cx.notify();
@@ -348,7 +350,7 @@ impl Render for TopbarPane {
                 })
                 .with_icon(IconName::Folder),
                 ContextMenuItem::Separator,
-                ContextMenuItem::action(strings.gallery, move |_window, cx| {
+                ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
                     this_close_2.update(cx, |this, cx| {
                         this.more_menu_pos = None;
                         cx.notify();
@@ -359,7 +361,7 @@ impl Render for TopbarPane {
                     });
                 })
                 .with_icon(IconName::Palette),
-                ContextMenuItem::action(strings.baseline, move |_window, cx| {
+                ContextMenuItem::action(tr!(cx, "nav.baseline"), move |_window, cx| {
                     this_close_3.update(cx, |this, cx| {
                         this.more_menu_pos = None;
                         cx.notify();
@@ -370,7 +372,7 @@ impl Render for TopbarPane {
                     });
                 })
                 .with_icon(IconName::Cpu),
-                ContextMenuItem::action(strings.settings, move |_window, cx| {
+                ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
                     this_close_4.update(cx, |this, cx| {
                         this.more_menu_pos = None;
                         cx.notify();
@@ -403,7 +405,6 @@ impl Render for TopbarPane {
 impl TopbarPane {
     fn render_breadcrumb(&self, slice: &TopbarSlice, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
 
         let mut container = div()
             .flex()
@@ -414,10 +415,10 @@ impl TopbarPane {
 
         if slice.active_surface != ActiveSurface::Workspace {
             let section_label = match slice.active_surface {
-                ActiveSurface::Workspace => "",
-                ActiveSurface::Gallery => strings.gallery,
-                ActiveSurface::Settings => strings.settings,
-                ActiveSurface::Baseline => strings.baseline,
+                ActiveSurface::Workspace => SharedString::new_static(""),
+                ActiveSurface::Gallery => tr!(cx, "nav.gallery"),
+                ActiveSurface::Settings => tr!(cx, "nav.settings"),
+                ActiveSurface::Baseline => tr!(cx, "nav.baseline"),
             };
 
             let store_home = self.store.clone();

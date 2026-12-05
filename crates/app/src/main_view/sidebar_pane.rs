@@ -12,9 +12,9 @@ use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
-    ProviderIcon, ProviderLogo, Scrollbar, StatusDot, TextInputEvent, TextInputView, Theme,
-    ToastTone, UiLocale, UiSize, UiTone,
+    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconButton, IconName, ProviderIcon,
+    ProviderLogo, Scrollbar, StatusDot, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale,
+    UiSize, UiTone, tr,
 };
 
 use super::ShellOverlayState;
@@ -59,7 +59,9 @@ impl SidebarPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let last_slice = store.read(cx).sidebar_slice();
-        let rename_input = cx.new(|cx| TextInputView::new(cx).placeholder("Conversation title"));
+
+        let rename_input =
+            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "chat.title_placeholder")));
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let next = store.read(cx).sidebar_slice();
@@ -201,7 +203,6 @@ impl SidebarPane {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let strings = cx.strings();
         let ws_id_toggle = workspace.id.clone();
         let ws_id_new = workspace.id.clone();
         let ws_id_menu = workspace.id.clone();
@@ -293,7 +294,7 @@ impl SidebarPane {
                     .py(px(4.0))
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
-                    .child(strings.no_chats_yet),
+                    .child(tr!(cx, "chat.none")),
             );
         }
 
@@ -444,7 +445,6 @@ impl SidebarPane {
 
     fn render_context_menu(&self, cx: &Context<Self>) -> Option<ContextMenu> {
         let menu = self.context_menu.as_ref()?;
-        let strings = cx.strings();
         let this_dismiss = cx.entity().clone();
 
         match menu {
@@ -468,9 +468,9 @@ impl SidebarPane {
                 let is_hibernated = *hibernated;
 
                 let hib_label = if is_hibernated {
-                    strings.resume_chat
+                    tr!(cx, "chat.resume")
                 } else {
-                    strings.hibernate
+                    tr!(cx, "chat.hibernate")
                 };
 
                 let hib_icon = if is_hibernated {
@@ -480,13 +480,13 @@ impl SidebarPane {
                 };
 
                 let items = vec![
-                    ContextMenuItem::action(strings.rename, move |window, cx| {
+                    ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
                         this_rename.update(cx, |this, cx| {
                             this.start_rename(chat_id_rename.clone(), &title_rename, window, cx);
                         });
                     })
                     .with_icon(IconName::Pencil),
-                    ContextMenuItem::action(strings.fork_chat, move |_window, cx| {
+                    ContextMenuItem::action(tr!(cx, "chat.fork"), move |_window, cx| {
                         this_fork.update(cx, |this, cx| {
                             this.context_menu = None;
 
@@ -526,7 +526,7 @@ impl SidebarPane {
                     })
                     .with_icon(hib_icon),
                     ContextMenuItem::Separator,
-                    ContextMenuItem::action(strings.delete, move |_window, cx| {
+                    ContextMenuItem::action(tr!(cx, "chat.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
                             this.context_menu = None;
 
@@ -569,7 +569,7 @@ impl SidebarPane {
                 let ws_name_del = name.clone();
 
                 let items = vec![
-                    ContextMenuItem::action(strings.new_chat, move |_window, cx| {
+                    ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
                         this_new.update(cx, |this, cx| {
                             this.context_menu = None;
                             this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
@@ -578,7 +578,7 @@ impl SidebarPane {
                     })
                     .with_icon(IconName::Plus),
                     ContextMenuItem::Separator,
-                    ContextMenuItem::action(strings.delete, move |_window, cx| {
+                    ContextMenuItem::action(tr!(cx, "common.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
                             this.context_menu = None;
 
@@ -613,7 +613,7 @@ impl SidebarPane {
                 workspace_id,
                 position,
             } => {
-                let mut items = vec![ContextMenuItem::section(strings.provider_label)];
+                let mut items = vec![ContextMenuItem::section(tr!(cx, "chat.provider"))];
 
                 for provider in &self.last_slice.providers {
                     if !provider.enabled {
@@ -663,7 +663,6 @@ impl Render for SidebarPane {
         self.render_count.set(self.render_count.get() + 1);
 
         let theme = cx.theme();
-        let strings = cx.strings();
         let hover_bg = theme.bg_control_hover;
         let current_ms = now_ms();
 
@@ -697,7 +696,7 @@ impl Render for SidebarPane {
                     .text_size(px(12.0))
                     .line_height(px(17.0))
                     .text_color(theme.fg_muted)
-                    .child(strings.no_workspaces_yet),
+                    .child(tr!(cx, "workspace.none")),
             );
         } else {
             for workspace in &self.last_slice.workspaces {
@@ -744,7 +743,7 @@ impl Render for SidebarPane {
                         .size(px(14.0))
                         .color(theme.fg_muted),
                 )
-                .child(strings.add_workspace),
+                .child(tr!(cx, "workspace.add")),
         );
 
         let mut root = div()
@@ -799,7 +798,7 @@ impl Render for SidebarPane {
                                     .size(px(15.0))
                                     .color(theme.fg_primary),
                             )
-                            .child(strings.new_chat),
+                            .child(tr!(cx, "nav.new_chat")),
                     )
                     .child(
                         div()
@@ -875,7 +874,7 @@ impl Render for SidebarPane {
                                     FontWeight::NORMAL
                                 })
                                 .text_color(settings_fg)
-                                .child(strings.settings),
+                                .child(tr!(cx, "nav.settings")),
                         ),
                 ),
             );

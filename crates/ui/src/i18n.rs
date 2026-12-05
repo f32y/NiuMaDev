@@ -1,5 +1,8 @@
-use gpui::{App, Global};
+use std::borrow::Cow;
+
+use gpui::{App, Global, SharedString};
 use nmt_protocol::state::ResolvedLocale;
+use rust_i18n::{set_locale, t};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct UiLocale(pub ResolvedLocale);
@@ -12,10 +15,19 @@ impl Default for UiLocale {
 
 impl Global for UiLocale {}
 
+pub const fn locale_code(locale: ResolvedLocale) -> &'static str {
+    match locale {
+        ResolvedLocale::En => "en",
+        ResolvedLocale::ZhCn => "zh-CN",
+    }
+}
+
 pub trait ActiveLocale {
     fn ui_locale(&self) -> ResolvedLocale;
 
-    fn strings(&self) -> &'static UiStrings;
+    fn t(&self, key: &'static str) -> SharedString;
+
+    fn t_args(&self, key: &'static str, args: &[(&str, &str)]) -> SharedString;
 }
 
 impl ActiveLocale for App {
@@ -24,162 +36,163 @@ impl ActiveLocale for App {
             .map_or(ResolvedLocale::En, |locale| locale.0)
     }
 
-    fn strings(&self) -> &'static UiStrings {
-        UiStrings::for_locale(self.ui_locale())
+    fn t(&self, key: &'static str) -> SharedString {
+        translate_shared_for(self.ui_locale(), key)
+    }
+
+    fn t_args(&self, key: &'static str, args: &[(&str, &str)]) -> SharedString {
+        translate_shared_args_for(self.ui_locale(), key, args)
     }
 }
 
 impl UiLocale {
     pub fn init(cx: &mut App, locale: ResolvedLocale) {
+        set_locale(locale_code(locale));
+
         cx.set_global(Self(locale));
     }
 
     pub fn set(cx: &mut App, locale: ResolvedLocale) {
+        set_locale(locale_code(locale));
+
         cx.set_global(Self(locale));
     }
 }
 
-/// Static zero-allocation string table for core desktop chrome and UI controls.
-pub struct UiStrings {
-    pub new_chat: &'static str,
-    pub settings: &'static str,
-    pub appearance: &'static str,
-    pub general: &'static str,
-    pub gallery: &'static str,
-    pub baseline: &'static str,
-    pub theme: &'static str,
-    pub contrast: &'static str,
-    pub contrast_default: &'static str,
-    pub contrast_strong: &'static str,
-    pub language: &'static str,
-    pub light_mode: &'static str,
-    pub dark_mode: &'static str,
-    pub system_mode: &'static str,
-    pub send_message: &'static str,
-    pub queued_messages: &'static str,
-    pub queue_option: &'static str,
-    pub steer_option: &'static str,
-    pub refresh_rss: &'static str,
-    pub reclaim_memory: &'static str,
-    pub workspaces: &'static str,
-    pub add_workspace: &'static str,
-    pub rename: &'static str,
-    pub fork_chat: &'static str,
-    pub hibernate: &'static str,
-    pub resume_chat: &'static str,
-    pub delete: &'static str,
-    pub cancel: &'static str,
-    pub confirm: &'static str,
-    pub back: &'static str,
-    pub forward: &'static str,
-    pub welcome_title: &'static str,
-    pub welcome_subtitle: &'static str,
-    pub hibernated_title: &'static str,
-    pub hibernated_subtitle: &'static str,
-    pub no_chats_yet: &'static str,
-    pub no_workspaces_yet: &'static str,
-    pub provider_label: &'static str,
-    pub workspace_path_placeholder: &'static str,
-    pub workspace_name_placeholder: &'static str,
-    pub delete_chat_title: &'static str,
-    pub delete_chat_message: &'static str,
+/// Looks up a static translation key for a specific locale via the compile-time `rust-i18n` table.
+pub fn translate_for(locale: ResolvedLocale, key: &'static str) -> Cow<'static, str> {
+    t!(key, locale = locale_code(locale))
 }
 
-const EN_STRINGS: UiStrings = UiStrings {
-    new_chat: "New Chat",
-    settings: "Settings",
-    appearance: "Appearance",
-    general: "General",
-    gallery: "UI Gallery",
-    baseline: "Baseline",
-    theme: "Theme",
-    contrast: "Contrast",
-    contrast_default: "Default",
-    contrast_strong: "Strong",
-    language: "Language",
-    light_mode: "Light",
-    dark_mode: "Dark",
-    system_mode: "System",
-    send_message: "Send message",
-    queued_messages: "Queued messages",
-    queue_option: "Queue",
-    steer_option: "Send Immediately",
-    refresh_rss: "Refresh RSS",
-    reclaim_memory: "Reclaim Memory",
-    workspaces: "Workspaces",
-    add_workspace: "Add Workspace",
-    rename: "Rename",
-    fork_chat: "Fork Chat",
-    hibernate: "Hibernate",
-    resume_chat: "Resume Chat",
-    delete: "Delete",
-    cancel: "Cancel",
-    confirm: "Confirm",
-    back: "Back",
-    forward: "Forward",
-    welcome_title: "Start a conversation",
-    welcome_subtitle: "Pick a workspace and provider to open a new session.",
-    hibernated_title: "Session hibernated",
-    hibernated_subtitle: "This conversation is resting to save memory. Resume to reconnect the agent.",
-    no_chats_yet: "No conversations yet",
-    no_workspaces_yet: "Add a workspace folder to start chatting.",
-    provider_label: "Provider",
-    workspace_path_placeholder: "/path/to/project",
-    workspace_name_placeholder: "Project name (optional)",
-    delete_chat_title: "Delete conversation?",
-    delete_chat_message: "This removes the conversation and its saved transcript from SQLite.",
-};
+/// Looks up a dynamic translation key for a specific locale.
+pub fn translate_dynamic_for(locale: ResolvedLocale, key: &str) -> String {
+    t!(key, locale = locale_code(locale)).into_owned()
+}
 
-const ZH_CN_STRINGS: UiStrings = UiStrings {
-    new_chat: "新建对话",
-    settings: "设置",
-    appearance: "外观",
-    general: "通用",
-    gallery: "组件画廊",
-    baseline: "性能基线",
-    theme: "主题",
-    contrast: "对比度",
-    contrast_default: "默认",
-    contrast_strong: "增强",
-    language: "语言",
-    light_mode: "浅色",
-    dark_mode: "深色",
-    system_mode: "跟随系统",
-    send_message: "发送快捷键",
-    queued_messages: "忙碌时提交行为",
-    queue_option: "排队发送",
-    steer_option: "立即插队",
-    refresh_rss: "刷新内存",
-    reclaim_memory: "回收内存",
-    workspaces: "工作区",
-    add_workspace: "添加工作区",
-    rename: "重命名",
-    fork_chat: "创建分支",
-    hibernate: "休眠释放内存",
-    resume_chat: "恢复对话",
-    delete: "删除",
-    cancel: "取消",
-    confirm: "确认",
-    back: "后退",
-    forward: "前进",
-    welcome_title: "开始一段新对话",
-    welcome_subtitle: "选择一个工作区与 AI 提供方即可开启会话。",
-    hibernated_title: "会话已休眠",
-    hibernated_subtitle: "该对话当前已释放后台进程以节省内存，点击恢复可重新连接。",
-    no_chats_yet: "暂无对话",
-    no_workspaces_yet: "添加一个本地项目目录即可开始对话。",
-    provider_label: "提供方",
-    workspace_path_placeholder: "/path/to/project",
-    workspace_name_placeholder: "工作区名称（可选）",
-    delete_chat_title: "删除此对话？",
-    delete_chat_message: "此操作会从本地 SQLite 中永久删除该对话及历史记录。",
-};
+/// Converts a `rust-i18n` `Cow<'static, str>` into a GPUI `SharedString` without copying static entries.
+pub fn cow_to_shared(value: Cow<'static, str>) -> SharedString {
+    match value {
+        Cow::Borrowed(static_str) => SharedString::new_static(static_str),
+        Cow::Owned(owned) => SharedString::from(owned),
+    }
+}
 
-impl UiStrings {
-    pub const fn for_locale(locale: ResolvedLocale) -> &'static Self {
-        match locale {
-            ResolvedLocale::En => &EN_STRINGS,
-            ResolvedLocale::ZhCn => &ZH_CN_STRINGS,
+/// Looks up a static translation key for a specific locale as a GPUI `SharedString`.
+pub fn translate_shared_for(locale: ResolvedLocale, key: &'static str) -> SharedString {
+    cow_to_shared(translate_for(locale, key))
+}
+
+/// Looks up a static translation key for the current process locale as a GPUI `SharedString`.
+pub fn translate_shared(key: &'static str) -> SharedString {
+    cow_to_shared(t!(key))
+}
+
+/// Looks up a static translation key for a specific locale and replaces `%{name}` placeholders.
+pub fn translate_shared_args_for(
+    locale: ResolvedLocale,
+    key: &'static str,
+    args: &[(&str, &str)],
+) -> SharedString {
+    let template = translate_for(locale, key);
+
+    if args.is_empty() || !template.contains("%{") {
+        return cow_to_shared(template);
+    }
+
+    SharedString::from(interpolate_template(&template, args))
+}
+
+/// Looks up a static translation key for the current process locale and replaces `%{name}` placeholders.
+pub fn translate_shared_args(key: &'static str, args: &[(&str, &str)]) -> SharedString {
+    let template = t!(key);
+
+    if args.is_empty() || !template.contains("%{") {
+        return cow_to_shared(template);
+    }
+
+    SharedString::from(interpolate_template(&template, args))
+}
+
+fn interpolate_template(template: &str, args: &[(&str, &str)]) -> String {
+    let mut output = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+
+    while let Some(open) = rest.find("%{") {
+        output.push_str(&rest[..open]);
+
+        let after_open = &rest[open + 2..];
+
+        if let Some(close) = after_open.find('}') {
+            let name = &after_open[..close];
+
+            if let Some((_, value)) = args.iter().find(|(arg_name, _)| *arg_name == name) {
+                output.push_str(value);
+            } else {
+                output.push_str("%{");
+                output.push_str(name);
+                output.push('}');
+            }
+
+            rest = &after_open[close + 1..];
+        } else {
+            output.push_str("%{");
+
+            rest = after_open;
         }
     }
+
+    output.push_str(rest);
+
+    output
+}
+
+/// Looks up a static translation key for the active GPUI `UiLocale` as a `SharedString`.
+pub fn translate_in_app(cx: &App, key: &'static str) -> SharedString {
+    translate_shared_for(cx.ui_locale(), key)
+}
+
+/// Looks up a static translation key for the active GPUI `UiLocale` and replaces `%{name}` tokens.
+pub fn translate_in_app_args(cx: &App, key: &'static str, args: &[(&str, &str)]) -> SharedString {
+    translate_shared_args_for(cx.ui_locale(), key, args)
+}
+
+/// Translates a key from the workspace locale table into a GPUI `SharedString`.
+///
+/// Forms:
+/// - `tr!(cx, "nav.new_chat")`
+/// - `tr!(cx, "workspace.count", count = n)`
+/// - `tr!("nav.new_chat")`
+/// - `tr!("workspace.count", count = n)`
+#[macro_export]
+macro_rules! tr {
+    ($key:literal) => {
+        $crate::i18n::translate_shared($key)
+    };
+    ($key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
+        let args: &[(&str, String)] = &[
+            $( (stringify!($name), format!("{}", $value)), )+
+        ];
+
+        let borrowed: Vec<(&str, &str)> = args
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        $crate::i18n::translate_shared_args($key, &borrowed)
+    }};
+    ($cx:expr, $key:literal) => {
+        $crate::i18n::translate_in_app($cx, $key)
+    };
+    ($cx:expr, $key:literal, $( $name:ident = $value:expr ),+ $(,)?) => {{
+        let args: &[(&str, String)] = &[
+            $( (stringify!($name), format!("{}", $value)), )+
+        ];
+
+        let borrowed: Vec<(&str, &str)> = args
+            .iter()
+            .map(|(k, v)| (*k, v.as_str()))
+            .collect();
+
+        $crate::i18n::translate_in_app_args($cx, $key, &borrowed)
+    }};
 }
