@@ -27,6 +27,14 @@ pub use crate::markdown::{
     MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
     render_markdown_blocks,
 };
+pub use crate::minimap::{
+    ActiveTurnQuery, ComputedMinimapBar, MINIMAP_EXPANDED_MAX_BARS, MINIMAP_MIN_TURNS,
+    MINIMAP_OVERLAY_WIDTH_PX, MINIMAP_RESTING_MAX_BARS, MinimapDebugSnapshot, MinimapEvent,
+    MinimapRailLayout, MinimapSyncState, MinimapTurn, MinimapView, compute_minimap_bars,
+    derive_loaded_minimap_turns, map_turn_to_slot, merge_outline_with_loaded_turns,
+    resolve_active_turn_index, resolve_expanded_bar_count, resolve_rail_heights,
+    resolve_turn_from_pointer,
+};
 pub use crate::plan_card::{render_plan_card, render_plan_dots_indicator};
 
 pub mod chat_view;
@@ -36,6 +44,7 @@ pub mod diff_summary;
 pub mod grouper;
 pub mod highlight;
 pub mod markdown;
+pub mod minimap;
 pub mod plan_card;
 pub mod user_bubble;
 pub mod work_group;

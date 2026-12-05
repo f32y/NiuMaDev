@@ -10,7 +10,8 @@ use std::{env, fs};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
 use nmt_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, FileReference, ViewCursor, ViewSlots,
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, ViewCursor,
+    ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
@@ -914,6 +915,76 @@ impl RuntimeBridge {
             .db
             .lock()
             .get_transcript_page(chat_id, before_index, page_size)?)
+    }
+
+    pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
+        if let Some(runtime) = self.runtime() {
+            return Ok(runtime.outline(chat_id)?);
+        }
+
+        self.inner
+            .db
+            .lock()
+            .get_conversation_outline(chat_id)?
+            .context("conversation outline not found")
+    }
+
+    /// Loads all history pages from `before_index` back through `target_seq` in one batched result.
+    pub fn load_history_through_seq(
+        &self,
+        chat_id: &ChatId,
+        before_index: usize,
+        target_seq: usize,
+    ) -> Result<TranscriptPage> {
+        let db = self.inner.db.lock();
+
+        let mut pages: Vec<TranscriptPage> = Vec::new();
+        let mut cursor = before_index;
+        let mut total_items = before_index;
+
+        while cursor > target_seq {
+            let page = db.get_transcript_page(chat_id, cursor, HISTORY_PAGE_SIZE)?;
+
+            total_items = total_items.max(page.total_items);
+
+            if page.items.is_empty() || page.start_index >= cursor {
+                break;
+            }
+
+            cursor = page.start_index;
+
+            pages.push(page);
+        }
+
+        if pages.is_empty() {
+            return Ok(TranscriptPage {
+                start_index: before_index,
+                end_index: before_index,
+                total_items,
+                items: Vec::new(),
+            });
+        }
+
+        let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
+
+        let start_index = pages
+            .last()
+            .map_or(before_index, |oldest| oldest.start_index);
+
+        let mut combined = Vec::with_capacity(total_len);
+
+        for mut page in pages.into_iter().rev() {
+            combined.append(&mut page.items);
+        }
+
+        let end_index = start_index + combined.len();
+
+        Ok(TranscriptPage {
+            start_index,
+            end_index,
+            total_items,
+            items: combined,
+        })
     }
 }
 

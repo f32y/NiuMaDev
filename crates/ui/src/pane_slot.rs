@@ -62,4 +62,18 @@ impl PaneSlot {
 
         view.cached(style)
     }
+
+    /// Mounts a cached floating overlay strip pinned to the left edge of a relative parent.
+    #[allow(clippy::disallowed_methods)]
+    #[track_caller]
+    pub fn overlay_left<T: Render>(view: Entity<T>, width: Pixels) -> ViewElement<Entity<T>> {
+        let style = StyleRefinement::default()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .w(width);
+
+        view.cached(style)
+    }
 }

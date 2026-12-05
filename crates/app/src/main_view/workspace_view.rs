@@ -13,7 +13,7 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window,
     div, px,
 };
-use nmt_chat_ui::{ChatView, ChatViewEvent};
+use nmt_chat_ui::{ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView};
 use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
@@ -49,8 +49,10 @@ pub(crate) struct WorkspaceView {
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
     selected_provider_id: Option<ProviderId>,
+    minimap: Entity<MinimapView>,
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
+    minimap_jump_task: Option<Task<()>>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
     active_chat_id: Option<ChatId>,
@@ -69,6 +71,7 @@ impl WorkspaceView {
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
+        let minimap = cx.new(MinimapView::new);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
         let composer_height = composer.read(cx).desired_height(cx);
@@ -85,6 +88,10 @@ impl WorkspaceView {
             }
         });
 
+        let minimap_sub = cx.subscribe(&minimap, |this, _minimap, event, cx| {
+            this.handle_minimap_event(event, cx);
+        });
+
         let composer_sub =
             cx.subscribe_in(&composer, window, |this, _composer, event, window, cx| {
                 this.handle_composer_event(event, window, cx);
@@ -98,15 +105,17 @@ impl WorkspaceView {
             overlays,
             last_slice,
             selected_provider_id,
+            minimap,
             composer,
             status_bar,
+            minimap_jump_task: None,
             composer_height,
             cached_views: HashMap::new(),
             active_chat_id: None,
             last_git_cwd: None,
             pending_trust: AnimatedPresence::closed(),
             render_count: Cell::new(0),
-            _subscriptions: vec![store_sub, composer_sub, theme_sub, locale_sub],
+            _subscriptions: vec![store_sub, minimap_sub, composer_sub, theme_sub, locale_sub],
         };
 
         pane.sync_active_chat(cx);
@@ -146,12 +155,22 @@ impl WorkspaceView {
         &self.status_bar
     }
 
+    #[cfg(test)]
+    pub(crate) fn minimap_view(&self) -> &Entity<MinimapView> {
+        &self.minimap
+    }
+
     fn sync_active_chat(&mut self, cx: &mut Context<Self>) {
         self.prune_cached_views(cx);
 
         let Some(chat) = self.last_slice.active_chat.clone() else {
             self.active_chat_id = None;
             self.last_git_cwd = None;
+            self.minimap_jump_task = None;
+
+            self.minimap.update(cx, |minimap, cx| {
+                minimap.clear(cx);
+            });
 
             self.status_bar.update(cx, |bar, cx| {
                 bar.set_git_branch(None, cx);
@@ -163,6 +182,11 @@ impl WorkspaceView {
 
         if chat.hibernated {
             self.active_chat_id = None;
+            self.minimap_jump_task = None;
+
+            self.minimap.update(cx, |minimap, cx| {
+                minimap.clear(cx);
+            });
 
             return;
         }
@@ -189,7 +213,7 @@ impl WorkspaceView {
                 pane.set_chat_width(chat_width, cx);
             });
 
-            let (composer_state, metrics) = {
+            let (composer_state, metrics, minimap_state) = {
                 let pane_ref = pane.read(cx);
                 let slots = pane_ref.slots();
                 let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
@@ -204,8 +228,13 @@ impl WorkspaceView {
                         pane_ref.is_plan_docked(),
                     ),
                     pane_ref.latest_metrics().cloned(),
+                    pane_ref.minimap_sync_state(),
                 )
             };
+
+            self.minimap.update(cx, |minimap, cx| {
+                minimap.sync_state(minimap_state, cx);
+            });
 
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(composer_state, cx);
@@ -264,25 +293,29 @@ impl WorkspaceView {
 
         let attached = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE);
 
-        let (attached_live, patch_task) = match attached {
+        let (attached_live, patch_task, needs_outline) = match attached {
             Ok(AttachedChat::Live {
                 snapshot,
                 patches_rx,
             }) => {
+                let has_unloaded_history = snapshot.cursor.start_index > 0;
+
                 pane.update(cx, |pane, cx| {
                     pane.apply_snapshot(snapshot, cx);
                 });
 
                 let task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
 
-                (true, Some(task))
+                (true, Some(task), has_unloaded_history)
             }
             Ok(AttachedChat::OfflineSnapshot(snapshot)) => {
+                let has_unloaded_history = snapshot.cursor.start_index > 0;
+
                 pane.update(cx, |pane, cx| {
                     pane.apply_snapshot(snapshot, cx);
                 });
 
-                (false, None)
+                (false, None, has_unloaded_history)
             }
             Err(err) => {
                 self.overlays.update(cx, |overlays, cx| {
@@ -294,9 +327,25 @@ impl WorkspaceView {
                     );
                 });
 
-                (false, None)
+                (false, None, false)
             }
         };
+
+        if needs_outline {
+            let outline_bridge = bridge.clone();
+            let outline_chat = chat_id.clone();
+            let pane_weak = pane.downgrade();
+            let bg_task = cx.background_spawn(async move { outline_bridge.outline(&outline_chat) });
+
+            cx.spawn(async move |_this, cx| {
+                if let Ok(outline) = bg_task.await {
+                    let _ = pane_weak.update(cx, |pane, cx| {
+                        pane.set_outline_entries(outline.entries, cx);
+                    });
+                }
+            })
+            .detach();
+        }
 
         self.cached_views.insert(
             chat_id,
@@ -569,6 +618,92 @@ impl WorkspaceView {
                         composer.set_plan_docked(next_docked, cx);
                     });
                 }
+            }
+            ChatViewEvent::MinimapChanged { chat_id, state } => {
+                if self.active_chat_id.as_ref() == Some(chat_id) {
+                    let next_state = state.clone();
+
+                    self.minimap.update(cx, |minimap, cx| {
+                        minimap.sync_state(next_state, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_minimap_event(&mut self, event: &MinimapEvent, cx: &mut Context<Self>) {
+        let Some(active_chat_id) = self.active_chat_id.clone() else {
+            return;
+        };
+
+        let Some(pane) = self
+            .cached_views
+            .get(&active_chat_id)
+            .map(|entry| entry.pane.clone())
+        else {
+            return;
+        };
+
+        match event {
+            MinimapEvent::ScrollWheel(delta) => {
+                let delta = *delta;
+
+                pane.update(cx, |pane, cx| {
+                    pane.scroll_by_wheel(delta, cx);
+                });
+            }
+            MinimapEvent::JumpToTurn {
+                turn_index,
+                item_id,
+                seq,
+                row_index,
+            } => {
+                if let Some(ix) = *row_index {
+                    self.minimap_jump_task = None;
+
+                    pane.update(cx, |pane, cx| {
+                        pane.jump_to_turn_row(*turn_index, ix, cx);
+                    });
+
+                    return;
+                }
+
+                let Some(target_seq) = *seq else {
+                    return;
+                };
+
+                let before_index = pane.read(cx).cursor().start_index;
+                let bridge = self.store.read(cx).bridge().clone();
+                let target_chat = active_chat_id.clone();
+                let target_item_id = item_id.clone();
+                let pane_weak = pane.downgrade();
+
+                let bg_task = cx.background_spawn(async move {
+                    bridge.load_history_through_seq(&target_chat, before_index, target_seq)
+                });
+
+                self.minimap_jump_task = Some(cx.spawn(async move |this, cx| {
+                    let result = bg_task.await;
+
+                    let _ = this.update(cx, |this, cx| {
+                        this.minimap.update(cx, |minimap, cx| {
+                            minimap.set_pending_jump(None, cx);
+                        });
+                    });
+
+                    if let Ok(page) = result {
+                        let _ = pane_weak.update(cx, |pane, cx| {
+                            pane.prepend_history_page(
+                                page.items,
+                                page.start_index,
+                                page.total_items,
+                                cx,
+                            );
+
+                            pane.jump_to_item_id(&target_item_id, cx);
+                        });
+                    }
+                }));
             }
         }
     }
@@ -1361,7 +1496,19 @@ impl WorkspaceView {
         let mut column = div().flex().flex_col().size_full().overflow_hidden();
 
         if let Some(pane) = chat_view {
-            column = column.child(PaneSlot::fill(pane));
+            let stage = div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(PaneSlot::fill(pane))
+                .child(PaneSlot::overlay_left(
+                    self.minimap.clone(),
+                    px(MINIMAP_OVERLAY_WIDTH_PX),
+                ));
+
+            column = column.child(stage);
         } else {
             column = column.child(div().flex_1().min_h_0());
         }

@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance, px,
+    Keystroke, Modifiers, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
+    point, px,
 };
 use gpui_tokio::Tokio;
-use nmt_chat_ui::PreparedRow;
+use nmt_chat_ui::{MINIMAP_RESTING_MAX_BARS, PreparedRow};
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
@@ -3142,5 +3143,421 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
             .debug_bounds("composer-model-options-footer")
             .is_none(),
         "footer must hide when no extra options are present"
+    );
+}
+
+fn build_multi_turn_snapshot(chat_id: &ChatId, turn_count: usize) -> ChatSnapshot {
+    let mut items = Vec::with_capacity(turn_count * 2);
+
+    for turn_idx in 0..turn_count {
+        let turn_num = (turn_idx + 1) as u32;
+        let base_ts = 1_700_000_000_000 + (turn_idx as u64) * 5_000;
+
+        items.push(TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from(format!("u-{turn_num}")),
+            turn: turn_num,
+            text: format!(
+                "Question for turn {turn_num}: explain layout bounds and scroll behavior"
+            ),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: base_ts,
+        })));
+
+        items.push(TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from(format!("a-{turn_num}")),
+                turn: turn_num,
+                text: format!(
+                    "Answer for turn {turn_num}.\n\n\
+                     Paragraph one detailing virtual list behavior, item bounds, and frame probes.\n\n\
+                     Paragraph two verifying vertical spacing so multiple turns span several screens.\n\n\
+                     Paragraph three rounding out turn {turn_num} height cleanly."
+                ),
+                streaming: false,
+                images: None,
+                created_at_ms: base_ts + 500,
+            },
+        )));
+    }
+
+    let total_items = items.len();
+
+    ChatSnapshot {
+        chat_id: chat_id.clone(),
+        cursor: ViewCursor {
+            revision: 1,
+            start_index: 0,
+            end_index: total_items,
+            total_items,
+        },
+        items,
+        slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            title: "Minimap Test".to_string(),
+            ..ViewSlots::default()
+        },
+    }
+}
+
+#[gpui::test]
+async fn minimap_caps_resting_bars_expands_on_hover_and_stretches_fisheye(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/minimap-repo".to_string(),
+                Some("Minimap".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Minimap Chat".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, minimap_view) = view.read_with(visual_cx, |v, cx| {
+        let ws = v.workspace_view().read(cx);
+
+        (
+            ws.active_chat_view().expect("active chat view"),
+            ws.minimap_view().clone(),
+        )
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(build_multi_turn_snapshot(&chat.chat_id, 24), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let minimap_bounds = visual_cx
+        .debug_bounds("transcript-minimap")
+        .expect("minimap rail bounds must render for >= 2 turns");
+
+    let resting = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(resting.turn_count, 24);
+    assert_eq!(
+        resting.visible_bar_count, MINIMAP_RESTING_MAX_BARS,
+        "at rest minimap must display at most 15 horizontal bars"
+    );
+    assert_eq!(
+        resting.active_bar_count, 1,
+        "strictly one horizontal bar must be highlighted at rest"
+    );
+    assert_eq!(resting.active_turn_index, Some(23));
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-minimap-preview")
+            .is_none(),
+        "preview card must stay hidden when not hovered"
+    );
+
+    // Reset ChatView render count to prove hovering & animating MinimapView causes 0 ChatView re-renders.
+    chat_view.read_with(visual_cx, |pane, _| pane.reset_render_count());
+
+    // Hover over the center of the minimap rail to trigger spring expansion + fisheye stretch.
+    visual_cx.simulate_mouse_move(minimap_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Advance one frame and verify smooth fade-in expansion is in motion.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(24));
+
+    let scheduled = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert!(scheduled > 0, "hover expansion must schedule spring frames");
+
+    visual_cx.run_until_parked();
+
+    let mid = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert!(
+        mid.expand_progress > 0.0 && mid.expand_progress < 1.0,
+        "intermediate frame must smoothly animate fade-in: expand={}",
+        mid.expand_progress
+    );
+    assert_eq!(
+        mid.active_bar_count, 1,
+        "strictly one bar must remain highlighted mid-animation"
+    );
+
+    // Pump frames until spring settles.
+    for _ in 0..40 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(16));
+
+        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+
+        if ran == 0 {
+            break;
+        }
+    }
+
+    let expanded = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(
+        expanded.visible_bar_count, 24,
+        "hovering must fade in additional bars beyond 15"
+    );
+    assert_eq!(
+        expanded.active_bar_count, 1,
+        "strictly one bar must be highlighted when expanded"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-minimap-preview")
+            .is_some(),
+        "hovering a bar must display the turn preview card"
+    );
+
+    // Verify dynamic fisheye stretch: hovered bar must be wider than distant resting bars.
+    let hovered_bar = expanded
+        .bars
+        .iter()
+        .find(|bar| bar.is_hovered)
+        .expect("one bar must be hovered");
+
+    let distant_bar = expanded.bars.first().expect("first bar exists");
+
+    assert!(
+        hovered_bar.width > distant_bar.width + 6.0,
+        "pointed bar must stretch noticeably wider than distant bars: hovered={}, distant={}",
+        hovered_bar.width,
+        distant_bar.width
+    );
+
+    // Hovering and animating MinimapView must cause 0 re-renders of ChatView.
+    let chat_renders_during_hover = chat_view.read_with(visual_cx, |pane, _| pane.render_count());
+
+    assert_eq!(
+        chat_renders_during_hover, 0,
+        "MinimapView hover/spring frames must not re-render ChatView"
+    );
+
+    // Move cursor away and verify smooth fade-out collapse back to 15 bars.
+    visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..40 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(16));
+
+        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+
+        if ran == 0 {
+            break;
+        }
+    }
+
+    let collapsed = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(collapsed.visible_bar_count, MINIMAP_RESTING_MAX_BARS);
+    assert_eq!(collapsed.active_bar_count, 1);
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-minimap-preview")
+            .is_none()
+    );
+
+    // Under reduce_motion, hovering snaps immediately to expanded bars with 0 scheduled frames.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    let minimap_bounds = visual_cx
+        .debug_bounds("transcript-minimap")
+        .expect("minimap bounds");
+
+    visual_cx.simulate_mouse_move(minimap_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let snapped = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(snapped.visible_bar_count, 24);
+    assert!((snapped.expand_progress - 1.0).abs() < 0.001);
+
+    let frames_under_reduce_motion = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(frames_under_reduce_motion, 0);
+}
+
+#[gpui::test]
+async fn minimap_tracks_exact_scroll_position_jumps_and_isolates_streaming(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/minimap-scroll-repo".to_string(),
+                Some("Scroll".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Scroll Chat".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, minimap_view) = view.read_with(visual_cx, |v, cx| {
+        let ws = v.workspace_view().read(cx);
+
+        (
+            ws.active_chat_view().expect("active chat view"),
+            ws.minimap_view().clone(),
+        )
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(build_multi_turn_snapshot(&chat.chat_id, 16), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Initially at bottom: turn 15 active, strictly 1 bar highlighted.
+    let at_bottom = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(at_bottom.active_turn_index, Some(15));
+    assert_eq!(at_bottom.active_bar_count, 1);
+
+    // Scroll to top: turn 0 active, strictly 1 bar highlighted.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let at_top = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    assert_eq!(at_top.active_turn_index, Some(0));
+    assert_eq!(at_top.active_bar_count, 1);
+
+    // Click the center of the minimap rail -> jumps cleanly to a middle turn and stays accurate.
+    let minimap_bounds = visual_cx
+        .debug_bounds("transcript-minimap")
+        .expect("minimap bounds");
+
+    visual_cx.simulate_click(minimap_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..20 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(16));
+
+        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+
+        if ran == 0 {
+            break;
+        }
+    }
+
+    let at_mid = minimap_view.read_with(visual_cx, |minimap, _| minimap.debug_snapshot());
+
+    let mid_active = at_mid
+        .active_turn_index
+        .expect("middle jump must highlight an active turn");
+
+    assert!(
+        (6..=9).contains(&mid_active),
+        "clicking center of 16-turn minimap must jump to middle turn, got {mid_active}"
+    );
+    assert_eq!(at_mid.active_bar_count, 1);
+
+    // Move cursor off minimap, scroll back to bottom, and verify streaming append_text causes
+    // 0 MinimapView re-renders.
+    visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.scroll_to_bottom(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..40 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(16));
+
+        let ran = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+
+        if ran == 0 {
+            break;
+        }
+    }
+
+    minimap_view.read_with(visual_cx, |minimap, _| minimap.reset_render_count());
+
+    for (offset, chunk) in [" alpha", " beta", " gamma", " delta", " epsilon"]
+        .into_iter()
+        .enumerate()
+    {
+        let from_revision = 1 + offset as u64;
+        let to_revision = from_revision + 1;
+
+        chat_view.update(visual_cx, |pane, cx| {
+            pane.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat.chat_id.clone(),
+                    from_revision,
+                    to_revision,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a-16"),
+                        delta: chunk.to_string(),
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        visual_cx.run_until_parked();
+    }
+
+    let minimap_renders = minimap_view.read_with(visual_cx, |minimap, _| minimap.render_count());
+
+    assert_eq!(
+        minimap_renders, 0,
+        "streaming append_text frames must not re-render MinimapView"
     );
 }

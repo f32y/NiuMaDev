@@ -1,6 +1,6 @@
 //! Virtualized conversation transcript pane backed by a single GPUI `ListState`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -10,13 +10,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FollowMode, FontWeight,
     InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas,
-    div, list, px,
+    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, list, px,
 };
 use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
-    FileReference, NoticeLevel, QuestionAnswerOutcome, SubagentStatus, TranscriptItem,
-    UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, SubagentStatus,
+    TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 use nmt_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
@@ -33,6 +33,10 @@ use crate::grouper::{
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
+use crate::minimap::{
+    ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, derive_loaded_minimap_turns,
+    merge_outline_with_loaded_turns, resolve_active_turn_index,
+};
 use crate::plan_card::render_plan_card;
 use crate::user_bubble::render_user_bubble;
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
@@ -66,6 +70,10 @@ pub enum ChatViewEvent {
     PlanDockedChanged {
         chat_id: ChatId,
         docked: bool,
+    },
+    MinimapChanged {
+        chat_id: ChatId,
+        state: MinimapSyncState,
     },
 }
 
@@ -188,6 +196,13 @@ pub struct ChatView {
     show_scroll_to_bottom: bool,
     plan_docked: bool,
     plan_card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    outline_entries: Vec<OutlineEntry>,
+    minimap_turns: Arc<Vec<MinimapTurn>>,
+    active_turn_index: Option<usize>,
+    pinned_jump_turn: Option<usize>,
+    minimap_left_gutter_px: f32,
+    minimap_viewport_height_px: f32,
+    frame_row_bounds: Rc<RefCell<Vec<(usize, f32, f32)>>>,
     loading_older_history: bool,
     metrics_tracker: TurnMetricsTracker,
     elapsed_ticker: Option<Task<()>>,
@@ -227,6 +242,7 @@ impl ChatView {
             cx.defer(move |cx| {
                 let scrolled_to_end = list_handle.is_scrolled_to_end().unwrap_or(true);
                 let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+                let scrollbar_dragging = list_handle.is_scrollbar_dragging();
 
                 let near_top = scroll_top_px <= HISTORY_PREFETCH_THRESHOLD_PX || visible_start <= 3;
 
@@ -234,6 +250,10 @@ impl ChatView {
 
                 entity.update(cx, |this, cx| {
                     let mut should_notify = false;
+
+                    if scrollbar_dragging || is_following_tail {
+                        this.pinned_jump_turn = None;
+                    }
 
                     if this.show_scroll_to_bottom != next_show_button {
                         this.show_scroll_to_bottom = next_show_button;
@@ -288,6 +308,13 @@ impl ChatView {
             show_scroll_to_bottom: false,
             plan_docked: false,
             plan_card_bounds: Rc::new(Cell::new(None)),
+            outline_entries: Vec::new(),
+            minimap_turns: Arc::new(Vec::new()),
+            active_turn_index: None,
+            pinned_jump_turn: None,
+            minimap_left_gutter_px: 80.0,
+            minimap_viewport_height_px: 640.0,
+            frame_row_bounds: Rc::new(RefCell::new(Vec::with_capacity(32))),
             loading_older_history: false,
             metrics_tracker: TurnMetricsTracker::default(),
             elapsed_ticker: None,
@@ -344,12 +371,163 @@ impl ChatView {
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
         });
 
         cx.notify();
+    }
+
+    pub fn minimap_sync_state(&self) -> MinimapSyncState {
+        MinimapSyncState {
+            turns: Arc::clone(&self.minimap_turns),
+            active_turn_index: self.active_turn_index,
+            left_gutter_px: self.minimap_left_gutter_px,
+            viewport_height_px: self.minimap_viewport_height_px,
+        }
+    }
+
+    pub fn set_outline_entries(&mut self, entries: Vec<OutlineEntry>, cx: &mut Context<Self>) {
+        if self.outline_entries == entries {
+            return;
+        }
+
+        self.outline_entries = entries;
+
+        self.rebuild_minimap_turns(cx);
+    }
+
+    pub fn jump_to_turn_row(
+        &mut self,
+        turn_index: usize,
+        row_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped_turn = turn_index.min(self.minimap_turns.len().saturating_sub(1));
+
+        self.pinned_jump_turn = Some(clamped_turn);
+
+        if self.active_turn_index != Some(clamped_turn) {
+            self.active_turn_index = Some(clamped_turn);
+
+            self.emit_minimap_state(cx);
+        }
+
+        self.list_state.scroll_to_smooth(ListOffset {
+            item_ix: row_index,
+            offset_in_item: px(0.0),
+        });
+
+        cx.notify();
+    }
+
+    pub fn jump_to_item_id(&mut self, item_id: &TranscriptItemId, cx: &mut Context<Self>) -> bool {
+        let Some((turn_index, row_index)) =
+            self.minimap_turns
+                .iter()
+                .enumerate()
+                .find_map(|(idx, turn)| {
+                    (&turn.item_id == item_id).then_some(turn.row_index.map(|row| (idx, row)))?
+                })
+        else {
+            return false;
+        };
+
+        self.jump_to_turn_row(turn_index, row_index, cx);
+
+        true
+    }
+
+    pub fn scroll_by_wheel(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+
+        let pixel_delta = delta.pixel_delta(px(20.0));
+
+        self.list_state.scroll_by(-pixel_delta.y);
+
+        cx.notify();
+    }
+
+    pub fn reset_render_count(&self) {
+        self.render_count.set(0);
+    }
+
+    fn clear_pinned_jump(&mut self) {
+        self.pinned_jump_turn = None;
+    }
+
+    fn emit_minimap_state(&self, cx: &mut Context<Self>) {
+        cx.emit(ChatViewEvent::MinimapChanged {
+            chat_id: self.chat_id.clone(),
+            state: self.minimap_sync_state(),
+        });
+    }
+
+    fn rebuild_minimap_turns(&mut self, cx: &mut Context<Self>) {
+        let loaded =
+            derive_loaded_minimap_turns(self.grouper.rows(), &self.items, self.cursor.start_index);
+
+        let merged = merge_outline_with_loaded_turns(
+            &self.outline_entries,
+            &loaded,
+            self.cursor.start_index,
+        );
+
+        let turns_changed = *self.minimap_turns != merged;
+        let prev_len = self.minimap_turns.len();
+
+        if turns_changed {
+            self.minimap_turns = Arc::new(merged);
+
+            if self.minimap_turns.len() > prev_len {
+                self.pinned_jump_turn = None;
+            }
+        }
+
+        let next_active = if self.minimap_turns.is_empty() {
+            None
+        } else if self.list_state.is_following_tail()
+            || self.active_turn_index.is_none()
+            || self.minimap_turns.len() > prev_len
+        {
+            Some(self.minimap_turns.len() - 1)
+        } else {
+            self.active_turn_index
+                .map(|idx| idx.min(self.minimap_turns.len() - 1))
+        };
+
+        let active_changed = self.active_turn_index != next_active;
+
+        self.active_turn_index = next_active;
+
+        if turns_changed || active_changed {
+            self.emit_minimap_state(cx);
+        }
+    }
+
+    fn apply_minimap_probe(
+        &mut self,
+        next_active: Option<usize>,
+        left_gutter_px: f32,
+        viewport_height_px: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let active_changed = self.active_turn_index != next_active;
+        let gutter_changed = (self.minimap_left_gutter_px - left_gutter_px).abs() >= 1.0;
+        let height_changed = (self.minimap_viewport_height_px - viewport_height_px).abs() >= 1.0;
+
+        if !active_changed && !gutter_changed && !height_changed {
+            return;
+        }
+
+        self.active_turn_index = next_active;
+        self.minimap_left_gutter_px = left_gutter_px;
+        self.minimap_viewport_height_px = viewport_height_px;
+
+        self.emit_minimap_state(cx);
     }
 
     fn set_plan_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
@@ -544,11 +722,13 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+        self.pinned_jump_turn = None;
 
         if self.slots.plan.is_empty() {
             self.set_plan_docked(false, cx);
         }
 
+        self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
 
         cx.notify();
@@ -583,6 +763,7 @@ impl ChatView {
             let update = self.reconcile_rows();
 
             self.apply_list_update(update, false);
+            self.rebuild_minimap_turns(cx);
 
             cx.notify();
         }
@@ -738,11 +919,13 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+        self.pinned_jump_turn = None;
 
         if self.slots.plan.is_empty() {
             self.set_plan_docked(false, cx);
         }
 
+        self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
 
         cx.emit(ChatViewEvent::SlotsChanged {
@@ -763,6 +946,7 @@ impl ChatView {
     ) -> PatchApplySummary {
         let mut summary = PatchApplySummary::default();
         let mut turn_settled_at: Option<u64> = None;
+        let mut minimap_turns_dirty = false;
 
         let now = now_ms();
 
@@ -796,6 +980,15 @@ impl ChatView {
 
                                     summary.items_changed = true;
 
+                                    if self
+                                        .minimap_turns
+                                        .last()
+                                        .is_some_and(|turn| turn.assistant_preview.is_none())
+                                        && !delta.trim().is_empty()
+                                    {
+                                        minimap_turns_dirty = true;
+                                    }
+
                                     self.metrics_tracker.on_stream_delta(delta.len(), now);
                                 }
                                 TranscriptItem::Thought(thought) => {
@@ -822,6 +1015,10 @@ impl ChatView {
                                 {
                                     msg.streaming = *streaming;
                                     summary.items_changed = true;
+
+                                    if !*streaming {
+                                        minimap_turns_dirty = true;
+                                    }
                                 }
                                 TranscriptItem::Thought(thought)
                                     if thought.streaming != *streaming =>
@@ -869,6 +1066,7 @@ impl ChatView {
                             self.cursor.end_index = self.cursor.start_index + self.items.len();
                             self.cursor.total_items = self.cursor.end_index;
                             summary.items_changed = true;
+                            minimap_turns_dirty = true;
                         }
                     }
                     ViewOp::ReplaceSlot { slot } => {
@@ -885,6 +1083,10 @@ impl ChatView {
 
             self.apply_list_update(update, false);
             self.sync_elapsed_ticker(cx);
+
+            if minimap_turns_dirty {
+                self.rebuild_minimap_turns(cx);
+            }
 
             if self.slots.plan.is_empty() {
                 self.set_plan_docked(false, cx);
@@ -1104,6 +1306,7 @@ impl ChatView {
         let update = self.reconcile_rows();
 
         self.apply_list_update(update, false);
+        self.rebuild_minimap_turns(cx);
 
         cx.notify();
     }
@@ -1117,6 +1320,8 @@ impl ChatView {
     }
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.pinned_jump_turn = None;
+
         self.list_state.scroll_to_end_smooth();
 
         self.show_scroll_to_bottom = false;
@@ -1653,11 +1858,28 @@ impl ChatView {
             column.child(content).into_any_element()
         };
 
-        div()
-            .w_full()
-            .px(px(24.0))
-            .child(column_el)
-            .into_any_element()
+        let mut wrapper = div().w_full().px(px(24.0)).child(column_el);
+
+        if self.minimap_turns.len() >= MINIMAP_MIN_TURNS {
+            let row_bounds = Rc::clone(&self.frame_row_bounds);
+
+            wrapper = wrapper.relative().child(
+                canvas(
+                    move |bounds, _window, _cx| {
+                        row_bounds.borrow_mut().push((
+                            index,
+                            f32::from(bounds.top()),
+                            f32::from(bounds.bottom()),
+                        ));
+                    },
+                    |_bounds, _state, _window, _cx| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+
+        wrapper.into_any_element()
     }
 }
 
@@ -1727,19 +1949,31 @@ impl Render for ChatView {
             .relative()
             .size_full()
             .overflow_hidden()
+            .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, _cx| {
+                this.clear_pinned_jump();
+            }))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 if !*hovered {
                     this.clear_hovered_message_row(cx);
                 }
             }));
 
-        if has_plan_card {
+        let track_minimap = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
+
+        if has_plan_card || track_minimap {
             let reset_tracker = Rc::clone(&self.plan_card_bounds);
+            let reset_rows = Rc::clone(&self.frame_row_bounds);
 
             container = container.child(
                 canvas(
                     move |_bounds, _window, _cx| {
-                        reset_tracker.set(None);
+                        if has_plan_card {
+                            reset_tracker.set(None);
+                        }
+
+                        if track_minimap {
+                            reset_rows.borrow_mut().clear();
+                        }
                     },
                     |_bounds, _state, _window, _cx| {},
                 )
@@ -1750,8 +1984,10 @@ impl Render for ChatView {
 
         container = container.child(transcript_list);
 
-        if has_plan_card {
+        if has_plan_card || track_minimap {
             let read_tracker = Rc::clone(&self.plan_card_bounds);
+            let read_rows = Rc::clone(&self.frame_row_bounds);
+            let list_handle = self.list_state.clone();
             let weak_probe = cx.weak_entity();
 
             container = container.child(
@@ -1765,19 +2001,100 @@ impl Render for ChatView {
                             return;
                         };
 
-                        let visible = read_tracker.get().is_some_and(|card_bounds| {
-                            card_bounds.bottom() > viewport_bounds.top()
-                                && card_bounds.top() < viewport_bounds.bottom()
-                        });
-
-                        let next_docked = !visible;
-
-                        if entity.read(cx).is_plan_docked() != next_docked {
-                            cx.defer(move |cx| {
-                                entity.update(cx, |this, cx| {
-                                    this.set_plan_docked(next_docked, cx);
-                                });
+                        if has_plan_card {
+                            let visible = read_tracker.get().is_some_and(|card_bounds| {
+                                card_bounds.bottom() > viewport_bounds.top()
+                                    && card_bounds.top() < viewport_bounds.bottom()
                             });
+
+                            let next_docked = !visible;
+
+                            if entity.read(cx).is_plan_docked() != next_docked {
+                                let entity_plan = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_plan.update(cx, |this, cx| {
+                                        this.set_plan_docked(next_docked, cx);
+                                    });
+                                });
+                            }
+                        }
+
+                        if track_minimap {
+                            let (
+                                turns,
+                                chat_width,
+                                has_more_history,
+                                pinned_jump_turn,
+                                prev_active,
+                                prev_gutter,
+                                prev_height,
+                            ) = {
+                                let view = entity.read(cx);
+
+                                (
+                                    Arc::clone(&view.minimap_turns),
+                                    view.chat_width,
+                                    view.has_more_history(),
+                                    view.pinned_jump_turn,
+                                    view.active_turn_index,
+                                    view.minimap_left_gutter_px,
+                                    view.minimap_viewport_height_px,
+                                )
+                            };
+
+                            let viewport_w = f32::from(viewport_bounds.size.width);
+                            let viewport_h = f32::from(viewport_bounds.size.height);
+
+                            let content_w = match chat_width {
+                                ChatWidthPreference::Comfortable => {
+                                    (viewport_w - 48.0).clamp(0.0, CHAT_WIDTH_COMFORTABLE_PX as f32)
+                                }
+                                ChatWidthPreference::Wide => {
+                                    (viewport_w - 48.0).clamp(0.0, CHAT_WIDTH_WIDE_PX as f32)
+                                }
+                                ChatWidthPreference::Full => (viewport_w - 48.0).max(0.0),
+                            };
+
+                            let left_gutter_px = ((viewport_w - content_w) * 0.5).max(0.0);
+
+                            let scroll_top_px =
+                                -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+
+                            let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
+                            let is_following_tail = list_handle.is_following_tail();
+
+                            let rows_ref = read_rows.borrow();
+
+                            let next_active = resolve_active_turn_index(&ActiveTurnQuery {
+                                turns: &turns,
+                                prepainted_rows: &rows_ref,
+                                viewport_top: f32::from(viewport_bounds.top()),
+                                viewport_bottom: f32::from(viewport_bounds.bottom()),
+                                scroll_top_px,
+                                max_scroll_px,
+                                is_following_tail,
+                                has_more_history,
+                                pinned_jump_turn,
+                            });
+
+                            drop(rows_ref);
+
+                            if prev_active != next_active
+                                || (prev_gutter - left_gutter_px).abs() >= 1.0
+                                || (prev_height - viewport_h).abs() >= 1.0
+                            {
+                                cx.defer(move |cx| {
+                                    entity.update(cx, |this, cx| {
+                                        this.apply_minimap_probe(
+                                            next_active,
+                                            left_gutter_px,
+                                            viewport_h,
+                                            cx,
+                                        );
+                                    });
+                                });
+                            }
                         }
                     },
                     |_bounds, _state, _window, _cx| {},

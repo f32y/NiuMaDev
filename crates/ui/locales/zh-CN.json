@@ -78,7 +78,9 @@
     "open_file": "打开文件",
     "reveal_file": "在访达中显示",
     "unchanged_lines": "省略 %{count} 行未改动",
-    "diff_truncated": "差异内容过长，已截断显示"
+    "diff_truncated": "差异内容过长，已截断显示",
+    "minimap_turn_counter": "#%{index} / %{total}",
+    "minimap_loading": "加载中..."
   },
   "composer": {
     "placeholder_enter": "输入消息...（Enter 发送，Shift+Enter 换行）",

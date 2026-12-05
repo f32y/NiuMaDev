@@ -78,7 +78,9 @@
     "open_file": "Open file",
     "reveal_file": "Reveal in Finder",
     "unchanged_lines": "%{count} unchanged lines",
-    "diff_truncated": "Diff truncated for performance"
+    "diff_truncated": "Diff truncated for performance",
+    "minimap_turn_counter": "#%{index} / %{total}",
+    "minimap_loading": "Loading..."
   },
   "composer": {
     "placeholder_enter": "Ask anything... (Enter to send, Shift+Enter for new line)",
