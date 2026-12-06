@@ -13,9 +13,10 @@ use crate::terminal::{
 };
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
 
-pub const CHAT_FONT_SIZE_MIN: u8 = 10;
-pub const CHAT_FONT_SIZE_MAX: u8 = 24;
-pub const CHAT_FONT_SIZE_DEFAULT: u8 = 14;
+pub const CHAT_FONT_SIZE_MIN: f32 = 10.0;
+pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
+pub const CHAT_FONT_SIZE_DEFAULT: f32 = 14.0;
+pub const CHAT_FONT_SIZE_STEP: f32 = 0.5;
 
 pub const TERMINAL_FONT_SIZE_MIN: u8 = 10;
 pub const TERMINAL_FONT_SIZE_MAX: u8 = 24;
@@ -318,12 +319,14 @@ pub enum ExternalEditorPreference {
     Custom,
 }
 
-pub fn clamp_chat_font_size(value: f64) -> u8 {
+pub fn clamp_chat_font_size(value: f64) -> f32 {
     if !value.is_finite() {
         return CHAT_FONT_SIZE_DEFAULT;
     }
 
-    (value.round() as i64).clamp(i64::from(CHAT_FONT_SIZE_MIN), i64::from(CHAT_FONT_SIZE_MAX)) as u8
+    let snapped = (value * 2.0).round() / 2.0;
+
+    (snapped as f32).clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
 }
 
 pub fn clamp_terminal_font_size(value: f64) -> u8 {
@@ -449,7 +452,7 @@ pub struct AppPreferences {
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
     pub chat_font_family: Option<String>,
-    pub font_size: u8,
+    pub font_size: f32,
     pub chat_width: ChatWidthPreference,
     pub status_bar_items: Vec<StatusBarItemConfig>,
     pub reduce_motion: bool,
@@ -574,7 +577,7 @@ pub struct AppPreferencesPatch {
     )]
     pub chat_font_family: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font_size: Option<u8>,
+    pub font_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_width: Option<ChatWidthPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -698,7 +701,7 @@ impl AppPreferences {
         }
 
         if let Some(font_size) = patch.font_size {
-            self.font_size = font_size.clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX);
+            self.font_size = clamp_chat_font_size(f64::from(font_size));
         }
 
         if let Some(chat_width) = patch.chat_width {

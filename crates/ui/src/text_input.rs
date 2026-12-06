@@ -25,6 +25,8 @@ pub struct TextInputView {
     focus_handle: FocusHandle,
     buffer: TextBuffer,
     placeholder: SharedString,
+    suffix: Option<SharedString>,
+    height: Pixels,
     search_style: bool,
     pill: bool,
     masked: bool,
@@ -49,6 +51,8 @@ impl TextInputView {
             focus_handle: cx.focus_handle(),
             buffer: TextBuffer::new("", false),
             placeholder: SharedString::default(),
+            suffix: None,
+            height: px(32.0),
             search_style: false,
             pill: true,
             masked: false,
@@ -91,6 +95,18 @@ impl TextInputView {
 
     pub fn rounded_rect(mut self) -> Self {
         self.pill = false;
+
+        self
+    }
+
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = height;
+
+        self
+    }
+
+    pub fn suffix(mut self, suffix: impl Into<SharedString>) -> Self {
+        self.suffix = Some(suffix.into());
 
         self
     }
@@ -800,13 +816,25 @@ impl Render for TextInputView {
             theme.border_strong
         };
 
+        let horizontal_padding = if self.suffix.is_some() {
+            px(9.0)
+        } else {
+            px(12.0)
+        };
+
+        let inner_gap = if self.suffix.is_some() {
+            px(4.0)
+        } else {
+            px(8.0)
+        };
+
         let mut container = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(inner_gap)
             .w_full()
-            .h(px(32.0))
-            .px(px(12.0))
+            .h(self.height)
+            .px(horizontal_padding)
             .bg(bg)
             .border_1()
             .border_color(border)
@@ -866,6 +894,16 @@ impl Render for TextInputView {
                 .overflow_hidden()
                 .child(SingleLineTextElement { input: cx.entity() }),
         );
+
+        if let Some(suffix) = &self.suffix {
+            container = container.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(suffix.clone()),
+            );
+        }
 
         if self.search_style && has_content && !self.disabled {
             let hover_fg = theme.fg_primary;

@@ -1,7 +1,7 @@
 //! Single declarative cross-platform shortcut registry driving GPUI keymaps, native menus,
 //! and platform-formatted UI hints from one source of truth.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use gpui::{
@@ -56,6 +56,19 @@ pub enum ShortcutCategory {
     Navigation,
     View,
     Window,
+}
+
+impl ShortcutCategory {
+    pub const ALL: [Self; 4] = [Self::Chat, Self::Navigation, Self::View, Self::Window];
+
+    pub const fn label_key(self) -> &'static str {
+        match self {
+            Self::Chat => "shortcuts.cat_chat",
+            Self::Navigation => "shortcuts.cat_navigation",
+            Self::View => "shortcuts.cat_view",
+            Self::Window => "shortcuts.cat_window",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,6 +526,112 @@ fn format_standard_key(key: &str) -> String {
         other if is_function_key(other) => other.to_ascii_uppercase(),
         other => other.to_string(),
     }
+}
+
+/// Converts a captured GPUI `Keystroke` into a persisted portable shortcut spec (or `None` for bare modifiers).
+pub fn keystroke_to_shortcut_spec(keystroke: &Keystroke, os: OperatingSystem) -> Option<String> {
+    let key = keystroke.key.trim().to_ascii_lowercase();
+
+    if key.is_empty()
+        || matches!(
+            key.as_str(),
+            "shift" | "control" | "ctrl" | "alt" | "option" | "platform" | "cmd" | "meta" | "super"
+        )
+    {
+        return None;
+    }
+
+    let is_mac = os == OperatingSystem::Mac;
+
+    let has_secondary = if is_mac {
+        keystroke.modifiers.platform
+    } else {
+        keystroke.modifiers.control
+    };
+
+    let has_other_mod = keystroke.modifiers.alt
+        || if is_mac {
+            keystroke.modifiers.control
+        } else {
+            keystroke.modifiers.platform
+        };
+
+    // Require at least one primary modifier unless it is a function key (F1..F24).
+    if !has_secondary && !has_other_mod && !is_function_key(&key) {
+        return None;
+    }
+
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+
+    if keystroke.modifiers.function {
+        parts.push("fn");
+    }
+
+    if has_secondary {
+        parts.push("secondary");
+    }
+
+    if is_mac && keystroke.modifiers.control {
+        parts.push("ctrl");
+    } else if !is_mac && keystroke.modifiers.platform {
+        parts.push("cmd");
+    }
+
+    if keystroke.modifiers.alt {
+        parts.push("alt");
+    }
+
+    if keystroke.modifiers.shift {
+        parts.push("shift");
+    }
+
+    parts.push(&key);
+
+    let spec = parts.join("-");
+
+    Keystroke::parse_with_os(&spec, os).ok()?;
+
+    Some(spec)
+}
+
+/// Finds actions whose effective resolved shortcut matches at least one other action on `os`.
+pub fn find_shortcut_conflicts(
+    overrides: &BTreeMap<String, Option<String>>,
+    os: OperatingSystem,
+) -> HashMap<&'static str, Vec<&'static str>> {
+    let mut by_binding: HashMap<String, Vec<&'static str>> = HashMap::new();
+
+    for spec in SHORTCUT_SPECS {
+        let Some(effective) = resolve_shortcut_for_os(spec.id, overrides, os) else {
+            continue;
+        };
+
+        let canonical = Keystroke::parse_with_os(&effective, os)
+            .map(|ks| format_single_keystroke(&ks, os))
+            .unwrap_or(effective);
+
+        by_binding.entry(canonical).or_default().push(spec.id);
+    }
+
+    let mut conflicts: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
+
+    for group in by_binding.into_values() {
+        if group.len() < 2 {
+            continue;
+        }
+
+        for &action_id in &group {
+            let others: Vec<&'static str> = group
+                .iter()
+                .copied()
+                .filter(|&other| other != action_id)
+                .collect();
+
+            conflicts.insert(action_id, others);
+        }
+    }
+
+    conflicts
 }
 
 fn is_function_key(key: &str) -> bool {

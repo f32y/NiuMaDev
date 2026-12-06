@@ -1,5 +1,7 @@
-//! Two-column modal Settings dialog backed by persisted `AppPreferences` and runtime diagnostics.
+//! Two-column modal Settings dialog backed by persisted `AppPreferences`, specialized section
+//! panels, and runtime/storage diagnostics.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -9,24 +11,24 @@ use gpui::{
     div, px,
 };
 use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
-use nmt_protocol::state::{
-    BusySubmitBehavior, FrameRateLimit, ResolvedLocale, SendShortcut, ThemePreference,
-};
+use nmt_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Badge, Button, ColorSwatchPill, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_DIALOG, OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, Theme, ThemeContrast,
-    ToggleSwitch, UiLocale, UiSize, UiTone, overlay_backdrop_transition,
-    overlay_surface_transition, tr,
+    ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, OVERLAY_PRIORITY_DIALOG,
+    OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,
+    ensure_system_fonts_loaded, overlay_backdrop_transition, overlay_surface_transition, tr,
 };
 
 use super::ShellOverlayState;
+use super::settings_appearance::AppearanceSettingsPanel;
+use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
+use super::settings_shortcuts::ShortcutsSettingsPanel;
+use super::settings_workspaces::WorkspacesSettingsPanel;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
+use crate::runtime_bridge::StorageDiagnosticsSnapshot;
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
-
-const ACCENT_SWATCHES: &[&str] = &["#2F75C3", "#10B981", "#8B5CF6", "#F59E0B", "#F43F5E"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
@@ -34,8 +36,10 @@ pub(crate) enum SettingsSection {
     General,
     Appearance,
     Notifications,
+    Shortcuts,
     Workspaces,
     Providers,
+    Mcp,
     Diagnostics,
 }
 
@@ -44,19 +48,20 @@ impl SettingsSection {
         Self::General,
         Self::Appearance,
         Self::Notifications,
+        Self::Shortcuts,
         Self::Workspaces,
     ];
 
-    const AGENT_SECTIONS: &[Self] = &[Self::Providers];
+    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Mcp];
 
     const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics];
 
     const fn is_agent_child(self) -> bool {
-        matches!(self, Self::Providers)
+        matches!(self, Self::Providers | Self::Mcp)
     }
 
     const fn is_full_bleed(self) -> bool {
-        matches!(self, Self::Providers)
+        matches!(self, Self::Providers | Self::Workspaces)
     }
 
     const fn icon(self) -> IconName {
@@ -64,8 +69,10 @@ impl SettingsSection {
             Self::General => IconName::SlidersHorizontal,
             Self::Appearance => IconName::Palette,
             Self::Notifications => IconName::Bell,
+            Self::Shortcuts => IconName::Keyboard,
             Self::Workspaces => IconName::Folder,
             Self::Providers => IconName::Layers,
+            Self::Mcp => IconName::Wrench,
             Self::Diagnostics => IconName::Cpu,
         }
     }
@@ -75,8 +82,10 @@ impl SettingsSection {
             Self::General => tr!(cx, "settings.general"),
             Self::Appearance => tr!(cx, "settings.appearance"),
             Self::Notifications => tr!(cx, "settings.notifications"),
+            Self::Shortcuts => tr!(cx, "settings.shortcuts"),
             Self::Workspaces => tr!(cx, "settings.workspaces"),
             Self::Providers => tr!(cx, "settings.providers"),
+            Self::Mcp => tr!(cx, "settings.mcp"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
         }
     }
@@ -85,7 +94,11 @@ impl SettingsSection {
 pub(crate) struct SettingsDialog {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
+    appearance_panel: Entity<AppearanceSettingsPanel>,
+    shortcuts_panel: Entity<ShortcutsSettingsPanel>,
+    workspaces_panel: Entity<WorkspacesSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
+    mcp_panel: Entity<McpSettingsPanel>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
@@ -94,6 +107,7 @@ pub(crate) struct SettingsDialog {
     was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
+    storage_snapshot: Option<StorageDiagnosticsSnapshot>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -113,8 +127,20 @@ impl SettingsDialog {
         let cold_start_duration = started_at.elapsed();
         let memory_snapshot = read_process_memory();
 
+        let storage_snapshot = store.read(cx).bridge().storage_diagnostics_snapshot().ok();
+
+        let appearance_panel =
+            cx.new(|cx| AppearanceSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let shortcuts_panel = cx.new(|cx| ShortcutsSettingsPanel::new(store.clone(), cx));
+
+        let workspaces_panel =
+            cx.new(|cx| WorkspacesSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let mcp_panel = cx.new(|cx| McpSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
@@ -153,7 +179,7 @@ impl SettingsDialog {
                 this.was_open = is_open;
 
                 if was_open && !is_open {
-                    this.frame_rate_select_open = false;
+                    this.close_all_transient_popovers(cx);
 
                     this.providers_panel
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
@@ -171,7 +197,11 @@ impl SettingsDialog {
         Self {
             store,
             overlays,
+            appearance_panel,
+            shortcuts_panel,
+            workspaces_panel,
             providers_panel,
+            mcp_panel,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
@@ -180,21 +210,55 @@ impl SettingsDialog {
             was_open: false,
             cold_start_duration,
             memory_snapshot,
+            storage_snapshot,
             _subscriptions: vec![store_sub, overlay_sub, theme_sub, locale_sub],
         }
     }
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.memory_snapshot = read_process_memory();
+        self.refresh_diagnostics(cx);
 
-        if self.section == SettingsSection::Providers {
-            self.providers_panel
-                .update(cx, |panel, cx| panel.on_activated(cx));
+        ensure_system_fonts_loaded(cx, false);
+
+        match self.section {
+            SettingsSection::Appearance => {
+                self.appearance_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Providers => {
+                self.providers_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Workspaces => {
+                self.workspaces_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Mcp => {
+                self.mcp_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            _ => {}
         }
 
         window.focus(&self.focus_handle, cx);
 
         cx.notify();
+    }
+
+    fn close_all_transient_popovers(&mut self, cx: &mut Context<Self>) {
+        self.frame_rate_select_open = false;
+
+        self.appearance_panel
+            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+
+        self.shortcuts_panel
+            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+
+        self.workspaces_panel
+            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+
+        self.mcp_panel
+            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
 
     fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
@@ -207,12 +271,31 @@ impl SettingsDialog {
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
 
-        self.frame_rate_select_open = false;
+        self.close_all_transient_popovers(cx);
+
         self.section = section;
 
-        if section == SettingsSection::Providers {
-            self.providers_panel
-                .update(cx, |panel, cx| panel.on_activated(cx));
+        match section {
+            SettingsSection::Appearance => {
+                self.appearance_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Providers => {
+                self.providers_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Workspaces => {
+                self.workspaces_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Mcp => {
+                self.mcp_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Diagnostics => {
+                self.refresh_diagnostics(cx);
+            }
+            _ => {}
         }
 
         cx.notify();
@@ -233,8 +316,28 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn appearance_panel_for_test(&self) -> &Entity<AppearanceSettingsPanel> {
+        &self.appearance_panel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn workspaces_panel_for_test(&self) -> &Entity<WorkspacesSettingsPanel> {
+        &self.workspaces_panel
+    }
+
+    #[cfg(test)]
     pub(crate) fn providers_panel_for_test(&self) -> &Entity<ProvidersSettingsPanel> {
         &self.providers_panel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shortcuts_panel_for_test(&self) -> &Entity<ShortcutsSettingsPanel> {
+        &self.shortcuts_panel
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mcp_panel_for_test(&self) -> &Entity<McpSettingsPanel> {
+        &self.mcp_panel
     }
 
     #[cfg(test)]
@@ -242,8 +345,15 @@ impl SettingsDialog {
         self.frame_rate_select_open
     }
 
-    fn refresh_memory(&mut self, cx: &mut Context<Self>) {
+    fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
+
+        self.storage_snapshot = self
+            .store
+            .read(cx)
+            .bridge()
+            .storage_diagnostics_snapshot()
+            .ok();
 
         cx.notify();
     }
@@ -251,9 +361,101 @@ impl SettingsDialog {
     fn reclaim_and_refresh(&mut self, cx: &mut Context<Self>) {
         reclaim_unused_memory();
 
-        self.memory_snapshot = read_process_memory();
+        self.refresh_diagnostics(cx);
+    }
 
-        cx.notify();
+    fn clear_transcript_cache(&mut self, cx: &mut Context<Self>) {
+        let res = self.store.read(cx).bridge().clear_transcript_cache();
+
+        match res {
+            Ok(cleared) => {
+                self.refresh_diagnostics(cx);
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "settings.cleared_transcript_cache", count = cleared),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "settings.diagnostics_action_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn clear_deleted_tombstones(&mut self, cx: &mut Context<Self>) {
+        let res = self.store.read(cx).bridge().clear_deleted_tombstones();
+
+        match res {
+            Ok(cleared) => {
+                self.refresh_diagnostics(cx);
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "settings.cleared_tombstones", count = cleared),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "settings.diagnostics_action_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn prune_orphan_blobs(&mut self, cx: &mut Context<Self>) {
+        let res = self.store.read(cx).bridge().prune_orphan_blobs();
+
+        match res {
+            Ok(result) => {
+                self.refresh_diagnostics(cx);
+
+                let freed = format_bytes(result.freed_bytes);
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(
+                            cx,
+                            "settings.pruned_blobs",
+                            count = result.pruned_count,
+                            size = freed.as_str()
+                        ),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "settings.diagnostics_action_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        }
     }
 
     fn render_general(&self, cx: &Context<Self>) -> AnyElement {
@@ -416,186 +618,6 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_appearance(&self, cx: &Context<Self>) -> AnyElement {
-        let locale = cx.ui_locale();
-        let store = self.store.read(cx);
-        let prefs = store.preferences();
-
-        let appearance_index = match prefs.theme {
-            ThemePreference::System => 0,
-            ThemePreference::Light => 1,
-            ThemePreference::Dark => 2,
-        };
-
-        let contrast_index = match store.contrast() {
-            ThemeContrast::Default => 0,
-            ThemeContrast::Strong => 1,
-        };
-
-        let preset_index = match prefs.light_theme_id.as_str() {
-            "ocean" => 1,
-            "grove" => 2,
-            _ => 0,
-        };
-
-        let locale_index = match locale {
-            ResolvedLocale::En => 0,
-            ResolvedLocale::ZhCn => 1,
-        };
-
-        let active_accent = prefs.accent_color.as_deref();
-        let has_custom_accent = active_accent.is_some();
-
-        let store_appearance = self.store.clone();
-        let store_preset = self.store.clone();
-        let store_contrast = self.store.clone();
-        let store_locale = self.store.clone();
-        let store_reset_accent = self.store.clone();
-
-        let mut swatch_row = div()
-            .debug_selector(|| "settings-accent-swatches".to_string())
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.0))
-            .w_full();
-
-        for (index, &hex_val) in ACCENT_SWATCHES.iter().enumerate() {
-            let store_swatch = self.store.clone();
-            let is_selected = active_accent.is_some_and(|val| val.eq_ignore_ascii_case(hex_val));
-
-            swatch_row = swatch_row.child(
-                ColorSwatchPill::new(("settings-accent-swatch", index), hex_val)
-                    .selected(is_selected)
-                    .on_click(move |_event, _window, cx| {
-                        store_swatch.update(cx, |store, cx| {
-                            store.set_accent_color(Some(hex_val), cx);
-                        });
-                    }),
-            );
-        }
-
-        let mut accent_row = SettingRow::new(tr!(cx, "settings.accent"))
-            .stacked()
-            .control(swatch_row);
-
-        if has_custom_accent {
-            accent_row = accent_row.header_action(
-                Button::new("settings-accent-reset", tr!(cx, "settings.accent_reset"))
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .on_click(move |_event, _window, cx| {
-                        store_reset_accent.update(cx, |store, cx| {
-                            store.set_accent_color(None, cx);
-                        });
-                    }),
-            );
-        }
-
-        SettingGroup::new()
-            .row(
-                SettingRow::new(tr!(cx, "settings.theme")).control(
-                    SegmentedControl::new(
-                        "settings-modal-theme",
-                        vec![
-                            SegmentOption::icon(IconName::Monitor),
-                            SegmentOption::icon(IconName::Sun),
-                            SegmentOption::icon(IconName::Moon),
-                        ],
-                        appearance_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_appearance.update(cx, |store, cx| {
-                            let next = match index {
-                                1 => ThemePreference::Light,
-                                2 => ThemePreference::Dark,
-                                _ => ThemePreference::System,
-                            };
-
-                            store.set_theme_preference(next, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.preset")).control(
-                    SegmentedControl::new(
-                        "settings-modal-preset",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.preset_default")),
-                            SegmentOption::text(tr!(cx, "settings.preset_ocean")),
-                            SegmentOption::text(tr!(cx, "settings.preset_grove")),
-                        ],
-                        preset_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_preset.update(cx, |store, cx| {
-                            let theme_id = match index {
-                                1 => "ocean",
-                                2 => "grove",
-                                _ => "default",
-                            };
-
-                            store.set_accent_color(None, cx);
-                            store.set_theme_id(theme_id, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.contrast")).control(
-                    SegmentedControl::new(
-                        "settings-modal-contrast",
-                        vec![
-                            SegmentOption::text(tr!(cx, "settings.contrast_default")),
-                            SegmentOption::text(tr!(cx, "settings.contrast_strong")),
-                        ],
-                        contrast_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        store_contrast.update(cx, |store, cx| {
-                            let contrast = if index == 1 {
-                                ThemeContrast::Strong
-                            } else {
-                                ThemeContrast::Default
-                            };
-
-                            store.set_contrast(contrast, cx);
-                        });
-                    }),
-                ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.language")).control(
-                    SegmentedControl::new(
-                        "settings-modal-locale",
-                        vec![SegmentOption::text("EN"), SegmentOption::text("中文")],
-                        locale_index,
-                    )
-                    .on_select(move |&index, _window, cx| {
-                        let target = if index == 1 {
-                            ResolvedLocale::ZhCn
-                        } else {
-                            ResolvedLocale::En
-                        };
-
-                        store_locale.update(cx, |store, cx| {
-                            if store.resolved_locale() != target {
-                                store.toggle_locale(cx);
-                            }
-                        });
-                    }),
-                ),
-            )
-            .row(
-                div()
-                    .debug_selector(|| "settings-accent-row".to_string())
-                    .w_full()
-                    .child(accent_row),
-            )
-            .into_any_element()
-    }
-
     fn render_notifications(&self, cx: &Context<Self>) -> AnyElement {
         let prefs = self.store.read(cx).preferences();
         let notify_turn = prefs.notify_on_turn_complete;
@@ -634,82 +656,6 @@ impl SettingsDialog {
             .into_any_element()
     }
 
-    fn render_workspaces(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let workspaces = self.store.read(cx).workspaces().to_vec();
-        let overlays_add = self.overlays.clone();
-
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
-                    .tone(UiTone::Neutral),
-            )
-            .child(
-                Button::new("settings-add-workspace", tr!(cx, "workspace.add"))
-                    .size(UiSize::Sm)
-                    .primary()
-                    .icon(IconName::Plus)
-                    .on_click(move |_event, _window, cx| {
-                        overlays_add.update(cx, |overlays, cx| {
-                            overlays.open_add_workspace(cx);
-                        });
-                    }),
-            );
-
-        if workspaces.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(header)
-                .child(
-                    div()
-                        .py(px(28.0))
-                        .text_size(px(13.0))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(cx, "settings.workspaces_empty")),
-                )
-                .into_any_element();
-        }
-
-        let mut group = SettingGroup::new();
-
-        for (index, ws) in workspaces.into_iter().enumerate() {
-            let overlays_del = self.overlays.clone();
-            let ws_id = ws.id.clone();
-            let ws_name = ws.name.clone();
-
-            group = group.row(
-                SettingRow::new(ws.name).description(ws.root_path).control(
-                    IconButton::new(("settings-delete-ws", index), IconName::Trash)
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(move |_event, _window, cx| {
-                            overlays_del.update(cx, |overlays, cx| {
-                                overlays.confirm_delete_workspace(
-                                    ws_id.clone(),
-                                    ws_name.clone(),
-                                    cx,
-                                );
-                            });
-                        }),
-                ),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(header)
-            .child(group)
-            .into_any_element()
-    }
-
     fn render_diagnostics(&self, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let cold_start_ms = format!("{:.1} ms", self.cold_start_duration.as_secs_f64() * 1000.0);
@@ -725,28 +671,146 @@ impl SettingsDialog {
             Badge::new(tr!(cx, "settings.runtime_starting")).tone(UiTone::Warn)
         };
 
-        let data_dir = store.bridge().data_dir().map_or_else(
+        let data_dir_path = store.bridge().data_dir().map(Path::to_path_buf);
+
+        let data_dir_text = data_dir_path.as_ref().map_or_else(
             || tr!(cx, "settings.in_memory").to_string(),
             |path| path.display().to_string(),
         );
 
+        let mut data_dir_row =
+            SettingRow::new(tr!(cx, "settings.data_dir")).description(data_dir_text);
+
+        if let Some(path) = data_dir_path {
+            data_dir_row = data_dir_row.control(
+                Button::new("settings-open-data-dir", tr!(cx, "settings.open_data_dir"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_event, _window, cx| {
+                        cx.reveal_path(&path);
+                    }),
+            );
+        }
+
+        let mut storage_group = SettingGroup::new()
+            .title(tr!(cx, "settings.diagnostics_storage"))
+            .row(data_dir_row);
+
+        if let Some(snapshot) = &self.storage_snapshot {
+            let db_size = snapshot
+                .db
+                .db_size_bytes
+                .map_or_else(|| tr!(cx, "settings.in_memory").to_string(), format_bytes);
+
+            let chats_summary = format!(
+                "{} / {}",
+                snapshot.db.open_chat_count, snapshot.db.archived_chat_count
+            );
+
+            let blobs_summary = format!(
+                "{} ({})",
+                snapshot.blobs.count,
+                format_bytes(snapshot.blobs.total_bytes)
+            );
+
+            storage_group = storage_group
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_db_size"))
+                        .control(Badge::new(db_size).tone(UiTone::Neutral)),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_workspaces_chats"))
+                        .description(tr!(cx, "settings.storage_workspaces_chats_desc"))
+                        .control(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    Badge::new(format!("{}", snapshot.db.workspace_count))
+                                        .tone(UiTone::Neutral),
+                                )
+                                .child(Badge::new(chats_summary).tone(UiTone::Accent)),
+                        ),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_transcript_rows")).control(
+                        Badge::new(format!("{}", snapshot.db.transcript_item_count))
+                            .tone(UiTone::Neutral),
+                    ),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_tombstones")).control(
+                        Badge::new(format!("{}", snapshot.db.deleted_tombstone_count))
+                            .tone(UiTone::Neutral),
+                    ),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "settings.storage_blobs"))
+                        .control(Badge::new(blobs_summary).tone(UiTone::Neutral)),
+                );
+        }
+
+        let maintenance_bar = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(16.0))
+            .py(px(10.0))
+            .child(
+                Button::new(
+                    "settings-clear-transcript-cache",
+                    tr!(cx, "settings.clear_transcript_cache"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.clear_transcript_cache(cx);
+                })),
+            )
+            .child(
+                Button::new(
+                    "settings-clear-tombstones",
+                    tr!(cx, "settings.clear_tombstones"),
+                )
+                .size(UiSize::Xs)
+                .secondary()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.clear_deleted_tombstones(cx);
+                })),
+            )
+            .child(
+                Button::new("settings-prune-blobs", tr!(cx, "settings.prune_blobs"))
+                    .size(UiSize::Xs)
+                    .secondary()
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.prune_orphan_blobs(cx);
+                    })),
+            );
+
+        storage_group = storage_group.row(maintenance_bar);
+
+        let runtime_group = SettingGroup::new()
+            .title(tr!(cx, "settings.diagnostics_runtime"))
+            .row(
+                SettingRow::new(tr!(cx, "settings.window_bootstrap"))
+                    .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.live_rss"))
+                    .control(Badge::new(memory_text).tone(UiTone::Accent)),
+            )
+            .row(SettingRow::new(tr!(cx, "settings.tokio_runtime")).control(runtime_badge));
+
         div()
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            .child(
-                SettingGroup::new()
-                    .row(
-                        SettingRow::new(tr!(cx, "settings.window_bootstrap"))
-                            .control(Badge::new(cold_start_ms).tone(UiTone::Neutral)),
-                    )
-                    .row(
-                        SettingRow::new(tr!(cx, "settings.live_rss"))
-                            .control(Badge::new(memory_text).tone(UiTone::Accent)),
-                    )
-                    .row(SettingRow::new(tr!(cx, "settings.tokio_runtime")).control(runtime_badge))
-                    .row(SettingRow::new(tr!(cx, "settings.data_dir")).description(data_dir)),
-            )
+            .gap(px(16.0))
+            .child(storage_group)
+            .child(runtime_group)
             .child(
                 div()
                     .flex()
@@ -759,7 +823,7 @@ impl SettingsDialog {
                             .secondary()
                             .icon(IconName::RefreshCw)
                             .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.refresh_memory(cx);
+                                this.refresh_diagnostics(cx);
                             })),
                     )
                     .child(
@@ -814,8 +878,10 @@ impl Render for SettingsDialog {
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
-                .on_click(cx.listener(move |this, _event, _window, cx| {
+                .on_click(cx.listener(move |this, _event, window, cx| {
                     this.select_section(section, cx);
+
+                    window.focus(&this.focus_handle, cx);
                 }))
                 .child(
                     Icon::new(section.icon())
@@ -906,20 +972,28 @@ impl Render for SettingsDialog {
         }
 
         let content_body: AnyElement = if self.section.is_full_bleed() {
+            let full_bleed_panel: AnyElement = match self.section {
+                SettingsSection::Workspaces => self.workspaces_panel.clone().into_any_element(),
+                _ => self.providers_panel.clone().into_any_element(),
+            };
+
             div()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .child(self.providers_panel.clone())
+                .child(full_bleed_panel)
                 .into_any_element()
         } else {
-            let section_body = match self.section {
+            let section_body: AnyElement = match self.section {
                 SettingsSection::General => self.render_general(cx),
-                SettingsSection::Appearance => self.render_appearance(cx),
+                SettingsSection::Appearance => self.appearance_panel.clone().into_any_element(),
                 SettingsSection::Notifications => self.render_notifications(cx),
-                SettingsSection::Workspaces => self.render_workspaces(cx),
+                SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
+                SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
-                SettingsSection::Providers => div().into_any_element(),
+                SettingsSection::Providers | SettingsSection::Workspaces => {
+                    div().into_any_element()
+                }
             };
 
             div()
@@ -1085,13 +1159,33 @@ impl Render for SettingsDialog {
                             return;
                         }
 
-                        let handled = this.providers_panel.update(cx, |panel, cx| {
-                            if panel.has_active_submodal() {
-                                panel.dismiss_active_submodal(cx)
-                            } else {
-                                false
+                        let handled = match this.section {
+                            SettingsSection::Appearance => {
+                                this.appearance_panel.update(cx, |panel, cx| {
+                                    panel.has_active_submodal(cx)
+                                        && panel.dismiss_active_submodal(cx)
+                                })
                             }
-                        });
+                            SettingsSection::Shortcuts => {
+                                this.shortcuts_panel.update(cx, |panel, cx| {
+                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                                })
+                            }
+                            SettingsSection::Workspaces => {
+                                this.workspaces_panel.update(cx, |panel, cx| {
+                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                                })
+                            }
+                            SettingsSection::Providers => {
+                                this.providers_panel.update(cx, |panel, cx| {
+                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                                })
+                            }
+                            SettingsSection::Mcp => this.mcp_panel.update(cx, |panel, cx| {
+                                panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                            }),
+                            _ => false,
+                        };
 
                         if !handled {
                             overlays_esc.update(cx, |overlays, cx| {
@@ -1132,5 +1226,23 @@ fn refresh_rate_hz(interval: Duration) -> Option<u32> {
         Some(hz as u32)
     } else {
         None
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    let value = bytes as f64;
+
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.2} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
     }
 }

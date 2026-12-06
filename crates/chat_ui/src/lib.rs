@@ -17,10 +17,11 @@ pub use crate::grouper::{
     TurnInterruptedRow, UserRow, WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
 };
 pub use crate::highlight::{
-    HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
-    MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, clear_highlight_cache,
-    highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
-    peek_or_queue_code_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
+    CURATED_CODE_THEMES, HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES,
+    MAX_HIGHLIGHT_CACHE_BYTES, MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES,
+    clear_highlight_cache, highlight_cache_stats, highlight_code_blocking,
+    is_highlight_engine_loaded, peek_or_queue_code_highlight, peek_or_queue_diff_highlight,
+    resolve_syntax_theme,
 };
 pub use crate::image_cache::{
     DecodedImageAsset, FULL_LIGHTBOX_MAX_EDGE_PX, INLINE_MAX_EDGE_PX, ImageByteLoader,

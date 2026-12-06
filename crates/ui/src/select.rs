@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyView, App, CursorStyle, ElementId, FontWeight, Hsla, InteractiveElement,
+    Anchor, AnyView, App, CursorStyle, Div, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
@@ -26,16 +26,19 @@ pub enum SelectAlign {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum SelectLeading {
     Icon(IconName),
     Provider(Option<ProviderLogo>),
+    ColorDot(Hsla),
+    SplitColorDot(Hsla, Hsla),
 }
 
 #[derive(Clone, Debug)]
 pub struct SelectOption {
     pub label: SharedString,
     pub description: Option<SharedString>,
+    trailing_mono: Option<SharedString>,
     leading: Option<SelectLeading>,
     warn_highlight: bool,
 }
@@ -45,6 +48,7 @@ impl SelectOption {
         Self {
             label: label.into(),
             description: None,
+            trailing_mono: None,
             leading: None,
             warn_highlight: false,
         }
@@ -57,9 +61,34 @@ impl SelectOption {
         Self {
             label: label.into(),
             description: Some(description.into()),
+            trailing_mono: None,
             leading: None,
             warn_highlight: false,
         }
+    }
+
+    pub fn leading_icon(mut self, icon: IconName) -> Self {
+        self.leading = Some(SelectLeading::Icon(icon));
+
+        self
+    }
+
+    pub fn leading_color(mut self, color: Hsla) -> Self {
+        self.leading = Some(SelectLeading::ColorDot(color));
+
+        self
+    }
+
+    pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
+        self.leading = Some(SelectLeading::SplitColorDot(left, right));
+
+        self
+    }
+
+    pub fn trailing_mono(mut self, text: impl Into<SharedString>) -> Self {
+        self.trailing_mono = Some(text.into());
+
+        self
     }
 
     pub fn provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
@@ -157,6 +186,18 @@ impl Select {
 
     pub fn leading_provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
         self.leading = Some(SelectLeading::Provider(logo));
+
+        self
+    }
+
+    pub fn leading_color(mut self, color: Hsla) -> Self {
+        self.leading = Some(SelectLeading::ColorDot(color));
+
+        self
+    }
+
+    pub fn leading_split_color(mut self, left: Hsla, right: Hsla) -> Self {
+        self.leading = Some(SelectLeading::SplitColorDot(left, right));
 
         self
     }
@@ -295,6 +336,12 @@ impl RenderOnce for Select {
                 .and_then(|opt| opt.leading)
         });
 
+        let mut trigger_left = div()
+            .flex()
+            .items_center()
+            .gap(px(if self.compact { 5.0 } else { 8.0 }))
+            .min_w_0();
+
         match effective_leading {
             Some(SelectLeading::Icon(icon)) => {
                 let icon_color = if self.disabled {
@@ -305,7 +352,7 @@ impl RenderOnce for Select {
                     theme.fg_muted
                 };
 
-                trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(icon_color));
+                trigger_left = trigger_left.child(Icon::new(icon).size(px(13.0)).color(icon_color));
             }
             Some(SelectLeading::Provider(logo)) => {
                 let mut icon = ProviderIcon::new(logo).size(px(14.0));
@@ -314,12 +361,21 @@ impl RenderOnce for Select {
                     icon = icon.color(theme.fg_muted);
                 }
 
-                trigger = trigger.child(icon);
+                trigger_left = trigger_left.child(icon);
+            }
+            Some(SelectLeading::ColorDot(color)) => {
+                trigger_left = trigger_left.child(render_color_dot(color, theme.border_strong));
+            }
+            Some(SelectLeading::SplitColorDot(left, right)) => {
+                trigger_left =
+                    trigger_left.child(render_split_color_dot(left, right, theme.border_strong));
             }
             None => {}
         }
 
-        trigger = trigger.child(div().truncate().child(selected_label)).child(
+        trigger_left = trigger_left.child(div().truncate().child(selected_label));
+
+        trigger = trigger.child(trigger_left).child(
             Icon::new(IconName::ChevronDown)
                 .size(px(12.0))
                 .color(theme.fg_muted),
@@ -445,10 +501,29 @@ impl RenderOnce for Select {
                             },
                         ));
                     }
+                    Some(SelectLeading::ColorDot(color)) => {
+                        content = content.child(render_color_dot(color, theme.border_strong));
+                    }
+                    Some(SelectLeading::SplitColorDot(left, right)) => {
+                        content =
+                            content.child(render_split_color_dot(left, right, theme.border_strong));
+                    }
                     None => {}
                 }
 
                 content = content.child(text_col);
+
+                let mut trailing = div().flex().items_center().gap(px(8.0)).flex_shrink_0();
+
+                if let Some(mono) = option.trailing_mono {
+                    trailing = trailing.child(
+                        div()
+                            .font_family("SF Mono")
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(mono),
+                    );
+                }
 
                 let mut item = div()
                     .id((self.id.clone(), index))
@@ -464,11 +539,12 @@ impl RenderOnce for Select {
                     .child(content);
 
                 if is_selected {
-                    item = item
-                        .bg(theme.bg_control)
+                    trailing = trailing
                         .child(Icon::new(IconName::Check).size(px(14.0)).color(label_color));
+
+                    item = item.bg(theme.bg_control).child(trailing);
                 } else {
-                    item = item.hover(move |s| s.bg(row_hover_bg));
+                    item = item.hover(move |s| s.bg(row_hover_bg)).child(trailing);
                 }
 
                 if self.open {
@@ -524,4 +600,48 @@ impl RenderOnce for Select {
 
         root
     }
+}
+
+fn render_color_dot(color: Hsla, border_color: Hsla) -> Div {
+    div()
+        .size(px(12.0))
+        .rounded_full()
+        .bg(color)
+        .border_1()
+        .border_color(border_color)
+        .flex_shrink_0()
+}
+
+fn render_split_color_dot(left: Hsla, right: Hsla, border_color: Hsla) -> Div {
+    div()
+        .relative()
+        .size(px(14.0))
+        .flex_shrink_0()
+        .child(div().absolute().inset_0().rounded_full().bg(left))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(7.0))
+                .h(px(14.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .size(px(14.0))
+                        .rounded_full()
+                        .bg(right),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_full()
+                .border_1()
+                .border_color(border_color),
+        )
 }

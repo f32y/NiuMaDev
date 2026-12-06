@@ -3164,6 +3164,10 @@ impl Render for ChatView {
                 }
             }));
 
+        if let Some(family) = theme.chat_font_family.clone() {
+            container = container.font_family(family);
+        }
+
         let track_minimap = self.minimap_turns.len() >= MINIMAP_MIN_TURNS;
 
         {

@@ -10,6 +10,10 @@ pub use crate::collapsible::{
 };
 pub use crate::color_swatch::ColorSwatchPill;
 pub use crate::context_menu::{ContextMenu, ContextMenuItem};
+pub use crate::font_select::{
+    FontSelect, FontSelectEvent, SystemFontCatalog, SystemFontCatalogStore, SystemFontEntry,
+    ensure_system_fonts_loaded, set_system_font_catalog, system_font_catalog_snapshot,
+};
 pub use crate::i18n::{
     ActiveLocale, UiLocale, locale_code, translate_dynamic_for, translate_for, translate_shared,
     translate_shared_args, translate_shared_args_for, translate_shared_for,
@@ -59,6 +63,7 @@ pub mod choice_card;
 pub mod collapsible;
 pub mod color_swatch;
 pub mod context_menu;
+pub mod font_select;
 pub mod i18n;
 pub mod icon;
 pub mod modal;
@@ -97,5 +102,8 @@ i18n!("locales", fallback = "en");
 pub fn init(cx: &mut App, appearance: WindowAppearance, locale: ResolvedLocale) {
     Theme::init(cx, appearance);
     UiLocale::init(cx, locale);
+
+    cx.set_global(SystemFontCatalogStore::default());
+
     bind_input_keys(cx);
 }

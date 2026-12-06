@@ -1,11 +1,11 @@
 use std::f64::consts::PI;
 
-use gpui::{App, BoxShadow, Global, Hsla, Rgba, WindowAppearance, hsla, px};
+use gpui::{App, BoxShadow, Global, Hsla, Rgba, SharedString, WindowAppearance, hsla, px};
 use nmt_protocol::id::ThemeId;
 use nmt_protocol::state::{
-    CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT,
-    TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT,
-    TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN,
+    CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
+    TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
+    TERMINAL_LINE_HEIGHT_MIN, clamp_chat_font_size,
 };
 use nmt_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
@@ -66,13 +66,13 @@ pub struct TypographyScale {
 }
 
 impl TypographyScale {
-    pub fn new(chat_font_size: u8, terminal_font_size: u8, terminal_line_height: f32) -> Self {
-        let chat = chat_font_size.clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX);
-        let code = chat.saturating_sub(1).max(CHAT_FONT_SIZE_MIN);
+    pub fn new(chat_font_size: f32, terminal_font_size: u8, terminal_line_height: f32) -> Self {
+        let chat = clamp_chat_font_size(f64::from(chat_font_size));
+        let code = (chat - 1.0).max(CHAT_FONT_SIZE_MIN);
 
-        let line_height = if chat <= 12 {
+        let line_height = if chat <= 12.0 {
             1.55
-        } else if chat <= 15 {
+        } else if chat <= 15.0 {
             1.65
         } else {
             1.72
@@ -84,8 +84,8 @@ impl TypographyScale {
             terminal_line_height.clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX);
 
         Self {
-            chat_font_size: f32::from(chat),
-            code_font_size: f32::from(code),
+            chat_font_size: chat,
+            code_font_size: code,
             chat_line_height: line_height,
             terminal_font_size: f32::from(term_size),
             terminal_line_height: term_line,
@@ -159,6 +159,8 @@ pub struct Theme {
     pub diff: DiffThemeColors,
     pub motion: MotionConfig,
     pub typography: TypographyScale,
+    pub chat_font_family: Option<SharedString>,
+    pub code_theme: Option<SharedString>,
 }
 
 impl Global for Theme {}
@@ -532,7 +534,35 @@ impl Theme {
             diff,
             motion,
             typography,
+            chat_font_family: None,
+            code_theme: variant
+                .code
+                .as_ref()
+                .and_then(|code| code.shiki_theme.as_deref())
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && *value != "follow-theme")
+                .map(|value| SharedString::from(value.to_string())),
         }
+    }
+
+    pub fn with_chat_font_family(mut self, family: Option<&str>) -> Self {
+        self.chat_font_family = family
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| SharedString::from(value.to_string()));
+
+        self
+    }
+
+    pub fn with_code_theme(mut self, code_theme: Option<&str>) -> Self {
+        if let Some(trimmed) = code_theme
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != "follow-theme")
+        {
+            self.code_theme = Some(SharedString::from(trimmed.to_string()));
+        }
+
+        self
     }
 
     pub fn is_dark(&self) -> bool {

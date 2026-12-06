@@ -407,8 +407,59 @@ pub fn clear_highlight_cache() {
     HIGHLIGHT_CACHE.lock().clear();
 }
 
+/// Curated syntax highlight themes exposed in Settings -> Appearance (`id`, `label`).
+pub const CURATED_CODE_THEMES: &[(&str, &str)] = &[
+    ("github-light", "GitHub Light"),
+    ("one-half-light", "One Half Light"),
+    ("one-half-dark", "One Half Dark"),
+    ("catppuccin-latte", "Catppuccin Latte"),
+    ("catppuccin-frappe", "Catppuccin Frappe"),
+    ("catppuccin-macchiato", "Catppuccin Macchiato"),
+    ("catppuccin-mocha", "Catppuccin Mocha"),
+    ("nord", "Nord"),
+    ("dracula", "Dracula"),
+    ("gruvbox-light", "Gruvbox Light"),
+    ("gruvbox-dark", "Gruvbox Dark"),
+    ("solarized-light", "Solarized Light"),
+    ("solarized-dark", "Solarized Dark"),
+    ("monokai", "Monokai"),
+    ("zenburn", "Zenburn"),
+];
+
+fn parse_syntax_theme_override(raw: &str) -> Option<EmbeddedThemeName> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "github" | "github-light" | "github-light-default" => Some(EmbeddedThemeName::Github),
+        "inspired-github" => Some(EmbeddedThemeName::InspiredGithub),
+        "one-half-light" | "one-light" => Some(EmbeddedThemeName::OneHalfLight),
+        "one-half-dark" | "one-dark-pro" | "github-dark" | "github-dark-default" => {
+            Some(EmbeddedThemeName::OneHalfDark)
+        }
+        "catppuccin-latte" => Some(EmbeddedThemeName::CatppuccinLatte),
+        "catppuccin-frappe" => Some(EmbeddedThemeName::CatppuccinFrappe),
+        "catppuccin-macchiato" => Some(EmbeddedThemeName::CatppuccinMacchiato),
+        "catppuccin-mocha" => Some(EmbeddedThemeName::CatppuccinMocha),
+        "nord" => Some(EmbeddedThemeName::Nord),
+        "dracula" => Some(EmbeddedThemeName::Dracula),
+        "gruvbox-light" | "gruvbox-light-medium" => Some(EmbeddedThemeName::GruvboxLight),
+        "gruvbox-dark" | "gruvbox-dark-medium" => Some(EmbeddedThemeName::GruvboxDark),
+        "solarized-light" => Some(EmbeddedThemeName::SolarizedLight),
+        "solarized-dark" => Some(EmbeddedThemeName::SolarizedDark),
+        "monokai" | "monokai-extended" => Some(EmbeddedThemeName::MonokaiExtended),
+        "zenburn" => Some(EmbeddedThemeName::Zenburn),
+        _ => None,
+    }
+}
+
 /// Maps the active NiumaTerm theme and appearance to an embedded `two-face` TextMate theme.
 pub fn resolve_syntax_theme(theme: &Theme) -> EmbeddedThemeName {
+    if let Some(override_name) = theme
+        .code_theme
+        .as_deref()
+        .and_then(parse_syntax_theme_override)
+    {
+        return override_name;
+    }
+
     match (theme.id.as_str(), theme.appearance) {
         ("ocean", ThemeAppearance::Light) => EmbeddedThemeName::CatppuccinLatte,
         ("ocean", ThemeAppearance::Dark) => EmbeddedThemeName::Nord,
@@ -767,4 +818,44 @@ fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
         font_style,
         ..HighlightStyle::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_ui::Theme;
+    use two_face::theme::EmbeddedThemeName;
+
+    use super::resolve_syntax_theme;
+
+    #[test]
+    fn resolve_syntax_theme_honors_code_theme_override() {
+        let light_default = Theme::default_light();
+
+        assert_eq!(
+            resolve_syntax_theme(&light_default),
+            EmbeddedThemeName::Github
+        );
+
+        let dark_default = Theme::default_dark();
+
+        assert_eq!(
+            resolve_syntax_theme(&dark_default),
+            EmbeddedThemeName::OneHalfDark
+        );
+
+        let dracula = Theme::default_light().with_code_theme(Some("dracula"));
+
+        assert_eq!(resolve_syntax_theme(&dracula), EmbeddedThemeName::Dracula);
+
+        let mocha = Theme::default_dark().with_code_theme(Some("catppuccin-mocha"));
+
+        assert_eq!(
+            resolve_syntax_theme(&mocha),
+            EmbeddedThemeName::CatppuccinMocha
+        );
+
+        let follow = Theme::default_light().with_code_theme(Some("follow-theme"));
+
+        assert_eq!(resolve_syntax_theme(&follow), EmbeddedThemeName::Github);
+    }
 }

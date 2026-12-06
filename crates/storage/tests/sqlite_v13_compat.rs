@@ -212,7 +212,7 @@ fn opens_and_reads_genuine_v2_database_without_data_loss() {
     let app_state = db.get_persisted_app_state().unwrap();
 
     assert_eq!(app_state.preferences.theme, ThemePreference::Dark);
-    assert_eq!(app_state.preferences.font_size, 15);
+    assert_eq!(app_state.preferences.font_size, 15.0);
     assert_eq!(app_state.desktop_ui.sidebar_width, 310);
     assert_eq!(
         app_state.desktop_ui.active_chat_id,

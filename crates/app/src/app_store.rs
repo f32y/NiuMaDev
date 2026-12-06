@@ -5,27 +5,38 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, Context, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{ChatId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::id::{ChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
 };
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
-    DesktopUiStatePatch, FrameRateLimit, LocalePreference, ResolvedLocale, SendShortcut,
-    StatusBarItemConfig, StatusBarItemId, ThemePreference, normalize_status_bar_items,
+    DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FrameRateLimit, LocalePreference,
+    ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    clamp_chat_font_size, normalize_font_family_preference, normalize_status_bar_items,
 };
-use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
+use nmt_protocol::theme::{
+    CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
+};
 use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_storage::records::ChatRecord;
-use nmt_ui::{ActiveLocale, ActiveTheme, Theme, ThemeContrast, UiLocale, is_dark_window};
+use nmt_runtime::workspace::{
+    McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
+    sort_mcp_servers, validate_mcp_http_url,
+};
+use nmt_storage::records::{ChatRecord, RepoScriptTrustRecord};
+use nmt_ui::{
+    ActiveLocale, ActiveTheme, MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale,
+    is_dark_window,
+};
 use uuid::Uuid;
 
 use crate::menus::refresh_app_menus;
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
-use crate::shortcuts::apply_keybindings;
+use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 240.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
@@ -325,6 +336,9 @@ pub struct AppStore {
     background_views: BackgroundViewLru,
     last_evicted_chat_id: Option<ChatId>,
     preferences: AppPreferences,
+    custom_themes: Vec<CustomThemeFile>,
+    mcp_servers: Vec<McpServerConfig>,
+    repo_script_trusts: Vec<RepoScriptTrustRecord>,
     system_appearance: WindowAppearance,
     contrast: ThemeContrast,
     runtime_ready: bool,
@@ -347,6 +361,9 @@ impl AppStore {
         let chats: Vec<ChatSummary> = hydrated.chats.into_iter().map(ChatSummary::from).collect();
         let ui_state = hydrated.persisted_app_state.desktop_ui;
         let preferences = hydrated.persisted_app_state.preferences;
+        let custom_themes = hydrated.custom_themes;
+        let mcp_servers = hydrated.mcp_servers;
+        let repo_script_trusts = hydrated.repo_script_trusts;
 
         let sidebar_open = !ui_state.sidebar_collapsed;
 
@@ -407,6 +424,9 @@ impl AppStore {
             background_views,
             last_evicted_chat_id: None,
             preferences,
+            custom_themes,
+            mcp_servers,
+            repo_script_trusts,
             system_appearance,
             contrast: ThemeContrast::Default,
             runtime_ready: false,
@@ -495,6 +515,27 @@ impl AppStore {
 
     pub fn preferences(&self) -> &AppPreferences {
         &self.preferences
+    }
+
+    pub fn custom_themes(&self) -> &[CustomThemeFile] {
+        &self.custom_themes
+    }
+
+    pub fn mcp_servers(&self) -> &[McpServerConfig] {
+        &self.mcp_servers
+    }
+
+    pub fn repo_script_trusts(&self) -> &[RepoScriptTrustRecord] {
+        &self.repo_script_trusts
+    }
+
+    pub fn repo_script_trust_for(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Option<&RepoScriptTrustRecord> {
+        self.repo_script_trusts
+            .iter()
+            .find(|record| &record.workspace_id == workspace_id)
     }
 
     pub fn is_window_visible(&self) -> bool {
@@ -743,13 +784,34 @@ impl AppStore {
             ThemeAppearance::Dark => self.preferences.dark_theme_id.as_str(),
         };
 
-        let resolved = Theme::resolve_builtin(
-            theme_id,
+        let builtins = builtin_themes();
+
+        let selected = self
+            .custom_themes
+            .iter()
+            .find(|theme| theme.id.as_str() == theme_id)
+            .or_else(|| builtins.iter().find(|theme| theme.id.as_str() == theme_id))
+            .unwrap_or(&builtins[0]);
+
+        let motion = MotionConfig::new(self.preferences.reduce_motion);
+
+        let typography = TypographyScale::new(
+            self.preferences.font_size,
+            self.preferences.terminal_font_size,
+            self.preferences.terminal_line_height,
+        );
+
+        let resolved = Theme::resolve(
+            selected,
             appearance,
             self.contrast,
             self.preferences.accent_color.as_deref(),
             self.preferences.diff_palette,
-        );
+            motion,
+            typography,
+        )
+        .with_chat_font_family(self.preferences.chat_font_family.as_deref())
+        .with_code_theme(Some(self.preferences.code_theme.as_str()));
 
         cx.set_global(resolved);
     }
@@ -906,6 +968,10 @@ impl AppStore {
 
         self.workspaces.retain(|ws| &ws.id != workspace_id);
         self.collapsed_workspaces.remove(workspace_id);
+
+        self.repo_script_trusts
+            .retain(|record| &record.workspace_id != workspace_id);
+
         self.chats.retain(|chat| &chat.workspace_id != workspace_id);
 
         for chat_id in &deleted_chat_ids {
@@ -1495,7 +1561,413 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
+        self.apply_theme(cx);
         self.notify_if_visible(cx);
+    }
+
+    pub fn set_light_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
+        if self.preferences.light_theme_id == theme_id {
+            return;
+        }
+
+        self.preferences.light_theme_id = theme_id.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            light_theme_id: Some(theme_id),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_dark_theme_id(&mut self, theme_id: ThemeId, cx: &mut Context<Self>) {
+        if self.preferences.dark_theme_id == theme_id {
+            return;
+        }
+
+        self.preferences.dark_theme_id = theme_id.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            dark_theme_id: Some(theme_id),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_chat_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_chat_font_size(f64::from(size));
+
+        if (self.preferences.font_size - clamped).abs() < f32::EPSILON {
+            return;
+        }
+
+        self.preferences.font_size = clamped;
+
+        self.persist_preferences(AppPreferencesPatch {
+            font_size: Some(clamped),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_chat_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        let normalized = normalize_font_family_preference(family);
+
+        if self.preferences.chat_font_family == normalized {
+            return;
+        }
+
+        self.preferences.chat_font_family = normalized.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            chat_font_family: Some(normalized),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_code_theme(&mut self, code_theme: &str, cx: &mut Context<Self>) {
+        let trimmed = code_theme.trim();
+
+        let next = if trimmed.is_empty() {
+            "follow-theme".to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        if self.preferences.code_theme == next {
+            return;
+        }
+
+        self.preferences.code_theme = next.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            code_theme: Some(next),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn refresh_custom_themes(&mut self, cx: &mut Context<Self>) {
+        self.custom_themes = self.bridge.list_custom_themes();
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn import_custom_theme(
+        &mut self,
+        raw_json: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<CustomThemeFile> {
+        let imported = self.bridge.import_custom_theme(raw_json)?;
+
+        self.custom_themes = imported.themes;
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+
+        Ok(imported.theme)
+    }
+
+    pub fn delete_custom_theme(
+        &mut self,
+        theme_id: &ThemeId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let outcome = self.bridge.delete_custom_theme(theme_id)?;
+
+        self.custom_themes = outcome.themes;
+
+        let mut patch = AppPreferencesPatch::default();
+        let mut changed_selected = false;
+
+        if &self.preferences.light_theme_id == theme_id {
+            let fallback = ThemeId::from(DEFAULT_THEME_ID);
+
+            self.preferences.light_theme_id = fallback.clone();
+            patch.light_theme_id = Some(fallback);
+            changed_selected = true;
+        }
+
+        if &self.preferences.dark_theme_id == theme_id {
+            let fallback = ThemeId::from(DEFAULT_THEME_ID);
+
+            self.preferences.dark_theme_id = fallback.clone();
+            patch.dark_theme_id = Some(fallback);
+            changed_selected = true;
+        }
+
+        if changed_selected {
+            self.persist_preferences(patch);
+        }
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+
+        Ok(outcome.deleted)
+    }
+
+    pub fn reset_status_bar_items(&mut self, cx: &mut Context<Self>) {
+        self.set_status_bar_items(DEFAULT_STATUS_BAR_ITEMS.to_vec(), cx);
+    }
+
+    pub fn update_workspace(
+        &mut self,
+        mut updated: WorkspaceConfig,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        let trimmed_name = updated.name.trim().to_string();
+
+        if trimmed_name.is_empty() {
+            bail!("workspace name must not be empty");
+        }
+
+        updated.name = trimmed_name;
+        updated.updated_at_ms = now_ms();
+
+        let mut deduped_dirs = Vec::new();
+        let mut seen = HashSet::new();
+
+        seen.insert(updated.root_path.clone());
+
+        for raw in updated.additional_dirs {
+            let trimmed = raw.trim().to_string();
+
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                deduped_dirs.push(trimmed);
+            }
+        }
+
+        updated.additional_dirs = deduped_dirs;
+
+        self.bridge.upsert_workspace(&updated)?;
+
+        if let Some(slot) = self.workspaces.iter_mut().find(|ws| ws.id == updated.id) {
+            *slot = updated.clone();
+        } else {
+            self.workspaces.push(updated.clone());
+        }
+
+        self.notify_if_visible(cx);
+
+        Ok(updated)
+    }
+
+    pub fn refresh_repo_script_trusts(&mut self, cx: &mut Context<Self>) {
+        if let Ok(trusts) = self.bridge.list_repo_script_trusts() {
+            self.repo_script_trusts = trusts;
+
+            self.notify_if_visible(cx);
+        }
+    }
+
+    pub fn revoke_workspace_trust(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let revoked = self.bridge.delete_repo_script_trust(workspace_id)?;
+
+        self.repo_script_trusts
+            .retain(|record| &record.workspace_id != workspace_id);
+
+        self.notify_if_visible(cx);
+
+        Ok(revoked)
+    }
+
+    pub fn set_keybinding(
+        &mut self,
+        action_id: &str,
+        spec: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = spec
+            .as_deref()
+            .map(normalize_shortcut_spec)
+            .filter(|value| !value.is_empty());
+
+        self.preferences
+            .keybindings
+            .insert(action_id.to_string(), normalized);
+
+        self.persist_preferences(AppPreferencesPatch {
+            keybindings: Some(self.preferences.keybindings.clone()),
+            ..AppPreferencesPatch::default()
+        });
+
+        apply_keybindings(&self.preferences.keybindings, cx);
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn reset_keybinding(&mut self, action_id: &str, cx: &mut Context<Self>) {
+        if self.preferences.keybindings.remove(action_id).is_none() {
+            return;
+        }
+
+        self.persist_preferences(AppPreferencesPatch {
+            keybindings: Some(self.preferences.keybindings.clone()),
+            ..AppPreferencesPatch::default()
+        });
+
+        apply_keybindings(&self.preferences.keybindings, cx);
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn reset_all_keybindings(&mut self, cx: &mut Context<Self>) {
+        if self.preferences.keybindings.is_empty() {
+            return;
+        }
+
+        self.preferences.keybindings.clear();
+
+        self.persist_preferences(AppPreferencesPatch {
+            keybindings: Some(self.preferences.keybindings.clone()),
+            ..AppPreferencesPatch::default()
+        });
+
+        apply_keybindings(&self.preferences.keybindings, cx);
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn save_mcp_server(
+        &mut self,
+        mut server: McpServerConfig,
+        cx: &mut Context<Self>,
+    ) -> Result<McpServerConfig> {
+        let trimmed_name = server.name.trim().to_string();
+
+        if trimmed_name.is_empty() {
+            bail!("MCP server name must not be empty");
+        }
+
+        server.name = trimmed_name;
+
+        if server.scope == McpServerScope::Global {
+            server.workspace_id = None;
+        } else if server.workspace_id.is_none() {
+            bail!("workspace scope requires selecting a workspace");
+        }
+
+        server.transport = match server.transport {
+            McpTransportConfig::Stdio { command, args, env } => {
+                let trimmed_cmd = command.trim().to_string();
+
+                if trimmed_cmd.is_empty() {
+                    bail!("Stdio MCP server requires a command");
+                }
+
+                McpTransportConfig::Stdio {
+                    command: trimmed_cmd,
+                    args: args
+                        .into_iter()
+                        .map(|arg| arg.trim().to_string())
+                        .filter(|arg| !arg.is_empty())
+                        .collect(),
+                    env: normalize_mcp_key_value_entries(&env),
+                }
+            }
+            McpTransportConfig::Http { url, headers } => McpTransportConfig::Http {
+                url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
+                headers: normalize_mcp_key_value_entries(&headers),
+            },
+            McpTransportConfig::Sse { url, headers } => McpTransportConfig::Sse {
+                url: validate_mcp_http_url(&url).map_err(|err| anyhow!(err.user_message()))?,
+                headers: normalize_mcp_key_value_entries(&headers),
+            },
+        };
+
+        if server.id.as_str().trim().is_empty() {
+            server.id = McpServerId::from(format!("mcp-{}", Uuid::new_v4()));
+        }
+
+        server.updated_at_ms = now_ms();
+
+        self.bridge.upsert_mcp_server(&server)?;
+
+        if let Some(slot) = self
+            .mcp_servers
+            .iter_mut()
+            .find(|existing| existing.id == server.id)
+        {
+            *slot = server.clone();
+        } else {
+            self.mcp_servers.push(server.clone());
+        }
+
+        self.mcp_servers = sort_mcp_servers(&self.mcp_servers);
+
+        self.notify_if_visible(cx);
+
+        Ok(server)
+    }
+
+    pub fn toggle_mcp_server_enabled(
+        &mut self,
+        server_id: &McpServerId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(mut server) = self
+            .mcp_servers
+            .iter()
+            .find(|entry| &entry.id == server_id)
+            .cloned()
+        else {
+            bail!("MCP server not found");
+        };
+
+        if server.enabled == enabled {
+            return Ok(());
+        }
+
+        server.enabled = enabled;
+
+        self.save_mcp_server(server, cx)?;
+
+        Ok(())
+    }
+
+    pub fn delete_mcp_server(
+        &mut self,
+        server_id: &McpServerId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let deleted = self.bridge.delete_mcp_server(server_id)?;
+
+        self.mcp_servers.retain(|entry| &entry.id != server_id);
+
+        self.notify_if_visible(cx);
+
+        Ok(deleted)
+    }
+
+    pub fn import_mcp_servers(
+        &mut self,
+        incoming: ParsedMcpImport,
+        strategy: McpImportConflictStrategy,
+        cx: &mut Context<Self>,
+    ) -> Result<McpImportReport> {
+        let report = self.bridge.import_mcp_servers(incoming, strategy)?;
+
+        self.mcp_servers = report.servers.clone();
+
+        self.notify_if_visible(cx);
+
+        Ok(report)
     }
 
     pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {

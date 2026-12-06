@@ -342,7 +342,7 @@ fn preferences_desktop_ui_and_remote_json_round_trip() {
 
     assert_eq!(prefs.theme, ThemePreference::Dark);
     assert_eq!(prefs.accent_color.as_deref(), Some("#2563eb"));
-    assert_eq!(prefs.font_size, 16);
+    assert_eq!(prefs.font_size, 16.0);
 
     let clear_patch: AppPreferencesPatch = serde_json::from_value(json!({
         "accentColor": null

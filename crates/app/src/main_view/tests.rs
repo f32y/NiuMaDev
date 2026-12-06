@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    DisplayId, Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext,
+    DisplayId, Focusable, Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext,
     VisualTestContext, WindowAppearance, WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
@@ -20,17 +20,21 @@ use nmt_protocol::chat::{
     ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt, UserMessageItem, ViewCursor,
     ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, ToolCallId, TranscriptItemId};
-use nmt_protocol::mcp::McpServerConfig;
+use nmt_protocol::id::{
+    ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, ToolCallId, TranscriptItemId,
+};
+use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
     ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{
-    FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, ResolvedLocale,
-    StatusBarItemId, ThemePreference,
+    ChatWidthPreference, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference,
+    ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
 };
+use nmt_protocol::theme::DiffPalettePreference;
+use nmt_protocol::trust::WorkspaceTrustPolicy;
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
@@ -39,7 +43,10 @@ use nmt_runtime::agent_client::{
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
-use nmt_ui::{ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion};
+use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
+use nmt_ui::{
+    ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, set_system_font_catalog,
+};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -60,11 +67,12 @@ use crate::main_view::composer_view::{
 use crate::main_view::prompt_cards::resolve_auth_required_guidance;
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
-use crate::runtime_bridge::RuntimeBridge;
+use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::{
-    ACTION_APP_HIDE, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH,
-    apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec, resolve_shortcut_for_os,
-    shortcut_display_label,
+    ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
+    ACTION_NAV_QUICK_SEARCH, ActiveShortcuts, apply_keybindings, find_shortcut_conflicts,
+    format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec,
+    resolve_shortcut_for_os, shortcut_display_label,
 };
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
@@ -709,22 +717,22 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         .debug_bounds("settings-accent-row")
         .expect("accent row should render in Appearance");
 
-    let swatches_bounds = visual_cx
-        .debug_bounds("settings-accent-swatches")
-        .expect("accent swatches should render in Appearance");
+    let accent_select_bounds = visual_cx
+        .debug_bounds("settings-accent-select")
+        .expect("accent color dropdown should render in Appearance");
 
     assert!(
-        f32::from(accent_row_bounds.size.height) <= 120.0,
+        f32::from(accent_row_bounds.size.height) <= 96.0,
         "accent row must stay compact without vertical label collapse, got {accent_row_bounds:?}"
     );
     assert!(
-        swatches_bounds.origin.x >= modal_bounds.origin.x
-            && swatches_bounds.origin.x + swatches_bounds.size.width
+        accent_select_bounds.origin.x >= modal_bounds.origin.x
+            && accent_select_bounds.origin.x + accent_select_bounds.size.width
                 <= modal_bounds.origin.x + modal_bounds.size.width,
-        "accent swatches must fit inside modal card width: swatches={swatches_bounds:?}, modal={modal_bounds:?}"
+        "accent dropdown must fit inside modal card width: select={accent_select_bounds:?}, modal={modal_bounds:?}"
     );
 
-    let swatches_y_before = f32::from(swatches_bounds.origin.y);
+    let select_y_before = f32::from(accent_select_bounds.origin.y);
 
     store.update(visual_cx, |store, cx| {
         store.set_accent_color(Some("#8B5CF6"), cx);
@@ -732,17 +740,17 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     visual_cx.run_until_parked();
 
-    let swatches_y_after = f32::from(
+    let select_y_after = f32::from(
         visual_cx
-            .debug_bounds("settings-accent-swatches")
-            .expect("accent swatches after custom accent")
+            .debug_bounds("settings-accent-select")
+            .expect("accent dropdown after custom accent")
             .origin
             .y,
     );
 
     assert!(
-        (swatches_y_after - swatches_y_before).abs() < 0.01,
-        "showing Reset button must not shift accent swatches vertically: before={swatches_y_before}, after={swatches_y_after}"
+        (select_y_after - select_y_before).abs() < 0.01,
+        "selecting an accent color must not shift dropdown vertically: before={select_y_before}, after={select_y_after}"
     );
 
     store.update(visual_cx, |store, cx| {
@@ -8683,4 +8691,723 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
     });
 
     assert_eq!(final_text.as_deref(), Some("Start p2 p3 p4"));
+}
+
+#[gpui::test]
+async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Appearance, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("settings-light-theme-select")
+            .is_some(),
+        "Appearance section should render independent light theme selector"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-dark-theme-select")
+            .is_some(),
+        "Appearance section should render independent dark theme selector"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-code-theme-select")
+            .is_some(),
+        "Appearance section should render code syntax theme selector"
+    );
+    assert!(
+        visual_cx.debug_bounds("settings-accent-select").is_some(),
+        "Appearance section should render color-dot accent dropdown"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-diff-palette-select")
+            .is_some(),
+        "Appearance section should render diff palette selector"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-font-family-select")
+            .is_some(),
+        "Appearance section should render searchable font family selector"
+    );
+    assert!(
+        visual_cx.debug_bounds("settings-font-size-input").is_some(),
+        "Appearance section should render manual font size input"
+    );
+
+    // Verify manual font size typing, live apply, clamping on Enter, arrow stepping, and invalid revert.
+    let font_size_input = settings_dialog.read_with(visual_cx, |dialog, cx| {
+        dialog
+            .appearance_panel_for_test()
+            .read(cx)
+            .font_size_input_for_test()
+            .clone()
+    });
+
+    font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+
+        let handle = input.focus_handle(cx);
+
+        window.focus(&handle, cx);
+    });
+
+    visual_cx.simulate_input("20.5");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert!((cx.theme().typography.chat_font_size - 20.5).abs() < 0.01);
+    });
+
+    // Out-of-range value clamps to CHAT_FONT_SIZE_MAX (24) on Enter.
+    font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.simulate_input("99");
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert!((cx.theme().typography.chat_font_size - 24.0).abs() < 0.01);
+    });
+
+    assert_eq!(
+        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "24"
+    );
+
+    // Arrow down steps font size by 0.5 while input is focused.
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert!((cx.theme().typography.chat_font_size - 23.5).abs() < 0.01);
+    });
+
+    assert_eq!(
+        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "23.5"
+    );
+
+    // Non-half decimal snaps to nearest 0.5 on Enter (14.3 -> 14.5).
+    font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.simulate_input("14.3");
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "14.5"
+    );
+
+    // Invalid input reverts to last committed value on Enter; Escape does not close Settings.
+    font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.simulate_input("abc");
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "14.5"
+    );
+
+    font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+    });
+
+    visual_cx.simulate_input("5");
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "14.5"
+    );
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        "Escape from font size input should revert draft without dismissing Settings"
+    );
+
+    // Seed system fonts and verify FontSelect search, Enter commit, and Escape dismissal without closing Settings.
+    visual_cx.update(|_window, cx| {
+        set_system_font_catalog(
+            vec![
+                ".AppleSystemUIFont".to_string(),
+                "JetBrains Mono".to_string(),
+                "PingFang SC".to_string(),
+                "Georgia".to_string(),
+                "Menlo".to_string(),
+            ],
+            cx,
+        );
+    });
+
+    let font_select = settings_dialog.read_with(visual_cx, |dialog, cx| {
+        dialog
+            .appearance_panel_for_test()
+            .read(cx)
+            .font_select_for_test()
+            .clone()
+    });
+
+    font_select.update_in(visual_cx, |picker, window, cx| {
+        picker.open(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        font_select.read_with(visual_cx, |picker, _| picker.is_open()),
+        "Font selector should open without blocking"
+    );
+
+    // Pressing Escape closes the font popover while keeping the Settings modal open.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(
+        !font_select.read_with(visual_cx, |picker, _| picker.is_open()),
+        "Escape should close the open font selector"
+    );
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        "Escape from font selector should not dismiss the Settings modal"
+    );
+
+    // Reopen, search for JetBrains Mono, and commit with Enter.
+    font_select.update_in(visual_cx, |picker, window, cx| {
+        picker.open(window, cx);
+        picker.set_search_query_for_test("jet", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(
+            cx.theme().chat_font_family.as_deref(),
+            Some("JetBrains Mono")
+        );
+    });
+
+    let custom_json = r##"{
+        "version": 1,
+        "id": "amber-lab",
+        "name": "Amber Lab",
+        "variants": {
+            "light": {
+                "colors": {
+                    "bgApp": "#FAF6F0",
+                    "bgSidebar": "#F2ECE1",
+                    "bgPanel": "#FFFFFF",
+                    "fgPrimary": "#1E1915",
+                    "accent": "#C26D1F"
+                }
+            },
+            "dark": {
+                "colors": {
+                    "bgApp": "#181411",
+                    "bgSidebar": "#110E0C",
+                    "bgPanel": "#211C18",
+                    "fgPrimary": "#F5EFE6",
+                    "accent": "#E69545"
+                }
+            }
+        }
+    }"##;
+
+    let imported = store.update(visual_cx, |store, cx| {
+        store
+            .import_custom_theme(custom_json, cx)
+            .expect("import custom theme")
+    });
+
+    assert_eq!(imported.id, ThemeId::from("amber-lab"));
+
+    store.update(visual_cx, |store, cx| {
+        store.set_theme_preference(ThemePreference::Light, cx);
+        store.set_light_theme_id(ThemeId::from("amber-lab"), cx);
+        store.set_dark_theme_id(ThemeId::from("ocean"), cx);
+        store.set_chat_font_size(18.5, cx);
+        store.set_chat_font_family(Some("Georgia"), cx);
+        store.set_code_theme("dracula", cx);
+        store.set_diff_palette(DiffPalettePreference::ColorblindSafe, cx);
+        store.set_chat_width(ChatWidthPreference::Wide, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        let theme = cx.theme();
+
+        assert_eq!(theme.id, ThemeId::from("amber-lab"));
+        assert!((theme.typography.chat_font_size - 18.5).abs() < 0.01);
+        assert_eq!(theme.chat_font_family.as_deref(), Some("Georgia"));
+        assert_eq!(theme.code_theme.as_deref(), Some("dracula"));
+    });
+
+    // Switch to Dark mode and verify independent dark theme ("ocean") activates.
+    store.update(visual_cx, |store, cx| {
+        store.set_theme_preference(ThemePreference::Dark, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(cx.theme().id, ThemeId::from("ocean"));
+    });
+
+    // Deleting the selected light custom theme falls back to "default".
+    store.update(visual_cx, |store, cx| {
+        let deleted = store
+            .delete_custom_theme(&ThemeId::from("amber-lab"), cx)
+            .expect("delete custom theme");
+
+        assert!(deleted);
+    });
+
+    visual_cx.run_until_parked();
+
+    let rehydrated = bridge.hydrate_initial_state().expect("rehydrate state");
+
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.light_theme_id,
+        ThemeId::from("default")
+    );
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.dark_theme_id,
+        ThemeId::from("ocean")
+    );
+    assert_eq!(rehydrated.persisted_app_state.preferences.font_size, 18.5);
+    assert_eq!(
+        rehydrated
+            .persisted_app_state
+            .preferences
+            .chat_font_family
+            .as_deref(),
+        Some("Georgia")
+    );
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.code_theme,
+        "dracula"
+    );
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.diff_palette,
+        DiffPalettePreference::ColorblindSafe
+    );
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.chat_width,
+        ChatWidthPreference::Wide
+    );
+
+    // Reorder and reset status bar items.
+    store.update(visual_cx, |store, cx| {
+        store.set_status_bar_items(
+            vec![
+                StatusBarItemConfig {
+                    id: StatusBarItemId::TokensPerSec,
+                    visible: true,
+                },
+                StatusBarItemConfig {
+                    id: StatusBarItemId::GitBranch,
+                    visible: false,
+                },
+                StatusBarItemConfig {
+                    id: StatusBarItemId::Ttft,
+                    visible: true,
+                },
+                StatusBarItemConfig {
+                    id: StatusBarItemId::CacheHitRate,
+                    visible: true,
+                },
+            ],
+            cx,
+        );
+    });
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
+        StatusBarItemId::TokensPerSec
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.reset_status_bar_items(cx);
+    });
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.preferences().status_bar_items[0].id),
+        StatusBarItemId::GitBranch
+    );
+}
+
+#[gpui::test]
+async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("settings-ws");
+    let extra_dir = temp_dir.path().join("extra-lib");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+    fs::create_dir_all(&extra_dir).expect("create extra dir");
+
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.settings_dialog().clone(),
+        )
+    });
+
+    // 1. Workspaces settings: rename, default provider/model/thought, extra dirs, trust policy.
+    let mut ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(workspace_dir.display().to_string(), None, cx)
+            .expect("add workspace")
+    });
+
+    let first_provider_id = store.read_with(visual_cx, |s, _| s.providers()[0].id.clone());
+
+    ws.name = "Renamed Project".to_string();
+    ws.default_provider_id = Some(first_provider_id.clone());
+    ws.default_model = Some("claude-sonnet-4-6".to_string());
+    ws.default_thought_level = Some("high".to_string());
+    ws.trust_policy = Some(WorkspaceTrustPolicy::AgentAsks);
+
+    ws.additional_dirs = vec![
+        extra_dir.display().to_string(),
+        extra_dir.display().to_string(),
+        workspace_dir.display().to_string(),
+    ];
+
+    let updated_ws = store.update(visual_cx, |store, cx| {
+        store.update_workspace(ws.clone(), cx).expect("update ws")
+    });
+
+    assert_eq!(updated_ws.name, "Renamed Project");
+    assert_eq!(
+        updated_ws.additional_dirs,
+        vec![extra_dir.display().to_string()]
+    );
+    assert_eq!(
+        updated_ws.trust_policy,
+        Some(WorkspaceTrustPolicy::AgentAsks)
+    );
+
+    let rehydrated_ws = bridge
+        .hydrate_initial_state()
+        .expect("rehydrate ws")
+        .workspaces
+        .into_iter()
+        .find(|entry| entry.id == ws.id)
+        .expect("persisted workspace");
+
+    assert_eq!(rehydrated_ws.name, "Renamed Project");
+    assert_eq!(rehydrated_ws.default_provider_id, Some(first_provider_id));
+    assert_eq!(
+        rehydrated_ws.default_model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(rehydrated_ws.default_thought_level.as_deref(), Some("high"));
+
+    // Verify Workspaces renders as a full-bleed master-detail split layout and switches cleanly.
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Workspaces, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let ws_rail_selector: &'static str =
+        Box::leak(format!("workspace-rail-row:{}", ws.id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx
+            .debug_bounds("settings-workspaces-panel")
+            .is_some(),
+        "Workspaces section should render full-bleed split panel"
+    );
+    assert!(
+        visual_cx.debug_bounds(ws_rail_selector).is_some(),
+        "Workspaces master rail should list the workspace row"
+    );
+    assert!(
+        visual_cx.debug_bounds("workspace-rail-global").is_some(),
+        "Workspaces master rail should include Global defaults row"
+    );
+    assert!(
+        visual_cx.debug_bounds("workspace-detail-title").is_some(),
+        "Workspaces detail pane should render selected workspace header"
+    );
+    assert!(
+        visual_cx.debug_bounds("settings-ws-provider").is_some(),
+        "Workspaces detail pane should render workspace provider selector"
+    );
+
+    let workspaces_panel =
+        settings_dialog.read_with(visual_cx, |d, _| d.workspaces_panel_for_test().clone());
+
+    workspaces_panel.update(visual_cx, |panel, cx| {
+        panel.select_global_defaults_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("settings-ws-provider").is_none(),
+        "Switching to Global defaults should replace workspace detail controls"
+    );
+
+    workspaces_panel.update(visual_cx, |panel, cx| {
+        panel.select_workspace_for_test(ws.id.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("settings-ws-provider").is_some(),
+        "Switching back to workspace rail row should restore workspace detail controls"
+    );
+
+    // 2. Shortcuts section: record a shortcut, detect conflicts, unbind, reset.
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Shortcuts, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let record_btn = visual_cx
+        .debug_bounds("shortcut-record:nav.quickSearch")
+        .expect("shortcut record trigger");
+
+    visual_cx.simulate_click(record_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let shortcuts_panel =
+        settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
+
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        Some(ACTION_NAV_QUICK_SEARCH)
+    );
+
+    visual_cx.simulate_keystrokes("cmd-shift-p");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        None
+    );
+
+    let recorded_spec = keystroke_to_shortcut_spec(
+        &Keystroke::parse_with_os("cmd-shift-p", OperatingSystem::Mac).expect("keystroke"),
+        OperatingSystem::Mac,
+    );
+
+    assert_eq!(recorded_spec.as_deref(), Some("secondary-shift-p"));
+
+    visual_cx.update(|_window, cx| {
+        let overrides = cx.global::<ActiveShortcuts>().overrides();
+
+        assert!(overrides.contains_key(ACTION_NAV_QUICK_SEARCH));
+    });
+
+    // Verify conflict detection when two actions share the same binding.
+    store.update(visual_cx, |store, cx| {
+        store.set_keybinding(ACTION_NAV_QUICK_SEARCH, Some("secondary-n".to_string()), cx);
+    });
+
+    let overrides = store.read_with(visual_cx, |s, _| s.preferences().keybindings.clone());
+    let conflicts = find_shortcut_conflicts(&overrides, OperatingSystem::Mac);
+
+    assert!(conflicts.contains_key(ACTION_NAV_QUICK_SEARCH));
+    assert!(conflicts.contains_key(ACTION_CHAT_NEW));
+
+    store.update(visual_cx, |store, cx| {
+        store.reset_all_keybindings(cx);
+    });
+
+    assert!(store.read_with(visual_cx, |s, _| s.preferences().keybindings.is_empty()));
+
+    // 3. Agent -> MCP section: CRUD, JSON import (Skip vs Overwrite), Escape closes inline editor.
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Mcp, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let add_mcp_btn = visual_cx
+        .debug_bounds("mcp-add-server")
+        .expect("mcp add server button");
+
+    visual_cx.simulate_click(add_mcp_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let mcp_panel = settings_dialog.read_with(visual_cx, |d, _| d.mcp_panel_for_test().clone());
+
+    assert!(mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(!mcp_panel.read_with(visual_cx, |p, _| p.is_editor_open_for_test()));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+
+    let saved_stdio = store.update(visual_cx, |store, cx| {
+        store
+            .save_mcp_server(
+                McpServerConfig {
+                    id: McpServerId::from(String::new()),
+                    name: "filesystem".to_string(),
+                    scope: McpServerScope::Global,
+                    workspace_id: None,
+                    enabled: true,
+                    updated_at_ms: now_ms(),
+                    transport: McpTransportConfig::Stdio {
+                        command: "npx".to_string(),
+                        args: vec!["-y".to_string(), "mcp-fs".to_string()],
+                        env: Vec::new(),
+                    },
+                },
+                cx,
+            )
+            .expect("save stdio mcp server")
+    });
+
+    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 1);
+
+    let import_json = r#"{
+        "mcpServers": {
+            "filesystem": { "command": "uvx", "args": ["mcp-fs-v2"] },
+            "docs": { "url": "https://mcp.example.com/sse", "transport": "sse" }
+        }
+    }"#;
+
+    let parsed_skip = parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
+        .expect("parse mcp json");
+
+    let skip_report = store.update(visual_cx, |store, cx| {
+        store
+            .import_mcp_servers(parsed_skip, McpImportConflictStrategy::Skip, cx)
+            .expect("import with skip")
+    });
+
+    assert_eq!(skip_report.imported_count, 1);
+    assert_eq!(skip_report.skipped_count, 1);
+    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 2);
+
+    let parsed_overwrite =
+        parse_mcp_config_json(import_json, McpServerScope::Global, None, now_ms())
+            .expect("parse mcp json overwrite");
+
+    let overwrite_report = store.update(visual_cx, |store, cx| {
+        store
+            .import_mcp_servers(parsed_overwrite, McpImportConflictStrategy::Overwrite, cx)
+            .expect("import with overwrite")
+    });
+
+    assert_eq!(overwrite_report.updated_count, 2);
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .toggle_mcp_server_enabled(&saved_stdio.id, false, cx)
+            .expect("toggle mcp disabled");
+    });
+
+    let hydrated_mcp = bridge
+        .hydrate_initial_state()
+        .expect("rehydrate mcp")
+        .mcp_servers;
+
+    assert_eq!(hydrated_mcp.len(), 2);
+    assert!(
+        hydrated_mcp
+            .iter()
+            .any(|srv| srv.id == saved_stdio.id && !srv.enabled)
+    );
+
+    store.update(visual_cx, |store, cx| {
+        let deleted = store
+            .delete_mcp_server(&saved_stdio.id, cx)
+            .expect("delete mcp");
+
+        assert!(deleted);
+    });
+
+    assert_eq!(store.read_with(visual_cx, |s, _| s.mcp_servers().len()), 1);
+
+    // 4. Diagnostics section: storage stats and orphan blob pruning.
+    let _orphan = bridge
+        .store_image_blob(b"orphan-image-bytes", "image/png")
+        .expect("store orphan blob");
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Diagnostics, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let diag_before = bridge
+        .storage_diagnostics_snapshot()
+        .expect("diagnostics snapshot before prune");
+
+    assert!(diag_before.blobs.count >= 1);
+    assert!(diag_before.db.workspace_count >= 1);
+
+    let prune_result = bridge.prune_orphan_blobs().expect("prune orphan blobs");
+
+    assert!(prune_result.pruned_count >= 1);
+
+    let diag_after = bridge
+        .storage_diagnostics_snapshot()
+        .expect("diagnostics snapshot after prune");
+
+    assert_eq!(diag_after.blobs.count, 0);
 }

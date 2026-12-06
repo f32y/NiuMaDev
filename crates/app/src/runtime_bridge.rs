@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -17,7 +17,8 @@ use nmt_protocol::chat::{
     FileReference, RewindCapabilities, RewindScope, TranscriptItem, ViewCursor, ViewSlots,
 };
 use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmt_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
     ProviderStatusState,
@@ -25,6 +26,7 @@ use nmt_protocol::provider::{
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
+use nmt_protocol::theme::CustomThemeFile;
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
     WorkspaceTrustPrepareResult,
@@ -37,30 +39,36 @@ use nmt_runtime::app_runtime::{
     default_builtin_providers, fork_local_chat_in_db,
 };
 use nmt_runtime::error::RuntimeError;
+use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
     verify_provider_draft as run_verify_provider_draft,
 };
 use nmt_runtime::view_publisher::DEFAULT_COALESCE_MS;
 use nmt_runtime::workspace::{
-    GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
-    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
-    read_git_branch_for_dir,
+    DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
+    ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
+    WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
+    discover_external_mcp_configs, import_mcp_servers_into_db, prepare_workspace_pre_trust,
+    read_git_branch_for_dir, sort_mcp_servers, validate_mcp_http_url,
 };
-use nmt_storage::blob_store::BlobStore;
+use nmt_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
 use nmt_storage::records::{
-    ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
-    TranscriptSliceFilter,
+    ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, RepoScriptTrustRecord,
+    StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmt_storage::secret_cipher::{
     GLOBAL_SECRET_OWNER_ID, SecretCipher, load_or_create_secret_key, prepare_env_vars_for_storage,
     redact_env_vars_for_client,
 };
+use nmt_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use parking_lot::Mutex;
 use serde_json::Map;
+use tokio::net::TcpStream;
 use tokio::sync::broadcast;
+use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -109,6 +117,24 @@ pub struct HydratedShellState {
     pub provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
     pub chats: Vec<ChatRecord>,
     pub persisted_app_state: PersistedAppState,
+    pub custom_themes: Vec<CustomThemeFile>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
+}
+
+/// Combined SQLite and blob store diagnostics shown in Settings -> Diagnostics.
+#[derive(Clone, Debug)]
+pub struct StorageDiagnosticsSnapshot {
+    pub db: StorageStats,
+    pub blobs: BlobStoreStats,
+}
+
+/// Result of probing an MCP server's executable path or HTTP/SSE endpoint reachability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpVerifyOutcome {
+    pub ok: bool,
+    pub detail: String,
+    pub latency_ms: u64,
 }
 
 struct RuntimeBridgeInner {
@@ -117,6 +143,7 @@ struct RuntimeBridgeInner {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
+    themes: Arc<ThemeStore>,
     cipher: Arc<SecretCipher>,
     file_index: Arc<WorkspaceFileIndex>,
     git_branch: GitBranchReader,
@@ -158,12 +185,23 @@ impl RuntimeBridge {
         let html_renders = HtmlRenderStore::open(data_dir.join("html-renders"))
             .context("failed to open html render store directory")?;
 
+        let themes = ThemeStore::open(data_dir.join("themes"));
+
         let secret_key = load_or_create_secret_key(&data_dir.join("secret.key"))
             .context("failed to load or create secret encryption key")?;
 
         let cipher = Arc::new(SecretCipher::new(&secret_key));
 
-        Self::from_parts(Some(data_dir), None, db, blobs, html_renders, cipher, None)
+        Self::from_parts(
+            Some(data_dir),
+            None,
+            db,
+            blobs,
+            html_renders,
+            themes,
+            cipher,
+            None,
+        )
     }
 
     /// Opens an in-memory SQLite database backed by `scratch_dir` for fast isolated tests.
@@ -181,6 +219,7 @@ impl RuntimeBridge {
         let db = SqliteDatabase::open_in_memory().context("failed to open in-memory SQLite")?;
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
+        let themes = ThemeStore::open(scratch_dir.join("themes"));
         let cipher = Arc::new(SecretCipher::ephemeral());
         let trust_agent_home = Some(scratch_dir.join("agent-home"));
 
@@ -190,17 +229,20 @@ impl RuntimeBridge {
             db,
             blobs,
             html_renders,
+            themes,
             cipher,
             client_factory,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         data_dir: Option<PathBuf>,
         trust_agent_home: Option<PathBuf>,
         db: SqliteDatabase,
         blobs: BlobStore,
         html_renders: HtmlRenderStore,
+        themes: ThemeStore,
         cipher: Arc<SecretCipher>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
@@ -213,6 +255,7 @@ impl RuntimeBridge {
                 db: Arc::new(Mutex::new(db)),
                 blobs: Arc::new(blobs),
                 html_renders: Arc::new(html_renders),
+                themes: Arc::new(themes),
                 cipher,
                 file_index: Arc::new(WorkspaceFileIndex::default()),
                 git_branch: GitBranchReader::new(),
@@ -432,6 +475,12 @@ impl RuntimeBridge {
         })?;
 
         let persisted_app_state = db.get_persisted_app_state()?;
+        let mcp_servers = sort_mcp_servers(&db.list_mcp_servers()?);
+        let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
+
+        drop(db);
+
+        let custom_themes = self.inner.themes.list_custom_themes();
 
         Ok(HydratedShellState {
             workspaces,
@@ -440,7 +489,124 @@ impl RuntimeBridge {
             provider_model_caches,
             chats,
             persisted_app_state,
+            custom_themes,
+            mcp_servers,
+            repo_script_trusts,
         })
+    }
+
+    pub fn themes_dir(&self) -> PathBuf {
+        self.inner.themes.themes_dir().to_path_buf()
+    }
+
+    pub fn list_custom_themes(&self) -> Vec<CustomThemeFile> {
+        self.inner.themes.list_custom_themes()
+    }
+
+    pub fn import_custom_theme(&self, raw_json: &str) -> Result<ThemeImportResult> {
+        Ok(self.inner.themes.import_custom_theme(raw_json)?)
+    }
+
+    pub fn delete_custom_theme(&self, theme_id: &ThemeId) -> Result<ThemeDeleteResult> {
+        Ok(self.inner.themes.delete_custom_theme(theme_id)?)
+    }
+
+    pub fn list_repo_script_trusts(&self) -> Result<Vec<RepoScriptTrustRecord>> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?)
+    }
+
+    pub fn delete_repo_script_trust(&self, workspace_id: &WorkspaceId) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .delete_repo_script_trust(workspace_id, Some(WORKSPACE_PRETRUST_TARGET_KEY))?)
+    }
+
+    pub fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>> {
+        Ok(sort_mcp_servers(&self.inner.db.lock().list_mcp_servers()?))
+    }
+
+    pub fn upsert_mcp_server(&self, server: &McpServerConfig) -> Result<()> {
+        Ok(self.inner.db.lock().upsert_mcp_server(server)?)
+    }
+
+    pub fn delete_mcp_server(&self, server_id: &McpServerId) -> Result<bool> {
+        Ok(self.inner.db.lock().delete_mcp_server(server_id)?)
+    }
+
+    pub fn discover_external_mcp(
+        &self,
+        workspace: Option<&WorkspaceConfig>,
+    ) -> Vec<DiscoveredExternalMcp> {
+        let home_dir = env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+
+        let ws_root = workspace.map(|ws| Path::new(ws.root_path.as_str()));
+        let ws_id = workspace.map(|ws| &ws.id);
+
+        discover_external_mcp_configs(home_dir.as_deref(), ws_root, ws_id, now_ms())
+    }
+
+    pub fn import_mcp_servers(
+        &self,
+        incoming: ParsedMcpImport,
+        strategy: McpImportConflictStrategy,
+    ) -> Result<McpImportReport> {
+        let db = self.inner.db.lock();
+
+        Ok(import_mcp_servers_into_db(&db, incoming, strategy)?)
+    }
+
+    /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
+    pub fn verify_mcp_server(
+        &self,
+        server: McpServerConfig,
+        cx: &mut App,
+        on_result: impl FnOnce(McpVerifyOutcome, &mut AsyncApp) + 'static,
+    ) {
+        let tokio_task = Tokio::spawn(cx, async move { probe_mcp_server(&server).await });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Probe failed: {err}"),
+                    latency_ms: 0,
+                },
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn storage_diagnostics_snapshot(&self) -> Result<StorageDiagnosticsSnapshot> {
+        let db = self.inner.db.lock().get_storage_stats()?;
+        let blobs = self.inner.blobs.get_stats();
+
+        Ok(StorageDiagnosticsSnapshot { db, blobs })
+    }
+
+    pub fn clear_transcript_cache(&self) -> Result<usize> {
+        Ok(self.inner.db.lock().clear_transcript_cache()?)
+    }
+
+    pub fn clear_deleted_tombstones(&self) -> Result<usize> {
+        Ok(self.inner.db.lock().clear_deleted_tombstones()?)
+    }
+
+    pub fn prune_orphan_blobs(&self) -> Result<BlobPruneResult> {
+        let referenced = self.inner.db.lock().list_referenced_blob_ids()?;
+        let result = self.inner.blobs.prune_unreferenced(&referenced, 0);
+
+        Ok(result)
     }
 
     /// Saves a provider configuration with AES-256-GCM secret encryption and returns the redacted
@@ -2104,5 +2270,106 @@ async fn apply_configured_default_thought_level(
             error = %err,
             "failed to apply configured default thought level"
         );
+    }
+}
+
+async fn probe_mcp_server(server: &McpServerConfig) -> McpVerifyOutcome {
+    let started = Instant::now();
+
+    match &server.transport {
+        McpTransportConfig::Stdio { command, .. } => {
+            let trimmed = command.trim();
+
+            if trimmed.is_empty() {
+                return McpVerifyOutcome {
+                    ok: false,
+                    detail: "Command is empty".to_string(),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                };
+            }
+
+            let env_map = LoginShellEnv::resolve();
+
+            if let Some(resolved) = LoginShellEnv::resolve_executable(trimmed, &env_map) {
+                McpVerifyOutcome {
+                    ok: true,
+                    detail: resolved.display().to_string(),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }
+            } else {
+                McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Executable not found: {trimmed}"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }
+            }
+        }
+        McpTransportConfig::Http { url, .. } | McpTransportConfig::Sse { url, .. } => {
+            let valid = match validate_mcp_http_url(url) {
+                Ok(u) => u,
+                Err(err) => {
+                    return McpVerifyOutcome {
+                        ok: false,
+                        detail: err.user_message(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    };
+                }
+            };
+
+            let Some(addr) = extract_http_host_port(&valid) else {
+                return McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Could not resolve host from URL: {valid}"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                };
+            };
+
+            match timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await {
+                Ok(Ok(_stream)) => McpVerifyOutcome {
+                    ok: true,
+                    detail: format!("Connected to {addr}"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                },
+                Ok(Err(err)) => McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Connection failed ({addr}): {err}"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                },
+                Err(_) => McpVerifyOutcome {
+                    ok: false,
+                    detail: format!("Connection timed out ({addr})"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                },
+            }
+        }
+    }
+}
+
+fn extract_http_host_port(url: &str) -> Option<String> {
+    let (default_port, rest) = if let Some(after) = url.strip_prefix("https://") {
+        (443_u16, after)
+    } else {
+        let after = url.strip_prefix("http://")?;
+
+        (80_u16, after)
+    };
+
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit('@').next()?;
+
+    if host_port.is_empty() {
+        return None;
+    }
+
+    if host_port.starts_with('[') {
+        if host_port.contains("]:") {
+            Some(host_port.to_string())
+        } else {
+            Some(format!("{host_port}:{default_port}"))
+        }
+    } else if host_port.contains(':') {
+        Some(host_port.to_string())
+    } else {
+        Some(format!("{host_port}:{default_port}"))
     }
 }
