@@ -2268,3 +2268,239 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         "TurnFooter file list must unmount after collapse finishes"
     );
 }
+
+#[gpui::test]
+async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    use nmt_ui::init as init_ui;
+
+    cx.update(|cx| {
+        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-stream-fade");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    // 1. Historical snapshot must render settled with zero fade and zero animation frames.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Explain streaming", 1_750_000_000_000),
+                    assistant_item(
+                        "a1",
+                        1,
+                        "Historical settled reply.",
+                        false,
+                        1_750_000_001_000,
+                    ),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Stream Fade".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a1")),
+        None,
+        "historical messages must never fade in on snapshot load"
+    );
+
+    let idle_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(idle_frames, 0, "settled history must schedule zero frames");
+
+    // 2. Live streaming assistant message + appended burst fades smoothly across frames.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 2,
+                        delete_count: 0,
+                        items: vec![
+                            user_item("u2", 2, "Stream a reply", 1_750_000_010_000),
+                            assistant_item("a2", 2, "Hello `code` ", true, 1_750_000_011_000),
+                        ],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let initial_alpha = pane
+        .read_with(visual_cx, |p, _| {
+            p.registered_min_fade_alpha("assistant-a2")
+        })
+        .expect("fresh streaming chunk must be fading in");
+
+    assert!(
+        initial_alpha < 0.15,
+        "initial streaming alpha should start near 0, got {initial_alpha}"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(80));
+
+    let mid_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(mid_frames > 0, "active fade must schedule animation frames");
+
+    let mid_alpha = pane
+        .read_with(visual_cx, |p, _| {
+            p.registered_min_fade_alpha("assistant-a2")
+        })
+        .expect("chunk must still be fading at 80ms");
+
+    assert!(
+        mid_alpha > initial_alpha && mid_alpha < 0.99,
+        "fade alpha must advance smoothly: initial={initial_alpha}, mid={mid_alpha}"
+    );
+
+    // 3. Append final burst and immediately mark SetStreaming(false): tail keeps settling smoothly.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![
+                    ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a2"),
+                        delta: "and a longer burst of words streaming smoothly to completion."
+                            .to_string(),
+                    },
+                    ViewOp::SetStreaming {
+                        item_id: TranscriptItemId::from("a2"),
+                        streaming: false,
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(60));
+
+    let settling_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        settling_frames > 0,
+        "tail chunks must continue fading after SetStreaming(false)"
+    );
+    assert!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a2"))
+            .is_some(),
+        "tail burst must still be mid-fade 60ms after SetStreaming(false)"
+    );
+
+    // 4. Advance past fade duration + wave stagger -> fully settled with 0 animation frames.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(320));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a2")),
+        None,
+        "all chunks must settle to full opacity after fade duration"
+    );
+
+    let settled_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        settled_frames, 0,
+        "settled streaming message must stop scheduling animation frames"
+    );
+
+    // 5. Under reduce_motion, new streaming text renders at full opacity with zero frames.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![ViewOp::SpliceItems {
+                    from_index: 4,
+                    delete_count: 0,
+                    items: vec![assistant_item(
+                        "a3",
+                        3,
+                        "Instant under reduced motion.",
+                        true,
+                        1_750_000_020_000,
+                    )],
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |p, _| p
+            .registered_min_fade_alpha("assistant-a3")),
+        None,
+        "reduce_motion must skip streaming fade completely"
+    );
+
+    let reduced_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    assert_eq!(
+        reduced_frames, 0,
+        "reduce_motion must schedule zero animation frames"
+    );
+}

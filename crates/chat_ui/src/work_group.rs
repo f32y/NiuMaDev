@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmt_ui::{
@@ -20,6 +20,7 @@ use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
 };
 use crate::selection::SelectionRenderContext;
+use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
 
@@ -34,6 +35,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub expanded_steps: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
+    pub stream_fade: Option<StreamFadeLookup<'a>>,
     pub on_toggle_group: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
     pub on_toggle_step: Option<WorkToggleHandler>,
@@ -324,17 +326,20 @@ fn render_work_step(
     let hover_fg = theme.fg_primary;
 
     match step {
-        WorkStep::Thought { text, .. } => {
+        WorkStep::Thought { id, item_id, text } => {
             let text_el: AnyElement = if !text.is_empty()
                 && let Some(sel_ctx) = ctx.selection
             {
+                let fade_spec = ctx
+                    .stream_fade
+                    .and_then(|lookup| lookup.params_for(item_id))
+                    .map(|params| StreamFadeSpec::Keyed {
+                        id: ElementId::Name(SharedString::from(format!("{id}-sf"))),
+                        params,
+                    });
+
                 sel_ctx
-                    .wrap_text(
-                        StyledText::new(text.clone()),
-                        text.clone(),
-                        Vec::new(),
-                        None,
-                    )
+                    .wrap_streaming_text(text.clone(), Vec::new(), Vec::new(), None, fade_spec)
                     .into_any_element()
             } else {
                 text.clone().into_any_element()

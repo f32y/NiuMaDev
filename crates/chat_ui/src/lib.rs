@@ -71,6 +71,11 @@ pub use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuAction, SelectionMenuCallbacks,
     render_link_menu, render_selection_menu,
 };
+pub use crate::stream_fade::{
+    INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, STREAM_FADE_SETTLE_GRACE_MS, StreamFadeConfig,
+    StreamFadeElementState, StreamFadeFrame, StreamFadeItemState, StreamFadeLookup,
+    StreamFadeParams, StreamFadeSpec, apply_stream_fade_to_highlights,
+};
 
 pub mod chat_view;
 pub mod diff_card;
@@ -86,5 +91,6 @@ pub mod minimap;
 pub mod plan_card;
 pub mod selection;
 pub mod selection_menu;
+pub mod stream_fade;
 pub mod user_bubble;
 pub mod work_group;

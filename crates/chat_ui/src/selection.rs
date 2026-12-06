@@ -9,14 +9,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size, StyledText, TextLayout,
-    Window, fill, point, px,
+    App, Bounds, Corners, CursorStyle, Element, ElementId, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
+    StyledText, TextLayout, Window, fill, point, px,
 };
 use nmt_ui::AnimatedDisclosureSet;
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock};
+use crate::stream_fade::{
+    StreamFadeConfig, StreamFadeElementState, StreamFadeSpec, apply_stream_fade_to_highlights,
+};
 use crate::work_group::format_command_output_display;
 
 const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
@@ -130,6 +133,7 @@ pub struct RegisteredTextSegment {
     pub bounds: Bounds<Pixels>,
     pub links: Vec<(Range<usize>, SharedString)>,
     pub code_language: Option<SharedString>,
+    pub min_fade_alpha: Option<f32>,
 }
 
 /// Per-frame registry of visible selectable text segments inside `ChatView`.
@@ -408,6 +412,66 @@ impl<'a> SelectionRenderContext<'a> {
 
         SelectableTextElement {
             styled_text,
+            base_highlights: None,
+            stream_fade: None,
+            min_fade_alpha: None,
+            segment_id: TextSegmentId {
+                row_key: self.row_key.clone(),
+                segment_index,
+            },
+            row_index: self.row_index,
+            text,
+            links,
+            code_language,
+            selection_range,
+            selection_bg: self.selection_bg,
+            registry: Rc::clone(&self.registry),
+        }
+    }
+
+    pub fn wrap_streaming_text(
+        &self,
+        text: SharedString,
+        base_highlights: Vec<(Range<usize>, HighlightStyle)>,
+        links: Vec<(Range<usize>, SharedString)>,
+        code_language: Option<SharedString>,
+        stream_fade: Option<StreamFadeSpec>,
+    ) -> SelectableTextElement {
+        let segment_index = self.next_segment.get();
+
+        self.next_segment.set(segment_index + 1);
+
+        let selection_range = self
+            .selection
+            .and_then(|sel| sel.range_for_segment(self.row_index, segment_index, text.len()));
+
+        let resolved_fade = stream_fade.map(|spec| match spec {
+            StreamFadeSpec::Auto(params) => StreamFadeConfig {
+                id: ElementId::Name(SharedString::from(format!(
+                    "{}-sf-{segment_index}",
+                    self.row_key
+                ))),
+                params,
+            },
+            StreamFadeSpec::Keyed { id, params } => StreamFadeConfig { id, params },
+        });
+
+        let (styled_text, pending_highlights) = if resolved_fade.is_some() {
+            (StyledText::new(text.clone()), Some(base_highlights))
+        } else if base_highlights.is_empty() {
+            (StyledText::new(text.clone()), None)
+        } else {
+            (
+                StyledText::new(text.clone()).with_highlights(base_highlights),
+                None,
+            )
+        };
+
+        SelectableTextElement {
+            styled_text,
+            base_highlights: pending_highlights,
+            stream_fade: resolved_fade,
+            min_fade_alpha: None,
             segment_id: TextSegmentId {
                 row_key: self.row_key.clone(),
                 segment_index,
@@ -427,6 +491,9 @@ impl<'a> SelectionRenderContext<'a> {
 /// text/link cursors, and paint pixel-accurate multi-line selection backgrounds beneath glyphs.
 pub struct SelectableTextElement {
     styled_text: StyledText,
+    base_highlights: Option<Vec<(Range<usize>, HighlightStyle)>>,
+    stream_fade: Option<StreamFadeConfig>,
+    min_fade_alpha: Option<f32>,
     segment_id: TextSegmentId,
     row_index: usize,
     text: SharedString,
@@ -449,7 +516,7 @@ impl Element for SelectableTextElement {
     type PrepaintState = SelectableTextPrepaint;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        self.stream_fade.as_ref().map(|cfg| cfg.id.clone())
     }
 
     fn source_location(&self) -> Option<&'static Location<'static>> {
@@ -463,13 +530,66 @@ impl Element for SelectableTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        self.min_fade_alpha = None;
+
+        if let Some(cfg) = &self.stream_fade
+            && let Some(global_id) = id
+        {
+            let now = cx.background_executor().now();
+            let text = self.text.as_ref();
+            let params = cfg.params;
+
+            let frame = window.with_element_state(
+                global_id,
+                |prev: Option<StreamFadeElementState>, _window| {
+                    let mut state = prev.unwrap_or_else(|| {
+                        StreamFadeElementState::new(
+                            text,
+                            now,
+                            params.animate_initial,
+                            params.duration_ms,
+                        )
+                    });
+
+                    let frame = state.advance(text, now, params.duration_ms);
+
+                    (frame, state)
+                },
+            );
+
+            if frame.needs_next_frame {
+                window.request_animation_frame();
+            }
+
+            if !frame.ranges.is_empty() {
+                self.min_fade_alpha = frame
+                    .ranges
+                    .iter()
+                    .map(|(_, alpha)| *alpha)
+                    .reduce(f32::min);
+
+                let base = self.base_highlights.take().unwrap_or_default();
+                let merged = apply_stream_fade_to_highlights(text, base, &frame.ranges);
+
+                self.styled_text = StyledText::new(self.text.clone()).with_highlights(merged);
+            } else if let Some(base) = self.base_highlights.take()
+                && !base.is_empty()
+            {
+                self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
+            }
+        } else if let Some(base) = self.base_highlights.take()
+            && !base.is_empty()
+        {
+            self.styled_text = StyledText::new(self.text.clone()).with_highlights(base);
+        }
+
         self.styled_text
-            .request_layout(id, inspector_id, window, cx)
+            .request_layout(None, inspector_id, window, cx)
     }
 
     fn prepaint(
         &mut self,
-        id: Option<&GlobalElementId>,
+        _id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         layout_state: &mut Self::RequestLayoutState,
@@ -477,7 +597,7 @@ impl Element for SelectableTextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.styled_text
-            .prepaint(id, inspector_id, bounds, layout_state, window, cx);
+            .prepaint(None, inspector_id, bounds, layout_state, window, cx);
 
         let layout = self.styled_text.layout().clone();
 
@@ -507,6 +627,7 @@ impl Element for SelectableTextElement {
             bounds,
             links: self.links.clone(),
             code_language: self.code_language.clone(),
+            min_fade_alpha: self.min_fade_alpha,
         });
 
         SelectableTextPrepaint {
@@ -1598,6 +1719,7 @@ mod tests {
             turn: 1,
             raw_text: SharedString::from(md),
             blocks,
+            stable_block_count: 0,
             images: Vec::new(),
             streaming: false,
             created_at_ms: 1500,

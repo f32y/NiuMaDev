@@ -26,6 +26,7 @@ use crate::mermaid::{
     is_mermaid_language, peek_or_queue_mermaid,
 };
 use crate::selection::SelectionRenderContext;
+use crate::stream_fade::{StreamFadeParams, StreamFadeSpec};
 
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
 
@@ -901,6 +902,8 @@ pub struct MarkdownRenderContext<'a> {
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub mermaid_code_blocks: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
+    pub stream_fade: Option<StreamFadeParams>,
+    pub stable_block_count: usize,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
     pub on_toggle_mermaid_code: Option<CodeBlockActionHandler>,
@@ -928,7 +931,17 @@ pub fn render_markdown_blocks(
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.iter().enumerate() {
-        column = column.child(render_markdown_block(block, idx, ctx, theme, pending, cx));
+        let block_fade = ctx.stream_fade.map(|params| {
+            if idx < ctx.stable_block_count {
+                params.with_animate_initial(false)
+            } else {
+                params
+            }
+        });
+
+        column = column.child(render_markdown_block(
+            block, idx, block_fade, ctx, theme, pending, cx,
+        ));
     }
 
     column.into_any_element()
@@ -937,6 +950,7 @@ pub fn render_markdown_blocks(
 fn render_markdown_block(
     block: &MarkdownBlock,
     block_idx: usize,
+    fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending: &mut MarkdownPendingRequests<'_>,
@@ -961,7 +975,7 @@ fn render_markdown_block(
                 .line_height(px(font_size * 1.4))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
-                .child(render_selectable_spans(spans, ctx, theme))
+                .child(render_selectable_spans(spans, fade, ctx, theme))
                 .into_any_element()
         }
         MarkdownBlock::Paragraph(spans) => div()
@@ -969,7 +983,7 @@ fn render_markdown_block(
             .text_size(px(chat_size))
             .line_height(chat_line_height)
             .text_color(theme.fg_primary)
-            .child(render_selectable_spans(spans, ctx, theme))
+            .child(render_selectable_spans(spans, fade, ctx, theme))
             .into_any_element(),
         MarkdownBlock::CodeBlock {
             language,
@@ -986,6 +1000,7 @@ fn render_markdown_block(
                     *line_count,
                     *is_closed,
                     block_idx,
+                    fade,
                     ctx,
                     theme,
                     pending.highlights,
@@ -1043,7 +1058,7 @@ fn render_markdown_block(
                             .text_size(px(chat_size))
                             .line_height(chat_line_height)
                             .text_color(theme.fg_primary)
-                            .child(render_selectable_spans(&item.spans, ctx, theme)),
+                            .child(render_selectable_spans(&item.spans, fade, ctx, theme)),
                     );
                 }
 
@@ -1051,6 +1066,7 @@ fn render_markdown_block(
                     body = body.child(render_markdown_block(
                         child,
                         block_idx * 31 + item_idx * 7 + child_idx + 1,
+                        fade,
                         ctx,
                         theme,
                         pending,
@@ -1086,6 +1102,7 @@ fn render_markdown_block(
                 inner = inner.child(render_markdown_block(
                     child,
                     block_idx * 17 + idx + 1,
+                    fade,
                     ctx,
                     theme,
                     pending,
@@ -1095,7 +1112,7 @@ fn render_markdown_block(
 
             inner.into_any_element()
         }
-        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, ctx, theme),
+        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, fade, ctx, theme),
         MarkdownBlock::Image { alt, src } => {
             render_markdown_image(alt, src, block_idx, ctx, theme, pending.images, cx)
         }
@@ -1228,13 +1245,20 @@ fn render_markdown_image(
 
 fn render_selectable_spans(
     spans: &StyledSpans,
+    fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
 ) -> AnyElement {
-    let styled = render_styled_spans(spans, theme);
+    let base_highlights = build_span_highlights(spans, theme);
 
     let Some(sel_ctx) = ctx.selection else {
-        return styled.into_any_element();
+        return if base_highlights.is_empty() {
+            StyledText::new(spans.text.clone()).into_any_element()
+        } else {
+            StyledText::new(spans.text.clone())
+                .with_highlights(base_highlights)
+                .into_any_element()
+        };
     };
 
     let links: Vec<(Range<usize>, SharedString)> = spans
@@ -1247,16 +1271,25 @@ fn render_selectable_spans(
         .collect();
 
     sel_ctx
-        .wrap_text(styled, spans.text.clone(), links, None)
+        .wrap_streaming_text(
+            spans.text.clone(),
+            base_highlights,
+            links,
+            None,
+            fade.map(StreamFadeSpec::Auto),
+        )
         .into_any_element()
 }
 
-fn render_styled_spans(spans: &StyledSpans, theme: &Theme) -> StyledText {
+fn build_span_highlights(
+    spans: &StyledSpans,
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
     if spans.runs.is_empty() {
-        return StyledText::new(spans.text.clone());
+        return Vec::new();
     }
 
-    let highlights: Vec<(Range<usize>, HighlightStyle)> = spans
+    spans
         .runs
         .iter()
         .map(|run| {
@@ -1301,9 +1334,7 @@ fn render_styled_spans(spans: &StyledSpans, theme: &Theme) -> StyledText {
 
             (run.range.clone(), style)
         })
-        .collect();
-
-    StyledText::new(spans.text.clone()).with_highlights(highlights)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1313,6 +1344,7 @@ fn render_code_block(
     line_count: usize,
     is_closed: bool,
     block_idx: usize,
+    fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
@@ -1352,19 +1384,28 @@ fn render_code_block(
         pending_highlights,
     );
 
-    let code_styled = match highlighted_runs {
-        Some(runs) if !runs.is_empty() => {
-            StyledText::new(visible_code.clone()).with_highlights(runs.iter().cloned())
-        }
-        _ => StyledText::new(visible_code.clone()),
-    };
+    let base_highlights: Vec<(Range<usize>, HighlightStyle)> = highlighted_runs
+        .map(|runs| runs.as_ref().clone())
+        .unwrap_or_default();
+
+    let code_fade = (hidden_lines == 0).then_some(fade).flatten();
 
     let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
         sel_ctx
-            .wrap_text(code_styled, visible_code, Vec::new(), language.cloned())
+            .wrap_streaming_text(
+                visible_code,
+                base_highlights,
+                Vec::new(),
+                language.cloned(),
+                code_fade.map(StreamFadeSpec::Auto),
+            )
             .into_any_element()
+    } else if base_highlights.is_empty() {
+        StyledText::new(visible_code).into_any_element()
     } else {
-        code_styled.into_any_element()
+        StyledText::new(visible_code)
+            .with_highlights(base_highlights)
+            .into_any_element()
     };
 
     let hover_bg = theme.bg_control_hover;
@@ -2047,6 +2088,7 @@ fn render_code_body_section(
 fn render_table(
     headers: &[StyledSpans],
     rows: &[Vec<StyledSpans>],
+    fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
 ) -> AnyElement {
@@ -2077,7 +2119,7 @@ fn render_table(
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.fg_primary)
-                    .child(render_selectable_spans(cell, ctx, theme)),
+                    .child(render_selectable_spans(cell, fade, ctx, theme)),
             );
         }
 
@@ -2100,7 +2142,7 @@ fn render_table(
                     .py(px(7.0))
                     .text_size(px(13.0))
                     .text_color(theme.fg_primary)
-                    .child(render_selectable_spans(cell, ctx, theme)),
+                    .child(render_selectable_spans(cell, fade, ctx, theme)),
             );
         }
 

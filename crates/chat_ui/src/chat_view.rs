@@ -1,11 +1,11 @@
 //! Virtualized conversation transcript pane backed by a single GPUI `ListState`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -55,6 +55,7 @@ use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuCallbacks, render_link_menu,
     render_selection_menu,
 };
+use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState, StreamFadeLookup};
 use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
@@ -229,6 +230,7 @@ pub struct ChatView {
     expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
     mermaid_code_blocks: HashSet<SharedString>,
+    stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
     plan_docked: bool,
@@ -361,6 +363,7 @@ impl ChatView {
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
             mermaid_code_blocks: HashSet::new(),
+            stream_fade_items: HashMap::new(),
             hovered_message_row: None,
             show_scroll_to_bottom: false,
             plan_docked: false,
@@ -407,6 +410,90 @@ impl ChatView {
 
     pub fn items(&self) -> &[TranscriptItem] {
         &self.items
+    }
+
+    pub fn registered_min_fade_alpha(&self, row_key_prefix: &str) -> Option<f32> {
+        self.selection_registry
+            .borrow()
+            .segments()
+            .iter()
+            .filter(|seg| seg.id.row_key.as_ref().starts_with(row_key_prefix))
+            .filter_map(|seg| seg.min_fade_alpha)
+            .reduce(f32::min)
+    }
+
+    fn prune_expired_stream_fades(&mut self, now: Instant) {
+        self.stream_fade_items.retain(|_, state| {
+            !matches!(state, StreamFadeItemState::SettlingUntil(deadline) if now >= *deadline)
+        });
+    }
+
+    fn mark_item_streaming(
+        &mut self,
+        item_id: &TranscriptItemId,
+        duration_ms: u64,
+        upgrade_animate_initial: bool,
+    ) {
+        if duration_ms == 0 {
+            return;
+        }
+
+        match self.stream_fade_items.get_mut(item_id) {
+            Some(StreamFadeItemState::Streaming { animate_initial }) => {
+                if upgrade_animate_initial {
+                    *animate_initial = true;
+                }
+            }
+            Some(slot) => {
+                *slot = StreamFadeItemState::Streaming {
+                    animate_initial: true,
+                };
+            }
+            None => {
+                self.stream_fade_items.insert(
+                    item_id.clone(),
+                    StreamFadeItemState::Streaming {
+                        animate_initial: true,
+                    },
+                );
+            }
+        }
+    }
+
+    fn mark_item_settling(&mut self, item_id: &TranscriptItemId, now: Instant, duration_ms: u64) {
+        if duration_ms == 0 {
+            self.stream_fade_items.remove(item_id);
+
+            return;
+        }
+
+        if matches!(
+            self.stream_fade_items.get(item_id),
+            Some(StreamFadeItemState::Streaming { .. })
+        ) {
+            let deadline = now + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
+
+            self.stream_fade_items.insert(
+                item_id.clone(),
+                StreamFadeItemState::SettlingUntil(deadline),
+            );
+        }
+    }
+
+    fn settle_all_streaming_fades(&mut self, now: Instant, duration_ms: u64) {
+        if duration_ms == 0 {
+            self.stream_fade_items.clear();
+
+            return;
+        }
+
+        let deadline = now + Duration::from_millis(duration_ms + STREAM_FADE_SETTLE_GRACE_MS);
+
+        for state in self.stream_fade_items.values_mut() {
+            if matches!(state, StreamFadeItemState::Streaming { .. }) {
+                *state = StreamFadeItemState::SettlingUntil(deadline);
+            }
+        }
     }
 
     pub fn row_count(&self) -> usize {
@@ -1454,6 +1541,30 @@ impl ChatView {
         self.hovered_message_row = None;
         self.loading_older_history = false;
 
+        self.stream_fade_items.clear();
+
+        for item in &self.items {
+            match item {
+                TranscriptItem::AssistantMessage(msg) if msg.streaming => {
+                    self.stream_fade_items.insert(
+                        msg.id.clone(),
+                        StreamFadeItemState::Streaming {
+                            animate_initial: false,
+                        },
+                    );
+                }
+                TranscriptItem::Thought(thought) if thought.streaming => {
+                    self.stream_fade_items.insert(
+                        thought.id.clone(),
+                        StreamFadeItemState::Streaming {
+                            animate_initial: false,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+
         if let Some(started) = self.slots.active_turn_started_at_ms {
             let latest_turn = self.items.last().map_or(1, TranscriptItem::turn);
 
@@ -1526,6 +1637,15 @@ impl ChatView {
         let mut minimap_turns_dirty = false;
 
         let now = now_ms();
+        let fade_now = cx.background_executor().now();
+
+        let fade_duration_ms = if cx.reduce_motion() {
+            0
+        } else {
+            cx.theme().motion.stream_fade_ms
+        };
+
+        self.prune_expired_stream_fades(fade_now);
 
         for patch in patches {
             if patch.chat_id != self.chat_id {
@@ -1545,6 +1665,8 @@ impl ChatView {
             for op in &patch.ops {
                 match op {
                     ViewOp::AppendText { item_id, delta } => {
+                        let mut appended_stream = false;
+
                         if let Some(item) = self
                             .items
                             .iter_mut()
@@ -1556,6 +1678,7 @@ impl ChatView {
                                     msg.text.push_str(delta);
 
                                     summary.items_changed = true;
+                                    appended_stream = true;
 
                                     if self
                                         .minimap_turns
@@ -1572,14 +1695,21 @@ impl ChatView {
                                     thought.text.push_str(delta);
 
                                     summary.items_changed = true;
+                                    appended_stream = true;
 
                                     self.metrics_tracker.on_stream_delta(delta.len(), now);
                                 }
                                 _ => {}
                             }
                         }
+
+                        if appended_stream {
+                            self.mark_item_streaming(item_id, fade_duration_ms, true);
+                        }
                     }
                     ViewOp::SetStreaming { item_id, streaming } => {
+                        let mut changed_stream_state = false;
+
                         if let Some(item) = self
                             .items
                             .iter_mut()
@@ -1592,6 +1722,7 @@ impl ChatView {
                                 {
                                     msg.streaming = *streaming;
                                     summary.items_changed = true;
+                                    changed_stream_state = true;
 
                                     if !*streaming {
                                         minimap_turns_dirty = true;
@@ -1602,8 +1733,17 @@ impl ChatView {
                                 {
                                     thought.streaming = *streaming;
                                     summary.items_changed = true;
+                                    changed_stream_state = true;
                                 }
                                 _ => {}
+                            }
+                        }
+
+                        if changed_stream_state {
+                            if *streaming {
+                                self.mark_item_streaming(item_id, fade_duration_ms, false);
+                            } else {
+                                self.mark_item_settling(item_id, fade_now, fade_duration_ms);
                             }
                         }
                     }
@@ -1624,13 +1764,47 @@ impl ChatView {
                                         turn_settled_at = Some(status.ended_at_ms);
                                         self.pending_status_label = None;
                                         self.optimistic_turn_started_at_ms = None;
+
+                                        self.settle_all_streaming_fades(fade_now, fade_duration_ms);
                                     }
                                     TranscriptItem::UserMessage(user) => {
                                         self.clear_acknowledged_pending(&user.text);
                                     }
-                                    TranscriptItem::AssistantMessage(_)
-                                    | TranscriptItem::Thought(_)
-                                    | TranscriptItem::ToolCall(_) => {
+                                    TranscriptItem::AssistantMessage(msg) => {
+                                        self.pending_status_label = None;
+
+                                        if msg.streaming {
+                                            self.mark_item_streaming(
+                                                &msg.id,
+                                                fade_duration_ms,
+                                                false,
+                                            );
+                                        } else {
+                                            self.mark_item_settling(
+                                                &msg.id,
+                                                fade_now,
+                                                fade_duration_ms,
+                                            );
+                                        }
+                                    }
+                                    TranscriptItem::Thought(thought) => {
+                                        self.pending_status_label = None;
+
+                                        if thought.streaming {
+                                            self.mark_item_streaming(
+                                                &thought.id,
+                                                fade_duration_ms,
+                                                false,
+                                            );
+                                        } else {
+                                            self.mark_item_settling(
+                                                &thought.id,
+                                                fade_now,
+                                                fade_duration_ms,
+                                            );
+                                        }
+                                    }
+                                    TranscriptItem::ToolCall(_) => {
                                         self.pending_status_label = None;
                                     }
                                     _ => {}
@@ -2165,6 +2339,20 @@ impl ChatView {
         let active_target = self.active_action_target();
         let selection_bg = cx.theme().accent.opacity(0.24);
 
+        let fade_duration_ms = if cx.reduce_motion() {
+            0
+        } else {
+            cx.theme().motion.stream_fade_ms
+        };
+
+        let fade_lookup = (!self.stream_fade_items.is_empty() && fade_duration_ms > 0).then(|| {
+            StreamFadeLookup {
+                items: &self.stream_fade_items,
+                now: cx.background_executor().now(),
+                duration_ms: fade_duration_ms,
+            }
+        });
+
         let sel_ctx = SelectionRenderContext::new(
             row.key().clone(),
             index,
@@ -2301,6 +2489,9 @@ impl ChatView {
                     expanded_code_blocks: &self.expanded_code_blocks,
                     mermaid_code_blocks: &self.mermaid_code_blocks,
                     selection: Some(&sel_ctx),
+                    stream_fade: fade_lookup
+                        .and_then(|lookup| lookup.params_for(&assistant.item_id)),
+                    stable_block_count: assistant.stable_block_count,
                     on_copy_code: Some(Rc::new(move |code, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::CopyText(code));
@@ -2383,6 +2574,7 @@ impl ChatView {
                     expanded_steps: &self.expanded_tool_steps,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
                     selection: Some(&sel_ctx),
+                    stream_fade: fade_lookup,
                     on_toggle_group: Some(Rc::new(move |key, _window, cx| {
                         entity_group.update(cx, |this, cx| {
                             this.toggle_work_group(key, cx);

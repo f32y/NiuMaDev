@@ -38,6 +38,7 @@ pub struct AssistantRow {
     pub turn: u32,
     pub raw_text: SharedString,
     pub blocks: Arc<Vec<MarkdownBlock>>,
+    pub stable_block_count: usize,
     pub images: Vec<BlobRef>,
     pub streaming: bool,
     pub created_at_ms: u64,
@@ -53,6 +54,7 @@ pub struct WorkPreviewLine {
 pub enum WorkStep {
     Thought {
         id: SharedString,
+        item_id: TranscriptItemId,
         text: SharedString,
     },
     Command {
@@ -807,7 +809,7 @@ impl TranscriptGrouper {
             };
         }
 
-        let blocks = if msg.streaming {
+        let (blocks, stable_block_count) = if msg.streaming {
             self.parse_streaming_assistant_blocks(&msg.id, &msg.text)
         } else {
             if self
@@ -818,7 +820,10 @@ impl TranscriptGrouper {
                 self.stream_cache = None;
             }
 
-            parse_markdown_blocks(&msg.text, false)
+            let parsed = parse_markdown_blocks(&msg.text, false);
+            let count = parsed.len();
+
+            (parsed, count)
         };
 
         let row = Arc::new(PreparedRow::AssistantMarkdown(AssistantRow {
@@ -827,6 +832,7 @@ impl TranscriptGrouper {
             turn: msg.turn,
             raw_text: SharedString::from(msg.text.clone()),
             blocks: Arc::new(blocks),
+            stable_block_count,
             images: msg.images.clone().unwrap_or_default(),
             streaming: msg.streaming,
             created_at_ms: msg.created_at_ms,
@@ -843,7 +849,7 @@ impl TranscriptGrouper {
         &mut self,
         item_id: &TranscriptItemId,
         text: &str,
-    ) -> Vec<MarkdownBlock> {
+    ) -> (Vec<MarkdownBlock>, usize) {
         let reuse = self.stream_cache.as_ref().is_some_and(|cache| {
             cache.item_id == *item_id && text.len() >= cache.stable_prefix_len
         });
@@ -857,6 +863,7 @@ impl TranscriptGrouper {
                 Vec::new()
             };
 
+            let stable_count = prefix_blocks.len();
             let tail_blocks = parse_markdown_blocks(&text[split..], true);
 
             let mut combined = Vec::with_capacity(prefix_blocks.len() + tail_blocks.len());
@@ -870,7 +877,7 @@ impl TranscriptGrouper {
                 prefix_blocks,
             });
 
-            return combined;
+            return (combined, stable_count);
         }
 
         let cache = self
@@ -891,6 +898,7 @@ impl TranscriptGrouper {
             cache.stable_prefix_len += additional_split;
         }
 
+        let stable_count = cache.prefix_blocks.len();
         let tail = &text[cache.stable_prefix_len..];
         let tail_blocks = parse_markdown_blocks(tail, true);
 
@@ -899,7 +907,7 @@ impl TranscriptGrouper {
         combined.extend(cache.prefix_blocks.iter().cloned());
         combined.extend(tail_blocks);
 
-        combined
+        (combined, stable_count)
     }
 }
 
@@ -1409,6 +1417,7 @@ fn build_semantic_groups(group_key: &str, slice: &[TranscriptItem]) -> Vec<Seman
                             "{group_key}-thought-{}",
                             thought.id.as_str()
                         )),
+                        item_id: thought.id.clone(),
                         text: SharedString::from(thought.text.trim().to_string()),
                     });
                 }
