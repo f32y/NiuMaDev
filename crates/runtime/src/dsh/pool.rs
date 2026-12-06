@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -15,9 +16,10 @@ use tokio::time::{sleep, timeout};
 
 use crate::agent_client::BoxFuture;
 use crate::dsh::normalize::{
-    DshModelCatalog, DshPermissionCatalog, build_dsh_patch_spec, build_dsh_web_cli_args,
-    parse_dsh_launch_url_line, parse_dsh_model_catalog, parse_dsh_permission_catalog,
-    remove_dsh_patch_file, write_dsh_patch_file,
+    DSH_DEFAULT_COMMAND, DshModelCatalog, DshPermissionCatalog, build_dsh_patch_spec,
+    build_dsh_web_cli_args, ensure_npx_yes_arg, is_dsh_auth_error, is_dsh_js_entrypoint,
+    parse_dsh_command_line, parse_dsh_launch_url_line, parse_dsh_model_catalog,
+    parse_dsh_permission_catalog, remove_dsh_patch_file, write_dsh_patch_file,
 };
 use crate::dsh::transport::{
     DEFAULT_DSH_HTTP_TIMEOUT, DshRpcClient, DshRpcError, DshStreamEvent, DshStreamHandle,
@@ -29,6 +31,7 @@ use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLau
 
 pub const DEFAULT_DSH_IDLE_SHUTDOWN: Duration = Duration::from_secs(45);
 pub const DEFAULT_DSH_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+pub const DEFAULT_DSH_NPX_STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 const STREAM_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -163,27 +166,62 @@ impl DshServerConnector for ProcessDshConnector {
 
             let patch_path = write_dsh_patch_file(&patch_spec.yaml, None)?;
 
-            let binary = if cfg.key.binary_path.trim().is_empty() {
-                "dsh"
+            let raw_command = if cfg.key.binary_path.trim().is_empty() {
+                DSH_DEFAULT_COMMAND
             } else {
                 cfg.key.binary_path.trim()
             };
 
-            let resolved = LoginShellEnv::resolve_executable(binary, &env)
-                .unwrap_or_else(|| PathBuf::from(binary));
+            let parsed = parse_dsh_command_line(raw_command);
 
-            let cli_args = build_dsh_web_cli_args(Some(&patch_path), &cfg.key.extra_args);
-
-            let (program, final_args) = if let Some((node_bin, script_path)) =
-                LoginShellEnv::unwrap_windows_npm_shim(&resolved)
-            {
-                let mut wrapped = vec![script_path.to_string_lossy().to_string()];
-
-                wrapped.extend(cli_args);
-
-                (node_bin, wrapped)
+            let prefix_args = if parsed.is_npx {
+                ensure_npx_yes_arg(&parsed.prefix_args)
             } else {
-                (resolved, cli_args)
+                parsed.prefix_args.clone()
+            };
+
+            if parsed.is_npx {
+                env.entry("npm_config_yes".to_string())
+                    .or_insert_with(|| "true".to_string());
+            }
+
+            let resolved_opt = if is_dsh_js_entrypoint(&parsed.executable)
+                && Path::new(&parsed.executable).exists()
+            {
+                Some(PathBuf::from(&parsed.executable))
+            } else {
+                LoginShellEnv::resolve_executable(&parsed.executable, &env)
+            };
+
+            let Some(resolved) = resolved_opt else {
+                remove_dsh_patch_file(&patch_path);
+
+                let hint = if parsed.is_npx {
+                    "Install Node.js/npm (for npx) or set an executable path in Settings -> Providers."
+                } else {
+                    "Install @deepseek-ai/dsh or set the command in Settings -> Providers."
+                };
+
+                let missing = if parsed.executable.is_empty() {
+                    raw_command
+                } else {
+                    parsed.executable.as_str()
+                };
+
+                return Err(RuntimeError::not_found(format!(
+                    "DeepSeek Harness command \"{missing}\" could not be found. {hint}"
+                )));
+            };
+
+            let web_cli_args = build_dsh_web_cli_args(Some(&patch_path), &cfg.key.extra_args);
+
+            let (program, final_args) =
+                build_dsh_spawn_program_and_args(&resolved, &prefix_args, &web_cli_args, &env);
+
+            let startup_timeout = if parsed.is_npx {
+                cfg.startup_timeout.max(DEFAULT_DSH_NPX_STARTUP_TIMEOUT)
+            } else {
+                cfg.startup_timeout
             };
 
             let spawned = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -205,7 +243,7 @@ impl DshServerConnector for ProcessDshConnector {
 
             let mut reader = BufReader::new(stdout);
 
-            let launch_url_result = timeout(cfg.startup_timeout, async {
+            let launch_url_result = timeout(startup_timeout, async {
                 let mut line = String::new();
 
                 loop {
@@ -214,9 +252,21 @@ impl DshServerConnector for ProcessDshConnector {
                     let read = reader.read_line(&mut line).await?;
 
                     if read == 0 {
-                        return Err(RuntimeError::internal(
-                            "DeepSeek Harness exited before printing web launch URL",
-                        ));
+                        let stderr = process.recent_stderr().join("\n");
+
+                        if is_dsh_auth_error(&stderr) {
+                            return Err(RuntimeError::auth_required(stderr));
+                        }
+
+                        let detail = if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {stderr}")
+                        };
+
+                        return Err(RuntimeError::internal(format!(
+                            "DeepSeek Harness exited before printing web launch URL{detail}"
+                        )));
                     }
 
                     if let Some(url) = parse_dsh_launch_url_line(&line) {
@@ -1375,4 +1425,57 @@ fn spawn_disconnect_watcher(
             });
         }
     })
+}
+
+fn build_dsh_spawn_program_and_args(
+    resolved: &Path,
+    prefix_args: &[String],
+    web_cli_args: &[String],
+    env: &BTreeMap<String, String>,
+) -> (PathBuf, Vec<String>) {
+    if let Some((node_bin, script_path)) = LoginShellEnv::unwrap_windows_npm_shim(resolved) {
+        let mut args = Vec::with_capacity(1 + prefix_args.len() + web_cli_args.len());
+
+        args.push(script_path.to_string_lossy().to_string());
+        args.extend(prefix_args.iter().cloned());
+        args.extend(web_cli_args.iter().cloned());
+
+        return (node_bin, args);
+    }
+
+    let canonical = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
+    let canonical_str = canonical.to_string_lossy();
+
+    if is_dsh_js_entrypoint(&canonical_str) {
+        let node_bin = resolve_node_for_dsh_script(resolved, env);
+
+        let mut args = Vec::with_capacity(1 + prefix_args.len() + web_cli_args.len());
+
+        args.push(canonical_str.into_owned());
+        args.extend(prefix_args.iter().cloned());
+        args.extend(web_cli_args.iter().cloned());
+
+        return (node_bin, args);
+    }
+
+    let mut args = Vec::with_capacity(prefix_args.len() + web_cli_args.len());
+
+    args.extend(prefix_args.iter().cloned());
+    args.extend(web_cli_args.iter().cloned());
+
+    (resolved.to_path_buf(), args)
+}
+
+fn resolve_node_for_dsh_script(script_path: &Path, env: &BTreeMap<String, String>) -> PathBuf {
+    if let Some(parent) = script_path.parent() {
+        let sibling_name = if cfg!(windows) { "node.exe" } else { "node" };
+
+        let sibling = parent.join(sibling_name);
+
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+
+    LoginShellEnv::resolve_executable("node", env).unwrap_or_else(|| PathBuf::from("node"))
 }

@@ -21,6 +21,7 @@ use nmt_protocol::provider::{
     PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings,
     ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, is_valid_provider_env_name,
 };
+use nmt_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
 use nmt_runtime::provider_ops::{
     build_command_preview, default_mode_option_for_provider, format_shell_args,
     is_provider_runtime_equal, is_sensitive_env_name, parse_dotenv, parse_shell_args,
@@ -1754,7 +1755,9 @@ impl ProvidersSettingsPanel {
             WizardTemplate::Native(ProviderKind::Antigravity) => ("Antigravity Profile", "agy", ""),
             WizardTemplate::Native(ProviderKind::Claude) => ("Claude Profile", "claude", ""),
             WizardTemplate::Native(ProviderKind::Codex) => ("Codex Profile", "codex", ""),
-            WizardTemplate::Native(ProviderKind::Dsh) => ("DeepSeek Profile", "dsh", ""),
+            WizardTemplate::Native(ProviderKind::Dsh) => {
+                ("DeepSeek Profile", DSH_DEFAULT_COMMAND, "")
+            }
             WizardTemplate::Native(ProviderKind::Acp) => ("Custom ACP", "", ""),
             WizardTemplate::Acp(preset) => (preset.label, preset.default_command, ""),
         };
@@ -4995,7 +4998,7 @@ fn default_command_hint(options: &ProviderOptions) -> &'static str {
         ProviderOptions::Antigravity(_) => "agy",
         ProviderOptions::Claude(_) => "claude",
         ProviderOptions::Codex(_) => "codex",
-        ProviderOptions::Dsh(_) => "dsh",
+        ProviderOptions::Dsh(_) => DSH_DEFAULT_COMMAND,
         ProviderOptions::Acp(opts) => opts
             .preset
             .as_deref()

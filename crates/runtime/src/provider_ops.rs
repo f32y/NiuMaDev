@@ -21,7 +21,9 @@ use crate::codex::normalize::{
     CodexModelDescriptor,
 };
 use crate::dsh::normalize::{
-    DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, DshModelCatalog,
+    DSH_BYPASS_MODE_ID, DSH_DEFAULT_COMMAND, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID,
+    DshModelCatalog, build_dsh_web_cli_args, ensure_npx_yes_arg,
+    extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::login_env::LoginShellEnv;
 
@@ -181,17 +183,23 @@ pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<Strin
             (cmd, args)
         }
         ProviderOptions::Dsh(opts) => {
-            let cmd = if opts.binary_path.trim().is_empty() {
-                "dsh".to_string()
+            let raw = if opts.binary_path.trim().is_empty() {
+                DSH_DEFAULT_COMMAND
             } else {
-                opts.binary_path.trim().to_string()
+                opts.binary_path.trim()
             };
 
-            let mut args = vec!["--profile".to_string(), "web".to_string()];
+            let parsed = parse_dsh_command_line(raw);
 
-            args.extend(opts.extra_args.iter().cloned());
+            let mut args = if parsed.is_npx {
+                ensure_npx_yes_arg(&parsed.prefix_args)
+            } else {
+                parsed.prefix_args
+            };
 
-            (cmd, args)
+            args.extend(build_dsh_web_cli_args(None, &opts.extra_args));
+
+            (parsed.executable, args)
         }
         ProviderOptions::Acp(opts) => {
             let preset = opts
@@ -644,6 +652,65 @@ pub async fn verify_provider_draft(
 
     apply_resolved_env(&mut full_env, &resolved_env);
     apply_driver_dir_env(&mut full_env, &provider.options);
+
+    if let ProviderOptions::Dsh(opts) = &provider.options {
+        let raw = if opts.binary_path.trim().is_empty() {
+            DSH_DEFAULT_COMMAND
+        } else {
+            opts.binary_path.trim()
+        };
+
+        let parsed = parse_dsh_command_line(raw);
+
+        if parsed.executable.is_empty() {
+            return ProviderStatusSnapshot {
+                provider_id: provider.id.clone(),
+                status: ProviderStatusState::Error,
+                installed: false,
+                resolved_path: None,
+                version: None,
+                checked_at_ms,
+                error: Some("Command path cannot be empty".to_string()),
+                discovered_models: None,
+            };
+        }
+
+        let Some(resolved_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
+        else {
+            return ProviderStatusSnapshot {
+                provider_id: provider.id.clone(),
+                status: ProviderStatusState::NotFound,
+                installed: false,
+                resolved_path: None,
+                version: None,
+                checked_at_ms,
+                error: Some(format!(
+                    "Executable '{}' was not found in PATH",
+                    parsed.executable
+                )),
+                discovered_models: None,
+            };
+        };
+
+        let resolved_display = resolved_path.to_string_lossy().into_owned();
+
+        if parsed.is_npx {
+            let prefix_args = ensure_npx_yes_arg(&parsed.prefix_args);
+
+            if let Some(pinned) = extract_pinned_dsh_package_version(&prefix_args) {
+                return ProviderStatusSnapshot {
+                    provider_id: provider.id.clone(),
+                    status: ProviderStatusState::Ready,
+                    installed: true,
+                    resolved_path: Some(resolved_display),
+                    version: Some(pinned),
+                    checked_at_ms,
+                    error: None,
+                    discovered_models: None,
+                };
+            }
+        }
+    }
 
     let (raw_command, _) = resolve_provider_command(&provider.options);
 
