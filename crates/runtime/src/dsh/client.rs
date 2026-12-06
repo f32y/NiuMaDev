@@ -617,7 +617,15 @@ impl AgentClient for DshClient {
                 .to_string();
 
             self.bind_session_route(&session_id);
-            self.attach_follow_stream(&session_id).await?;
+
+            if let Err(error) = self.attach_follow_stream(&session_id).await {
+                self.server
+                    .unregister_session(&session_id, self.subscriber_id);
+
+                self.state.lock().active_session_id = None;
+
+                return Err(error);
+            }
 
             let commands = self.fetch_commands_and_skills(&session_id).await;
             let config_options = build_dsh_config_options(&self.state.lock().config);
@@ -703,7 +711,15 @@ impl AgentClient for DshClient {
                 .to_string();
 
             self.bind_session_route(&session_id);
-            self.attach_follow_stream(&session_id).await?;
+
+            if let Err(error) = self.attach_follow_stream(&session_id).await {
+                self.server
+                    .unregister_session(&session_id, self.subscriber_id);
+
+                self.state.lock().active_session_id = None;
+
+                return Err(error);
+            }
 
             let commands = self.fetch_commands_and_skills(&session_id).await;
             let config_options = build_dsh_config_options(&self.state.lock().config);

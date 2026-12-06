@@ -1037,7 +1037,19 @@ impl AppStore {
         source_chat_id: &ChatId,
         cx: &mut Context<Self>,
     ) -> Result<ChatSummary> {
-        let forked = self.bridge.fork_local_chat(source_chat_id, None)?;
+        self.fork_chat_from_turn(source_chat_id, None, cx)
+    }
+
+    pub fn fork_chat_from_turn(
+        &mut self,
+        source_chat_id: &ChatId,
+        up_to_turn: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        let forked = self
+            .bridge
+            .fork_local_chat(source_chat_id, None, up_to_turn)?;
+
         let summary = ChatSummary::from(forked);
 
         self.chats.insert(0, summary.clone());

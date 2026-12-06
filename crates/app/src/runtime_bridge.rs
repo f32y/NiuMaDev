@@ -31,6 +31,7 @@ use nmt_runtime::active_chat::ActiveChat;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
+    fork_local_chat_in_db,
 };
 use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
@@ -882,61 +883,20 @@ impl RuntimeBridge {
         &self,
         source_chat_id: &ChatId,
         title: Option<String>,
+        up_to_turn: Option<u32>,
     ) -> Result<ChatRecord> {
         if let Some(runtime) = self.runtime() {
-            if let Some(active) = runtime.get_active_chat(source_chat_id) {
-                active.checkpoint_to_storage();
-            }
-
-            return Ok(runtime.fork_local_chat(source_chat_id, title)?);
+            return Ok(runtime.fork_local_chat(source_chat_id, title, up_to_turn)?);
         }
 
         let db = self.inner.db.lock();
 
-        let source = db
-            .get_chat(source_chat_id)?
-            .context("source chat not found")?;
-
-        let now = now_ms();
-        let chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-        let resolved_title = title
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{} (Fork)", source.title));
-
-        let record = ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: source.workspace_id,
-            provider_id: source.provider_id,
-            provider_kind: source.provider_kind,
-            backend_id: source.backend_id,
-            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
-            cwd: source.cwd,
-            title: resolved_title,
-            lifecycle: ChatLifecycle::Open,
-            chat_kind: source.chat_kind,
-            parent_chat_id: Some(source_chat_id.clone()),
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: now as i64,
-            last_mode_id: source.last_mode_id,
-            last_model_id: source.last_model_id,
-            last_thought_level: source.last_thought_level,
-            usage: source.usage,
-            plan: source.plan,
-            backend_meta: source.backend_meta,
-            created_at_ms: now,
-            updated_at_ms: now,
-            archived_at_ms: None,
-        };
-
-        db.fork_chat_record(&record, source_chat_id, i64::MAX)?;
-
-        Ok(record)
+        Ok(fork_local_chat_in_db(
+            &db,
+            source_chat_id,
+            title,
+            up_to_turn,
+        )?)
     }
 
     pub fn update_chat_title(&self, chat_id: &ChatId, title: String) -> Result<Option<ChatRecord>> {

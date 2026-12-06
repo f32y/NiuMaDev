@@ -744,21 +744,20 @@ impl WorkspaceView {
                     overlays.open_mermaid_lightbox(request, cx);
                 });
             }
-            ChatViewEvent::ForkTurn { chat_id, .. } => {
-                let result = self
-                    .store
-                    .update(cx, |store, cx| store.fork_chat(chat_id, cx));
+            ChatViewEvent::ForkTurn {
+                chat_id,
+                turn,
+                preview,
+                is_latest_turn,
+            } => {
+                let chat_id = chat_id.clone();
+                let turn = *turn;
+                let preview = preview.clone();
+                let is_latest_turn = *is_latest_turn;
 
-                if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Fork failed",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
-                }
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.confirm_fork_turn(chat_id, turn, preview, is_latest_turn, cx);
+                });
             }
             ChatViewEvent::LoadOlderHistory {
                 chat_id,

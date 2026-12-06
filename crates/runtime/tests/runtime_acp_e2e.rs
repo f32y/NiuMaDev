@@ -30,6 +30,7 @@ use nmt_runtime::builtin_mcp::{
     MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
 };
 use nmt_runtime::error::RuntimeError;
+use nmt_runtime::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
 use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::managed_process::{
     DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
@@ -56,6 +57,9 @@ struct FakeAgentState {
     cancel_waiters: HashMap<String, oneshot::Sender<()>>,
     last_mode: Option<String>,
     last_config: Option<(String, String)>,
+    supports_fork: bool,
+    fail_fork: bool,
+    fork_requests: Vec<String>,
 }
 
 impl FakeAgentState {
@@ -66,6 +70,9 @@ impl FakeAgentState {
             cancel_waiters: HashMap::new(),
             last_mode: None,
             last_config: None,
+            supports_fork: true,
+            fail_fork: false,
+            fork_requests: Vec::new(),
         }
     }
 }
@@ -124,6 +131,7 @@ where
 {
     let transport = ByteStreams::new(outgoing.compat_write(), incoming.compat());
 
+    let init_state = Arc::clone(&state);
     let new_state = Arc::clone(&state);
     let resume_state = Arc::clone(&state);
     let fork_state = Arc::clone(&state);
@@ -143,10 +151,15 @@ where
                         .prompt_capabilities(acp::PromptCapabilities::new().image(true))
                         .mcp_capabilities(acp::McpCapabilities::new().http(true));
 
-                    caps.session_capabilities = acp::SessionCapabilities::new()
+                    let mut session_caps = acp::SessionCapabilities::new()
                         .resume(acp::SessionResumeCapabilities::new())
-                        .fork(acp::SessionForkCapabilities::new())
                         .list(acp::SessionListCapabilities::new());
+
+                    if init_state.lock().supports_fork {
+                        session_caps = session_caps.fork(acp::SessionForkCapabilities::new());
+                    }
+
+                    caps.session_capabilities = session_caps;
 
                     responder.respond(
                         acp::InitializeResponse::new(init.protocol_version)
@@ -200,19 +213,30 @@ where
             )
             .on_receive_request(
                 async move |req: acp::ForkSessionRequest, responder, _conn| {
-                    let forked_id = {
+                    let result = {
                         let mut guard = fork_state.lock();
 
-                        let id = format!("ext-fork-{}", guard.next_session_num);
+                        guard.fork_requests.push(req.session_id.0.to_string());
 
-                        guard.next_session_num += 1;
+                        if guard.fail_fork {
+                            Err(AcpError::new(-32001, "Simulated native fork failure"))
+                        } else {
+                            let id = format!("ext-fork-{}", guard.next_session_num);
 
-                        capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
+                            guard.next_session_num += 1;
 
-                        id
+                            capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
+
+                            Ok(id)
+                        }
                     };
 
-                    responder.respond(acp::ForkSessionResponse::new(forked_id))
+                    match result {
+                        Ok(forked_id) => {
+                            responder.respond(acp::ForkSessionResponse::new(forked_id))
+                        }
+                        Err(error) => responder.respond_with_error(error),
+                    }
                 },
                 on_receive_request!(),
             )
@@ -1807,6 +1831,612 @@ fn login_shell_env_resolves_executables_and_windows_cmd_shims() {
     let env_map = LoginShellEnv::resolve();
 
     assert!(!env_map.is_empty());
+}
+
+#[tokio::test]
+async fn fork_local_chat_truncates_by_turn_and_delivers_handoff_once() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Design Spec".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let source_id = chat.chat_id();
+
+    for (expected_turns, prompt) in [
+        (1, "turn_one_goal"),
+        (2, "turn_two_branch_point"),
+        (3, "turn_three_should_be_excluded"),
+    ] {
+        harness
+            .runtime
+            .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
+            .expect("submit source prompt");
+
+        wait_for_turn_count(&chat, expected_turns).await;
+        wait_until_phase(&chat, ChatPhase::Ready).await;
+    }
+
+    // Fork at Turn 2 (middle of 3-turn conversation).
+    let forked_record = harness
+        .runtime
+        .fork_local_chat(&source_id, None, Some(2))
+        .expect("fork at turn 2");
+
+    assert_ne!(forked_record.chat_id, source_id);
+    assert_eq!(forked_record.title, "Design Spec (Fork #2)");
+    assert_eq!(forked_record.parent_chat_id.as_ref(), Some(&source_id));
+    assert_eq!(forked_record.forked_from_turn, Some(2));
+    assert_eq!(forked_record.usage, None);
+
+    let handoff = forked_record
+        .pending_handoff_text
+        .as_deref()
+        .expect("turn fork must generate pending handoff digest");
+
+    assert!(handoff.starts_with(FORK_HANDOFF_OPEN_TAG));
+    assert!(handoff.ends_with(FORK_HANDOFF_CLOSE_TAG));
+    assert!(handoff.contains("turn_one_goal"));
+    assert!(handoff.contains("turn_two_branch_point"));
+    assert!(
+        !handoff.contains("turn_three_should_be_excluded"),
+        "handoff must not leak truncated later turns"
+    );
+
+    // Resuming the forked local chat must keep only Turn 1-2 items.
+    let forked_active = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: forked_record.chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume forked chat");
+
+    let (forked_snap, _) = forked_active.attach(None);
+
+    assert!(
+        forked_snap.items.iter().all(|item| item.turn() <= 2),
+        "forked transcript must contain no items beyond turn 2"
+    );
+    assert!(
+        forked_snap.items.iter().any(|item| item.turn() == 2),
+        "forked transcript must preserve turn 2"
+    );
+
+    // First prompt in forked chat delivers <niuma_fork_context> to the agent while keeping
+    // the displayed UserMessage text clean.
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "explore_option_b".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit first prompt in forked chat");
+
+    wait_for_turn_count(&forked_active, 3).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (after_first, _) = forked_active.attach(None);
+
+    let first_fork_user = after_first
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::UserMessage(msg) if msg.turn == 3 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 3 user message");
+
+    assert_eq!(
+        first_fork_user, "explore_option_b",
+        "displayed user bubble must not contain raw handoff tags"
+    );
+
+    let first_fork_reply = after_first
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 3 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 3 assistant reply");
+
+    assert!(first_fork_reply.contains(FORK_HANDOFF_OPEN_TAG));
+    assert!(first_fork_reply.contains("turn_two_branch_point"));
+    assert!(first_fork_reply.contains("explore_option_b"));
+    assert!(!first_fork_reply.contains("turn_three_should_be_excluded"));
+    assert!(forked_active.pending_handoff_text().is_none());
+
+    // Persisted pending_handoff_text must be cleared in SQLite after turn completion.
+    let reloaded = harness
+        .runtime
+        .db()
+        .lock()
+        .get_chat(&forked_record.chat_id)
+        .expect("load forked chat")
+        .expect("forked chat exists");
+
+    assert!(reloaded.pending_handoff_text.is_none());
+
+    // Second prompt in forked chat must NOT resend <niuma_fork_context>.
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "second_follow_up".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit second prompt in forked chat");
+
+    wait_for_turn_count(&forked_active, 4).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (after_second, _) = forked_active.attach(None);
+
+    let second_fork_reply = after_second
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 4 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 4 assistant reply");
+
+    assert_eq!(second_fork_reply, "echo:second_follow_up");
+
+    assert!(
+        harness.agent_state.lock().fork_requests.is_empty(),
+        "truncated historical fork must not invoke native fork"
+    );
+
+    // Requesting a fork at a non-existent turn 0 fails cleanly instead of producing an empty fork.
+    assert!(
+        harness
+            .runtime
+            .fork_local_chat(&source_id, None, Some(0))
+            .is_err()
+    );
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff() {
+    let harness = setup_test_harness(0).await;
+
+    let source = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Native Fork Source".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create source chat");
+
+    let source_id = source.chat_id();
+    let source_external_id = source.external_chat_id();
+
+    for (prompt, expected_turns) in [("turn_one_goal", 1), ("turn_two_latest", 2)] {
+        harness
+            .runtime
+            .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
+            .expect("submit source prompt");
+
+        wait_for_turn_count(&source, expected_turns).await;
+        wait_until_phase(&source, ChatPhase::Ready).await;
+    }
+
+    let forked_record = harness
+        .runtime
+        .fork_local_chat(&source_id, None, Some(2))
+        .expect("fork at latest turn");
+
+    assert_eq!(forked_record.title, "Native Fork Source (Fork)");
+    assert!(
+        forked_record.pending_handoff_text.is_some(),
+        "local fork should store handoff digest as fallback before attach"
+    );
+
+    // Hydrate dormant ActiveChat first, matching real UI switching to the forked tab.
+    let (_dormant_snap, _rx) = harness
+        .runtime
+        .attach_chat(&forked_record.chat_id, None)
+        .expect("attach dormant forked chat");
+
+    let forked_active = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: forked_record.chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume forked chat via native fork");
+
+    assert_eq!(
+        harness.agent_state.lock().fork_requests,
+        vec![source_external_id.as_str().to_string()]
+    );
+    assert!(
+        forked_active
+            .external_chat_id()
+            .as_str()
+            .starts_with("ext-fork-"),
+        "native fork must bind forked remote session id"
+    );
+    assert!(
+        forked_active.pending_handoff_text().is_none(),
+        "dormant ActiveChat must drop fallback handoff after native fork succeeds"
+    );
+
+    let reloaded = harness
+        .runtime
+        .db()
+        .lock()
+        .get_chat(&forked_record.chat_id)
+        .expect("load forked chat")
+        .expect("forked chat exists");
+
+    assert!(reloaded.pending_handoff_text.is_none());
+    assert!(!reloaded.backend_meta.contains_key("pending_native_fork"));
+
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "continue_natively".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit prompt on natively forked chat");
+
+    wait_for_turn_count(&forked_active, 3).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (snap, _) = forked_active.attach(None);
+
+    let reply = snap
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 3 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 3 assistant reply");
+
+    assert_eq!(
+        reply, "echo:continue_natively",
+        "native fork must not prepend fallback handoff digest"
+    );
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn fork_local_chat_falls_back_to_handoff_when_harness_lacks_fork() {
+    let harness = setup_test_harness(0).await;
+
+    harness.agent_state.lock().supports_fork = false;
+
+    let source = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("No Fork Harness".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create source chat");
+
+    let source_id = source.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &source_id,
+            "initial_context_turn".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit source prompt");
+
+    wait_for_turn_count(&source, 1).await;
+    wait_until_phase(&source, ChatPhase::Ready).await;
+
+    let forked_record = harness
+        .runtime
+        .fork_local_chat(&source_id, None, None)
+        .expect("fork full chat");
+
+    let forked_active = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: forked_record.chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume forked chat without native fork support");
+
+    assert!(harness.agent_state.lock().fork_requests.is_empty());
+    assert!(
+        forked_active
+            .external_chat_id()
+            .as_str()
+            .starts_with("ext-session-")
+    );
+    assert!(forked_active.pending_handoff_text().is_some());
+
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "follow_up_without_native_fork".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit fallback prompt");
+
+    wait_for_turn_count(&forked_active, 2).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (snap, _) = forked_active.attach(None);
+
+    let reply = snap
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 2 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 2 assistant reply");
+
+    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
+    assert!(reply.contains("initial_context_turn"));
+    assert!(reply.contains("follow_up_without_native_fork"));
+    assert!(forked_active.pending_handoff_text().is_none());
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
+    let harness = setup_test_harness(0).await;
+
+    harness.agent_state.lock().fail_fork = true;
+
+    let source = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Failing Native Fork".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create source chat");
+
+    let source_id = source.chat_id();
+    let source_external_id = source.external_chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &source_id,
+            "context_before_failure".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit source prompt");
+
+    wait_for_turn_count(&source, 1).await;
+    wait_until_phase(&source, ChatPhase::Ready).await;
+
+    let forked_record = harness
+        .runtime
+        .fork_local_chat(&source_id, None, None)
+        .expect("fork full chat");
+
+    let _ = harness
+        .runtime
+        .attach_chat(&forked_record.chat_id, None)
+        .expect("attach dormant forked chat");
+
+    let forked_active = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: forked_record.chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume falls back after native fork error");
+
+    assert_eq!(
+        harness.agent_state.lock().fork_requests,
+        vec![source_external_id.as_str().to_string()]
+    );
+    assert!(
+        forked_active
+            .external_chat_id()
+            .as_str()
+            .starts_with("ext-session-")
+    );
+    assert!(forked_active.pending_handoff_text().is_some());
+
+    let reloaded = harness
+        .runtime
+        .db()
+        .lock()
+        .get_chat(&forked_record.chat_id)
+        .expect("load forked chat")
+        .expect("forked chat exists");
+
+    assert!(!reloaded.backend_meta.contains_key("pending_native_fork"));
+    assert!(reloaded.pending_handoff_text.is_some());
+
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "recover_via_handoff".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit recovery prompt");
+
+    wait_for_turn_count(&forked_active, 2).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (snap, _) = forked_active.attach(None);
+
+    let reply = snap
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 2 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 2 assistant reply");
+
+    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
+    assert!(reply.contains("context_before_failure"));
+    assert!(reply.contains("recover_via_handoff"));
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
+    let harness = setup_test_harness(0).await;
+
+    let source = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Diverging Parent".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create source chat");
+
+    let source_id = source.chat_id();
+
+    for (prompt, expected_turns) in [("turn_one_base", 1), ("turn_two_fork_point", 2)] {
+        harness
+            .runtime
+            .submit_prompt(&source_id, prompt.to_string(), Vec::new(), Vec::new())
+            .expect("submit source prompt");
+
+        wait_for_turn_count(&source, expected_turns).await;
+        wait_until_phase(&source, ChatPhase::Ready).await;
+    }
+
+    // Fork at Turn 2 while Turn 2 is the latest turn.
+    let forked_record = harness
+        .runtime
+        .fork_local_chat(&source_id, None, Some(2))
+        .expect("fork at turn 2");
+
+    // Advance the parent chat to Turn 3 before the forked chat sends its first prompt.
+    harness
+        .runtime
+        .submit_prompt(
+            &source_id,
+            "turn_three_parent_only".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit parent turn 3");
+
+    wait_for_turn_count(&source, 3).await;
+    wait_until_phase(&source, ChatPhase::Ready).await;
+
+    // Resuming the forked chat must detect parent divergence and fall back to fresh session + handoff.
+    let forked_active = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: forked_record.chat_id.clone(),
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume forked chat after parent diverged");
+
+    assert!(
+        harness.agent_state.lock().fork_requests.is_empty(),
+        "diverged parent must not be natively forked"
+    );
+    assert!(
+        forked_active
+            .external_chat_id()
+            .as_str()
+            .starts_with("ext-session-")
+    );
+
+    harness
+        .runtime
+        .submit_prompt(
+            &forked_record.chat_id,
+            "branch_without_turn_three".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit forked prompt");
+
+    wait_for_turn_count(&forked_active, 3).await;
+    wait_until_phase(&forked_active, ChatPhase::Ready).await;
+
+    let (snap, _) = forked_active.attach(None);
+
+    let reply = snap
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 3 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 3 assistant reply");
+
+    assert!(reply.contains(FORK_HANDOFF_OPEN_TAG));
+    assert!(reply.contains("turn_two_fork_point"));
+    assert!(
+        !reply.contains("turn_three_parent_only"),
+        "handoff must not include turns added to parent after forking"
+    );
+
+    harness.runtime.shutdown().await;
 }
 
 async fn send_raw_http(port: u16, request: &str) -> u16 {

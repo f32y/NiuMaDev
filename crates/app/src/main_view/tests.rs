@@ -8,7 +8,9 @@ use gpui::{
     WindowAppearance, point, px,
 };
 use gpui_tokio::Tokio;
-use nmt_chat_ui::{MINIMAP_RESTING_MAX_BARS, PreparedRow, clear_mermaid_cache};
+use nmt_chat_ui::{
+    MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
+};
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
@@ -31,6 +33,7 @@ use nmt_runtime::agent_client::{
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
+use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmt_ui::{ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion};
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -2531,11 +2534,13 @@ impl AgentClient for MockCaptureClient {
         let captured = Arc::clone(&self.captured);
 
         Box::pin(async move {
+            let reply = format!("Reply to: {}", submission.text);
+
             captured.lock().push(submission);
 
-            let _ = tx.send(ClientEvent::AssistantTextDelta {
-                delta: "Received attachment and reference.".to_string(),
-            });
+            let _ = tx.send(ClientEvent::AssistantTextDelta { delta: reply });
+
+            sleep(Duration::from_millis(15)).await;
 
             Ok(PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
@@ -5646,4 +5651,289 @@ async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut Test
     assert!(!lightbox.read_with(visual_cx, |lb, _| lb.is_mermaid()));
 
     visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
+}
+
+#[gpui::test]
+async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(MockCaptureFactory {
+            captured: Arc::clone(&captured),
+        })),
+    )
+    .expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("ForkWS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let source_chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            None,
+            Some("Architecture Plan".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    // Run 2 real completed turns through AppRuntime + Composer.
+    for (expected_footers, prompt) in [
+        (1usize, "First turn architecture question"),
+        (2usize, "Second turn deep dive excluded"),
+    ] {
+        composer.update_in(visual_cx, |composer, window, cx| {
+            composer.set_draft_text(prompt, window, cx);
+            composer.submit_current(window, cx);
+        });
+
+        for _ in 0..120 {
+            visual_cx.run_until_parked();
+
+            let footer_count = chat_view.read_with(visual_cx, |pane, _| {
+                pane.rows()
+                    .iter()
+                    .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                    .count()
+            });
+
+            if footer_count >= expected_footers {
+                break;
+            }
+
+            visual_cx
+                .background_executor
+                .timer(Duration::from_millis(15))
+                .await;
+        }
+    }
+
+    visual_cx.run_until_parked();
+
+    let turn_1_footer_key = chat_view.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) if footer.turn == 1 => Some(footer.key.clone()),
+                _ => None,
+            })
+            .expect("turn 1 footer row")
+    });
+
+    // Hover Turn 1 so its quick-action bar fades in and click its Fork button.
+    assert_eq!(turn_1_footer_key.as_ref(), "turn-footer-1");
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            turn_1_footer_key.clone(),
+            MessageActionTarget::AgentTurn(1),
+            true,
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+
+    let fork_btn_bounds = visual_cx
+        .debug_bounds("turn-fork:turn-footer-1")
+        .expect("turn 1 fork button bounds");
+
+    visual_cx.simulate_click(fork_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let cancel_bounds = visual_cx
+        .debug_bounds("confirm-cancel:confirm-fork-turn")
+        .expect("fork confirm cancel button");
+
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-ok:confirm-fork-turn")
+            .is_some(),
+        "fork confirm dialog must appear"
+    );
+
+    // Cancelling must leave the chat list unchanged.
+    visual_cx.simulate_click(cancel_bounds.center(), Modifiers::none());
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("confirm-ok:confirm-fork-turn")
+            .is_none()
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+
+    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 1);
+
+    // Re-hover Turn 1 (clicking Cancel moved pointer away) and confirm Fork from Turn 1.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            turn_1_footer_key.clone(),
+            MessageActionTarget::AgentTurn(1),
+            true,
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("turn-fork:turn-footer-1").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+
+    let fork_btn_bounds = visual_cx
+        .debug_bounds("turn-fork:turn-footer-1")
+        .expect("turn 1 fork button bounds after cancel");
+
+    visual_cx.simulate_click(fork_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let confirm_bounds = visual_cx
+        .debug_bounds("confirm-ok:confirm-fork-turn")
+        .expect("fork confirm ok button");
+
+    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let forked_chat_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("active forked chat id");
+
+    assert_ne!(forked_chat_id, source_chat.chat_id);
+    assert_eq!(store.read_with(visual_cx, |s, _| s.chats().len()), 2);
+
+    let forked_summary = store
+        .read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == forked_chat_id)
+                .cloned()
+        })
+        .expect("forked chat summary");
+
+    assert_eq!(forked_summary.title, "Architecture Plan (Fork #1)");
+
+    let forked_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("forked active chat view")
+    });
+
+    assert!(
+        forked_view.read_with(visual_cx, |pane, _| {
+            !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() <= 1)
+        }),
+        "forked chat view must only hydrate turns 1..=1"
+    );
+
+    // Submit a prompt in the forked chat and verify handoff context reaches the provider.
+    captured.lock().clear();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Try Option B instead", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if !captured.lock().is_empty() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let submissions = captured.lock().clone();
+
+    assert_eq!(submissions.len(), 1);
+    assert!(submissions[0].text.starts_with(FORK_HANDOFF_OPEN_TAG));
+    assert!(
+        submissions[0]
+            .text
+            .contains("First turn architecture question")
+    );
+    assert!(
+        !submissions[0]
+            .text
+            .contains("Second turn deep dive excluded")
+    );
+    assert!(submissions[0].text.ends_with("Try Option B instead"));
 }

@@ -421,9 +421,11 @@ fn render_micro_action_row(
                 }
 
                 let fork_group = SharedString::from(format!("{row_key}-fork-btn"));
+                let fork_selector_key = row_key.clone();
 
                 let mut fork_btn = div()
                     .id(SharedString::from(format!("{row_key}-fork")))
+                    .debug_selector(move || format!("turn-fork:{fork_selector_key}"))
                     .group(fork_group.clone())
                     .flex()
                     .items_center()

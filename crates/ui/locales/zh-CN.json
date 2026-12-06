@@ -28,6 +28,7 @@
     "title_placeholder": "对话标题",
     "rename": "重命名",
     "fork": "创建分支",
+    "forked_toast": "已从第 %{turn} 轮创建分支",
     "hibernate": "休眠释放内存",
     "resume": "恢复对话",
     "delete": "删除",
@@ -188,7 +189,11 @@
     "delete_chat_title": "删除此对话？",
     "delete_chat_message": "将从本地 SQLite 中永久删除“%{title}”及其历史记录。",
     "delete_workspace_title": "移除工作区“%{name}”？",
-    "delete_workspace_message": "仅从 NiumaTerm 中移除该工作区及其保存的对话，不会删除磁盘上的代码文件。"
+    "delete_workspace_message": "仅从 NiumaTerm 中移除该工作区及其保存的对话，不会删除磁盘上的代码文件。",
+    "fork_turn_title": "从第 %{turn} 轮创建分支？",
+    "fork_turn_truncated_message": "将创建新对话，保留第 1-%{turn} 轮内容并截断后续轮次。",
+    "fork_turn_latest_message": "将从第 %{turn} 轮创建新的分支对话继续探讨。",
+    "fork_confirm": "创建分支"
   },
   "settings": {
     "appearance": "外观",

@@ -28,6 +28,7 @@
     "title_placeholder": "Conversation title",
     "rename": "Rename",
     "fork": "Fork Chat",
+    "forked_toast": "Branched from turn %{turn}",
     "hibernate": "Hibernate",
     "resume": "Resume Chat",
     "delete": "Delete",
@@ -188,7 +189,11 @@
     "delete_chat_title": "Delete conversation?",
     "delete_chat_message": "Remove \"%{title}\" and its saved transcript from local SQLite.",
     "delete_workspace_title": "Remove workspace \"%{name}\"?",
-    "delete_workspace_message": "Removes the workspace and its saved conversations from NiumaTerm without deleting files on disk."
+    "delete_workspace_message": "Removes the workspace and its saved conversations from NiumaTerm without deleting files on disk.",
+    "fork_turn_title": "Fork from turn %{turn}?",
+    "fork_turn_truncated_message": "Create a new conversation keeping turns 1-%{turn} and omitting later turns.",
+    "fork_turn_latest_message": "Create a new branch conversation continuing from turn %{turn}.",
+    "fork_confirm": "Fork"
   },
   "settings": {
     "appearance": "Appearance",

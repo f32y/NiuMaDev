@@ -279,6 +279,7 @@ pub struct ConfirmDialog {
     id: SharedString,
     title: SharedString,
     message: SharedString,
+    detail: Option<SharedString>,
     confirm_label: SharedString,
     cancel_label: SharedString,
     destructive: bool,
@@ -297,6 +298,7 @@ impl ConfirmDialog {
             id: id.into(),
             title: title.into(),
             message: message.into(),
+            detail: None,
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
             destructive: false,
@@ -304,6 +306,16 @@ impl ConfirmDialog {
             on_confirm: None,
             on_cancel: None,
         }
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        let value = detail.into();
+
+        if !value.trim().is_empty() {
+            self.detail = Some(value);
+        }
+
+        self
     }
 
     pub fn confirm_label(mut self, label: impl Into<SharedString>) -> Self {
@@ -350,6 +362,9 @@ impl RenderOnce for ConfirmDialog {
         let on_cancel_modal = self.on_cancel.as_ref().map(Rc::clone);
         let on_confirm = self.on_confirm.as_ref().map(Rc::clone);
 
+        let cancel_debug_id = self.id.clone();
+        let confirm_debug_id = self.id.clone();
+
         let mut cancel_btn = Button::new((self.id.clone(), 10usize), self.cancel_label).secondary();
 
         if let Some(cancel) = on_cancel_btn {
@@ -368,25 +383,52 @@ impl RenderOnce for ConfirmDialog {
             confirm_btn = confirm_btn.on_click(move |_event, window, cx| confirm(window, cx));
         }
 
+        let mut body = div().flex().flex_col().gap(px(10.0)).child(
+            div()
+                .text_size(px(13.0))
+                .line_height(px(19.0))
+                .text_color(theme.fg_secondary)
+                .child(self.message),
+        );
+
+        if let Some(detail) = self.detail {
+            body = body.child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .text_color(theme.fg_primary)
+                    .child(detail),
+            );
+        }
+
         let mut modal = ModalDialog::new(self.id)
             .width(px(440.0))
             .open(self.open)
             .priority(OVERLAY_PRIORITY_CONFIRM)
             .title(self.title)
-            .body(
-                div()
-                    .text_size(px(13.0))
-                    .line_height(px(19.0))
-                    .text_color(theme.fg_secondary)
-                    .child(self.message),
-            )
+            .body(body)
             .footer(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(cancel_btn)
-                    .child(confirm_btn),
+                    .child(
+                        div()
+                            .debug_selector(move || format!("confirm-cancel:{cancel_debug_id}"))
+                            .child(cancel_btn),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("confirm-ok:{confirm_debug_id}"))
+                            .child(confirm_btn),
+                    ),
             );
 
         if let Some(cancel) = on_cancel_modal {

@@ -19,6 +19,7 @@ use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
     FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, SubagentStatus,
     TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    format_assistant_reply_preview,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 use nmt_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
@@ -76,6 +77,8 @@ pub enum ChatViewEvent {
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
+        preview: Option<SharedString>,
+        is_latest_turn: bool,
     },
     LoadOlderHistory {
         chat_id: ChatId,
@@ -1155,6 +1158,51 @@ impl ChatView {
                 )
             }),
         }
+    }
+
+    fn turn_reply_preview(&self, turn: u32) -> Option<SharedString> {
+        let footer_text = self
+            .grouper
+            .rows()
+            .iter()
+            .rev()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer)
+                    if footer.turn == turn && !footer.copy_text.is_empty() =>
+                {
+                    Some(footer.copy_text.as_ref())
+                }
+                _ => None,
+            })?;
+
+        format_assistant_reply_preview(footer_text, 120).map(SharedString::from)
+    }
+
+    fn is_latest_turn(&self, turn: u32) -> bool {
+        let max_item_turn = self
+            .items
+            .iter()
+            .map(TranscriptItem::turn)
+            .max()
+            .unwrap_or(turn);
+
+        let max_pending_turn = self
+            .pending_user_messages
+            .iter()
+            .map(|msg| msg.turn)
+            .max()
+            .unwrap_or(0);
+
+        let max_outline_turn = self
+            .outline_entries
+            .iter()
+            .map(|entry| entry.turn)
+            .max()
+            .unwrap_or(0);
+
+        let latest = max_item_turn.max(max_pending_turn).max(max_outline_turn);
+
+        turn >= latest
     }
 
     pub fn set_chat_width(&mut self, width: ChatWidthPreference, cx: &mut Context<Self>) {
@@ -2372,9 +2420,14 @@ impl ChatView {
                     })),
                     on_fork: Some(Rc::new(move |turn, _window, cx| {
                         entity_fork.update(cx, |this, cx| {
+                            let preview = this.turn_reply_preview(turn);
+                            let is_latest_turn = this.is_latest_turn(turn);
+
                             cx.emit(ChatViewEvent::ForkTurn {
                                 chat_id: this.chat_id.clone(),
                                 turn,
+                                preview,
+                                is_latest_turn,
                             });
                         });
                     })),

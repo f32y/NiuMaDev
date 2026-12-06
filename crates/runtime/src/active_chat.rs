@@ -83,6 +83,8 @@ struct ChatCore {
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
     pending_urls: Vec<PendingUrl>,
+    pending_handoff_text: Option<String>,
+    handoff_in_flight: Option<String>,
     driver_has_native_full_access: bool,
     full_access_active: bool,
     flush_scheduled: bool,
@@ -317,6 +319,8 @@ impl ActiveChat {
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
             pending_urls: Vec::new(),
+            pending_handoff_text: record.pending_handoff_text.clone(),
+            handoff_in_flight: None,
             driver_has_native_full_access,
             full_access_active,
             flush_scheduled: false,
@@ -340,6 +344,26 @@ impl ActiveChat {
 
     pub fn chat_id(&self) -> ChatId {
         self.core.lock().chat_id.clone()
+    }
+
+    pub fn pending_handoff_text(&self) -> Option<String> {
+        self.core.lock().pending_handoff_text.clone()
+    }
+
+    pub fn clear_pending_handoff(&self) {
+        let mut core = self.core.lock();
+
+        core.pending_handoff_text = None;
+        core.handoff_in_flight = None;
+    }
+
+    pub fn last_item_id(&self) -> Option<TranscriptItemId> {
+        self.core
+            .lock()
+            .publisher
+            .items()
+            .last()
+            .map(|item| item.id().clone())
     }
 
     pub fn workspace_id(&self) -> WorkspaceId {
@@ -928,6 +952,12 @@ impl ActiveChat {
             core.cancel_all_pending_interactions();
             core.finish_streaming_blocks();
 
+            if let Some(handoff) = core.handoff_in_flight.take()
+                && core.pending_handoff_text.is_none()
+            {
+                core.pending_handoff_text = Some(handoff);
+            }
+
             core.active_turn_started_at_ms = None;
 
             core.publisher
@@ -956,7 +986,7 @@ impl ActiveChat {
     ) -> Result<(), RuntimeError> {
         let started_at_ms = now_ms();
 
-        let (client, external_chat_id, images) = {
+        let (client, external_chat_id, images, submission_text) = {
             let mut core = self.core.lock();
 
             let Some(client) = core.client.clone() else {
@@ -969,10 +999,22 @@ impl ActiveChat {
 
             let turn = core.turn_counter;
 
+            let active_handoff = core.pending_handoff_text.take();
+
+            if active_handoff.is_some() {
+                core.handoff_in_flight = active_handoff.clone();
+            }
+
+            let submission_text = match active_handoff.as_deref() {
+                Some(prefix) if !text.trim().is_empty() => format!("{prefix}\n\n{text}"),
+                Some(prefix) => prefix.to_string(),
+                None => text.clone(),
+            };
+
             let user_item = UserMessageItem {
                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                 turn,
-                text: text.clone(),
+                text,
                 attachments,
                 references: (!references.is_empty()).then_some(references.clone()),
                 created_at_ms: started_at_ms,
@@ -994,13 +1036,18 @@ impl ActiveChat {
             core.publisher.replace_slot(ViewSlotPatch::LastError(None));
             core.publisher.flush();
 
-            (client, core.external_chat_id.clone(), encoded_images)
+            (
+                client,
+                core.external_chat_id.clone(),
+                encoded_images,
+                submission_text,
+            )
         };
 
         self.checkpoint_to_storage();
 
         let submission = PromptSubmission {
-            text,
+            text: submission_text,
             images,
             references,
         };
@@ -1026,7 +1073,7 @@ impl ActiveChat {
         let ended_at_ms = now_ms();
         let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
 
-        let next_queued = {
+        let (next_queued, clear_persisted_handoff_chat) = {
             let mut core = self.core.lock();
 
             if core.closed {
@@ -1087,6 +1134,18 @@ impl ActiveChat {
                 }
             };
 
+            let clear_handoff_chat = if turn_outcome == TurnOutcome::Completed {
+                core.handoff_in_flight.take().map(|_| core.chat_id.clone())
+            } else {
+                if let Some(handoff) = core.handoff_in_flight.take()
+                    && core.pending_handoff_text.is_none()
+                {
+                    core.pending_handoff_text = Some(handoff);
+                }
+
+                None
+            };
+
             core.publisher
                 .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -1101,7 +1160,7 @@ impl ActiveChat {
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(next_phase));
 
-            if let Some(reason) = pause_reason {
+            let popped = if let Some(reason) = pause_reason {
                 core.queue.pause(reason);
                 core.sync_queue_slots();
                 core.publisher.flush();
@@ -1114,10 +1173,21 @@ impl ActiveChat {
                 core.publisher.flush();
 
                 next
-            }
+            };
+
+            (popped, clear_handoff_chat)
         };
 
         self.checkpoint_to_storage();
+
+        if let Some(chat_id) = clear_persisted_handoff_chat {
+            let patch = ChatRecordPatch {
+                pending_handoff_text: Some(None),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = self.db.lock().update_chat(&chat_id, &patch);
+        }
 
         if let Some(item) = next_queued {
             let _ = self.start_turn(

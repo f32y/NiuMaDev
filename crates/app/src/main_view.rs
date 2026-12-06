@@ -56,14 +56,20 @@ pub(crate) const INSET_MARGIN: f32 = 8.0;
 pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
 
 #[derive(Clone, Debug)]
-enum DeleteConfirmTarget {
-    Chat {
+enum ConfirmTarget {
+    DeleteChat {
         chat_id: ChatId,
         title: String,
     },
-    Workspace {
+    DeleteWorkspace {
         workspace_id: WorkspaceId,
         name: String,
+    },
+    ForkTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        is_latest_turn: bool,
     },
 }
 
@@ -73,7 +79,7 @@ pub(crate) struct ShellOverlayState {
     quick_search: AnimatedPresence<()>,
     settings: AnimatedPresence<()>,
     image_lightbox: AnimatedPresence<LightboxPayload>,
-    confirm_delete: AnimatedPresence<DeleteConfirmTarget>,
+    confirm_delete: AnimatedPresence<ConfirmTarget>,
     pub toasts: Entity<ToastQueue>,
 }
 
@@ -186,7 +192,7 @@ impl ShellOverlayState {
         self.quick_search.close_immediately(cx);
 
         self.confirm_delete
-            .open(DeleteConfirmTarget::Chat { chat_id, title }, cx);
+            .open(ConfirmTarget::DeleteChat { chat_id, title }, cx);
     }
 
     pub fn confirm_delete_workspace(
@@ -199,7 +205,31 @@ impl ShellOverlayState {
         self.quick_search.close_immediately(cx);
 
         self.confirm_delete
-            .open(DeleteConfirmTarget::Workspace { workspace_id, name }, cx);
+            .open(ConfirmTarget::DeleteWorkspace { workspace_id, name }, cx);
+    }
+
+    pub fn confirm_fork_turn(
+        &mut self,
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        is_latest_turn: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+
+        self.confirm_delete.open(
+            ConfirmTarget::ForkTurn {
+                chat_id,
+                turn,
+                preview,
+                is_latest_turn,
+            },
+            cx,
+        );
     }
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
@@ -859,7 +889,7 @@ impl MainView {
 
         if let Some((target, is_open)) = confirm_delete {
             match target {
-                DeleteConfirmTarget::Chat { chat_id, title } => {
+                ConfirmTarget::DeleteChat { chat_id, title } => {
                     let store_del = self.store.clone();
                     let overlays_ok = self.overlays.clone();
                     let overlays_cancel = self.overlays.clone();
@@ -898,7 +928,7 @@ impl MainView {
 
                     host = host.mount(OverlayLayer::Confirm, confirm);
                 }
-                DeleteConfirmTarget::Workspace { workspace_id, name } => {
+                ConfirmTarget::DeleteWorkspace { workspace_id, name } => {
                     let store_del = self.store.clone();
                     let overlays_ok = self.overlays.clone();
                     let overlays_cancel = self.overlays.clone();
@@ -934,6 +964,80 @@ impl MainView {
                             overlays.dismiss_confirm(cx);
                         });
                     });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::ForkTurn {
+                    chat_id,
+                    turn,
+                    preview,
+                    is_latest_turn,
+                } => {
+                    let store_fork = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let workspace_focus = self.workspace_view.clone();
+
+                    let message = if is_latest_turn {
+                        tr!(cx, "confirm.fork_turn_latest_message", turn = turn)
+                    } else {
+                        tr!(cx, "confirm.fork_turn_truncated_message", turn = turn)
+                    };
+
+                    let mut confirm = ConfirmDialog::new(
+                        "confirm-fork-turn",
+                        tr!(cx, "confirm.fork_turn_title", turn = turn),
+                        message,
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.fork_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(false);
+
+                    if let Some(snippet) = preview {
+                        confirm = confirm.detail(snippet);
+                    }
+
+                    confirm = confirm
+                        .on_confirm(move |window, cx| {
+                            let result = store_fork.update(cx, |store, cx| {
+                                store.fork_chat_from_turn(&chat_id, Some(turn), cx)
+                            });
+
+                            overlays_ok.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+
+                                match &result {
+                                    Ok(_) => {
+                                        overlays.push_toast(
+                                            ToastTone::Success,
+                                            tr!(cx, "chat.forked_toast", turn = turn),
+                                            None,
+                                            cx,
+                                        );
+                                    }
+                                    Err(err) => {
+                                        overlays.push_toast(
+                                            ToastTone::Error,
+                                            "Fork failed",
+                                            Some(SharedString::from(err.to_string())),
+                                            cx,
+                                        );
+                                    }
+                                }
+                            });
+
+                            if result.is_ok() {
+                                let handle = workspace_focus.read(cx).composer_focus_handle(cx);
+
+                                window.focus(&handle, cx);
+                            }
+                        })
+                        .on_cancel(move |_window, cx| {
+                            overlays_cancel.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+                            });
+                        });
 
                     host = host.mount(OverlayLayer::Confirm, confirm);
                 }
