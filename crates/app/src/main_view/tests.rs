@@ -7028,3 +7028,322 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         None
     );
 }
+
+#[gpui::test]
+async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext) {
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    struct SimpleEchoClient {
+        events_tx: UnboundedSender<ClientEvent>,
+    }
+
+    impl AgentClient for SimpleEchoClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("SimpleEcho".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                    capabilities: ClientCapabilities::default(),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-export-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Here is the architecture for: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct SimpleEchoFactory;
+
+    impl AgentClientFactory for SimpleEchoFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            Box::pin(async {
+                let (tx, rx) = unbounded_channel();
+                let client: SharedAgentClient = Arc::new(SimpleEchoClient { events_tx: tx });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws1_dir = TempDir::new().expect("ws1 dir");
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(SimpleEchoFactory);
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws1 = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws1_dir.path().to_string_lossy().to_string(),
+            Some("Alpha Project".to_string()),
+            cx,
+        )
+        .expect("add ws1")
+    });
+
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.default_provider().expect("default provider").id.clone()
+    });
+
+    let _chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws1.id.clone()),
+            Some(provider_id),
+            Some("Export Architecture".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws = v.workspace_view().read(cx);
+
+        (
+            ws.active_chat_view().expect("active chat view"),
+            ws.composer_view().clone(),
+        )
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Explain architecture", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let footers = chat_view.read_with(visual_cx, |pane, _| {
+            pane.rows()
+                .iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+        });
+
+        if footers >= 1 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    // 1. Open Topbar More Menu -> Copy as Markdown -> verify clipboard content.
+    let more_trigger = visual_cx
+        .debug_bounds("topbar-more-menu-trigger")
+        .expect("topbar more menu trigger");
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("topbar-rename-chat").is_some());
+
+    let copy_md_btn = visual_cx
+        .debug_bounds("topbar-copy-md")
+        .expect("copy as markdown menu item");
+
+    visual_cx.simulate_click(copy_md_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let clipboard_text = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied markdown in clipboard");
+
+    assert!(clipboard_text.contains("# Export Architecture"));
+    assert!(clipboard_text.contains("- **Workspace:** Alpha Project"));
+    assert!(clipboard_text.contains("## User\n\nExplain architecture"));
+    assert!(
+        clipboard_text
+            .contains("## Assistant\n\nHere is the architecture for: Explain architecture")
+    );
+
+    // 2. Reopen Topbar More Menu -> Export as Markdown -> simulate Save dialog -> verify file.
+    visual_cx
+        .background_executor
+        .timer(Duration::from_millis(200))
+        .await;
+
+    visual_cx.run_until_parked();
+
+    let more_trigger = visual_cx
+        .debug_bounds("topbar-more-menu-trigger")
+        .expect("topbar more menu trigger for file export");
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let export_md_btn = visual_cx
+        .debug_bounds("topbar-export-md")
+        .expect("export as markdown menu item");
+
+    visual_cx.simulate_click(export_md_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.did_prompt_for_new_path(),
+        "export action must invoke native save path prompt"
+    );
+
+    let exported_path = ws1_dir.path().join("exported-chat.md");
+    let target_for_prompt = exported_path.clone();
+
+    visual_cx.simulate_new_path_selection(move |_dir| Some(target_for_prompt));
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if exported_path.is_file() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let written = fs::read_to_string(&exported_path).expect("read exported markdown file");
+
+    assert!(written.contains("# Export Architecture"));
+    assert!(written.contains("Here is the architecture for: Explain architecture"));
+}

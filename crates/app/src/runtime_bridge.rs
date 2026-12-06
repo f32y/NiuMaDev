@@ -13,7 +13,7 @@ use gpui_tokio::Tokio;
 use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, RewindCapabilities, RewindScope, ViewCursor, ViewSlots,
+    FileReference, RewindCapabilities, RewindScope, TranscriptItem, ViewCursor, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmt_protocol::provider::{
@@ -48,6 +48,7 @@ use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
 use nmt_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
+    TranscriptSliceFilter,
 };
 use nmt_storage::secret_cipher::{
     GLOBAL_SECRET_OWNER_ID, SecretCipher, load_or_create_secret_key, prepare_env_vars_for_storage,
@@ -1595,6 +1596,25 @@ impl RuntimeBridge {
             desktop_ui_patch,
             now_ms(),
         )?)
+    }
+
+    pub fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
+        if let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        {
+            let (snapshot, _) = active.attach(None);
+
+            return Ok(snapshot.items);
+        }
+
+        let slice = self
+            .inner
+            .db
+            .lock()
+            .get_transcript_slice(chat_id, &TranscriptSliceFilter::default())?;
+
+        Ok(slice.items)
     }
 
     pub fn load_history_tail(&self, chat_id: &ChatId, page_size: usize) -> Result<TranscriptPage> {

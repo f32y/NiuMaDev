@@ -5,6 +5,9 @@ pub use crate::app_store::{
     NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
 };
 pub use crate::main_view::MainView;
+pub use crate::markdown_export::{
+    ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
+};
 pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
 pub use crate::shortcuts::{
@@ -26,6 +29,7 @@ pub use crate::window::{
 
 mod app_store;
 mod main_view;
+mod markdown_export;
 mod memory;
 mod menus;
 mod runtime_bridge;

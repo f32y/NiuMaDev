@@ -19,6 +19,7 @@ pub enum ContextMenuItem {
         label: SharedString,
         icon: Option<IconName>,
         shortcut: Option<SharedString>,
+        debug_selector: Option<SharedString>,
         danger: bool,
         disabled: bool,
         on_click: Option<ActionHandler>,
@@ -36,10 +37,23 @@ impl ContextMenuItem {
             label: label.into(),
             icon: None,
             shortcut: None,
+            debug_selector: None,
             danger: false,
             disabled: false,
             on_click: Some(Rc::new(on_click)),
         }
+    }
+
+    pub fn with_debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        if let Self::Action {
+            debug_selector: slot,
+            ..
+        } = &mut self
+        {
+            *slot = Some(selector.into());
+        }
+
+        self
     }
 
     pub fn with_icon(mut self, icon: IconName) -> Self {
@@ -182,6 +196,7 @@ impl RenderOnce for ContextMenu {
                     label,
                     icon,
                     shortcut,
+                    debug_selector,
                     danger,
                     disabled,
                     on_click,
@@ -215,6 +230,10 @@ impl RenderOnce for ContextMenu {
                         .py(px(7.0))
                         .rounded(px(8.0))
                         .child(left);
+
+                    if let Some(selector) = debug_selector {
+                        row = row.debug_selector(move || selector.to_string());
+                    }
 
                     if let Some(shortcut_text) = shortcut {
                         row = row.child(

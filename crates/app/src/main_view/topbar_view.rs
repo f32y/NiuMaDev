@@ -2,12 +2,16 @@
 //! sidebar toggle, inline title rename, and overflow menu.
 
 use std::cell::Cell;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{env, fs};
 
+use anyhow::{Context as _, Result};
 use gpui::{
-    AnimationExt, AnyView, App, AppContext, Context, Entity, Focusable, FontWeight,
+    AnimationExt, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Point, Render, SharedString, SpringAnimation, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
@@ -19,11 +23,14 @@ use nmt_ui::{
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
 use crate::app_store::{ActiveSurface, AppStore, TopbarSlice};
+use crate::markdown_export::{
+    ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
+};
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     shortcut_display_label,
 };
-use crate::window::MACOS_TITLEBAR_LEFT_INSET;
+use crate::window::{MACOS_TITLEBAR_LEFT_INSET, TITLEBAR_HEIGHT};
 
 pub(crate) struct TopbarView {
     store: Entity<AppStore>,
@@ -159,6 +166,166 @@ impl TopbarView {
         if self.rename_chat_id.take().is_some() {
             cx.notify();
         }
+    }
+
+    fn close_more_menu(&mut self, cx: &mut Context<Self>) {
+        if self.more_menu.is_open() {
+            self.more_menu.close(
+                OverlayMotion::POPOVER_EXIT_DURATION,
+                |this| &mut this.more_menu,
+                cx,
+            );
+        }
+    }
+
+    fn build_chat_markdown_export(
+        &self,
+        chat_id: &ChatId,
+        cx: &App,
+    ) -> Result<(String, String, PathBuf)> {
+        let store = self.store.read(cx);
+
+        let chat = store
+            .chats()
+            .iter()
+            .find(|entry| &entry.chat_id == chat_id)
+            .cloned()
+            .context("Conversation not found")?;
+
+        let workspace = store
+            .workspaces()
+            .iter()
+            .find(|ws| ws.id == chat.workspace_id);
+
+        let provider_name = store
+            .provider_by_id(&chat.provider_id)
+            .map(|provider| provider.name.clone());
+
+        let items = store.bridge().load_full_transcript(chat_id)?;
+
+        let meta = ChatExportMetadata {
+            title: chat.title.clone(),
+            workspace_name: workspace.map(|ws| ws.name.clone()),
+            cwd: (!chat.cwd.trim().is_empty()).then(|| chat.cwd.clone()),
+            provider_name,
+            exported_at_ms: now_ms(),
+        };
+
+        let markdown = format_chat_as_markdown(&meta, &items);
+        let filename = sanitize_export_filename(&meta.title);
+
+        let default_dir = resolve_export_directory(
+            workspace.map(|ws| ws.root_path.as_str()),
+            meta.cwd.as_deref(),
+        );
+
+        Ok((markdown, filename, default_dir))
+    }
+
+    fn copy_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        match self.build_chat_markdown_export(chat_id, cx) {
+            Ok((markdown, _, _)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "chat.copied_markdown_toast"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "chat.export_failed"),
+                        Some(SharedString::from(err.to_string())),
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn export_chat_markdown(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let (markdown, suggested_name, default_dir) =
+            match self.build_chat_markdown_export(chat_id, cx) {
+                Ok(bundle) => bundle,
+                Err(err) => {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "chat.export_failed"),
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+
+                    return;
+                }
+            };
+
+        let path_rx = cx.prompt_for_new_path(&default_dir, Some(&suggested_name));
+        let overlays = self.overlays.downgrade();
+
+        cx.spawn(async move |_this, cx| {
+            let Ok(prompt_result) = path_rx.await else {
+                return;
+            };
+
+            let target_path = match prompt_result {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(err) => {
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "chat.export_failed"),
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+
+                    return;
+                }
+            };
+
+            let write_path = target_path.clone();
+
+            let write_result = cx
+                .background_executor()
+                .spawn(async move { fs::write(&write_path, markdown) })
+                .await;
+
+            match write_result {
+                Ok(()) => {
+                    let filename = target_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or(&suggested_name)
+                        .to_string();
+
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        let title = tr!(cx, "chat.exported_markdown_toast", filename = filename);
+
+                        overlays.push_toast(ToastTone::Success, title, None, cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "chat.export_failed"),
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
     }
 }
 
@@ -333,19 +500,22 @@ impl Render for TopbarView {
                             .child(
                                 div()
                                     .id("topbar-more-menu-trigger")
+                                    .debug_selector(|| "topbar-more-menu-trigger".to_string())
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                                             cx.stop_propagation();
 
                                             if this.more_menu.is_open() {
-                                                this.more_menu.close(
-                                                    OverlayMotion::POPOVER_EXIT_DURATION,
-                                                    |this| &mut this.more_menu,
+                                                this.close_more_menu(cx);
+                                            } else {
+                                                this.more_menu.open(
+                                                    point(
+                                                        event.position.x,
+                                                        px(TITLEBAR_HEIGHT - 2.0),
+                                                    ),
                                                     cx,
                                                 );
-                                            } else {
-                                                this.more_menu.open(event.position, cx);
                                             }
                                         }),
                                     )
@@ -368,38 +538,97 @@ impl Render for TopbarView {
             let overlays_settings = self.overlays.clone();
             let this_for_dismiss = cx.entity().clone();
 
-            let items = vec![
+            let mut items = Vec::new();
+
+            if slice.active_surface == ActiveSurface::Workspace
+                && let Some(chat_id) = slice.chat_id.clone()
+            {
+                let this_export = cx.entity().clone();
+                let chat_for_export = chat_id.clone();
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "chat.export_markdown"), move |_window, cx| {
+                        this_export.update(cx, |this, cx| {
+                            this.export_chat_markdown(&chat_for_export, cx);
+                        });
+                    })
+                    .with_icon(IconName::FileText)
+                    .with_debug_selector("topbar-export-md"),
+                );
+
+                let this_copy = cx.entity().clone();
+                let chat_for_copy = chat_id.clone();
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "chat.copy_markdown"), move |_window, cx| {
+                        this_copy.update(cx, |this, cx| {
+                            this.copy_chat_markdown(&chat_for_copy, cx);
+                        });
+                    })
+                    .with_icon(IconName::Copy)
+                    .with_debug_selector("topbar-copy-md"),
+                );
+
+                let this_rename = cx.entity().clone();
+
+                let title_for_rename = slice
+                    .chat_title
+                    .clone()
+                    .unwrap_or_else(|| "New Chat".to_string());
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
+                        this_rename.update(cx, |this, cx| {
+                            this.begin_inline_rename(
+                                chat_id.clone(),
+                                &title_for_rename,
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .with_icon(IconName::Pencil)
+                    .with_debug_selector("topbar-rename-chat"),
+                );
+
+                items.push(ContextMenuItem::Separator);
+            }
+
+            items.push(
                 ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
                     overlays_add_ws.update(cx, |overlays, cx| {
                         overlays.open_add_workspace(cx);
                     });
                 })
                 .with_icon(IconName::Folder),
-                ContextMenuItem::Separator,
+            );
+
+            items.push(ContextMenuItem::Separator);
+
+            items.push(
                 ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
                     store_gallery.update(cx, |store, cx| {
                         store.set_surface(ActiveSurface::Gallery, cx);
                     });
                 })
                 .with_icon(IconName::Palette),
+            );
+
+            items.push(
                 ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
                     overlays_settings.update(cx, |overlays, cx| {
                         overlays.open_settings(cx);
                     });
                 })
                 .with_icon(IconName::Settings),
-            ];
+            );
 
             root = root.child(
                 ContextMenu::new("topbar-more-menu", position, items)
                     .open(is_open)
                     .on_dismiss(move |_window, cx| {
                         this_for_dismiss.update(cx, |this, cx| {
-                            this.more_menu.close(
-                                OverlayMotion::POPOVER_EXIT_DURATION,
-                                |this| &mut this.more_menu,
-                                cx,
-                            );
+                            this.close_more_menu(cx);
                         });
                     }),
             );
@@ -549,6 +778,36 @@ impl TopbarView {
                 .child(chat_title),
         )
     }
+}
+
+fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> PathBuf {
+    for candidate in [workspace_root, cwd].into_iter().flatten() {
+        let path = PathBuf::from(candidate);
+
+        if path.is_dir() {
+            return path;
+        }
+    }
+
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        let desktop = home.join("Desktop");
+
+        if desktop.is_dir() {
+            return desktop;
+        }
+
+        if home.is_dir() {
+            return home;
+        }
+    }
+
+    env::temp_dir()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 fn tooltip_for_action(
