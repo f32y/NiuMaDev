@@ -19,7 +19,10 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, ToolCallId, TranscriptItemId};
 use nmt_protocol::mcp::McpServerConfig;
-use nmt_protocol::provider::ProviderKind;
+use nmt_protocol::provider::{
+    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
+    ProviderOptions,
+};
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
@@ -3845,4 +3848,1293 @@ async fn transcript_cross_block_selection_menus_quote_copy_and_links_roundtrip(
         visual_cx.debug_bounds("transcript-link-menu").is_none(),
         "Escape must dismiss LinkMenu"
     );
+}
+
+#[gpui::test]
+async fn settings_agent_providers_navigation_and_master_detail_render(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("settings-nav-group:Agent").is_some(),
+        "Settings sidebar must render the Agent group header"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-nav-item:Providers")
+            .is_some(),
+        "Settings sidebar must render the Providers sub-item under Agent"
+    );
+
+    settings_dialog.update(visual_cx, |dialog, cx| {
+        dialog.set_section_for_test(SettingsSection::Providers, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("settings-providers-panel").is_some(),
+        "Providers section must render full-bleed master-detail panel"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("provider-rail-row:antigravity")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("provider-rail-row:claude").is_some());
+    assert!(visual_cx.debug_bounds("provider-rail-row:codex").is_some());
+    assert!(visual_cx.debug_bounds("provider-rail-row:dsh").is_some());
+    assert!(visual_cx.debug_bounds("provider-rail-global-env").is_some());
+
+    // Select Claude Code (two-word name) and verify the detail title stays strictly single-line.
+    let panel =
+        settings_dialog.read_with(visual_cx, |dlg, _| dlg.providers_panel_for_test().clone());
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(ProviderId::from("claude"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let title_bounds = visual_cx
+        .debug_bounds("provider-detail-title")
+        .expect("provider detail title must render");
+
+    assert!(
+        title_bounds.size.height <= px(28.0),
+        "provider detail title must stay on a single line, got {:?}",
+        title_bounds.size.height
+    );
+
+    // Seed discovered models and verify merged single-row default selectors, compact row height,
+    // and editing a model's display name and ID via the edit modal.
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    store.update(visual_cx, |s, cx| {
+        s.set_provider_discovered_models(
+            ProviderId::from("claude"),
+            vec![
+                DiscoveredProviderModel {
+                    slug: "claude-sonnet-4".to_string(),
+                    name: "Claude Sonnet 4".to_string(),
+                    description: Some("Balanced model".to_string()),
+                    is_default: Some(true),
+                    options: None,
+                },
+                DiscoveredProviderModel {
+                    slug: "claude-opus-4".to_string(),
+                    name: "Claude Opus 4".to_string(),
+                    description: Some("Deep reasoning".to_string()),
+                    is_default: None,
+                    options: None,
+                },
+            ],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let model_sel_bounds = visual_cx
+        .debug_bounds("provider-default-model")
+        .expect("default model select");
+
+    let effort_sel_bounds = visual_cx
+        .debug_bounds("provider-default-effort")
+        .expect("default effort select");
+
+    assert!(
+        (model_sel_bounds.center().y - effort_sel_bounds.center().y).abs() <= px(4.0),
+        "default model and default effort selectors must be on the same horizontal row"
+    );
+
+    let sonnet_initial = visual_cx
+        .debug_bounds("provider-model-row:claude-sonnet-4")
+        .expect("sonnet model row");
+
+    let opus_initial = visual_cx
+        .debug_bounds("provider-model-row:claude-opus-4")
+        .expect("opus model row");
+
+    assert!(
+        sonnet_initial.size.height <= px(30.0),
+        "compact model row must be <= 30px tall, got {:?}",
+        sonnet_initial.size.height
+    );
+    assert!(sonnet_initial.center().y < opus_initial.center().y);
+
+    // Scroll the detail pane so the model list rows sit inside the visible scroll viewport
+    // before simulating drag-and-drop and click interactions.
+    let scroll_shift = (sonnet_initial.origin.y - px(260.0)).max(px(0.0));
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.scroll_detail_to_offset_for_test(-scroll_shift, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let sonnet_row = visual_cx
+        .debug_bounds("provider-model-row:claude-sonnet-4")
+        .expect("visible sonnet model row");
+
+    let opus_row = visual_cx
+        .debug_bounds("provider-model-row:claude-opus-4")
+        .expect("visible opus model row");
+
+    // Verify the Hide button sits to the right of the Edit button (last button on the row).
+    let sonnet_edit_btn = visual_cx
+        .debug_bounds("model-edit-claude-sonnet-4")
+        .expect("sonnet edit button");
+
+    let sonnet_hide_btn = visual_cx
+        .debug_bounds("model-hide-claude-sonnet-4")
+        .expect("sonnet hide button");
+
+    assert!(
+        sonnet_hide_btn.origin.x > sonnet_edit_btn.origin.x,
+        "hide button must be placed after the edit button"
+    );
+
+    // Drag claude-sonnet-4 down onto claude-opus-4 to reorder.
+    visual_cx.simulate_mouse_down(sonnet_row.center(), MouseButton::Left, Modifiers::none());
+
+    visual_cx.simulate_mouse_move(
+        point(sonnet_row.center().x, sonnet_row.center().y + px(12.0)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_move(
+        opus_row.center(),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(opus_row.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let sonnet_after = visual_cx
+        .debug_bounds("provider-model-row:claude-sonnet-4")
+        .expect("sonnet row after drag");
+
+    let opus_after = visual_cx
+        .debug_bounds("provider-model-row:claude-opus-4")
+        .expect("opus row after drag");
+
+    assert!(
+        opus_after.center().y < sonnet_after.center().y,
+        "dragging claude-sonnet-4 onto claude-opus-4 must move claude-opus-4 above"
+    );
+
+    // Click Hide on claude-opus-4 and confirm it stays in-place (above claude-sonnet-4)
+    // instead of jumping into a separate Hidden section below.
+    let opus_hide_btn = visual_cx
+        .debug_bounds("model-hide-claude-opus-4")
+        .expect("opus hide button");
+
+    visual_cx.simulate_click(opus_hide_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let opus_hidden_bounds = visual_cx
+        .debug_bounds("provider-model-row:claude-opus-4")
+        .expect("hidden opus row stays rendered");
+
+    let sonnet_after_hide = visual_cx
+        .debug_bounds("provider-model-row:claude-sonnet-4")
+        .expect("sonnet row after hiding opus");
+
+    assert!(
+        opus_hidden_bounds.center().y < sonnet_after_hide.center().y,
+        "hiding claude-opus-4 must keep it in-place instead of moving it to a separate Hidden section"
+    );
+
+    // Verify Save, Revert, and Allow-bypass controls have been removed.
+    assert!(
+        visual_cx.debug_bounds("provider-save-btn").is_none(),
+        "Save button must be removed"
+    );
+    assert!(
+        visual_cx.debug_bounds("provider-revert-btn").is_none(),
+        "Revert button must be removed"
+    );
+    assert!(
+        visual_cx.debug_bounds("provider-allow-bypass").is_none(),
+        "Allow bypass toggle must be removed"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("provider-default-permission")
+            .is_some(),
+        "Default permission selector must render in Providers settings"
+    );
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.edit_model_via_modal_for_test(
+            "claude-sonnet-4",
+            "Sonnet Custom",
+            "claude-sonnet-custom",
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let claude_models = store.read_with(visual_cx, |s, _| {
+        s.provider_by_id(&ProviderId::from("claude"))
+            .and_then(|p| p.models.clone())
+            .expect("claude model settings persisted immediately")
+    });
+
+    assert!(claude_models.custom_models.iter().any(|entry| {
+        entry.slug == "claude-sonnet-custom" && entry.name.as_deref() == Some("Sonnet Custom")
+    }));
+    assert!(
+        claude_models
+            .hidden_models
+            .iter()
+            .any(|slug| slug == "claude-opus-4"),
+        "clicking the Hide button must persist claude-opus-4 in hidden_models"
+    );
+    assert!(
+        claude_models
+            .hidden_models
+            .iter()
+            .any(|slug| slug == "claude-sonnet-4")
+    );
+    assert_eq!(
+        claude_models
+            .model_order
+            .iter()
+            .position(|slug| slug == "claude-opus-4"),
+        Some(0),
+        "drag-and-drop reorder must persist claude-opus-4 at index 0"
+    );
+}
+
+#[gpui::test]
+async fn settings_providers_wizard_secrets_global_env_and_restart_persistence(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+
+        dlg.providers_panel_for_test().clone()
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Create a custom ACP provider via wizard.
+    panel.update(visual_cx, |panel, cx| {
+        panel.create_acp_provider_for_test("gemini-cli", "My Gemini", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let created_id = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .providers()
+            .iter()
+            .find(|p| p.name == "My Gemini")
+            .map(|p| p.id.clone())
+    });
+
+    let created_id = created_id.expect("custom ACP provider must be persisted");
+
+    // 2. Import .env variables (discrete modal action) and verify immediate persistence + redaction.
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(created_id.clone(), cx);
+
+        panel.import_dotenv_for_test(
+            "export GEMINI_API_KEY=\"sk-gem-secret\"\nHTTP_PROXY=http://127.0.0.1:7890",
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Verify client-side state receives redacted secret immediately without manual Save.
+    let saved_provider = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&created_id)
+            .cloned()
+            .expect("provider present")
+    });
+
+    let api_key_var = saved_provider
+        .env
+        .iter()
+        .find(|entry| entry.name == "GEMINI_API_KEY")
+        .expect("GEMINI_API_KEY saved immediately");
+
+    assert!(api_key_var.sensitive);
+    assert_eq!(api_key_var.redacted, Some(true));
+    assert!(api_key_var.value.is_empty());
+
+    // 3. Edit a text input (command) and verify it stays deferred until switching provider,
+    //    then auto-saves on provider switch while preserving existing encrypted ciphertext.
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_binary_path_input_for_test("gemini-custom-cmd", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let before_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
+        match &main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&created_id)
+            .expect("provider present")
+            .options
+        {
+            ProviderOptions::Acp(opts) => opts.command.clone(),
+            _ => String::new(),
+        }
+    });
+
+    assert_ne!(
+        before_switch_cmd, "gemini-custom-cmd",
+        "text input edits must stay deferred while typing"
+    );
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(ProviderId::from("claude"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_switch_cmd = view.read_with(visual_cx, |main_view, cx| {
+        match &main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&created_id)
+            .expect("provider present")
+            .options
+        {
+            ProviderOptions::Acp(opts) => opts.command.clone(),
+            _ => String::new(),
+        }
+    });
+
+    assert_eq!(
+        after_switch_cmd, "gemini-custom-cmd",
+        "switching to another provider must auto-save pending text edits"
+    );
+
+    // 4. Edit Display Name on Claude and verify switching Settings section auto-saves it.
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_display_name_input_for_test("Claude Renamed", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::General, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let claude_name_after_section = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&ProviderId::from("claude"))
+            .expect("claude present")
+            .name
+            .clone()
+    });
+
+    assert_eq!(
+        claude_name_after_section, "Claude Renamed",
+        "switching Settings section must auto-save pending text edits"
+    );
+
+    // 5. Return to Providers, edit Claude executable path, and verify closing Settings auto-saves it.
+    settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+    });
+
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_binary_path_input_for_test("/opt/bin/claude-custom", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let claude_bin_after_close = view.read_with(visual_cx, |main_view, cx| {
+        match &main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&ProviderId::from("claude"))
+            .expect("claude present")
+            .options
+        {
+            ProviderOptions::Claude(opts) => opts.binary_path.clone(),
+            _ => String::new(),
+        }
+    });
+
+    assert_eq!(
+        claude_bin_after_close, "/opt/bin/claude-custom",
+        "closing Settings dialog must auto-save pending text edits"
+    );
+
+    // 6. Reopen Settings, switch to Global Environment, import .env (immediate discrete save),
+    //    edit a Global Env text value (deferred), then close the window to verify window-close flush.
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_global_env_for_test(cx);
+        panel.import_dotenv_for_test("SHARED_API_TOKEN=global-tok-99\nNO_PROXY=localhost", cx);
+    });
+
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_global_env_row_value_for_test("NO_PROXY", "localhost,127.0.0.1", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let no_proxy_before_close = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .global_env()
+            .iter()
+            .find(|entry| entry.name == "NO_PROXY")
+            .map(|entry| entry.value.clone())
+    });
+
+    assert_eq!(
+        no_proxy_before_close.as_deref(),
+        Some("localhost"),
+        "global env text edit must stay deferred while typing"
+    );
+
+    // Closing the window triggers on_window_closed (and releases panel entities) to flush pending edits.
+    visual_cx.update(|window, _| {
+        window.remove_window();
+    });
+
+    drop(panel);
+    drop(settings_dialog);
+    drop(overlays);
+    drop(view);
+
+    cx.run_until_parked();
+
+    // 7. Reopen SQLite + secret.key from disk and verify everything survived & decrypts.
+    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+    let hydrated = reopened.hydrate_initial_state().expect("rehydrate");
+
+    let persisted_gemini = hydrated
+        .providers
+        .iter()
+        .find(|p| p.id == created_id)
+        .expect("custom provider survived restart");
+
+    assert_eq!(persisted_gemini.name, "My Gemini");
+    assert_eq!(persisted_gemini.kind(), ProviderKind::Acp);
+
+    let persisted_key = persisted_gemini
+        .env
+        .iter()
+        .find(|entry| entry.name == "GEMINI_API_KEY")
+        .expect("secret metadata survived");
+
+    assert_eq!(persisted_key.redacted, Some(true));
+    assert!(persisted_key.value.is_empty());
+
+    let persisted_claude = hydrated
+        .providers
+        .iter()
+        .find(|p| p.id == ProviderId::from("claude"))
+        .expect("claude survived restart");
+
+    assert_eq!(persisted_claude.name, "Claude Renamed");
+
+    let persisted_global_token = hydrated
+        .global_env
+        .iter()
+        .find(|entry| entry.name == "SHARED_API_TOKEN")
+        .expect("global secret survived");
+
+    assert_eq!(persisted_global_token.redacted, Some(true));
+    assert!(persisted_global_token.value.is_empty());
+
+    let persisted_no_proxy = hydrated
+        .global_env
+        .iter()
+        .find(|entry| entry.name == "NO_PROXY")
+        .expect("global NO_PROXY survived window close");
+
+    assert_eq!(
+        persisted_no_proxy.value, "localhost,127.0.0.1",
+        "closing window must flush pending Global Env text edit"
+    );
+}
+
+#[gpui::test]
+async fn settings_providers_enable_guard_default_reassignment_reset_and_delete(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    // Disabling the current default provider automatically reassigns default_provider_id.
+    let initial_default = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
+
+    store.update(visual_cx, |s, cx| {
+        s.set_provider_enabled(&initial_default, false, cx)
+            .expect("disable default when others are enabled");
+    });
+
+    let reassigned = store.read_with(visual_cx, |s, _| s.default_provider_id().clone());
+
+    assert_ne!(reassigned, initial_default);
+
+    // Disable two more built-ins so only one remains enabled.
+    let all_ids: Vec<ProviderId> = store.read_with(visual_cx, |s, _| {
+        s.providers().iter().map(|p| p.id.clone()).collect()
+    });
+
+    let mut enabled_remaining: Vec<ProviderId> = all_ids
+        .into_iter()
+        .filter(|id| id != &initial_default)
+        .collect();
+
+    let last_enabled = enabled_remaining.pop().expect("at least one remaining");
+
+    for id in enabled_remaining {
+        store.update(visual_cx, |s, cx| {
+            s.set_provider_enabled(&id, false, cx)
+                .expect("disable secondary provider");
+        });
+    }
+
+    // Disabling the final enabled provider must be rejected.
+    let disable_last_err = store.update(visual_cx, |s, cx| {
+        s.set_provider_enabled(&last_enabled, false, cx)
+    });
+
+    assert!(
+        disable_last_err.is_err(),
+        "must not disable the last enabled provider"
+    );
+
+    // Built-in providers cannot be deleted, but can be reset to defaults.
+    let delete_builtin_err = store.update(visual_cx, |s, cx| {
+        s.delete_provider(&ProviderId::from("claude"), cx)
+    });
+
+    assert!(delete_builtin_err.is_err());
+
+    let mut modified_claude = store.read_with(visual_cx, |s, _| {
+        s.provider_by_id(&ProviderId::from("claude"))
+            .cloned()
+            .expect("claude")
+    });
+
+    modified_claude.name = "Custom Claude".to_string();
+    modified_claude.enabled = true;
+
+    store.update(visual_cx, |s, cx| {
+        s.save_provider(modified_claude, cx).expect("save modified");
+    });
+
+    let restored = store.update(visual_cx, |s, cx| {
+        s.reset_builtin_provider(&ProviderId::from("claude"), cx)
+            .expect("reset built-in")
+    });
+
+    assert_eq!(restored.name, "Claude Code");
+    assert!(restored.enabled);
+}
+
+struct RecordingPrestartClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    call_log: Arc<Mutex<Vec<String>>>,
+    turn_release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    options: Arc<Mutex<Vec<ChatConfigOption>>>,
+}
+
+impl AgentClient for RecordingPrestartClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                agent_name: Some("Mock Claude".to_string()),
+                agent_version: None,
+                capabilities: ClientCapabilities {
+                    supports_images: true,
+                    supports_load: false,
+                    supports_resume: false,
+                    supports_fork: false,
+                    supports_list: false,
+                    steering_mode: None,
+                },
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        let initial_options = self.options.lock().clone();
+
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("ext-prestart-1"),
+                config_options: initial_options,
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::unsupported("load not supported")) })
+    }
+
+    fn resume_chat(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::unsupported("resume not supported")) })
+    }
+
+    fn fork_chat(
+        &self,
+        _source_external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let call_log = Arc::clone(&self.call_log);
+        let tx = self.events_tx.clone();
+        let release_rx = self.turn_release.lock().take();
+
+        Box::pin(async move {
+            call_log
+                .lock()
+                .push(format!("send_prompt:{}", submission.text));
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                delta: "Working on request...".to_string(),
+            });
+
+            if let Some(rx) = release_rx {
+                let _ = rx.await;
+            }
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        let call_log = Arc::clone(&self.call_log);
+        let options = Arc::clone(&self.options);
+        let tx = self.events_tx.clone();
+
+        Box::pin(async move {
+            call_log.lock().push(format!("set_mode:{mode_id}"));
+
+            {
+                let mut guard = options.lock();
+
+                for opt in guard.iter_mut() {
+                    if opt.id == "mode" {
+                        opt.current_value = mode_id.clone();
+                    }
+                }
+            }
+
+            let _ = tx.send(ClientEvent::ModeChanged { mode_id });
+
+            Ok(())
+        })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        config_id: String,
+        value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        let call_log = Arc::clone(&self.call_log);
+        let options = Arc::clone(&self.options);
+
+        Box::pin(async move {
+            call_log
+                .lock()
+                .push(format!("set_config:{config_id}={value}"));
+
+            let mut guard = options.lock();
+
+            for opt in guard.iter_mut() {
+                if opt.id == config_id {
+                    opt.current_value = value.clone();
+                }
+            }
+
+            Ok(guard.clone())
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct RecordingPrestartFactory {
+    call_log: Arc<Mutex<Vec<String>>>,
+    turn_release: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+    initial_options: Vec<ChatConfigOption>,
+}
+
+impl AgentClientFactory for RecordingPrestartFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let call_log = Arc::clone(&self.call_log);
+        let turn_release = Arc::clone(&self.turn_release);
+        let initial_options = self.initial_options.clone();
+
+        Box::pin(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+
+            let client: SharedAgentClient = Arc::new(RecordingPrestartClient {
+                events_tx: tx,
+                call_log,
+                turn_release,
+                options: Arc::new(Mutex::new(initial_options)),
+            });
+
+            Ok((client, rx))
+        })
+    }
+}
+
+#[gpui::test]
+async fn new_chat_shows_prestart_selectors_queues_options_and_locks_mode_while_working(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("prestart-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let call_log = Arc::new(Mutex::new(Vec::new()));
+    let (release_tx, release_rx) = oneshot::channel::<()>();
+
+    let live_initial_options = vec![
+        ChatConfigOption {
+            id: "mode".to_string(),
+            name: "Mode".to_string(),
+            category: Some("mode".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "auto".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "auto".to_string(),
+                    name: "Auto".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+        ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "claude-sonnet-4".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "claude-sonnet-4".to_string(),
+                    name: "Claude Sonnet 4".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "claude-opus-4".to_string(),
+                    name: "Claude Opus 4".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+        ChatConfigOption {
+            id: "thought_level".to_string(),
+            name: "Effort".to_string(),
+            category: Some("thought_level".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "high".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "high".to_string(),
+                    name: "High".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "max".to_string(),
+                    name: "Max".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+    ];
+
+    let factory = Arc::new(RecordingPrestartFactory {
+        call_log: Arc::clone(&call_log),
+        turn_release: Arc::new(Mutex::new(Some(release_rx))),
+        initial_options: live_initial_options,
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+        .expect("open bridge with recording factory");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
+        (
+            main_view.store().clone(),
+            main_view.workspace_view().read(cx).composer_view().clone(),
+        )
+    });
+
+    let ws_id = store.update(visual_cx, |s, cx| {
+        s.set_provider_discovered_models(
+            ProviderId::from("claude"),
+            vec![
+                DiscoveredProviderModel {
+                    slug: "claude-sonnet-4".to_string(),
+                    name: "Claude Sonnet 4".to_string(),
+                    description: None,
+                    is_default: Some(true),
+                    options: Some(vec![ModelOptionDescriptor::Select {
+                        id: "thought_level".to_string(),
+                        label: "Effort".to_string(),
+                        description: None,
+                        choices: vec![
+                            ModelOptionChoice {
+                                value: "low".to_string(),
+                                label: "Low".to_string(),
+                                description: None,
+                                is_default: None,
+                            },
+                            ModelOptionChoice {
+                                value: "high".to_string(),
+                                label: "High".to_string(),
+                                description: None,
+                                is_default: Some(true),
+                            },
+                        ],
+                    }]),
+                },
+                DiscoveredProviderModel {
+                    slug: "claude-opus-4".to_string(),
+                    name: "Claude Opus 4".to_string(),
+                    description: None,
+                    is_default: None,
+                    options: Some(vec![ModelOptionDescriptor::Select {
+                        id: "thought_level".to_string(),
+                        label: "Effort".to_string(),
+                        description: None,
+                        choices: vec![
+                            ModelOptionChoice {
+                                value: "high".to_string(),
+                                label: "High".to_string(),
+                                description: None,
+                                is_default: Some(true),
+                            },
+                            ModelOptionChoice {
+                                value: "max".to_string(),
+                                label: "Max".to_string(),
+                                description: None,
+                                is_default: None,
+                            },
+                        ],
+                    }]),
+                },
+            ],
+            cx,
+        );
+
+        let ws = s
+            .add_workspace(workspace_dir.to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace");
+
+        ws.id
+    });
+
+    let chat_id = store
+        .update(visual_cx, |s, cx| {
+            s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
+                .expect("create new chat")
+        })
+        .chat_id;
+
+    visual_cx.run_until_parked();
+
+    // Before the provider launches, both Mode (with Full access) and Model selectors render immediately.
+    assert!(!bridge.is_chat_live(&chat_id));
+
+    let mode_bounds = visual_cx
+        .debug_bounds("composer-cfg-mode")
+        .expect("permission mode selector must render immediately on new chat");
+
+    let model_bounds = visual_cx
+        .debug_bounds("composer-model-select")
+        .expect("model selector must render immediately on new chat");
+
+    assert!(mode_bounds.origin.x < model_bounds.origin.x);
+
+    let has_full_access = composer.read_with(visual_cx, |c, _| {
+        c.session_config_options_for_test()
+            .iter()
+            .find(|opt| opt.id == "mode")
+            .is_some_and(|opt| {
+                opt.options
+                    .iter()
+                    .any(|choice| choice.value == "full-access")
+            })
+    });
+
+    assert!(
+        has_full_access,
+        "Full access must be available by default in the permission selector"
+    );
+
+    // Pre-start Mode, Model, and Effort selections update composer state without launching the provider.
+    composer.update(visual_cx, |_composer, cx| {
+        cx.emit(ComposerEvent::SetMode("plan".to_string()));
+
+        cx.emit(ComposerEvent::SetConfigOption {
+            config_id: "model".to_string(),
+            value: "claude-opus-4".to_string(),
+        });
+
+        cx.emit(ComposerEvent::SetConfigOption {
+            config_id: "thought_level".to_string(),
+            value: "max".to_string(),
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        call_log.lock().is_empty(),
+        "provider must not be started just from queuing pre-start options"
+    );
+
+    let queued_snapshot: Vec<(String, String)> = composer.read_with(visual_cx, |c, _| {
+        c.session_config_options_for_test()
+            .iter()
+            .map(|opt| (opt.id.clone(), opt.current_value.clone()))
+            .collect()
+    });
+
+    assert!(queued_snapshot.contains(&("mode".to_string(), "plan".to_string())));
+    assert!(queued_snapshot.contains(&("model".to_string(), "claude-opus-4".to_string())));
+    assert!(queued_snapshot.contains(&("thought_level".to_string(), "max".to_string())));
+
+    // First prompt starts the provider, flushes queued options in order, then sends the prompt.
+    composer.update(visual_cx, |_composer, cx| {
+        cx.emit(ComposerEvent::SubmitPrompt {
+            text: "hello".to_string(),
+            attachments: Vec::new(),
+            references: Vec::new(),
+            steer: false,
+        });
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if call_log
+            .lock()
+            .iter()
+            .any(|entry| entry == "send_prompt:hello")
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert_eq!(
+        *call_log.lock(),
+        vec![
+            "set_mode:plan".to_string(),
+            "set_config:model=claude-opus-4".to_string(),
+            "set_config:thought_level=max".to_string(),
+            "send_prompt:hello".to_string(),
+        ],
+        "queued options must flush in mode -> model -> thought_level order before first prompt"
+    );
+
+    // While a turn is active, Mode dropdown clicks and runtime set_mode calls are blocked.
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
+
+        if phase == Some(ChatPhase::Prompting) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let working_mode_bounds = visual_cx
+        .debug_bounds("composer-cfg-mode")
+        .expect("mode selector remains visible while disabled");
+
+    visual_cx.simulate_mouse_down(
+        working_mode_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        working_mode_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
+        "permission mode dropdown must stay closed while agent is working"
+    );
+
+    let live_runtime = bridge.runtime().expect("live runtime");
+
+    let busy_set_mode_result = visual_cx
+        .update(|_window, cx| {
+            let rt = live_runtime.clone();
+            let id = chat_id.clone();
+
+            Tokio::spawn(
+                cx,
+                async move { rt.set_mode(&id, "auto".to_string()).await },
+            )
+        })
+        .await
+        .expect("tokio join");
+
+    assert!(
+        busy_set_mode_result.is_err(),
+        "runtime set_mode must reject mode changes while the agent is working"
+    );
+
+    // Releasing the turn restores Ready state and unlocks the Mode selector again.
+    let _ = release_tx.send(());
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let phase = store.read_with(visual_cx, |s, _| s.active_chat().map(|chat| chat.phase));
+
+        if phase == Some(ChatPhase::Ready) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let ready_mode_bounds = visual_cx
+        .debug_bounds("composer-cfg-mode")
+        .expect("mode selector after turn completion");
+
+    visual_cx.simulate_mouse_down(
+        ready_mode_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        ready_mode_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        composer.read_with(visual_cx, |c, _| c.is_mode_dropdown_open_for_test()),
+        "permission mode dropdown must unlock after turn completes"
+    );
+}
+
+#[test]
+fn permission_mode_highlight_matches_only_full_access() {
+    use super::composer_view::is_full_access_mode;
+
+    assert!(is_full_access_mode("full-access", Some("Full access")));
+    assert!(is_full_access_mode(
+        "danger-full-access",
+        Some("Full Access")
+    ));
+    assert!(is_full_access_mode("bypassPermissions", None));
+    assert!(is_full_access_mode("custom-id", Some("Full access")));
+
+    for (value, label) in [
+        ("auto", Some("Auto")),
+        ("default", Some("Ask")),
+        ("ask", Some("Ask")),
+        ("acceptEdits", Some("Accept edits")),
+        ("plan", Some("Plan")),
+        ("dontAsk", Some("Don't ask")),
+        ("workspace-write", Some("Workspace Write")),
+        ("read-only", Some("Read Only")),
+    ] {
+        assert!(
+            !is_full_access_mode(value, label),
+            "mode ({value}, {label:?}) must render with normal text color"
+        );
+    }
 }

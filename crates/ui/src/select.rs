@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, anchored, deferred, div,
-    point, px,
+    Anchor, AnyView, App, CursorStyle, ElementId, FontWeight, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
+use crate::assets::{IconName, ProviderLogo};
+use crate::icon::{Icon, ProviderIcon};
 use crate::overlay_host::OVERLAY_PRIORITY_SELECT;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::styled_ext::Disableable;
@@ -17,6 +17,8 @@ type SelectHandler = Rc<dyn Fn(&usize, &mut Window, &mut App)>;
 
 type OpenChangeHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
+type TooltipBuilder = Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SelectAlign {
     Left,
@@ -24,10 +26,18 @@ pub enum SelectAlign {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectLeading {
+    Icon(IconName),
+    Provider(Option<ProviderLogo>),
+}
+
 #[derive(Clone, Debug)]
 pub struct SelectOption {
     pub label: SharedString,
     pub description: Option<SharedString>,
+    leading: Option<SelectLeading>,
+    warn_highlight: bool,
 }
 
 impl SelectOption {
@@ -35,6 +45,8 @@ impl SelectOption {
         Self {
             label: label.into(),
             description: None,
+            leading: None,
+            warn_highlight: false,
         }
     }
 
@@ -45,7 +57,21 @@ impl SelectOption {
         Self {
             label: label.into(),
             description: Some(description.into()),
+            leading: None,
+            warn_highlight: false,
         }
+    }
+
+    pub fn provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
+        self.leading = Some(SelectLeading::Provider(logo));
+
+        self
+    }
+
+    pub fn warn_highlight(mut self, warn: bool) -> Self {
+        self.warn_highlight = warn;
+
+        self
     }
 }
 
@@ -62,10 +88,11 @@ pub struct Select {
     compact: bool,
     open_upward: bool,
     warn_highlight: bool,
-    leading_icon: Option<IconName>,
+    leading: Option<SelectLeading>,
     min_width: Pixels,
     menu_width: Option<Pixels>,
     priority: usize,
+    tooltip: Option<TooltipBuilder>,
     on_select: Option<SelectHandler>,
     on_open_change: Option<OpenChangeHandler>,
 }
@@ -88,10 +115,11 @@ impl Select {
             compact: false,
             open_upward: false,
             warn_highlight: false,
-            leading_icon: None,
+            leading: None,
             min_width: px(144.0),
             menu_width: None,
             priority: OVERLAY_PRIORITY_SELECT,
+            tooltip: None,
             on_select: None,
             on_open_change: None,
         }
@@ -122,7 +150,13 @@ impl Select {
     }
 
     pub fn leading_icon(mut self, icon: IconName) -> Self {
-        self.leading_icon = Some(icon);
+        self.leading = Some(SelectLeading::Icon(icon));
+
+        self
+    }
+
+    pub fn leading_provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
+        self.leading = Some(SelectLeading::Provider(logo));
 
         self
     }
@@ -147,6 +181,12 @@ impl Select {
 
     pub fn mounted(mut self, mounted: bool) -> Self {
         self.mounted = Some(mounted);
+
+        self
+    }
+
+    pub fn tooltip(mut self, builder: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(builder));
 
         self
     }
@@ -217,7 +257,9 @@ impl RenderOnce for Select {
             .flex_shrink_0();
 
         if self.compact {
-            let compact_fg = if self.warn_highlight {
+            let compact_fg = if self.disabled {
+                theme.fg_muted
+            } else if self.warn_highlight {
                 theme.warn
             } else {
                 theme.fg_secondary
@@ -238,17 +280,43 @@ impl RenderOnce for Select {
                 .pl(px(14.0))
                 .pr(px(11.0))
                 .text_size(px(13.0))
-                .text_color(theme.fg_primary);
+                .text_color(if self.disabled {
+                    theme.fg_muted
+                } else if self.warn_highlight {
+                    theme.warn
+                } else {
+                    theme.fg_primary
+                });
         }
 
-        if let Some(icon) = self.leading_icon {
-            let icon_color = if self.warn_highlight {
-                theme.warn
-            } else {
-                theme.fg_muted
-            };
+        let effective_leading = self.leading.or_else(|| {
+            self.options
+                .get(self.selected_index)
+                .and_then(|opt| opt.leading)
+        });
 
-            trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(icon_color));
+        match effective_leading {
+            Some(SelectLeading::Icon(icon)) => {
+                let icon_color = if self.disabled {
+                    theme.fg_muted
+                } else if self.warn_highlight {
+                    theme.warn
+                } else {
+                    theme.fg_muted
+                };
+
+                trigger = trigger.child(Icon::new(icon).size(px(13.0)).color(icon_color));
+            }
+            Some(SelectLeading::Provider(logo)) => {
+                let mut icon = ProviderIcon::new(logo).size(px(14.0));
+
+                if self.disabled {
+                    icon = icon.color(theme.fg_muted);
+                }
+
+                trigger = trigger.child(icon);
+            }
+            None => {}
         }
 
         trigger = trigger.child(div().truncate().child(selected_label)).child(
@@ -257,8 +325,14 @@ impl RenderOnce for Select {
                 .color(theme.fg_muted),
         );
 
+        if let Some(builder) = self.tooltip {
+            trigger = trigger.tooltip(move |window, cx| builder(window, cx));
+        }
+
         if self.disabled {
-            trigger = trigger.opacity(0.45);
+            trigger = trigger
+                .opacity(0.48)
+                .cursor(CursorStyle::OperationNotAllowed);
         } else {
             trigger = trigger.cursor_pointer().hover(move |s| s.bg(hover_bg));
 
@@ -326,6 +400,12 @@ impl RenderOnce for Select {
                 let on_select = self.on_select.as_ref().map(Rc::clone);
                 let on_close = self.on_open_change.as_ref().map(Rc::clone);
 
+                let label_color = if option.warn_highlight {
+                    theme.warn
+                } else {
+                    theme.fg_primary
+                };
+
                 let mut text_col = div()
                     .flex()
                     .flex_col()
@@ -336,7 +416,7 @@ impl RenderOnce for Select {
                         div()
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.fg_primary)
+                            .text_color(label_color)
                             .child(option.label),
                     );
 
@@ -350,6 +430,26 @@ impl RenderOnce for Select {
                     );
                 }
 
+                let mut content = div().flex().items_center().gap(px(8.0)).flex_1().min_w_0();
+
+                match option.leading {
+                    Some(SelectLeading::Provider(logo)) => {
+                        content = content.child(ProviderIcon::new(logo).size(px(15.0)));
+                    }
+                    Some(SelectLeading::Icon(icon)) => {
+                        content = content.child(Icon::new(icon).size(px(14.0)).color(
+                            if option.warn_highlight {
+                                theme.warn
+                            } else {
+                                theme.fg_muted
+                            },
+                        ));
+                    }
+                    None => {}
+                }
+
+                content = content.child(text_col);
+
                 let mut item = div()
                     .id((self.id.clone(), index))
                     .flex()
@@ -361,14 +461,12 @@ impl RenderOnce for Select {
                     .py(px(8.0))
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .child(text_col);
+                    .child(content);
 
                 if is_selected {
-                    item = item.bg(theme.bg_control).child(
-                        Icon::new(IconName::Check)
-                            .size(px(14.0))
-                            .color(theme.fg_primary),
-                    );
+                    item = item
+                        .bg(theme.bg_control)
+                        .child(Icon::new(IconName::Check).size(px(14.0)).color(label_color));
                 } else {
                     item = item.hover(move |s| s.bg(row_hover_bg));
                 }

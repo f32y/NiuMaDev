@@ -6,12 +6,13 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use nmt_protocol::chat::{
     AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatConfigOption, ChatPatch,
-    ChatPhase, ChatSnapshot, ConversationOutline, FileReference, NoticeItem, NoticeLevel,
-    PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, SlashCommand, SubagentItem,
-    SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
-    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
-    extract_html_render_ref_from_tool_output, is_builtin_html_render_tool_name,
+    ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
+    NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
+    SlashCommand, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind,
+    ToolCallStatus, TranscriptItem, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem,
+    ViewSlotPatch, ViewSlots, extract_html_render_ref_from_tool_output,
+    is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{
@@ -36,6 +37,7 @@ use crate::agent_client::{
 };
 use crate::error::RuntimeError;
 use crate::prompt_queue::PromptQueue;
+use crate::provider_ops::is_chat_phase_working;
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
 
 struct PendingPermission {
@@ -81,8 +83,56 @@ struct ChatCore {
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
     pending_urls: Vec<PendingUrl>,
+    driver_has_native_full_access: bool,
+    full_access_active: bool,
     flush_scheduled: bool,
     closed: bool,
+}
+
+fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> bool {
+    options
+        .iter()
+        .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"))
+        .is_some_and(|opt| {
+            opt.options
+                .iter()
+                .any(|choice| choice.value == "full-access" || choice.value == "danger-full-access")
+        })
+}
+
+fn apply_client_full_access_overlay(
+    options: &mut [ChatConfigOption],
+    full_access_active: &mut bool,
+) {
+    if !*full_access_active {
+        return;
+    }
+
+    for opt in options {
+        if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
+            if opt.current_value == "plan" {
+                *full_access_active = false;
+            } else {
+                if !opt
+                    .options
+                    .iter()
+                    .any(|choice| choice.value == "full-access")
+                {
+                    opt.options.push(ConfigSelectOption {
+                        value: "full-access".to_string(),
+                        name: "Full access".to_string(),
+                        description: Some(
+                            "Auto-approve all tool permission requests without asking.".to_string(),
+                        ),
+                        is_custom: None,
+                        is_favorite: None,
+                    });
+                }
+
+                opt.current_value = "full-access".to_string();
+            }
+        }
+    }
 }
 
 impl ChatCore {
@@ -220,6 +270,23 @@ impl ActiveChat {
             }
         }
 
+        let mut initial_slots = initial_slots;
+
+        let driver_has_native_full_access =
+            config_options_have_native_full_access(&initial_slots.config_options);
+
+        let mut full_access_active = !driver_has_native_full_access
+            && !matches!(
+                record.provider_kind,
+                ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
+            )
+            && record.last_mode_id.as_deref() == Some("full-access");
+
+        apply_client_full_access_overlay(
+            &mut initial_slots.config_options,
+            &mut full_access_active,
+        );
+
         let publisher = ViewPublisher::new(
             record.chat_id.clone(),
             initial_items,
@@ -250,6 +317,8 @@ impl ActiveChat {
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
             pending_urls: Vec::new(),
+            driver_has_native_full_access,
+            full_access_active,
             flush_scheduled: false,
             closed: false,
         }));
@@ -299,6 +368,10 @@ impl ActiveChat {
 
     pub fn is_live(&self) -> bool {
         self.core.lock().client.is_some()
+    }
+
+    pub fn config_options(&self) -> Vec<ChatConfigOption> {
+        self.core.lock().publisher.slots().config_options.clone()
     }
 
     pub fn set_coalesce_ms(&self, coalesce_ms: u64) {
@@ -372,12 +445,17 @@ impl ActiveChat {
 
     pub fn apply_session_start_slots(
         &self,
-        config_options: Vec<ChatConfigOption>,
+        mut config_options: Vec<ChatConfigOption>,
         commands: Vec<SlashCommand>,
     ) {
         let mut core = self.core.lock();
 
         if !config_options.is_empty() {
+            core.driver_has_native_full_access =
+                config_options_have_native_full_access(&config_options);
+
+            apply_client_full_access_overlay(&mut config_options, &mut core.full_access_active);
+
             core.publisher
                 .replace_slot(ViewSlotPatch::ConfigOptions(config_options));
         }
@@ -584,17 +662,119 @@ impl ActiveChat {
     }
 
     pub async fn set_mode(&self, mode_id: String) -> Result<(), RuntimeError> {
-        let (client, external_chat_id, chat_id) = {
+        let (client, external_chat_id, chat_id, client_side_full_access, leave_plan_mode) = {
             let core = self.core.lock();
+
+            if is_chat_phase_working(core.publisher.slots().phase) {
+                return Err(RuntimeError::invalid_request(
+                    "Permissions cannot be changed while the agent is working",
+                ));
+            }
 
             let Some(client) = core.client.clone() else {
                 return Err(RuntimeError::not_ready("Chat client is not running"));
             };
 
-            (client, core.external_chat_id.clone(), core.chat_id.clone())
+            let mode_opt = core
+                .publisher
+                .slots()
+                .config_options
+                .iter()
+                .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"));
+
+            let use_client_side_full_access = mode_id == "full-access"
+                && !core.driver_has_native_full_access
+                && !matches!(
+                    core.provider_kind,
+                    ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
+                );
+
+            let leave_plan = if use_client_side_full_access
+                && mode_opt.is_some_and(|opt| opt.current_value == "plan")
+            {
+                mode_opt.and_then(|opt| {
+                    ["auto", "default", "ask"]
+                        .iter()
+                        .find_map(|preferred| {
+                            opt.options
+                                .iter()
+                                .find(|choice| choice.value == *preferred)
+                                .map(|choice| choice.value.clone())
+                        })
+                        .or_else(|| {
+                            opt.options
+                                .iter()
+                                .find(|choice| {
+                                    choice.value != "plan" && choice.value != "full-access"
+                                })
+                                .map(|choice| choice.value.clone())
+                        })
+                })
+            } else {
+                None
+            };
+
+            (
+                client,
+                core.external_chat_id.clone(),
+                core.chat_id.clone(),
+                use_client_side_full_access,
+                leave_plan,
+            )
         };
 
-        client.set_mode(external_chat_id, mode_id.clone()).await?;
+        if client_side_full_access {
+            if let Some(non_plan_mode) = leave_plan_mode {
+                client.set_mode(external_chat_id, non_plan_mode).await?;
+            }
+        } else {
+            client.set_mode(external_chat_id, mode_id.clone()).await?;
+        }
+
+        {
+            let mut core = self.core.lock();
+
+            core.full_access_active = client_side_full_access;
+
+            let mut options = core.publisher.slots().config_options.clone();
+            let mut updated = false;
+
+            for opt in &mut options {
+                if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
+                    if client_side_full_access
+                        && !opt
+                            .options
+                            .iter()
+                            .any(|choice| choice.value == "full-access")
+                    {
+                        opt.options.push(ConfigSelectOption {
+                            value: "full-access".to_string(),
+                            name: "Full access".to_string(),
+                            description: Some(
+                                "Auto-approve all tool permission requests without asking."
+                                    .to_string(),
+                            ),
+                            is_custom: None,
+                            is_favorite: None,
+                        });
+
+                        updated = true;
+                    }
+
+                    if opt.current_value != mode_id {
+                        opt.current_value = mode_id.clone();
+                        updated = true;
+                    }
+                }
+            }
+
+            if updated {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ConfigOptions(options));
+
+                core.publisher.flush();
+            }
+        }
 
         let patch = ChatRecordPatch {
             last_mode_id: Some(Some(mode_id)),
@@ -612,27 +792,59 @@ impl ActiveChat {
         config_id: String,
         value: String,
     ) -> Result<(), RuntimeError> {
-        let (client, external_chat_id) = {
+        let (client, external_chat_id, chat_id) = {
             let core = self.core.lock();
+
+            if config_id.eq_ignore_ascii_case("mode")
+                && is_chat_phase_working(core.publisher.slots().phase)
+            {
+                return Err(RuntimeError::invalid_request(
+                    "Permissions cannot be changed while the agent is working",
+                ));
+            }
 
             let Some(client) = core.client.clone() else {
                 return Err(RuntimeError::not_ready("Chat client is not running"));
             };
 
-            (client, core.external_chat_id.clone())
+            (client, core.external_chat_id.clone(), core.chat_id.clone())
         };
 
-        let updated = client
-            .set_config_option(external_chat_id, config_id, value)
+        let mut updated = client
+            .set_config_option(external_chat_id, config_id.clone(), value.clone())
             .await?;
 
         if !updated.is_empty() {
             let mut core = self.core.lock();
 
+            core.driver_has_native_full_access = config_options_have_native_full_access(&updated);
+
+            apply_client_full_access_overlay(&mut updated, &mut core.full_access_active);
+
             core.publisher
                 .replace_slot(ViewSlotPatch::ConfigOptions(updated));
 
             core.publisher.flush();
+        }
+
+        let mut patch = ChatRecordPatch::default();
+        let mut persist_patch = false;
+
+        if config_id.eq_ignore_ascii_case("model") {
+            patch.last_model_id = Some(Some(value));
+            persist_patch = true;
+        } else if config_id.eq_ignore_ascii_case("thought_level") {
+            patch.last_thought_level = Some(Some(value));
+            persist_patch = true;
+        } else if config_id.eq_ignore_ascii_case("mode") {
+            patch.last_mode_id = Some(Some(value));
+            persist_patch = true;
+        }
+
+        if persist_patch {
+            patch.updated_at_ms = Some(now_ms());
+
+            let _ = self.db.lock().update_chat(&chat_id, &patch);
         }
 
         Ok(())
@@ -1091,18 +1303,33 @@ impl ActiveChat {
 
                     flush_immediately = true;
                 }
-                ClientEvent::ConfigOptionsUpdated(options) => {
+                ClientEvent::ConfigOptionsUpdated(mut options) => {
+                    core.driver_has_native_full_access =
+                        config_options_have_native_full_access(&options);
+
+                    apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
+
                     core.publisher
                         .replace_slot(ViewSlotPatch::ConfigOptions(options));
 
                     flush_immediately = true;
                 }
                 ClientEvent::ModeChanged { mode_id } => {
+                    if mode_id == "plan" {
+                        core.full_access_active = false;
+                    }
+
+                    let effective_mode = if core.full_access_active {
+                        "full-access".to_string()
+                    } else {
+                        mode_id
+                    };
+
                     let mut options = core.publisher.slots().config_options.clone();
 
                     for opt in &mut options {
                         if opt.id == "mode" || opt.category.as_deref() == Some("mode") {
-                            opt.current_value = mode_id.clone();
+                            opt.current_value = effective_mode.clone();
                         }
                     }
 
@@ -1128,12 +1355,29 @@ impl ActiveChat {
                     flush_immediately = true;
                 }
                 ClientEvent::PermissionRequested { prompt, responder } => {
-                    core.pending_permissions
-                        .push(PendingPermission { prompt, responder });
+                    if core.full_access_active
+                        && let Some(allow_opt) = prompt
+                            .options
+                            .iter()
+                            .find(|opt| opt.kind == PermissionOptionKind::AllowAlways)
+                            .or_else(|| {
+                                prompt
+                                    .options
+                                    .iter()
+                                    .find(|opt| opt.kind == PermissionOptionKind::AllowOnce)
+                            })
+                    {
+                        let _ = responder.send(PermissionDecision::Selected {
+                            option_id: allow_opt.option_id.clone(),
+                        });
+                    } else {
+                        core.pending_permissions
+                            .push(PendingPermission { prompt, responder });
 
-                    core.sync_pending_slots();
+                        core.sync_pending_slots();
 
-                    flush_immediately = true;
+                        flush_immediately = true;
+                    }
                 }
                 ClientEvent::QuestionRequested { prompt, responder } => {
                     core.pending_questions

@@ -1,17 +1,20 @@
 use std::collections::{BTreeMap, HashMap};
+use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nmt_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, ViewSlots,
+    BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
+    FileReference, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
-    ClaudeProviderOptions, CodexProviderOptions, DshProviderOptions, ProviderConfig,
-    ProviderOptions,
+    ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions,
+    ProviderConfig, ProviderEnvVar, ProviderOptions, ProviderStatusSnapshot,
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
@@ -23,9 +26,13 @@ use nmt_storage::html_render_store::HtmlRenderStore;
 use nmt_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
 };
+use nmt_storage::secret_cipher::{
+    GLOBAL_SECRET_OWNER_ID, SecretCipher, prepare_env_vars_for_storage, redact_env_vars_for_client,
+};
 use parking_lot::Mutex;
 use serde_json::Map;
 use tokio::sync::{broadcast, mpsc};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
@@ -39,11 +46,17 @@ use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
+use crate::provider_ops::{
+    codex_models_to_discovered, dsh_catalog_to_discovered,
+    extract_discovered_models_from_config_options, is_provider_runtime_equal,
+    resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
+};
 use crate::stdio_transport::StdioTransportConfig;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
+const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct ClientSpawnRequest {
@@ -64,6 +77,43 @@ pub trait AgentClientFactory: Send + Sync {
         '_,
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     >;
+
+    fn discover_provider_models(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, RuntimeError>> {
+        Box::pin(async move {
+            let cwd = request.cwd.to_string_lossy().into_owned();
+            let (client, _events_rx) = self.spawn_client(request).await?;
+
+            let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+                client.initialize().await?;
+
+                let started = client.start_chat(cwd, Vec::new()).await?;
+
+                Ok::<Vec<DiscoveredProviderModel>, RuntimeError>(
+                    extract_discovered_models_from_config_options(&started.config_options),
+                )
+            })
+            .await;
+
+            client.close().await;
+
+            match discovered {
+                Ok(result) => result,
+                Err(_) => Err(RuntimeError::internal(
+                    "Timed out discovering provider models",
+                )),
+            }
+        })
+    }
+
+    fn invalidate_provider_pools<'a>(
+        &'a self,
+        _provider_id: Option<&'a ProviderId>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -136,7 +186,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let (client, events_rx) = ClaudeClient::new(ClaudeLaunchConfig {
                         binary_path: opts.binary_path.clone(),
                         config_dir,
-                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        allow_bypass_permissions: true,
                         extra_args: opts.extra_args.clone(),
                         cwd: request.cwd,
                         env_overrides: request.env_overrides,
@@ -151,7 +201,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         provider_id: request.provider.id.clone(),
                         binary_path: opts.binary_path.clone(),
                         home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        allow_bypass_permissions: true,
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
@@ -167,7 +217,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         provider_id: request.provider.id.clone(),
                         binary_path: opts.binary_path.clone(),
                         home_path: opts.home_path.clone(),
-                        allow_bypass_permissions: opts.allow_bypass_permissions,
+                        allow_bypass_permissions: true,
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
@@ -189,6 +239,99 @@ impl AgentClientFactory for DefaultAgentClientFactory {
         })
     }
 
+    fn discover_provider_models(
+        &self,
+        request: ClientSpawnRequest,
+    ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, RuntimeError>> {
+        Box::pin(async move {
+            match &request.provider.options {
+                ProviderOptions::Codex(opts) => {
+                    let key = CodexPoolKey {
+                        provider_id: request.provider.id.clone(),
+                        binary_path: opts.binary_path.clone(),
+                        home_path: opts.home_path.clone(),
+                        allow_bypass_permissions: true,
+                        extra_args: opts.extra_args.clone(),
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                    };
+
+                    let server = self.codex_pool.acquire(key);
+
+                    let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
+                        .await
+                        .map_err(|_| {
+                            RuntimeError::internal("Timed out discovering Codex models")
+                        })??;
+
+                    Ok(codex_models_to_discovered(&catalog.models))
+                }
+                ProviderOptions::Dsh(opts) => {
+                    let key = DshPoolKey {
+                        provider_id: request.provider.id.clone(),
+                        binary_path: opts.binary_path.clone(),
+                        home_path: opts.home_path.clone(),
+                        allow_bypass_permissions: true,
+                        extra_args: opts.extra_args.clone(),
+                        env_overrides: request.env_overrides,
+                        unset_env: request.unset_env,
+                        mcp_fingerprint: String::new(),
+                    };
+
+                    let server = self.dsh_pool.acquire(key, Vec::new());
+
+                    let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
+                        .await
+                        .map_err(|_| {
+                            RuntimeError::internal("Timed out discovering DeepSeek models")
+                        })??;
+
+                    Ok(catalog
+                        .models
+                        .as_ref()
+                        .map(dsh_catalog_to_discovered)
+                        .unwrap_or_default())
+                }
+                ProviderOptions::Antigravity(_)
+                | ProviderOptions::Claude(_)
+                | ProviderOptions::Acp(_) => {
+                    let cwd = request.cwd.to_string_lossy().into_owned();
+                    let (client, _events_rx) = self.spawn_client(request).await?;
+
+                    let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
+                        client.initialize().await?;
+
+                        let started = client.start_chat(cwd, Vec::new()).await?;
+
+                        Ok::<Vec<DiscoveredProviderModel>, RuntimeError>(
+                            extract_discovered_models_from_config_options(&started.config_options),
+                        )
+                    })
+                    .await;
+
+                    client.close().await;
+
+                    match discovered {
+                        Ok(result) => result,
+                        Err(_) => Err(RuntimeError::internal(
+                            "Timed out discovering provider models",
+                        )),
+                    }
+                }
+            }
+        })
+    }
+
+    fn invalidate_provider_pools<'a>(
+        &'a self,
+        provider_id: Option<&'a ProviderId>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.codex_pool.invalidate(provider_id).await;
+            self.dsh_pool.invalidate(provider_id).await;
+        })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.codex_pool.shutdown().await;
@@ -201,6 +344,7 @@ pub struct AppRuntimeConfig {
     pub db: Arc<Mutex<SqliteDatabase>>,
     pub blobs: Arc<BlobStore>,
     pub html_renders: Arc<HtmlRenderStore>,
+    pub cipher: Arc<SecretCipher>,
     pub coalesce_ms: u64,
     pub mcp_bridge_binary: Option<String>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
@@ -216,6 +360,7 @@ impl AppRuntimeConfig {
             db,
             blobs,
             html_renders,
+            cipher: Arc::new(SecretCipher::ephemeral()),
             coalesce_ms: DEFAULT_COALESCE_MS,
             mcp_bridge_binary: None,
             client_factory: None,
@@ -255,6 +400,7 @@ pub struct ForkChatRequest {
 pub struct AppRuntime {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
+    cipher: Arc<SecretCipher>,
     mcp_server: Arc<BuiltinMcpServer>,
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
@@ -275,6 +421,7 @@ impl AppRuntime {
         Ok(Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
+            cipher: config.cipher,
             mcp_server,
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
@@ -291,6 +438,10 @@ impl AppRuntime {
 
     pub fn blobs(&self) -> &Arc<BlobStore> {
         &self.blobs
+    }
+
+    pub fn cipher(&self) -> &Arc<SecretCipher> {
+        &self.cipher
     }
 
     pub fn mcp_server(&self) -> &Arc<BuiltinMcpServer> {
@@ -330,11 +481,408 @@ impl AppRuntime {
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
-        Ok(self.db.lock().list_providers()?)
+        let db = self.db.lock();
+
+        let mut providers = db.list_providers()?;
+
+        for provider in &mut providers {
+            let secrets = db.list_provider_secrets(provider.id.as_str())?;
+
+            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+        }
+
+        Ok(providers)
     }
 
     pub fn upsert_provider(&self, provider: &ProviderConfig) -> Result<(), RuntimeError> {
-        Ok(self.db.lock().upsert_provider(provider, now_ms())?)
+        let _ = self.upsert_provider_with_secrets(provider)?;
+
+        Ok(())
+    }
+
+    /// Saves a provider configuration, encrypting sensitive environment variables while
+    /// preserving existing ciphertexts for untouched redacted entries. Returns the saved
+    /// redacted configuration and whether runtime-relevant settings changed.
+    pub fn upsert_provider_with_secrets(
+        &self,
+        submitted: &ProviderConfig,
+    ) -> Result<(ProviderConfig, bool), RuntimeError> {
+        let now = now_ms();
+        let db = self.db.lock();
+
+        let previous = db
+            .list_providers()?
+            .into_iter()
+            .find(|entry| entry.id == submitted.id);
+
+        let existing_secrets = db.list_provider_secrets(submitted.id.as_str())?;
+
+        let prepared =
+            prepare_env_vars_for_storage(&submitted.env, &existing_secrets, &self.cipher)?;
+
+        let mut sanitized = submitted.clone();
+
+        sanitized.env = prepared.sanitized_env;
+
+        let runtime_changed = previous
+            .as_ref()
+            .is_none_or(|prev| !is_provider_runtime_equal(prev, &sanitized))
+            || prepared.encrypted_secrets != existing_secrets;
+
+        db.upsert_provider(&sanitized, now)?;
+        db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
+
+        let mut redacted = sanitized;
+
+        redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
+
+        Ok((redacted, runtime_changed))
+    }
+
+    pub async fn save_provider(
+        &self,
+        submitted: &ProviderConfig,
+    ) -> Result<ProviderConfig, RuntimeError> {
+        let (saved, runtime_changed) = self.upsert_provider_with_secrets(submitted)?;
+
+        if runtime_changed {
+            self.invalidate_provider_pools(Some(&saved.id)).await;
+        }
+
+        Ok(saved)
+    }
+
+    pub async fn delete_provider(&self, provider_id: &ProviderId) -> Result<bool, RuntimeError> {
+        let deleted = {
+            let db = self.db.lock();
+            let providers = db.list_providers()?;
+
+            if providers
+                .iter()
+                .find(|entry| &entry.id == provider_id)
+                .is_some_and(|entry| entry.is_builtin)
+            {
+                return Err(RuntimeError::invalid_request(
+                    "Built-in providers cannot be deleted",
+                ));
+            }
+
+            db.delete_provider(provider_id)?
+        };
+
+        if deleted {
+            self.invalidate_provider_pools(Some(provider_id)).await;
+        }
+
+        Ok(deleted)
+    }
+
+    pub async fn reset_builtin_provider(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<ProviderConfig, RuntimeError> {
+        let mut template = default_builtin_providers()
+            .into_iter()
+            .find(|entry| &entry.id == provider_id)
+            .ok_or_else(|| {
+                RuntimeError::not_found(format!(
+                    "Built-in provider '{}' not found",
+                    provider_id.as_str()
+                ))
+            })?;
+
+        let now = now_ms();
+
+        {
+            let db = self.db.lock();
+
+            if let Some(existing) = db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| &entry.id == provider_id)
+            {
+                template.sort_order = existing.sort_order;
+            }
+
+            db.upsert_provider(&template, now)?;
+            db.delete_provider_secrets(provider_id.as_str())?;
+        }
+
+        self.invalidate_provider_pools(Some(provider_id)).await;
+
+        Ok(template)
+    }
+
+    pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
+        let db = self.db.lock();
+        let env = db.get_global_env()?;
+        let secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+
+        Ok(redact_env_vars_for_client(&env, &secrets))
+    }
+
+    pub async fn set_global_env(
+        &self,
+        submitted: &[ProviderEnvVar],
+    ) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
+        let now = now_ms();
+
+        let redacted = {
+            let db = self.db.lock();
+            let existing_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+
+            let prepared =
+                prepare_env_vars_for_storage(submitted, &existing_secrets, &self.cipher)?;
+
+            db.set_global_env(&prepared.sanitized_env, now)?;
+            db.replace_provider_secrets(GLOBAL_SECRET_OWNER_ID, &prepared.encrypted_secrets, now)?;
+
+            redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
+        };
+
+        self.invalidate_provider_pools(None).await;
+
+        Ok(redacted)
+    }
+
+    pub fn list_provider_model_caches(
+        &self,
+    ) -> Result<BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>, RuntimeError> {
+        Ok(self.db.lock().list_provider_model_caches()?)
+    }
+
+    pub async fn invalidate_provider_pools(&self, provider_id: Option<&ProviderId>) {
+        self.client_factory
+            .invalidate_provider_pools(provider_id)
+            .await;
+    }
+
+    pub async fn verify_provider_draft(
+        &self,
+        draft: &ProviderConfig,
+    ) -> Result<ProviderStatusSnapshot, RuntimeError> {
+        let (provider_secrets, global_env, global_secrets) = {
+            let db = self.db.lock();
+
+            (
+                db.list_provider_secrets(draft.id.as_str())?,
+                db.get_global_env()?,
+                db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?,
+            )
+        };
+
+        Ok(run_verify_provider_draft(
+            draft,
+            &provider_secrets,
+            &global_env,
+            &global_secrets,
+            &self.cipher,
+            true,
+        )
+        .await)
+    }
+
+    pub async fn probe_provider(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<ProviderStatusSnapshot, RuntimeError> {
+        let (provider, provider_secrets, global_env, global_secrets, cached_models) = {
+            let db = self.db.lock();
+
+            let provider = db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| &entry.id == provider_id)
+                .ok_or_else(|| {
+                    RuntimeError::not_found(format!(
+                        "Provider '{}' not found",
+                        provider_id.as_str()
+                    ))
+                })?;
+
+            let provider_secrets = db.list_provider_secrets(provider_id.as_str())?;
+            let global_env = db.get_global_env()?;
+            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let cached_models = db.list_provider_model_caches()?.remove(provider_id);
+
+            (
+                provider,
+                provider_secrets,
+                global_env,
+                global_secrets,
+                cached_models,
+            )
+        };
+
+        let mut snapshot = run_verify_provider_draft(
+            &provider,
+            &provider_secrets,
+            &global_env,
+            &global_secrets,
+            &self.cipher,
+            false,
+        )
+        .await;
+
+        snapshot.discovered_models = cached_models;
+
+        Ok(snapshot)
+    }
+
+    pub async fn probe_all_providers(&self) -> Result<Vec<ProviderStatusSnapshot>, RuntimeError> {
+        let (providers, global_env, global_secrets, mut model_caches, secrets_by_provider) = {
+            let db = self.db.lock();
+            let providers = db.list_providers()?;
+            let global_env = db.get_global_env()?;
+            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let model_caches = db.list_provider_model_caches()?;
+
+            let mut secrets_by_provider = BTreeMap::new();
+
+            for provider in &providers {
+                let secrets = db.list_provider_secrets(provider.id.as_str())?;
+
+                secrets_by_provider.insert(provider.id.clone(), secrets);
+            }
+
+            (
+                providers,
+                global_env,
+                global_secrets,
+                model_caches,
+                secrets_by_provider,
+            )
+        };
+
+        let mut handles = Vec::with_capacity(providers.len());
+
+        for provider in providers {
+            let provider_secrets = secrets_by_provider
+                .get(&provider.id)
+                .cloned()
+                .unwrap_or_default();
+
+            let global_env_clone = global_env.clone();
+            let global_secrets_clone = global_secrets.clone();
+            let cipher = Arc::clone(&self.cipher);
+            let cached = model_caches.remove(&provider.id);
+
+            handles.push(tokio::spawn(async move {
+                let mut snap = run_verify_provider_draft(
+                    &provider,
+                    &provider_secrets,
+                    &global_env_clone,
+                    &global_secrets_clone,
+                    &cipher,
+                    false,
+                )
+                .await;
+
+                snap.discovered_models = cached;
+
+                snap
+            }));
+        }
+
+        let mut snapshots = Vec::with_capacity(handles.len());
+
+        for handle in handles {
+            if let Ok(snap) = handle.await {
+                snapshots.push(snap);
+            }
+        }
+
+        Ok(snapshots)
+    }
+
+    pub async fn refresh_provider_models(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<Vec<DiscoveredProviderModel>, RuntimeError> {
+        let (provider, effective_env) = {
+            let db = self.db.lock();
+
+            let provider = db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| &entry.id == provider_id)
+                .ok_or_else(|| {
+                    RuntimeError::not_found(format!(
+                        "Provider '{}' not found",
+                        provider_id.as_str()
+                    ))
+                })?;
+
+            let provider_secrets = db.list_provider_secrets(provider_id.as_str())?;
+            let global_env = db.get_global_env()?;
+            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+
+            let effective_env = resolve_effective_provider_env(
+                &provider,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &self.cipher,
+            );
+
+            (provider, effective_env)
+        };
+
+        let cwd = env::temp_dir();
+
+        let models = self
+            .client_factory
+            .discover_provider_models(ClientSpawnRequest {
+                provider,
+                cwd,
+                env_overrides: effective_env.overrides,
+                unset_env: effective_env.unset_env,
+                mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+            })
+            .await?;
+
+        if !models.is_empty() {
+            self.db
+                .lock()
+                .set_provider_model_cache(provider_id, &models, now_ms())?;
+        }
+
+        Ok(models)
+    }
+
+    fn resolve_provider_env(
+        &self,
+        provider: &ProviderConfig,
+    ) -> Result<(BTreeMap<String, String>, Vec<String>), RuntimeError> {
+        let db = self.db.lock();
+        let provider_secrets = db.list_provider_secrets(provider.id.as_str())?;
+        let global_env = db.get_global_env()?;
+        let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+
+        let effective = resolve_effective_provider_env(
+            provider,
+            &provider_secrets,
+            &global_env,
+            &global_secrets,
+            &self.cipher,
+        );
+
+        Ok((effective.overrides, effective.unset_env))
+    }
+
+    fn cache_discovered_models_from_slots(
+        &self,
+        provider_id: &ProviderId,
+        config_options: &[ChatConfigOption],
+    ) {
+        let discovered = extract_discovered_models_from_config_options(config_options);
+
+        if !discovered.is_empty() {
+            let _ = self
+                .db
+                .lock()
+                .set_provider_model_cache(provider_id, &discovered, now_ms());
+        }
     }
 
     pub fn ensure_default_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
@@ -562,7 +1110,7 @@ impl AppRuntime {
         request: CreateChatRequest,
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
+        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: chat_id.clone(),
@@ -658,6 +1206,11 @@ impl AppRuntime {
             return Err(RuntimeError::Storage(error));
         }
 
+        self.cache_discovered_models_from_slots(
+            &request.provider.id,
+            &session_start.config_options,
+        );
+
         let initial_slots = ViewSlots {
             phase: ChatPhase::Ready,
             title,
@@ -712,7 +1265,7 @@ impl AppRuntime {
             (record, page.items)
         };
 
-        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
+        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: request.chat_id.clone(),
@@ -799,6 +1352,11 @@ impl AppRuntime {
             let _ = self.db.lock().upsert_chat(&updated_record);
         }
 
+        self.cache_discovered_models_from_slots(
+            &request.provider.id,
+            &session_start.config_options,
+        );
+
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
             dormant.attach_client(
                 session_start.external_chat_id,
@@ -867,7 +1425,7 @@ impl AppRuntime {
         };
 
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
-        let (env_overrides, unset_env) = collect_provider_env(&request.provider);
+        let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
         let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
             chat_id: new_chat_id.clone(),
@@ -1286,25 +1844,6 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
     }
 }
 
-fn collect_provider_env(provider: &ProviderConfig) -> (BTreeMap<String, String>, Vec<String>) {
-    let mut overrides = BTreeMap::new();
-    let mut unset_env = Vec::new();
-
-    for entry in &provider.env {
-        if !entry.enabled || entry.name.trim().is_empty() {
-            continue;
-        }
-
-        if entry.unset == Some(true) {
-            unset_env.push(entry.name.clone());
-        } else {
-            overrides.insert(entry.name.clone(), entry.value.clone());
-        }
-    }
-
-    (overrides, unset_env)
-}
-
 /// Returns the default built-in provider configurations seeded into a fresh SQLite database.
 pub fn default_builtin_providers() -> Vec<ProviderConfig> {
     vec![
@@ -1317,7 +1856,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
             is_builtin: true,
             options: ProviderOptions::Antigravity(AntigravityProviderOptions {
                 binary_path: String::new(),
-                allow_bypass_permissions: false,
+                allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),
@@ -1336,7 +1875,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
             options: ProviderOptions::Claude(ClaudeProviderOptions {
                 binary_path: String::new(),
                 config_dir: String::new(),
-                allow_bypass_permissions: false,
+                allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),
@@ -1355,7 +1894,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
             options: ProviderOptions::Codex(CodexProviderOptions {
                 binary_path: String::new(),
                 home_path: String::new(),
-                allow_bypass_permissions: false,
+                allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),
@@ -1374,7 +1913,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
             options: ProviderOptions::Dsh(DshProviderOptions {
                 binary_path: String::new(),
                 home_path: String::new(),
-                allow_bypass_permissions: false,
+                allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),

@@ -3,9 +3,10 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, deferred, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
+    div, px,
 };
 use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
 use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
@@ -17,6 +18,7 @@ use nmt_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_providers::ProvidersSettingsPanel;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
@@ -30,17 +32,29 @@ pub(crate) enum SettingsSection {
     Appearance,
     Notifications,
     Workspaces,
+    Providers,
     Diagnostics,
 }
 
 impl SettingsSection {
-    const ALL: &[Self] = &[
+    const TOP_SECTIONS: &[Self] = &[
         Self::General,
         Self::Appearance,
         Self::Notifications,
         Self::Workspaces,
-        Self::Diagnostics,
     ];
+
+    const AGENT_SECTIONS: &[Self] = &[Self::Providers];
+
+    const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics];
+
+    const fn is_agent_child(self) -> bool {
+        matches!(self, Self::Providers)
+    }
+
+    const fn is_full_bleed(self) -> bool {
+        matches!(self, Self::Providers)
+    }
 
     const fn icon(self) -> IconName {
         match self {
@@ -48,6 +62,7 @@ impl SettingsSection {
             Self::Appearance => IconName::Palette,
             Self::Notifications => IconName::Bell,
             Self::Workspaces => IconName::Folder,
+            Self::Providers => IconName::Layers,
             Self::Diagnostics => IconName::Cpu,
         }
     }
@@ -58,6 +73,7 @@ impl SettingsSection {
             Self::Appearance => tr!(cx, "settings.appearance"),
             Self::Notifications => tr!(cx, "settings.notifications"),
             Self::Workspaces => tr!(cx, "settings.workspaces"),
+            Self::Providers => tr!(cx, "settings.providers"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
         }
     }
@@ -66,6 +82,7 @@ impl SettingsSection {
 pub(crate) struct SettingsDialog {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
+    providers_panel: Entity<ProvidersSettingsPanel>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
@@ -91,13 +108,23 @@ impl SettingsDialog {
         let cold_start_duration = started_at.elapsed();
         let memory_snapshot = read_process_memory();
 
+        let providers_panel =
+            cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
             let is_open = overlays.read(cx).is_settings_open();
 
             if this.was_open != is_open {
+                let was_open = this.was_open;
+
                 this.was_open = is_open;
+
+                if was_open && !is_open {
+                    this.providers_panel
+                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                }
 
                 cx.notify();
             }
@@ -109,6 +136,7 @@ impl SettingsDialog {
         Self {
             store,
             overlays,
+            providers_panel,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
@@ -122,7 +150,32 @@ impl SettingsDialog {
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 
+        if self.section == SettingsSection::Providers {
+            self.providers_panel
+                .update(cx, |panel, cx| panel.on_activated(cx));
+        }
+
         window.focus(&self.focus_handle, cx);
+
+        cx.notify();
+    }
+
+    fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.section == section {
+            return;
+        }
+
+        if self.section == SettingsSection::Providers {
+            self.providers_panel
+                .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+        }
+
+        self.section = section;
+
+        if section == SettingsSection::Providers {
+            self.providers_panel
+                .update(cx, |panel, cx| panel.on_activated(cx));
+        }
 
         cx.notify();
     }
@@ -133,9 +186,12 @@ impl SettingsDialog {
         section: SettingsSection,
         cx: &mut Context<Self>,
     ) {
-        self.section = section;
+        self.select_section(section, cx);
+    }
 
-        cx.notify();
+    #[cfg(test)]
+    pub(crate) fn providers_panel_for_test(&self) -> &Entity<ProvidersSettingsPanel> {
+        &self.providers_panel
     }
 
     fn refresh_memory(&mut self, cx: &mut Context<Self>) {
@@ -632,7 +688,7 @@ impl Render for SettingsDialog {
 
         let mut nav_list = div().flex().flex_col().gap(px(2.0)).flex_1().px(px(10.0));
 
-        for &section in SettingsSection::ALL {
+        let build_nav_item = |section: SettingsSection, compact: bool, cx: &Context<Self>| {
             let active = self.section == section;
 
             let fg = if active {
@@ -641,38 +697,33 @@ impl Render for SettingsDialog {
                 theme.fg_muted
             };
 
-            let icon_fg = if active {
-                theme.fg_primary
-            } else {
-                theme.fg_muted
-            };
-
             let mut item = div()
                 .id(("settings-nav-item", section as usize))
+                .debug_selector(move || format!("settings-nav-item:{section:?}"))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .w_full()
-                .h(px(32.0))
+                .h(px(if compact { 29.0 } else { 32.0 }))
                 .px(px(10.0))
                 .rounded(px(8.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
                 .on_click(cx.listener(move |this, _event, _window, cx| {
-                    if this.section != section {
-                        this.section = section;
-
-                        cx.notify();
-                    }
+                    this.select_section(section, cx);
                 }))
-                .child(Icon::new(section.icon()).size(px(15.0)).color(icon_fg))
+                .child(
+                    Icon::new(section.icon())
+                        .size(px(if compact { 14.0 } else { 15.0 }))
+                        .color(fg),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(13.0))
+                        .text_size(px(if compact { 12.5 } else { 13.0 }))
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
@@ -686,15 +737,102 @@ impl Render for SettingsDialog {
                 item = item.bg(theme.bg_control);
             }
 
-            nav_list = nav_list.child(item);
+            item
+        };
+
+        for &section in SettingsSection::TOP_SECTIONS {
+            nav_list = nav_list.child(build_nav_item(section, false, cx));
         }
 
-        let section_body = match self.section {
-            SettingsSection::General => self.render_general(cx),
-            SettingsSection::Appearance => self.render_appearance(cx),
-            SettingsSection::Notifications => self.render_notifications(cx),
-            SettingsSection::Workspaces => self.render_workspaces(cx),
-            SettingsSection::Diagnostics => self.render_diagnostics(cx),
+        let agent_active = self.section.is_agent_child();
+
+        let agent_header_fg = if agent_active {
+            theme.fg_primary
+        } else {
+            theme.fg_muted
+        };
+
+        let mut agent_children = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .ml(px(14.0))
+            .pl(px(8.0))
+            .border_l_1()
+            .border_color(theme.border_subtle);
+
+        for &section in SettingsSection::AGENT_SECTIONS {
+            agent_children = agent_children.child(build_nav_item(section, true, cx));
+        }
+
+        nav_list = nav_list.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .pt(px(4.0))
+                .pb(px(2.0))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-nav-group:Agent".to_string())
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .child(
+                            Icon::new(IconName::Bot)
+                                .size(px(15.0))
+                                .color(agent_header_fg),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(agent_header_fg)
+                                .child(tr!(cx, "settings.agent")),
+                        ),
+                )
+                .child(agent_children),
+        );
+
+        for &section in SettingsSection::BOTTOM_SECTIONS {
+            nav_list = nav_list.child(build_nav_item(section, false, cx));
+        }
+
+        let content_body: AnyElement = if self.section.is_full_bleed() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.providers_panel.clone())
+                .into_any_element()
+        } else {
+            let section_body = match self.section {
+                SettingsSection::General => self.render_general(cx),
+                SettingsSection::Appearance => self.render_appearance(cx),
+                SettingsSection::Notifications => self.render_notifications(cx),
+                SettingsSection::Workspaces => self.render_workspaces(cx),
+                SettingsSection::Diagnostics => self.render_diagnostics(cx),
+                SettingsSection::Providers => div().into_any_element(),
+            };
+
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("settings-modal-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll_handle)
+                        .px(px(24.0))
+                        .py(px(20.0))
+                        .child(section_body),
+                )
+                .child(Scrollbar::vertical(self.scroll_handle.clone()))
+                .into_any_element()
         };
 
         let mut sidebar_footer = div()
@@ -719,7 +857,7 @@ impl Render for SettingsDialog {
         let sidebar = div()
             .flex()
             .flex_col()
-            .w(px(196.0))
+            .w(px(200.0))
             .flex_shrink_0()
             .h_full()
             .rounded_l(px(15.0))
@@ -787,31 +925,15 @@ impl Render for SettingsDialog {
                             }),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .id("settings-modal-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                            .px(px(24.0))
-                            .py(px(20.0))
-                            .child(section_body),
-                    )
-                    .child(Scrollbar::vertical(self.scroll_handle.clone())),
-            );
+            .child(content_body);
 
         let card = div()
             .id("settings-modal-card")
             .debug_selector(|| "modal-card:settings-modal".to_string())
             .flex()
-            .w(px(780.0))
+            .w(px(980.0))
             .max_w_full()
-            .h(px(560.0))
+            .h(px(640.0))
             .max_h_full()
             .rounded(px(16.0))
             .border_1()
@@ -844,15 +966,27 @@ impl Render for SettingsDialog {
             .child(animated_card);
 
         if is_open {
+            let providers_for_esc = self.providers_panel.clone();
+
             backdrop = backdrop
                 .occlude()
                 .on_key_down(move |event: &KeyDownEvent, _window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
 
-                        overlays_esc.update(cx, |overlays, cx| {
-                            overlays.dismiss_dialogs(cx);
+                        let handled = providers_for_esc.update(cx, |panel, cx| {
+                            if panel.has_active_submodal() {
+                                panel.dismiss_active_submodal(cx)
+                            } else {
+                                false
+                            }
                         });
+
+                        if !handled {
+                            overlays_esc.update(cx, |overlays, cx| {
+                                overlays.dismiss_dialogs(cx);
+                            });
+                        }
                     }
                 })
                 .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {

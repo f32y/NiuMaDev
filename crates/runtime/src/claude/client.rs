@@ -63,7 +63,7 @@ impl Default for ClaudeLaunchConfig {
         Self {
             binary_path: "claude".to_string(),
             config_dir: None,
-            allow_bypass_permissions: false,
+            allow_bypass_permissions: true,
             extra_args: Vec::new(),
             cwd: PathBuf::from("."),
             env_overrides: BTreeMap::new(),

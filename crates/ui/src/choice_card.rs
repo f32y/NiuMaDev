@@ -3,18 +3,23 @@ use gpui::{
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
+use crate::assets::{IconName, ProviderLogo};
+use crate::icon::{Icon, ProviderIcon};
 use crate::styled_ext::Selectable;
 use crate::theme::ActiveTheme;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
+enum ChoiceCardIcon {
+    Icon(IconName),
+    Provider(Option<ProviderLogo>),
+}
+
 /// Large rounded visual selection card with soft accent highlight when active.
 #[derive(IntoElement)]
 pub struct ChoiceCard {
     id: ElementId,
-    icon: Option<IconName>,
+    icon: Option<ChoiceCardIcon>,
     title: SharedString,
     description: SharedString,
     selected: bool,
@@ -38,7 +43,13 @@ impl ChoiceCard {
     }
 
     pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
+        self.icon = Some(ChoiceCardIcon::Icon(icon));
+
+        self
+    }
+
+    pub fn provider_logo(mut self, logo: Option<ProviderLogo>) -> Self {
+        self.icon = Some(ChoiceCardIcon::Provider(logo));
 
         self
     }
@@ -103,8 +114,14 @@ impl RenderOnce for ChoiceCard {
             .cursor_pointer()
             .hover(move |s| s.border_color(hover_border));
 
-        if let Some(icon) = self.icon {
-            card = card.child(Icon::new(icon).size(px(16.0)).color(icon_color));
+        match self.icon {
+            Some(ChoiceCardIcon::Icon(icon)) => {
+                card = card.child(Icon::new(icon).size(px(16.0)).color(icon_color));
+            }
+            Some(ChoiceCardIcon::Provider(logo)) => {
+                card = card.child(ProviderIcon::new(logo).size(px(16.0)).color(icon_color));
+            }
+            None => {}
         }
 
         card = card

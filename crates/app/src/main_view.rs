@@ -7,6 +7,7 @@ mod content_view;
 mod prompt_cards;
 mod quick_search_dialog;
 mod settings_dialog;
+mod settings_providers;
 mod sidebar_view;
 mod status_bar;
 mod topbar_view;

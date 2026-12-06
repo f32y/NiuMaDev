@@ -459,6 +459,56 @@ async fn handle_fake_prompt(
         return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
     }
 
+    if scenario == "permission_only" {
+        let perm_req = acp::RequestPermissionRequest::new(
+            session_id.clone(),
+            acp::ToolCallUpdate::new(
+                acp::ToolCallId::new("tc-exec-full"),
+                acp::ToolCallUpdateFields::new()
+                    .title("Run cargo check")
+                    .kind(acp::ToolKind::Execute),
+            ),
+            vec![
+                acp::PermissionOption::new(
+                    acp::PermissionOptionId::new("allow_always"),
+                    "Always allow",
+                    acp::PermissionOptionKind::AllowAlways,
+                ),
+                acp::PermissionOption::new(
+                    acp::PermissionOptionId::new("allow_once"),
+                    "Allow once",
+                    acp::PermissionOptionKind::AllowOnce,
+                ),
+                acp::PermissionOption::new(
+                    acp::PermissionOptionId::new("reject_once"),
+                    "Reject",
+                    acp::PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        );
+
+        let perm_resp = connection.send_request(perm_req).block_task().await?;
+
+        let chosen = match perm_resp.outcome {
+            acp::RequestPermissionOutcome::Selected(sel) => sel.option_id.to_string(),
+            _ => "cancelled".to_string(),
+        };
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": format!("perm={chosen}")
+                }
+            }),
+        )?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+    }
+
     if scenario == "permission_and_question" {
         let perm_req = acp::RequestPermissionRequest::new(
             session_id.clone(),
@@ -649,14 +699,11 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
 
     let (factory, agent_state) = InMemoryAcpFactory::new();
 
-    let config = AppRuntimeConfig {
-        db: Arc::new(Mutex::new(db)),
-        blobs,
-        html_renders: Arc::clone(&html_renders),
-        coalesce_ms,
-        mcp_bridge_binary: None,
-        client_factory: Some(factory),
-    };
+    let mut config =
+        AppRuntimeConfig::new(Arc::new(Mutex::new(db)), blobs, Arc::clone(&html_renders));
+
+    config.coalesce_ms = coalesce_ms;
+    config.client_factory = Some(factory);
 
     let runtime = AppRuntime::start(config).await.expect("start runtime");
 
@@ -1594,6 +1641,144 @@ fn prompt_queue_and_stderr_ring_buffer_enforce_bounds() {
 
     assert_eq!(ring.recent_lines().len(), 4);
     assert_eq!(ring.recent_lines()[0], "err-line-6");
+}
+
+#[tokio::test]
+async fn acp_client_side_full_access_auto_approves_and_survives_mode_roundtrip() {
+    let harness = setup_test_harness(16).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("ACP Full Access".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    // First toggle into client-side full-access must not send unknown "full-access" to ACP.
+    harness
+        .runtime
+        .set_mode(&chat_id, "full-access".to_string())
+        .await
+        .expect("enable full-access");
+
+    assert_eq!(harness.agent_state.lock().last_mode.as_deref(), None);
+
+    assert!(
+        chat.config_options()
+            .iter()
+            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
+    );
+
+    // Switch to plan, then back to full-access: must leave plan via "default" without sending
+    // "full-access" to ACP.
+    harness
+        .runtime
+        .set_mode(&chat_id, "plan".to_string())
+        .await
+        .expect("switch to plan");
+
+    assert_eq!(
+        harness.agent_state.lock().last_mode.as_deref(),
+        Some("plan")
+    );
+
+    harness
+        .runtime
+        .set_mode(&chat_id, "full-access".to_string())
+        .await
+        .expect("re-enable full-access after plan");
+
+    assert_eq!(
+        harness.agent_state.lock().last_mode.as_deref(),
+        Some("default")
+    );
+
+    assert!(
+        chat.config_options()
+            .iter()
+            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
+    );
+
+    // Permission prompt completes automatically with AllowAlways while full-access is active.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "permission_only".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit permission_only");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap, _) = chat.attach(None);
+
+    let reply: String = snap
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .collect();
+
+    assert!(reply.contains("perm=allow_always"), "got reply: {reply}");
+    assert!(snap.slots.pending_permissions.is_empty());
+
+    // Switching back to default restores interactive permission prompts.
+    harness
+        .runtime
+        .set_mode(&chat_id, "default".to_string())
+        .await
+        .expect("return to default mode");
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "permission_only".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit second permission_only");
+
+    wait_until_phase(&chat, ChatPhase::AwaitingPermission).await;
+
+    let (awaiting_snap, _) = chat.attach(None);
+
+    let req_id = awaiting_snap
+        .slots
+        .pending_permissions
+        .first()
+        .expect("pending permission in default mode")
+        .permission_request_id
+        .clone();
+
+    harness
+        .runtime
+        .respond_permission(
+            &chat_id,
+            &req_id,
+            PermissionDecision::Selected {
+                option_id: "allow_once".to_string(),
+            },
+        )
+        .expect("approve permission");
+
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    harness.runtime.shutdown().await;
 }
 
 #[test]

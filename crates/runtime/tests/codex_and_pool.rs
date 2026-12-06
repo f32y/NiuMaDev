@@ -1722,13 +1722,18 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
 
     let chat_a_id = chat_a.chat_id();
 
-    // Bypass mode must be rejected when allow_bypass_permissions = false.
-    let bypass_err = runtime
+    // Bypass mode is enabled by default even for legacy configs with allow_bypass_permissions = false.
+    runtime
         .set_mode(&chat_a_id, "full-access".to_string())
         .await
-        .expect_err("full-access should fail");
+        .expect("full-access should succeed by default");
 
-    assert_eq!(bypass_err.code(), DomainErrorCode::InvalidRequest);
+    assert!(
+        chat_a
+            .config_options()
+            .iter()
+            .any(|opt| opt.id == "mode" && opt.current_value == "full-access")
+    );
 
     // Valid mode, model, and effort changes update config options cleanly.
     runtime

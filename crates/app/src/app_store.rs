@@ -1,14 +1,16 @@
 //! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
 //! background view LRU eviction, and persisted preferences.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{App, Context, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, ProviderId, ThemeId, WorkspaceId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind};
+use nmt_protocol::provider::{
+    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
+};
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
     DesktopUiStatePatch, LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig,
@@ -47,6 +49,9 @@ pub struct ChatSummary {
     pub title: String,
     pub phase: ChatPhase,
     pub hibernated: bool,
+    pub last_mode_id: Option<String>,
+    pub last_model_id: Option<String>,
+    pub last_thought_level: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -62,6 +67,9 @@ impl From<ChatRecord> for ChatSummary {
             title: record.title,
             phase: ChatPhase::Idle,
             hibernated: false,
+            last_mode_id: record.last_mode_id,
+            last_model_id: record.last_model_id,
+            last_thought_level: record.last_thought_level,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
         }
@@ -271,6 +279,7 @@ pub struct ActiveContentSlice {
     pub active_workspace: Option<WorkspaceConfig>,
     pub active_chat: Option<ChatSummary>,
     pub provider_name: Option<String>,
+    pub providers_revision: u64,
     pub chat_width: ChatWidthPreference,
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
@@ -298,6 +307,11 @@ pub struct AppStore {
     bridge: RuntimeBridge,
     workspaces: Vec<WorkspaceConfig>,
     providers: Vec<ProviderConfig>,
+    global_env: Vec<ProviderEnvVar>,
+    provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
+    providers_last_checked_ms: Option<u64>,
+    providers_revision: u64,
     chats: Vec<ChatSummary>,
     collapsed_workspaces: HashSet<WorkspaceId>,
     active_workspace_id: Option<WorkspaceId>,
@@ -325,6 +339,8 @@ impl AppStore {
     ) -> Self {
         let workspaces = hydrated.workspaces;
         let providers = hydrated.providers;
+        let global_env = hydrated.global_env;
+        let provider_model_caches = hydrated.provider_model_caches;
         let chats: Vec<ChatSummary> = hydrated.chats.into_iter().map(ChatSummary::from).collect();
         let ui_state = hydrated.persisted_app_state.desktop_ui;
         let preferences = hydrated.persisted_app_state.preferences;
@@ -372,6 +388,11 @@ impl AppStore {
             bridge,
             workspaces,
             providers,
+            global_env,
+            provider_model_caches,
+            provider_statuses: BTreeMap::new(),
+            providers_last_checked_ms: None,
+            providers_revision: 0,
             chats,
             collapsed_workspaces,
             active_workspace_id,
@@ -410,6 +431,37 @@ impl AppStore {
 
     pub fn providers(&self) -> &[ProviderConfig] {
         &self.providers
+    }
+
+    pub fn global_env(&self) -> &[ProviderEnvVar] {
+        &self.global_env
+    }
+
+    pub fn provider_model_caches(&self) -> &BTreeMap<ProviderId, Vec<DiscoveredProviderModel>> {
+        &self.provider_model_caches
+    }
+
+    pub fn provider_models(&self, provider_id: &ProviderId) -> &[DiscoveredProviderModel] {
+        self.provider_model_caches
+            .get(provider_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn provider_statuses(&self) -> &BTreeMap<ProviderId, ProviderStatusSnapshot> {
+        &self.provider_statuses
+    }
+
+    pub fn provider_status(&self, provider_id: &ProviderId) -> Option<&ProviderStatusSnapshot> {
+        self.provider_statuses.get(provider_id)
+    }
+
+    pub fn providers_last_checked_ms(&self) -> Option<u64> {
+        self.providers_last_checked_ms
+    }
+
+    pub fn default_provider_id(&self) -> &ProviderId {
+        &self.preferences.default_provider_id
     }
 
     pub fn chats(&self) -> &[ChatSummary] {
@@ -556,6 +608,7 @@ impl AppStore {
             active_workspace: self.active_workspace().cloned(),
             active_chat,
             provider_name,
+            providers_revision: self.providers_revision,
             chat_width: self.preferences.chat_width,
             runtime_ready: self.runtime_ready,
             runtime_error: self.runtime_error.clone(),
@@ -1159,6 +1212,9 @@ impl AppStore {
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.provider_id = provider.id;
             chat.provider_kind = provider_kind;
+            chat.last_mode_id = None;
+            chat.last_model_id = None;
+            chat.last_thought_level = None;
             chat.updated_at_ms = now_ms();
         }
 
@@ -1420,6 +1476,281 @@ impl AppStore {
         });
 
         self.notify_if_visible(cx);
+    }
+
+    pub fn set_default_provider_id(
+        &mut self,
+        provider_id: ProviderId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(provider) = self.provider_by_id(&provider_id) else {
+            bail!("provider not found");
+        };
+
+        if !provider.enabled {
+            bail!("enable the provider before setting it as default");
+        }
+
+        if self.preferences.default_provider_id == provider_id {
+            return Ok(());
+        }
+
+        self.preferences.default_provider_id = provider_id.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            default_provider_id: Some(provider_id),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn save_provider(
+        &mut self,
+        mut provider: ProviderConfig,
+        cx: &mut Context<Self>,
+    ) -> Result<ProviderConfig> {
+        let trimmed_name = provider.name.trim().to_string();
+
+        if trimmed_name.is_empty() {
+            bail!("provider name must not be empty");
+        }
+
+        provider.name = trimmed_name;
+
+        let was_enabled = self
+            .providers
+            .iter()
+            .find(|entry| entry.id == provider.id)
+            .is_some_and(|entry| entry.enabled);
+
+        if was_enabled && !provider.enabled {
+            let remaining_enabled = self
+                .providers
+                .iter()
+                .filter(|entry| entry.id != provider.id && entry.enabled)
+                .count();
+
+            if remaining_enabled == 0 {
+                bail!("at least one provider must remain enabled");
+            }
+        }
+
+        let saved = self.bridge.save_provider(&provider, cx)?;
+
+        if let Some(slot) = self.providers.iter_mut().find(|entry| entry.id == saved.id) {
+            *slot = saved.clone();
+        } else {
+            self.providers.push(saved.clone());
+        }
+
+        self.providers.sort_by(|left, right| {
+            left.sort_order
+                .cmp(&right.sort_order)
+                .then_with(|| left.id.as_str().cmp(right.id.as_str()))
+        });
+
+        self.providers_revision = self.providers_revision.wrapping_add(1);
+
+        self.ensure_valid_default_provider();
+        self.notify_if_visible(cx);
+
+        Ok(saved)
+    }
+
+    pub fn set_provider_enabled(
+        &mut self,
+        provider_id: &ProviderId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<ProviderConfig> {
+        let Some(mut provider) = self.provider_by_id(provider_id).cloned() else {
+            bail!("provider not found");
+        };
+
+        if provider.enabled == enabled {
+            return Ok(provider);
+        }
+
+        provider.enabled = enabled;
+
+        self.save_provider(provider, cx)
+    }
+
+    pub fn delete_provider(
+        &mut self,
+        provider_id: &ProviderId,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(target) = self.provider_by_id(provider_id).cloned() else {
+            bail!("provider not found");
+        };
+
+        if target.is_builtin {
+            bail!("built-in providers cannot be deleted");
+        }
+
+        if target.enabled {
+            let remaining_enabled = self
+                .providers
+                .iter()
+                .filter(|entry| &entry.id != provider_id && entry.enabled)
+                .count();
+
+            if remaining_enabled == 0 {
+                bail!("at least one provider must remain enabled");
+            }
+        }
+
+        self.bridge.delete_provider(provider_id, cx)?;
+
+        self.providers.retain(|entry| &entry.id != provider_id);
+        self.provider_statuses.remove(provider_id);
+        self.provider_model_caches.remove(provider_id);
+
+        self.providers_revision = self.providers_revision.wrapping_add(1);
+
+        self.ensure_valid_default_provider();
+        self.notify_if_visible(cx);
+
+        Ok(())
+    }
+
+    pub fn reset_builtin_provider(
+        &mut self,
+        provider_id: &ProviderId,
+        cx: &mut Context<Self>,
+    ) -> Result<ProviderConfig> {
+        let restored = self.bridge.reset_builtin_provider(provider_id, cx)?;
+
+        if let Some(slot) = self
+            .providers
+            .iter_mut()
+            .find(|entry| entry.id == restored.id)
+        {
+            *slot = restored.clone();
+        } else {
+            self.providers.push(restored.clone());
+        }
+
+        self.providers_revision = self.providers_revision.wrapping_add(1);
+
+        self.ensure_valid_default_provider();
+        self.notify_if_visible(cx);
+
+        Ok(restored)
+    }
+
+    pub fn set_global_env(
+        &mut self,
+        env: Vec<ProviderEnvVar>,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<ProviderEnvVar>> {
+        let saved = self.bridge.set_global_env(&env, cx)?;
+
+        self.global_env = saved.clone();
+
+        self.notify_if_visible(cx);
+
+        Ok(saved)
+    }
+
+    pub fn apply_provider_status(
+        &mut self,
+        snapshot: ProviderStatusSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(models) = &snapshot.discovered_models
+            && !models.is_empty()
+        {
+            self.provider_model_caches
+                .insert(snapshot.provider_id.clone(), models.clone());
+
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+        }
+
+        self.providers_last_checked_ms = Some(
+            self.providers_last_checked_ms
+                .map_or(snapshot.checked_at_ms, |prev| {
+                    prev.max(snapshot.checked_at_ms)
+                }),
+        );
+
+        self.provider_statuses
+            .insert(snapshot.provider_id.clone(), snapshot);
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn apply_provider_statuses(
+        &mut self,
+        snapshots: Vec<ProviderStatusSnapshot>,
+        cx: &mut Context<Self>,
+    ) {
+        for snapshot in snapshots {
+            if let Some(models) = &snapshot.discovered_models
+                && !models.is_empty()
+            {
+                self.provider_model_caches
+                    .insert(snapshot.provider_id.clone(), models.clone());
+
+                self.providers_revision = self.providers_revision.wrapping_add(1);
+            }
+
+            self.providers_last_checked_ms = Some(
+                self.providers_last_checked_ms
+                    .map_or(snapshot.checked_at_ms, |prev| {
+                        prev.max(snapshot.checked_at_ms)
+                    }),
+            );
+
+            self.provider_statuses
+                .insert(snapshot.provider_id.clone(), snapshot);
+        }
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_provider_discovered_models(
+        &mut self,
+        provider_id: ProviderId,
+        models: Vec<DiscoveredProviderModel>,
+        cx: &mut Context<Self>,
+    ) {
+        if !models.is_empty() && self.provider_model_caches.get(&provider_id) != Some(&models) {
+            self.provider_model_caches.insert(provider_id, models);
+
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+
+            self.notify_if_visible(cx);
+        }
+    }
+
+    fn ensure_valid_default_provider(&mut self) {
+        let current_valid = self
+            .providers
+            .iter()
+            .any(|entry| entry.enabled && entry.id == self.preferences.default_provider_id);
+
+        if current_valid {
+            return;
+        }
+
+        if let Some(replacement) = self
+            .providers
+            .iter()
+            .find(|entry| entry.enabled)
+            .map(|entry| entry.id.clone())
+        {
+            self.preferences.default_provider_id = replacement.clone();
+
+            self.persist_preferences(AppPreferencesPatch {
+                default_provider_id: Some(replacement),
+                ..AppPreferencesPatch::default()
+            });
+        }
     }
 
     pub fn toggle_status_bar_item(&mut self, id: StatusBarItemId, cx: &mut Context<Self>) {

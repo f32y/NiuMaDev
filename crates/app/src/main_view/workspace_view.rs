@@ -14,16 +14,20 @@ use gpui::{
     div, px,
 };
 use nmt_chat_ui::{ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView};
-use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference};
+use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference, ViewSlots};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
 use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::provider_ops::{
+    apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
+    is_chat_phase_working,
+};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas,
-    OverlayMotion, PaneSlot, Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
+    OverlayMotion, PaneSlot, ProviderLogo, Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -219,13 +223,12 @@ impl WorkspaceView {
                 let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
 
                 (
-                    ComposerSessionState::from_slots(
-                        self.last_slice.active_workspace.clone(),
-                        chat.provider_id.clone(),
-                        chat.provider_kind,
+                    self.build_composer_session_state(
+                        &chat,
                         is_live,
                         slots,
                         pane_ref.is_plan_docked(),
+                        cx,
                     ),
                     pane_ref.latest_metrics().cloned(),
                     pane_ref.minimap_sync_state(),
@@ -249,6 +252,105 @@ impl WorkspaceView {
             self.last_git_cwd = Some(chat.cwd.clone());
 
             self.fetch_git_branch(chat.cwd, cx);
+        }
+    }
+
+    fn build_composer_session_state(
+        &self,
+        chat: &ChatSummary,
+        is_live: bool,
+        slots: &ViewSlots,
+        plan_docked: bool,
+        cx: &App,
+    ) -> ComposerSessionState {
+        let mut state = ComposerSessionState::from_slots(
+            self.last_slice.active_workspace.clone(),
+            chat.provider_id.clone(),
+            chat.provider_kind,
+            is_live,
+            slots,
+            plan_docked,
+        );
+
+        let store = self.store.read(cx);
+        let bridge = store.bridge();
+
+        if let Some(provider) = store.provider_by_id(&chat.provider_id) {
+            let discovered_models = store.provider_models(&provider.id);
+
+            let mut effective_options = if !slots.config_options.is_empty() {
+                if is_live {
+                    bridge
+                        .cache_provider_option_template(&provider.id, slots.config_options.clone());
+                }
+
+                apply_provider_model_curation(
+                    slots.config_options.clone(),
+                    provider,
+                    discovered_models,
+                )
+            } else {
+                let template = bridge.provider_option_template(&provider.id);
+
+                build_prestart_config_options(
+                    provider,
+                    discovered_models,
+                    template.as_deref(),
+                    chat.last_mode_id.as_deref(),
+                    chat.last_model_id.as_deref(),
+                    chat.last_thought_level.as_deref(),
+                )
+            };
+
+            if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
+                effective_options = apply_pending_option_overlay(
+                    &effective_options,
+                    &pending,
+                    provider,
+                    discovered_models,
+                );
+            }
+
+            state.config_options = effective_options;
+        }
+
+        state
+    }
+
+    fn sync_composer_for_active_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.last_slice.active_chat.clone() else {
+            return;
+        };
+
+        let Some(entry) = self.cached_views.get(&chat.chat_id) else {
+            return;
+        };
+
+        let (slots, plan_docked) = {
+            let pane_ref = entry.pane.read(cx);
+
+            (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+        };
+
+        let is_live = self.store.read(cx).bridge().is_chat_live(&chat.chat_id);
+        let next_state = self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
+
+        self.composer.update(cx, |composer, cx| {
+            composer.sync_session(next_state, cx);
+        });
+    }
+
+    fn active_chat_effective_phase(&self, chat: &ChatSummary, cx: &App) -> ChatPhase {
+        let slot_phase = self
+            .cached_views
+            .get(&chat.chat_id)
+            .map(|entry| entry.pane.read(cx).slots().phase);
+
+        match slot_phase {
+            Some(phase) if is_chat_phase_working(phase) => phase,
+            _ if is_chat_phase_working(chat.phase) => chat.phase,
+            Some(phase) => phase,
+            None => chat.phase,
         }
     }
 
@@ -696,6 +798,20 @@ impl WorkspaceView {
                         && let Some(chat) = self.last_slice.active_chat.clone()
                     {
                         self.fetch_git_branch(chat.cwd, cx);
+
+                        let discovered = self
+                            .store
+                            .read(cx)
+                            .bridge()
+                            .provider_discovered_models(&chat.provider_id);
+
+                        if !discovered.is_empty() {
+                            let provider_id = chat.provider_id.clone();
+
+                            self.store.update(cx, |store, cx| {
+                                store.set_provider_discovered_models(provider_id, discovered, cx);
+                            });
+                        }
                     }
                 }
 
@@ -707,20 +823,14 @@ impl WorkspaceView {
                     });
                 }
 
-                if *composer_slots_changed
+                if (*composer_slots_changed || *phase_changed)
                     && self.active_chat_id.as_ref() == Some(chat_id)
                     && let Some(chat) = self.last_slice.active_chat.as_ref()
                 {
                     let is_live = self.store.read(cx).bridge().is_chat_live(chat_id);
 
-                    let next_state = ComposerSessionState::from_slots(
-                        self.last_slice.active_workspace.clone(),
-                        chat.provider_id.clone(),
-                        chat.provider_kind,
-                        is_live,
-                        &slots,
-                        plan_docked,
-                    );
+                    let next_state =
+                        self.build_composer_session_state(chat, is_live, &slots, plan_docked, cx);
 
                     self.composer.update(cx, |composer, cx| {
                         composer.sync_session(next_state, cx);
@@ -942,13 +1052,12 @@ impl WorkspaceView {
 
                         slots.phase = ChatPhase::Starting;
 
-                        let next_state = ComposerSessionState::from_slots(
-                            self.last_slice.active_workspace.clone(),
-                            chat.provider_id.clone(),
-                            chat.provider_kind,
+                        let next_state = self.build_composer_session_state(
+                            &chat,
                             false,
                             &slots,
                             plan_docked,
+                            cx,
                         );
 
                         self.composer.update(cx, |composer, cx| {
@@ -1056,15 +1165,35 @@ impl WorkspaceView {
                 }
             }
             ComposerEvent::SetConfigOption { config_id, value } => {
-                let Some(chat_id) = self.active_chat_id.clone() else {
+                let Some(chat) = self.last_slice.active_chat.clone() else {
                     return;
                 };
 
+                if config_id.eq_ignore_ascii_case("mode")
+                    && is_chat_phase_working(self.active_chat_effective_phase(&chat, cx))
+                {
+                    return;
+                }
+
                 let bridge = self.store.read(cx).bridge().clone();
+
+                if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
+                {
+                    bridge.queue_pending_config_option(
+                        &chat.chat_id,
+                        config_id.clone(),
+                        value.clone(),
+                    );
+
+                    self.sync_composer_for_active_chat(cx);
+
+                    return;
+                }
+
                 let overlays = self.overlays.downgrade();
 
                 bridge.set_config_option(
-                    chat_id,
+                    chat.chat_id,
                     config_id.clone(),
                     value.clone(),
                     cx,
@@ -1083,25 +1212,44 @@ impl WorkspaceView {
                 );
             }
             ComposerEvent::SetMode(mode_id) => {
-                let Some(chat_id) = self.active_chat_id.clone() else {
+                let Some(chat) = self.last_slice.active_chat.clone() else {
                     return;
                 };
 
+                if is_chat_phase_working(self.active_chat_effective_phase(&chat, cx)) {
+                    return;
+                }
+
                 let bridge = self.store.read(cx).bridge().clone();
+
+                if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
+                {
+                    bridge.queue_pending_mode(&chat.chat_id, mode_id.clone());
+
+                    self.sync_composer_for_active_chat(cx);
+
+                    return;
+                }
+
                 let overlays = self.overlays.downgrade();
 
-                bridge.set_mode(chat_id, mode_id.clone(), cx, move |result, async_cx| {
-                    if let Err(err) = result {
-                        let _ = overlays.update(async_cx, |overlays, cx| {
-                            overlays.push_toast(
-                                ToastTone::Error,
-                                "Failed to switch mode",
-                                Some(SharedString::from(err)),
-                                cx,
-                            );
-                        });
-                    }
-                });
+                bridge.set_mode(
+                    chat.chat_id,
+                    mode_id.clone(),
+                    cx,
+                    move |result, async_cx| {
+                        if let Err(err) = result {
+                            let _ = overlays.update(async_cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Failed to switch mode",
+                                    Some(SharedString::from(err)),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                );
             }
             ComposerEvent::RemoveQueuedPrompt(item_id) => {
                 if let Some(chat_id) = &self.active_chat_id {
@@ -1284,14 +1432,25 @@ impl WorkspaceView {
                     (pane_ref.slots().clone(), pane_ref.is_plan_docked())
                 };
 
-                let next_state = ComposerSessionState::from_slots(
-                    Some(pending.workspace.clone()),
-                    pending.provider.id.clone(),
-                    pending.provider.kind(),
-                    false,
-                    &slots,
-                    plan_docked,
-                );
+                let fallback_summary = self
+                    .last_slice
+                    .active_chat
+                    .as_ref()
+                    .filter(|chat| chat.chat_id == pending.chat_id)
+                    .cloned();
+
+                let next_state = if let Some(summary) = fallback_summary {
+                    self.build_composer_session_state(&summary, false, &slots, plan_docked, cx)
+                } else {
+                    ComposerSessionState::from_slots(
+                        Some(pending.workspace.clone()),
+                        pending.provider.id.clone(),
+                        pending.provider.kind(),
+                        false,
+                        &slots,
+                        plan_docked,
+                    )
+                };
 
                 self.composer.update(cx, |composer, cx| {
                     composer.sync_session(next_state, cx);
@@ -1372,6 +1531,9 @@ impl WorkspaceView {
             let is_selected = chosen_provider.as_ref() == Some(&provider.id);
             let provider_id = provider.id.clone();
 
+            let logo = ProviderLogo::resolve(Some(provider.kind()), Some(&provider.icon))
+                .or_else(|| ProviderLogo::resolve(Some(provider.kind()), Some(&provider.name)));
+
             provider_grid = provider_grid.child(
                 div().w(px(210.0)).child(
                     ChoiceCard::new(
@@ -1380,7 +1542,7 @@ impl WorkspaceView {
                         provider.kind().as_str(),
                     )
                     .selected(is_selected)
-                    .icon(IconName::Bot)
+                    .provider_logo(logo)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.selected_provider_id = Some(provider_id.clone());
 

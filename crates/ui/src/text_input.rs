@@ -101,14 +101,38 @@ impl TextInputView {
         self
     }
 
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+
+            cx.notify();
+        }
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
 
         self
     }
 
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+
+            cx.notify();
+        }
+    }
+
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
+        self.buffer.set_text(value);
+
+        self.scroll_offset_x = px(0.0);
+
+        cx.notify();
     }
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {

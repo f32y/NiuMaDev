@@ -126,6 +126,8 @@ pub struct CustomModelEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_thought_level: Option<String>,
@@ -194,10 +196,15 @@ pub struct DiscoveredProviderModel {
     pub options: Option<Vec<ModelOptionDescriptor>>,
 }
 
+fn default_allow_bypass_permissions() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProviderOptions {
     pub binary_path: String,
+    #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -209,6 +216,7 @@ pub struct AntigravityProviderOptions {
 pub struct ClaudeProviderOptions {
     pub binary_path: String,
     pub config_dir: String,
+    #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -220,6 +228,7 @@ pub struct ClaudeProviderOptions {
 pub struct CodexProviderOptions {
     pub binary_path: String,
     pub home_path: String,
+    #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
@@ -231,6 +240,7 @@ pub struct CodexProviderOptions {
 pub struct DshProviderOptions {
     pub binary_path: String,
     pub home_path: String,
+    #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,

@@ -1,7 +1,7 @@
 //! Single-process bridge connecting the GPUI foreground thread to SQLite storage and
 //! the Tokio-hosted `AppRuntime`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,11 +10,14 @@ use std::{env, fs};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
 use nmt_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, ViewCursor,
-    ViewSlots,
+    BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
+    FileReference, ViewCursor, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, ExternalChatId, WorkspaceId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind};
+use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
+use nmt_protocol::provider::{
+    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
+    ProviderStatusState,
+};
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
@@ -23,9 +26,14 @@ use nmt_protocol::trust::{
     WorkspaceTrustPrepareResult,
 };
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig, WorkspaceGitBranch};
+use nmt_runtime::active_chat::ActiveChat;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
+};
+use nmt_runtime::provider_ops::{
+    PendingChatOptions, is_provider_runtime_equal,
+    verify_provider_draft as run_verify_provider_draft,
 };
 use nmt_runtime::workspace::{
     GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
@@ -38,9 +46,14 @@ use nmt_storage::html_render_store::HtmlRenderStore;
 use nmt_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
 };
+use nmt_storage::secret_cipher::{
+    GLOBAL_SECRET_OWNER_ID, SecretCipher, load_or_create_secret_key, prepare_env_vars_for_storage,
+    redact_env_vars_for_client,
+};
 use parking_lot::Mutex;
 use serde_json::Map;
 use tokio::sync::broadcast;
+use tracing::warn;
 use uuid::Uuid;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
@@ -61,6 +74,8 @@ pub enum AttachedChat {
 pub struct HydratedShellState {
     pub workspaces: Vec<WorkspaceConfig>,
     pub providers: Vec<ProviderConfig>,
+    pub global_env: Vec<ProviderEnvVar>,
+    pub provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
     pub chats: Vec<ChatRecord>,
     pub persisted_app_state: PersistedAppState,
 }
@@ -71,11 +86,14 @@ struct RuntimeBridgeInner {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
+    cipher: Arc<SecretCipher>,
     file_index: Arc<WorkspaceFileIndex>,
     git_branch: GitBranchReader,
     client_factory: Option<Arc<dyn AgentClientFactory>>,
     runtime: Mutex<Option<Arc<AppRuntime>>>,
     runtime_error: Mutex<Option<String>>,
+    pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
+    provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
 }
 
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
@@ -108,7 +126,12 @@ impl RuntimeBridge {
         let html_renders = HtmlRenderStore::open(data_dir.join("html-renders"))
             .context("failed to open html render store directory")?;
 
-        Self::from_parts(Some(data_dir), None, db, blobs, html_renders, None)
+        let secret_key = load_or_create_secret_key(&data_dir.join("secret.key"))
+            .context("failed to load or create secret encryption key")?;
+
+        let cipher = Arc::new(SecretCipher::new(&secret_key));
+
+        Self::from_parts(Some(data_dir), None, db, blobs, html_renders, cipher, None)
     }
 
     /// Opens an in-memory SQLite database backed by `scratch_dir` for fast isolated tests.
@@ -126,6 +149,7 @@ impl RuntimeBridge {
         let db = SqliteDatabase::open_in_memory().context("failed to open in-memory SQLite")?;
         let blobs = BlobStore::open(scratch_dir.join("blobs"))?;
         let html_renders = HtmlRenderStore::open(scratch_dir.join("html-renders"))?;
+        let cipher = Arc::new(SecretCipher::ephemeral());
         let trust_agent_home = Some(scratch_dir.join("agent-home"));
 
         Self::from_parts(
@@ -134,6 +158,7 @@ impl RuntimeBridge {
             db,
             blobs,
             html_renders,
+            cipher,
             client_factory,
         )
     }
@@ -144,6 +169,7 @@ impl RuntimeBridge {
         db: SqliteDatabase,
         blobs: BlobStore,
         html_renders: HtmlRenderStore,
+        cipher: Arc<SecretCipher>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
         seed_default_providers_if_empty(&db)?;
@@ -155,11 +181,14 @@ impl RuntimeBridge {
                 db: Arc::new(Mutex::new(db)),
                 blobs: Arc::new(blobs),
                 html_renders: Arc::new(html_renders),
+                cipher,
                 file_index: Arc::new(WorkspaceFileIndex::default()),
                 git_branch: GitBranchReader::new(),
                 client_factory,
                 runtime: Mutex::new(None),
                 runtime_error: Mutex::new(None),
+                pending_options: Arc::new(Mutex::new(HashMap::new())),
+                provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
             }),
         })
     }
@@ -267,6 +296,7 @@ impl RuntimeBridge {
             Arc::clone(&self.inner.html_renders),
         );
 
+        config.cipher = Arc::clone(&self.inner.cipher);
         config.client_factory = self.inner.client_factory.clone();
 
         let tokio_task =
@@ -304,7 +334,19 @@ impl RuntimeBridge {
     pub fn hydrate_initial_state(&self) -> Result<HydratedShellState> {
         let db = self.inner.db.lock();
         let workspaces = db.list_workspaces()?;
-        let providers = db.list_providers()?;
+
+        let mut providers = db.list_providers()?;
+
+        for provider in &mut providers {
+            let secrets = db.list_provider_secrets(provider.id.as_str())?;
+
+            provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+        }
+
+        let raw_global_env = db.get_global_env()?;
+        let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+        let global_env = redact_env_vars_for_client(&raw_global_env, &global_secrets);
+        let provider_model_caches = db.list_provider_model_caches()?;
 
         let chats = db.list_chats(&ChatListFilter {
             workspace_id: None,
@@ -318,9 +360,425 @@ impl RuntimeBridge {
         Ok(HydratedShellState {
             workspaces,
             providers,
+            global_env,
+            provider_model_caches,
             chats,
             persisted_app_state,
         })
+    }
+
+    /// Saves a provider configuration with AES-256-GCM secret encryption and returns the redacted
+    /// view copy. Invalidates pooled backend processes when runtime settings change.
+    pub fn save_provider(&self, submitted: &ProviderConfig, cx: &App) -> Result<ProviderConfig> {
+        let now = now_ms();
+
+        let (redacted, runtime_changed) = {
+            let db = self.inner.db.lock();
+
+            let previous = db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| entry.id == submitted.id);
+
+            let existing_secrets = db.list_provider_secrets(submitted.id.as_str())?;
+
+            let prepared = prepare_env_vars_for_storage(
+                &submitted.env,
+                &existing_secrets,
+                &self.inner.cipher,
+            )?;
+
+            let mut sanitized = submitted.clone();
+
+            sanitized.env = prepared.sanitized_env;
+
+            let runtime_changed = previous
+                .as_ref()
+                .is_none_or(|prev| !is_provider_runtime_equal(prev, &sanitized))
+                || prepared.encrypted_secrets != existing_secrets;
+
+            db.upsert_provider(&sanitized, now)?;
+            db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
+
+            let mut redacted = sanitized;
+
+            redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
+
+            (redacted, runtime_changed)
+        };
+
+        if runtime_changed && let Some(runtime) = self.runtime() {
+            let provider_id = redacted.id.clone();
+
+            gpui_tokio::Tokio::spawn(cx, async move {
+                runtime.invalidate_provider_pools(Some(&provider_id)).await;
+            })
+            .detach();
+        }
+
+        Ok(redacted)
+    }
+
+    pub fn delete_provider(&self, provider_id: &ProviderId, cx: &App) -> Result<bool> {
+        let deleted = {
+            let db = self.inner.db.lock();
+
+            if db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| &entry.id == provider_id)
+                .is_some_and(|entry| entry.is_builtin)
+            {
+                bail!("built-in providers cannot be deleted");
+            }
+
+            db.delete_provider(provider_id)?
+        };
+
+        if deleted && let Some(runtime) = self.runtime() {
+            let target = provider_id.clone();
+
+            gpui_tokio::Tokio::spawn(cx, async move {
+                runtime.invalidate_provider_pools(Some(&target)).await;
+            })
+            .detach();
+        }
+
+        Ok(deleted)
+    }
+
+    pub fn reset_builtin_provider(
+        &self,
+        provider_id: &ProviderId,
+        cx: &App,
+    ) -> Result<ProviderConfig> {
+        let mut template = default_builtin_providers()
+            .into_iter()
+            .find(|entry| &entry.id == provider_id)
+            .with_context(|| format!("built-in provider '{}' not found", provider_id.as_str()))?;
+
+        let now = now_ms();
+
+        {
+            let db = self.inner.db.lock();
+
+            if let Some(existing) = db
+                .list_providers()?
+                .into_iter()
+                .find(|entry| &entry.id == provider_id)
+            {
+                template.sort_order = existing.sort_order;
+            }
+
+            db.upsert_provider(&template, now)?;
+            db.delete_provider_secrets(provider_id.as_str())?;
+        }
+
+        if let Some(runtime) = self.runtime() {
+            let target = provider_id.clone();
+
+            gpui_tokio::Tokio::spawn(cx, async move {
+                runtime.invalidate_provider_pools(Some(&target)).await;
+            })
+            .detach();
+        }
+
+        Ok(template)
+    }
+
+    pub fn set_global_env(
+        &self,
+        submitted: &[ProviderEnvVar],
+        cx: &App,
+    ) -> Result<Vec<ProviderEnvVar>> {
+        let now = now_ms();
+
+        let redacted = {
+            let db = self.inner.db.lock();
+            let existing_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+
+            let prepared =
+                prepare_env_vars_for_storage(submitted, &existing_secrets, &self.inner.cipher)?;
+
+            db.set_global_env(&prepared.sanitized_env, now)?;
+            db.replace_provider_secrets(GLOBAL_SECRET_OWNER_ID, &prepared.encrypted_secrets, now)?;
+
+            redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
+        };
+
+        if let Some(runtime) = self.runtime() {
+            gpui_tokio::Tokio::spawn(cx, async move {
+                runtime.invalidate_provider_pools(None).await;
+            })
+            .detach();
+        }
+
+        Ok(redacted)
+    }
+
+    /// Verifies a saved or unsaved provider draft CLI on Tokio and relays the status snapshot.
+    pub fn verify_provider_draft(
+        &self,
+        draft: ProviderConfig,
+        cx: &mut App,
+        on_result: impl FnOnce(ProviderStatusSnapshot, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let cipher = Arc::clone(&self.inner.cipher);
+        let fallback_id = draft.id.clone();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime
+                && let Ok(snap) = runtime.verify_provider_draft(&draft).await
+            {
+                return snap;
+            }
+
+            let (provider_secrets, global_env, global_secrets) = {
+                let guard = db.lock();
+
+                (
+                    guard
+                        .list_provider_secrets(draft.id.as_str())
+                        .unwrap_or_default(),
+                    guard.get_global_env().unwrap_or_default(),
+                    guard
+                        .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
+                        .unwrap_or_default(),
+                )
+            };
+
+            run_verify_provider_draft(
+                &draft,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &cipher,
+                true,
+            )
+            .await
+        });
+
+        cx.spawn(async move |cx| {
+            let snapshot = tokio_task
+                .await
+                .unwrap_or_else(|err| ProviderStatusSnapshot {
+                    provider_id: fallback_id,
+                    status: ProviderStatusState::Error,
+                    installed: false,
+                    resolved_path: None,
+                    version: None,
+                    checked_at_ms: now_ms(),
+                    error: Some(format!("Verification failed: {err}")),
+                    discovered_models: None,
+                });
+
+            on_result(snapshot, cx);
+        })
+        .detach();
+    }
+
+    /// Probes all configured providers concurrently on Tokio for CLI availability and version.
+    pub fn probe_all_providers(
+        &self,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let cipher = Arc::clone(&self.inner.cipher);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime
+                && let Ok(snaps) = runtime.probe_all_providers().await
+            {
+                return snaps;
+            }
+
+            let (providers, global_env, global_secrets, mut model_caches, secrets_by_provider) = {
+                let guard = db.lock();
+                let providers = guard.list_providers().unwrap_or_default();
+                let global_env = guard.get_global_env().unwrap_or_default();
+
+                let global_secrets = guard
+                    .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
+                    .unwrap_or_default();
+
+                let model_caches = guard.list_provider_model_caches().unwrap_or_default();
+
+                let mut secrets_by_provider = BTreeMap::new();
+
+                for provider in &providers {
+                    let secrets = guard
+                        .list_provider_secrets(provider.id.as_str())
+                        .unwrap_or_default();
+
+                    secrets_by_provider.insert(provider.id.clone(), secrets);
+                }
+
+                (
+                    providers,
+                    global_env,
+                    global_secrets,
+                    model_caches,
+                    secrets_by_provider,
+                )
+            };
+
+            let mut handles = Vec::with_capacity(providers.len());
+
+            for provider in providers {
+                let provider_secrets = secrets_by_provider
+                    .get(&provider.id)
+                    .cloned()
+                    .unwrap_or_default();
+
+                let global_env_clone = global_env.clone();
+                let global_secrets_clone = global_secrets.clone();
+                let cipher_clone = Arc::clone(&cipher);
+                let cached = model_caches.remove(&provider.id);
+
+                handles.push(tokio::spawn(async move {
+                    let mut snap = run_verify_provider_draft(
+                        &provider,
+                        &provider_secrets,
+                        &global_env_clone,
+                        &global_secrets_clone,
+                        &cipher_clone,
+                        false,
+                    )
+                    .await;
+
+                    snap.discovered_models = cached;
+
+                    snap
+                }));
+            }
+
+            let mut snapshots = Vec::with_capacity(handles.len());
+
+            for handle in handles {
+                if let Ok(snap) = handle.await {
+                    snapshots.push(snap);
+                }
+            }
+
+            snapshots
+        });
+
+        cx.spawn(async move |cx| {
+            let snapshots = tokio_task.await.unwrap_or_default();
+
+            on_result(snapshots, cx);
+        })
+        .detach();
+    }
+
+    /// Probes one saved provider on Tokio for CLI availability and version.
+    pub fn probe_provider(
+        &self,
+        provider_id: ProviderId,
+        cx: &mut App,
+        on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let cipher = Arc::clone(&self.inner.cipher);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime {
+                return runtime.probe_provider(&provider_id).await.ok();
+            }
+
+            let (provider, provider_secrets, global_env, global_secrets, cached) = {
+                let guard = db.lock();
+
+                let provider = guard
+                    .list_providers()
+                    .ok()?
+                    .into_iter()
+                    .find(|entry| entry.id == provider_id)?;
+
+                let provider_secrets = guard
+                    .list_provider_secrets(provider_id.as_str())
+                    .unwrap_or_default();
+
+                let global_env = guard.get_global_env().unwrap_or_default();
+
+                let global_secrets = guard
+                    .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
+                    .unwrap_or_default();
+
+                let cached = guard
+                    .list_provider_model_caches()
+                    .ok()
+                    .and_then(|mut map| map.remove(&provider_id));
+
+                (
+                    provider,
+                    provider_secrets,
+                    global_env,
+                    global_secrets,
+                    cached,
+                )
+            };
+
+            let mut snap = run_verify_provider_draft(
+                &provider,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &cipher,
+                false,
+            )
+            .await;
+
+            snap.discovered_models = cached;
+
+            Some(snap)
+        });
+
+        cx.spawn(async move |cx| {
+            let snapshot = tokio_task.await.ok().flatten();
+
+            on_result(snapshot, cx);
+        })
+        .detach();
+    }
+
+    /// Discovers live models for a provider via the Tokio runtime and caches them in SQLite.
+    pub fn refresh_provider_models(
+        &self,
+        provider_id: ProviderId,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<Vec<DiscoveredProviderModel>, String>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(runtime) = self.runtime() else {
+            cx.spawn(async move |cx| {
+                on_result(Err("Runtime is still starting".to_string()), cx);
+            })
+            .detach();
+
+            return;
+        };
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            runtime
+                .refresh_provider_models(&provider_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Model discovery failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
     }
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) -> Result<()> {
@@ -479,6 +937,8 @@ impl RuntimeBridge {
         chat_id: &ChatId,
         provider: &ProviderConfig,
     ) -> Result<Option<ChatRecord>> {
+        self.clear_pending_chat_options(chat_id);
+
         let db = self.inner.db.lock();
 
         let Some(mut record) = db.get_chat(chat_id)? else {
@@ -488,6 +948,9 @@ impl RuntimeBridge {
         record.provider_id = provider.id.clone();
         record.provider_kind = provider.kind();
         record.backend_id = provider.id.as_str().to_string();
+        record.last_mode_id = None;
+        record.last_model_id = None;
+        record.last_thought_level = None;
         record.updated_at_ms = now_ms();
 
         db.upsert_chat(&record)?;
@@ -496,6 +959,8 @@ impl RuntimeBridge {
     }
 
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) -> Result<bool> {
+        self.clear_pending_chat_options(chat_id);
+
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
@@ -512,6 +977,8 @@ impl RuntimeBridge {
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
+        self.clear_pending_chat_options(chat_id);
+
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
@@ -519,6 +986,69 @@ impl RuntimeBridge {
                 runtime.hibernate_chat(&target).await;
             });
         }
+    }
+
+    pub fn pending_chat_options(&self, chat_id: &ChatId) -> Option<PendingChatOptions> {
+        self.inner.pending_options.lock().get(chat_id).cloned()
+    }
+
+    pub fn queue_pending_mode(&self, chat_id: &ChatId, mode_id: String) {
+        self.inner
+            .pending_options
+            .lock()
+            .entry(chat_id.clone())
+            .or_default()
+            .set_mode(mode_id);
+    }
+
+    pub fn queue_pending_config_option(&self, chat_id: &ChatId, config_id: String, value: String) {
+        self.inner
+            .pending_options
+            .lock()
+            .entry(chat_id.clone())
+            .or_default()
+            .set_config_option(config_id, value);
+    }
+
+    pub fn clear_pending_chat_options(&self, chat_id: &ChatId) {
+        self.inner.pending_options.lock().remove(chat_id);
+    }
+
+    pub fn cache_provider_option_template(
+        &self,
+        provider_id: &ProviderId,
+        options: Vec<ChatConfigOption>,
+    ) {
+        if !options.is_empty() {
+            self.inner
+                .provider_option_templates
+                .lock()
+                .insert(provider_id.clone(), options);
+        }
+    }
+
+    pub fn provider_option_template(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Option<Vec<ChatConfigOption>> {
+        self.inner
+            .provider_option_templates
+            .lock()
+            .get(provider_id)
+            .cloned()
+    }
+
+    pub fn provider_discovered_models(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Vec<DiscoveredProviderModel> {
+        self.inner
+            .db
+            .lock()
+            .list_provider_model_caches()
+            .ok()
+            .and_then(|map| map.get(provider_id).cloned())
+            .unwrap_or_default()
     }
 
     pub fn attach_chat(&self, chat_id: &ChatId, page_size: usize) -> Result<AttachedChat> {
@@ -585,6 +1115,9 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let pending_options_map = Arc::clone(&self.inner.pending_options);
+        let template_cache = Arc::clone(&self.inner.provider_option_templates);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
@@ -594,19 +1127,47 @@ impl RuntimeBridge {
             let active = match runtime.get_active_chat(&chat_id) {
                 Some(existing) if existing.is_live() => existing,
                 _ => {
+                    let is_fresh_chat =
+                        db.lock()
+                            .get_chat(&chat_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|record| {
+                                record.external_chat_id.as_str().starts_with("local-")
+                            });
+
                     let mcp_servers = runtime
                         .effective_mcp_servers(&workspace_id)
                         .unwrap_or_default();
 
-                    runtime
+                    let started = runtime
                         .resume_chat(ResumeChatRequest {
                             chat_id: chat_id.clone(),
-                            provider,
+                            provider: provider.clone(),
                             mcp_servers,
                             allow_html_file_read: false,
                         })
                         .await
-                        .map_err(|err| err.to_string())?
+                        .map_err(|err| err.to_string())?;
+
+                    let started_options = started.config_options();
+
+                    if !started_options.is_empty() {
+                        template_cache
+                            .lock()
+                            .insert(provider.id.clone(), started_options);
+                    }
+
+                    flush_pending_options_after_start(
+                        &started,
+                        &chat_id,
+                        &provider,
+                        is_fresh_chat,
+                        &pending_options_map,
+                    )
+                    .await;
+
+                    started
                 }
             };
 
@@ -1046,4 +1607,200 @@ fn seed_default_providers_if_empty(db: &SqliteDatabase) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn flush_pending_options_after_start(
+    active: &Arc<ActiveChat>,
+    chat_id: &ChatId,
+    provider: &ProviderConfig,
+    is_fresh_chat: bool,
+    pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
+) {
+    let mut applied_defaults = !is_fresh_chat;
+    let mut applied_default_thought = !is_fresh_chat;
+
+    for _pass in 0..4 {
+        let mut pending = pending_options_map
+            .lock()
+            .remove(chat_id)
+            .unwrap_or_default();
+
+        if !applied_defaults {
+            applied_defaults = true;
+
+            if let Some(settings) = provider.models.as_ref() {
+                if pending.mode.is_none()
+                    && let Some(default_mode) = settings
+                        .default_mode
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                {
+                    pending.set_mode(default_mode.to_string());
+                }
+
+                let has_queued_model = pending
+                    .config_options
+                    .iter()
+                    .any(|(id, _)| id.eq_ignore_ascii_case("model"));
+
+                if !has_queued_model
+                    && let Some(default_model) = settings
+                        .default_model
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                {
+                    pending.set_config_option("model".to_string(), default_model.to_string());
+                }
+            }
+        }
+
+        if pending.is_empty() && applied_defaults {
+            if !applied_default_thought {
+                apply_configured_default_thought_level(active, provider).await;
+            }
+
+            break;
+        }
+
+        if let Some(mode_id) = pending.mode.take() {
+            let live_options = active.config_options();
+
+            let already_matches = live_options.iter().any(|opt| {
+                (opt.id.eq_ignore_ascii_case("mode")
+                    || opt
+                        .category
+                        .as_deref()
+                        .is_some_and(|cat| cat.eq_ignore_ascii_case("mode")))
+                    && opt.current_value == mode_id
+            });
+
+            if !already_matches && let Err(err) = active.set_mode(mode_id.clone()).await {
+                warn!(
+                    chat_id = chat_id.as_str(),
+                    mode_id = mode_id.as_str(),
+                    error = %err,
+                    "failed to apply queued pre-start mode"
+                );
+            }
+        }
+
+        let ordered_configs = pending.ordered_config_options();
+
+        let had_explicit_thought = ordered_configs
+            .iter()
+            .any(|(id, _)| id.eq_ignore_ascii_case("thought_level"));
+
+        for (config_id, value) in ordered_configs {
+            let live_options = active.config_options();
+
+            let matched = live_options.iter().find(|opt| {
+                opt.id.eq_ignore_ascii_case(&config_id)
+                    || opt
+                        .category
+                        .as_deref()
+                        .is_some_and(|cat| cat.eq_ignore_ascii_case(&config_id))
+            });
+
+            let (target_id, already_matches) = match matched {
+                Some(opt) => (opt.id.clone(), opt.current_value == value),
+                None => (config_id.clone(), false),
+            };
+
+            if !already_matches
+                && let Err(err) = active
+                    .set_config_option(target_id.clone(), value.clone())
+                    .await
+            {
+                warn!(
+                    chat_id = chat_id.as_str(),
+                    config_id = target_id.as_str(),
+                    value = value.as_str(),
+                    error = %err,
+                    "failed to apply queued pre-start config option"
+                );
+            }
+        }
+
+        if !applied_default_thought && !had_explicit_thought {
+            applied_default_thought = true;
+
+            apply_configured_default_thought_level(active, provider).await;
+        } else if had_explicit_thought {
+            applied_default_thought = true;
+        }
+
+        if !pending_options_map.lock().contains_key(chat_id) {
+            break;
+        }
+    }
+}
+
+async fn apply_configured_default_thought_level(
+    active: &Arc<ActiveChat>,
+    provider: &ProviderConfig,
+) {
+    let Some(settings) = provider.models.as_ref() else {
+        return;
+    };
+
+    let live_options = active.config_options();
+
+    let Some(thought_opt) = live_options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case("thought_level")
+            || opt
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+    }) else {
+        return;
+    };
+
+    let active_model = live_options
+        .iter()
+        .find(|opt| {
+            opt.id.eq_ignore_ascii_case("model")
+                || opt
+                    .category
+                    .as_deref()
+                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+        })
+        .map(|opt| opt.current_value.as_str());
+
+    let desired = active_model
+        .and_then(|slug| settings.model_thought_levels.as_ref()?.get(slug))
+        .map(String::as_str)
+        .or(settings.default_thought_level.as_deref())
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    let Some(desired_effort) = desired else {
+        return;
+    };
+
+    if thought_opt.current_value == desired_effort {
+        return;
+    }
+
+    if !thought_opt.options.is_empty()
+        && !thought_opt
+            .options
+            .iter()
+            .any(|choice| choice.value == desired_effort)
+    {
+        return;
+    }
+
+    if let Err(err) = active
+        .set_config_option(thought_opt.id.clone(), desired_effort.to_string())
+        .await
+    {
+        warn!(
+            config_id = thought_opt.id.as_str(),
+            effort = desired_effort,
+            error = %err,
+            "failed to apply configured default thought level"
+        );
+    }
 }

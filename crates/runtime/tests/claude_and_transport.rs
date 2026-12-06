@@ -779,14 +779,11 @@ async fn setup_claude_harness() -> ClaudeHarness {
         state: Arc::clone(&state),
     });
 
-    let config = AppRuntimeConfig {
-        db: Arc::new(Mutex::new(db)),
-        blobs: Arc::clone(&blobs),
-        html_renders,
-        coalesce_ms: 0,
-        mcp_bridge_binary: None,
-        client_factory: Some(factory),
-    };
+    let mut config =
+        AppRuntimeConfig::new(Arc::new(Mutex::new(db)), Arc::clone(&blobs), html_renders);
+
+    config.coalesce_ms = 0;
+    config.client_factory = Some(factory);
 
     let runtime = AppRuntime::start(config).await.expect("start runtime");
 

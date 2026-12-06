@@ -1,0 +1,2445 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use nmt_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
+use nmt_protocol::provider::{
+    ACP_PRESETS, DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig,
+    ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
+    ProviderStatusState, is_valid_provider_env_name,
+};
+use nmt_storage::secret_cipher::{SecretCipher, resolve_stored_env_vars};
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use crate::active_chat::now_ms;
+use crate::claude::normalize::CLAUDE_FULL_ACCESS_UI_MODE;
+use crate::codex::normalize::{
+    CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
+    CodexModelDescriptor,
+};
+use crate::dsh::normalize::{
+    DSH_BYPASS_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_PLAN_MODE_ID, DshModelCatalog,
+};
+use crate::login_env::LoginShellEnv;
+
+const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
+const VERSION_PROBE_MAX_BYTES: usize = 4_096;
+
+/// Resolved process environment overrides and unset variable names for spawning a provider CLI.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffectiveProviderEnv {
+    pub overrides: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
+}
+
+/// Resolves effective environment overrides and unsets in precedence order:
+/// global environment -> provider environment. Driver home/config directories are applied
+/// separately by each driver connector (or `apply_driver_dir_env` during CLI verification)
+/// so backend pool keys stay normalized.
+pub fn resolve_effective_provider_env(
+    provider: &ProviderConfig,
+    provider_secrets: &BTreeMap<String, Vec<u8>>,
+    global_env: &[ProviderEnvVar],
+    global_secrets: &BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+) -> EffectiveProviderEnv {
+    let mut overrides = BTreeMap::new();
+    let mut unset_set = BTreeSet::new();
+
+    for entry in resolve_stored_env_vars(global_env, global_secrets, cipher) {
+        if entry.unreadable_secret || entry.name.trim().is_empty() {
+            continue;
+        }
+
+        if entry.unset {
+            overrides.remove(&entry.name);
+            unset_set.insert(entry.name);
+        } else {
+            unset_set.remove(&entry.name);
+            overrides.insert(entry.name, entry.value);
+        }
+    }
+
+    for entry in resolve_stored_env_vars(&provider.env, provider_secrets, cipher) {
+        if entry.unreadable_secret || entry.name.trim().is_empty() {
+            continue;
+        }
+
+        if entry.unset {
+            overrides.remove(&entry.name);
+            unset_set.insert(entry.name);
+        } else {
+            unset_set.remove(&entry.name);
+            overrides.insert(entry.name, entry.value);
+        }
+    }
+
+    EffectiveProviderEnv {
+        overrides,
+        unset_env: unset_set.into_iter().collect(),
+    }
+}
+
+/// Applies driver-specific config/home directory variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+/// `DSH_HOME`) onto a child process environment map.
+pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &ProviderOptions) {
+    match options {
+        ProviderOptions::Claude(opts) => {
+            let trimmed = opts.config_dir.trim();
+
+            if !trimmed.is_empty() {
+                base.insert("CLAUDE_CONFIG_DIR".to_string(), trimmed.to_string());
+            }
+        }
+        ProviderOptions::Codex(opts) => {
+            let trimmed = opts.home_path.trim();
+
+            if !trimmed.is_empty() {
+                base.insert("CODEX_HOME".to_string(), trimmed.to_string());
+            }
+        }
+        ProviderOptions::Dsh(opts) => {
+            let trimmed = opts.home_path.trim();
+
+            if !trimmed.is_empty() {
+                base.insert("DSH_HOME".to_string(), trimmed.to_string());
+            }
+        }
+        ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {}
+    }
+}
+
+/// Applies resolved overrides and unsets onto a base environment map.
+pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &EffectiveProviderEnv) {
+    for name in &resolved.unset_env {
+        base.remove(name);
+    }
+
+    for (name, value) in &resolved.overrides {
+        base.insert(name.clone(), value.clone());
+    }
+}
+
+/// Returns true when two provider configurations have identical process-execution settings.
+/// Presentation changes (display name, icon, accent color, sort order, model preferences)
+/// return true so running backend pools do not restart needlessly.
+pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) -> bool {
+    left.id == right.id
+        && left.enabled == right.enabled
+        && left.options == right.options
+        && left.env == right.env
+        && left.prompt_cache_ttl == right.prompt_cache_ttl
+}
+
+/// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
+pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<String>) {
+    match options {
+        ProviderOptions::Antigravity(opts) => {
+            let cmd = if opts.binary_path.trim().is_empty() {
+                "agy".to_string()
+            } else {
+                opts.binary_path.trim().to_string()
+            };
+
+            let mut args = vec!["acp".to_string()];
+
+            args.extend(opts.extra_args.iter().cloned());
+
+            (cmd, args)
+        }
+        ProviderOptions::Claude(opts) => {
+            let cmd = if opts.binary_path.trim().is_empty() {
+                "claude".to_string()
+            } else {
+                opts.binary_path.trim().to_string()
+            };
+
+            let mut args = vec!["--allow-dangerously-skip-permissions".to_string()];
+
+            args.extend(opts.extra_args.iter().cloned());
+
+            (cmd, args)
+        }
+        ProviderOptions::Codex(opts) => {
+            let cmd = if opts.binary_path.trim().is_empty() {
+                "codex".to_string()
+            } else {
+                opts.binary_path.trim().to_string()
+            };
+
+            let mut args = vec![
+                CODEX_BYPASS_PERMISSIONS_FLAG.to_string(),
+                "app-server".to_string(),
+                "--stdio".to_string(),
+            ];
+
+            args.extend(opts.extra_args.iter().cloned());
+
+            (cmd, args)
+        }
+        ProviderOptions::Dsh(opts) => {
+            let cmd = if opts.binary_path.trim().is_empty() {
+                "dsh".to_string()
+            } else {
+                opts.binary_path.trim().to_string()
+            };
+
+            let mut args = vec!["--profile".to_string(), "web".to_string()];
+
+            args.extend(opts.extra_args.iter().cloned());
+
+            (cmd, args)
+        }
+        ProviderOptions::Acp(opts) => {
+            let preset = opts
+                .preset
+                .as_deref()
+                .and_then(|id| ACP_PRESETS.iter().find(|entry| entry.id == id));
+
+            let cmd = if opts.command.trim().is_empty() {
+                preset
+                    .map(|entry| entry.default_command.to_string())
+                    .unwrap_or_default()
+            } else {
+                opts.command.trim().to_string()
+            };
+
+            let args = if opts.args.is_empty() {
+                preset
+                    .map(|entry| {
+                        entry
+                            .default_args
+                            .iter()
+                            .map(|arg| (*arg).to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                opts.args.clone()
+            };
+
+            (cmd, args)
+        }
+    }
+}
+
+/// Builds a human-readable shell launch preview with sensitive values masked.
+pub fn build_command_preview(provider: &ProviderConfig, global_env: &[ProviderEnvVar]) -> String {
+    let mut env_entries: BTreeMap<String, PreviewEnvValue> = BTreeMap::new();
+
+    for entry in global_env {
+        let name = entry.name.trim();
+
+        if !entry.enabled || name.is_empty() {
+            continue;
+        }
+
+        if entry.unset == Some(true) {
+            env_entries.insert(name.to_string(), PreviewEnvValue::Unset);
+        } else if entry.sensitive {
+            env_entries.insert(name.to_string(), PreviewEnvValue::Masked);
+        } else {
+            env_entries.insert(
+                name.to_string(),
+                PreviewEnvValue::Plain(entry.value.clone()),
+            );
+        }
+    }
+
+    for entry in &provider.env {
+        let name = entry.name.trim();
+
+        if !entry.enabled || name.is_empty() {
+            continue;
+        }
+
+        if entry.unset == Some(true) {
+            env_entries.insert(name.to_string(), PreviewEnvValue::Unset);
+        } else if entry.sensitive {
+            env_entries.insert(name.to_string(), PreviewEnvValue::Masked);
+        } else {
+            env_entries.insert(
+                name.to_string(),
+                PreviewEnvValue::Plain(entry.value.clone()),
+            );
+        }
+    }
+
+    match &provider.options {
+        ProviderOptions::Claude(opts) if !opts.config_dir.trim().is_empty() => {
+            env_entries.insert(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                PreviewEnvValue::Plain(opts.config_dir.trim().to_string()),
+            );
+        }
+        ProviderOptions::Codex(opts) if !opts.home_path.trim().is_empty() => {
+            env_entries.insert(
+                "CODEX_HOME".to_string(),
+                PreviewEnvValue::Plain(opts.home_path.trim().to_string()),
+            );
+        }
+        ProviderOptions::Dsh(opts) if !opts.home_path.trim().is_empty() => {
+            env_entries.insert(
+                "DSH_HOME".to_string(),
+                PreviewEnvValue::Plain(opts.home_path.trim().to_string()),
+            );
+        }
+        _ => {}
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut unset_names: Vec<String> = Vec::new();
+    let mut set_pairs: Vec<String> = Vec::new();
+
+    for (name, value) in env_entries {
+        match value {
+            PreviewEnvValue::Unset => unset_names.push(name),
+            PreviewEnvValue::Masked => set_pairs.push(format!("{name}=***")),
+            PreviewEnvValue::Plain(val) => {
+                set_pairs.push(format!("{name}={}", quote_shell_token(&val)));
+            }
+        }
+    }
+
+    if !unset_names.is_empty() {
+        parts.push("env".to_string());
+
+        for name in unset_names {
+            parts.push("-u".to_string());
+            parts.push(name);
+        }
+    }
+
+    parts.extend(set_pairs);
+
+    let (command, args) = resolve_provider_command(&provider.options);
+
+    if command.is_empty() {
+        parts.push("<command>".to_string());
+    } else {
+        parts.push(quote_shell_token(&command));
+    }
+
+    for arg in args {
+        let trimmed = arg.trim();
+
+        if !trimmed.is_empty() {
+            parts.push(quote_shell_token(trimmed));
+        }
+    }
+
+    parts.join(" ")
+}
+
+enum PreviewEnvValue {
+    Plain(String),
+    Masked,
+    Unset,
+}
+
+/// Splits a shell-style argument string supporting single quotes, double quotes, and backslash escapes.
+pub fn parse_shell_args(raw: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+
+            continue;
+        }
+
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => {
+                    if let Some(&next) = chars.peek()
+                        && matches!(next, '"' | '\\' | '$' | '`')
+                    {
+                        current.push(chars.next().unwrap_or(ch));
+                    } else {
+                        current.push(ch);
+                    }
+                }
+                _ => current.push(ch),
+            }
+
+            continue;
+        }
+
+        match ch {
+            '\'' => {
+                in_single = true;
+                in_token = true;
+            }
+            '"' => {
+                in_double = true;
+                in_token = true;
+            }
+            '\\' => {
+                in_token = true;
+
+                if let Some(escaped) = chars.next() {
+                    current.push(escaped);
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    args.push(mem::take(&mut current));
+
+                    in_token = false;
+                }
+            }
+            _ => {
+                in_token = true;
+
+                current.push(ch);
+            }
+        }
+    }
+
+    if in_token {
+        args.push(current);
+    }
+
+    args
+}
+
+/// Formats CLI arguments back into a single shell-escaped string.
+pub fn format_shell_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_shell_token(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn quote_shell_token(token: &str) -> String {
+    if token.is_empty() {
+        return "\"\"".to_string();
+    }
+
+    let needs_quotes = token
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\' | '$' | '`'));
+
+    if !needs_quotes {
+        return token.to_string();
+    }
+
+    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+
+    format!("\"{escaped}\"")
+}
+
+/// Parses `.env` text lines into `(name, value)` pairs, ignoring comments and invalid keys.
+pub fn parse_dotenv(raw: &str) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let stripped = trimmed
+            .strip_prefix("export ")
+            .or_else(|| trimmed.strip_prefix("export\t"))
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+
+        let Some((raw_key, raw_val)) = stripped.split_once('=') else {
+            continue;
+        };
+
+        let key = raw_key.trim();
+
+        if !is_valid_provider_env_name(key) {
+            continue;
+        }
+
+        let val_trimmed = raw_val.trim();
+
+        let value =
+            if val_trimmed.len() >= 2 && val_trimmed.starts_with('"') && val_trimmed.ends_with('"')
+            {
+                unescape_double_quoted(&val_trimmed[1..val_trimmed.len() - 1])
+            } else if val_trimmed.len() >= 2
+                && val_trimmed.starts_with('\'')
+                && val_trimmed.ends_with('\'')
+            {
+                val_trimmed[1..val_trimmed.len() - 1].to_string()
+            } else {
+                strip_inline_comment(val_trimmed).to_string()
+            };
+
+        entries.push((key.to_string(), value));
+    }
+
+    entries
+}
+
+fn unescape_double_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+
+    out
+}
+
+fn strip_inline_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+
+    for idx in 0..bytes.len() {
+        if bytes[idx] == b'#' && (idx == 0 || bytes[idx - 1].is_ascii_whitespace()) {
+            return raw[..idx].trim_end();
+        }
+    }
+
+    raw
+}
+
+/// Heuristic detecting environment variable names that typically hold credentials or secrets.
+pub fn is_sensitive_env_name(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+
+    if upper.is_empty() {
+        return false;
+    }
+
+    const KEYWORDS: &[&str] = &[
+        "API_KEY",
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "PRIVATE_KEY",
+        "ACCESS_KEY",
+        "AUTH",
+        "COOKIE",
+    ];
+
+    KEYWORDS.iter().any(|needle| upper.contains(needle)) || upper.ends_with("_KEY")
+}
+
+/// Extracts a semver-like version string from CLI `--version` stdout/stderr output.
+pub fn parse_cli_version(stdout: &str, stderr: &str) -> Option<String> {
+    let combined = if stdout.trim().is_empty() {
+        stderr
+    } else {
+        stdout
+    };
+
+    for line in combined.lines().take(6) {
+        for raw_token in line.split_whitespace() {
+            let cleaned = raw_token
+                .trim_matches(|ch: char| {
+                    matches!(ch, '(' | ')' | ',' | ';' | '[' | ']' | '"' | '\'')
+                })
+                .trim_start_matches(['v', 'V']);
+
+            if looks_like_semver(cleaned) {
+                return Some(cleaned.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn looks_like_semver(token: &str) -> bool {
+    let core = token.split(['-', '+']).next().unwrap_or("");
+
+    let mut parts = core.split('.');
+
+    let Some(major) = parts.next() else {
+        return false;
+    };
+
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+
+    if major.is_empty()
+        || minor.is_empty()
+        || !major.bytes().all(|b| b.is_ascii_digit())
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+
+    if let Some(patch) = parts.next()
+        && (patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+
+    parts.next().is_none()
+}
+
+/// Verifies a provider configuration (saved or unsaved draft) by resolving its executable
+/// and probing `--version` with a short bounded timeout.
+pub async fn verify_provider_draft(
+    provider: &ProviderConfig,
+    provider_secrets: &BTreeMap<String, Vec<u8>>,
+    global_env: &[ProviderEnvVar],
+    global_secrets: &BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+    ignore_disabled: bool,
+) -> ProviderStatusSnapshot {
+    let checked_at_ms = now_ms();
+
+    if !provider.enabled && !ignore_disabled {
+        return ProviderStatusSnapshot {
+            provider_id: provider.id.clone(),
+            status: ProviderStatusState::Disabled,
+            installed: false,
+            resolved_path: None,
+            version: None,
+            checked_at_ms,
+            error: None,
+            discovered_models: None,
+        };
+    }
+
+    let resolved_env = resolve_effective_provider_env(
+        provider,
+        provider_secrets,
+        global_env,
+        global_secrets,
+        cipher,
+    );
+
+    let mut full_env = LoginShellEnv::resolve();
+
+    apply_resolved_env(&mut full_env, &resolved_env);
+    apply_driver_dir_env(&mut full_env, &provider.options);
+
+    let (raw_command, _) = resolve_provider_command(&provider.options);
+
+    if raw_command.trim().is_empty() {
+        return ProviderStatusSnapshot {
+            provider_id: provider.id.clone(),
+            status: ProviderStatusState::Error,
+            installed: false,
+            resolved_path: None,
+            version: None,
+            checked_at_ms,
+            error: Some("Command path cannot be empty".to_string()),
+            discovered_models: None,
+        };
+    }
+
+    let (probe_binary, probe_prefix_args) = split_command_for_probe(&raw_command);
+
+    let Some(resolved_path) = LoginShellEnv::resolve_executable(&probe_binary, &full_env) else {
+        return ProviderStatusSnapshot {
+            provider_id: provider.id.clone(),
+            status: ProviderStatusState::NotFound,
+            installed: false,
+            resolved_path: None,
+            version: None,
+            checked_at_ms,
+            error: Some(format!("Executable '{probe_binary}' was not found in PATH")),
+            discovered_models: None,
+        };
+    };
+
+    let resolved_display = resolved_path.to_string_lossy().into_owned();
+
+    let (program, mut args) = if let Some((node_bin, script_path)) =
+        LoginShellEnv::unwrap_windows_npm_shim(&resolved_path)
+    {
+        let mut wrapped = vec![script_path.to_string_lossy().into_owned()];
+
+        wrapped.extend(probe_prefix_args);
+
+        (node_bin, wrapped)
+    } else {
+        (resolved_path, probe_prefix_args)
+    };
+
+    args.push("--version".to_string());
+
+    let mut cmd = Command::new(&program);
+
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .env_clear();
+
+    for (key, value) in &full_env {
+        cmd.env(key, value);
+    }
+
+    let is_generic_acp = matches!(provider.kind(), ProviderKind::Acp);
+
+    match timeout(CLI_VERIFY_TIMEOUT, cmd.output()).await {
+        Ok(Ok(output)) => {
+            let stdout_slice = &output.stdout[..output.stdout.len().min(VERSION_PROBE_MAX_BYTES)];
+            let stderr_slice = &output.stderr[..output.stderr.len().min(VERSION_PROBE_MAX_BYTES)];
+            let stdout = String::from_utf8_lossy(stdout_slice);
+            let stderr = String::from_utf8_lossy(stderr_slice);
+            let version = parse_cli_version(&stdout, &stderr);
+
+            if output.status.success() || version.is_some() || is_generic_acp {
+                ProviderStatusSnapshot {
+                    provider_id: provider.id.clone(),
+                    status: ProviderStatusState::Ready,
+                    installed: true,
+                    resolved_path: Some(resolved_display),
+                    version,
+                    checked_at_ms,
+                    error: None,
+                    discovered_models: None,
+                }
+            } else {
+                let detail = first_non_empty_line(&stderr)
+                    .or_else(|| first_non_empty_line(&stdout))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("Exited with status {}", output.status));
+
+                ProviderStatusSnapshot {
+                    provider_id: provider.id.clone(),
+                    status: ProviderStatusState::Error,
+                    installed: true,
+                    resolved_path: Some(resolved_display),
+                    version: None,
+                    checked_at_ms,
+                    error: Some(detail),
+                    discovered_models: None,
+                }
+            }
+        }
+        Ok(Err(error)) => ProviderStatusSnapshot {
+            provider_id: provider.id.clone(),
+            status: ProviderStatusState::Error,
+            installed: false,
+            resolved_path: Some(resolved_display),
+            version: None,
+            checked_at_ms,
+            error: Some(format!("Failed to execute CLI: {error}")),
+            discovered_models: None,
+        },
+        Err(_) => {
+            if is_generic_acp {
+                ProviderStatusSnapshot {
+                    provider_id: provider.id.clone(),
+                    status: ProviderStatusState::Ready,
+                    installed: true,
+                    resolved_path: Some(resolved_display),
+                    version: None,
+                    checked_at_ms,
+                    error: None,
+                    discovered_models: None,
+                }
+            } else {
+                ProviderStatusSnapshot {
+                    provider_id: provider.id.clone(),
+                    status: ProviderStatusState::Error,
+                    installed: true,
+                    resolved_path: Some(resolved_display),
+                    version: None,
+                    checked_at_ms,
+                    error: Some("Timed out probing CLI version (2s)".to_string()),
+                    discovered_models: None,
+                }
+            }
+        }
+    }
+}
+
+fn split_command_for_probe(raw_command: &str) -> (String, Vec<String>) {
+    let trimmed = raw_command.trim();
+    let direct_path = PathBuf::from(trimmed);
+
+    if direct_path.exists() {
+        return (trimmed.to_string(), Vec::new());
+    }
+
+    let tokens = parse_shell_args(trimmed);
+
+    if let Some((first, rest)) = tokens.split_first() {
+        (first.clone(), rest.to_vec())
+    } else {
+        (trimmed.to_string(), Vec::new())
+    }
+}
+
+fn first_non_empty_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+/// Converts Codex model descriptors into normalized `DiscoveredProviderModel` entries.
+pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<DiscoveredProviderModel> {
+    models
+        .iter()
+        .map(|entry| {
+            let options = if entry.supported_efforts.is_empty() {
+                None
+            } else {
+                let choices = entry
+                    .supported_efforts
+                    .iter()
+                    .map(|effort| ModelOptionChoice {
+                        value: effort.clone(),
+                        label: format_effort_label(effort),
+                        description: None,
+                        is_default: Some(entry.default_effort.as_deref() == Some(effort.as_str())),
+                    })
+                    .collect();
+
+                Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Reasoning effort".to_string(),
+                    description: None,
+                    choices,
+                }])
+            };
+
+            DiscoveredProviderModel {
+                slug: entry.slug.clone(),
+                name: entry.display_name.clone(),
+                description: entry.description.clone(),
+                is_default: entry.is_default.then_some(true),
+                options,
+            }
+        })
+        .collect()
+}
+
+/// Converts a DeepSeek Harness model catalog into normalized `DiscoveredProviderModel` entries.
+pub fn dsh_catalog_to_discovered(catalog: &DshModelCatalog) -> Vec<DiscoveredProviderModel> {
+    let mut models = Vec::new();
+
+    let multi_group = catalog.groups.len() > 1;
+
+    for group in &catalog.groups {
+        for entry in &group.models {
+            let slug = if multi_group && !group.id.is_empty() {
+                format!("{}/{}", group.id, entry.id)
+            } else {
+                entry.id.clone()
+            };
+
+            let is_default =
+                catalog.default.provider == group.id && catalog.default.model == entry.id;
+
+            let options = if entry.efforts.is_empty() {
+                None
+            } else {
+                let choices = entry
+                    .efforts
+                    .iter()
+                    .map(|effort| ModelOptionChoice {
+                        value: effort.id.clone(),
+                        label: effort.name.clone(),
+                        description: effort.description.clone(),
+                        is_default: Some(
+                            entry.default_effort.as_deref() == Some(effort.id.as_str()),
+                        ),
+                    })
+                    .collect();
+
+                Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Reasoning effort".to_string(),
+                    description: None,
+                    choices,
+                }])
+            };
+
+            models.push(DiscoveredProviderModel {
+                slug,
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                is_default: is_default.then_some(true),
+                options,
+            });
+        }
+    }
+
+    models
+}
+
+/// Extracts `DiscoveredProviderModel` entries from live `ChatConfigOption` slots
+/// (`id == "model"` and optional `id == "thought_level"`).
+pub fn extract_discovered_models_from_config_options(
+    config_options: &[ChatConfigOption],
+) -> Vec<DiscoveredProviderModel> {
+    let Some(model_opt) = config_options.iter().find(|opt| opt.id == "model") else {
+        return Vec::new();
+    };
+
+    let thought_opt = config_options
+        .iter()
+        .find(|opt| opt.id == "thought_level")
+        .and_then(|opt| {
+            if opt.options.is_empty() {
+                return None;
+            }
+
+            let choices = opt
+                .options
+                .iter()
+                .map(|choice| ModelOptionChoice {
+                    value: choice.value.clone(),
+                    label: choice.name.clone(),
+                    description: choice.description.clone(),
+                    is_default: Some(opt.current_value == choice.value),
+                })
+                .collect();
+
+            Some(vec![ModelOptionDescriptor::Select {
+                id: "thought_level".to_string(),
+                label: opt.name.clone(),
+                description: opt.description.clone(),
+                choices,
+            }])
+        });
+
+    model_opt
+        .options
+        .iter()
+        .map(|choice| DiscoveredProviderModel {
+            slug: choice.value.clone(),
+            name: choice.name.clone(),
+            description: choice.description.clone(),
+            is_default: (model_opt.current_value == choice.value).then_some(true),
+            options: thought_opt.clone(),
+        })
+        .collect()
+}
+
+fn format_effort_label(effort: &str) -> String {
+    match effort {
+        "none" => "None".to_string(),
+        "minimal" => "Minimal".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" => "Extra High".to_string(),
+        "max" => "Max".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Returns `true` when the chat is actively running or starting a turn, during which
+/// permission mode changes are blocked.
+pub fn is_chat_phase_working(phase: ChatPhase) -> bool {
+    matches!(
+        phase,
+        ChatPhase::Starting
+            | ChatPhase::Replaying
+            | ChatPhase::Prompting
+            | ChatPhase::AwaitingPermission
+            | ChatPhase::Cancelling
+    )
+}
+
+/// Option mutations queued before a provider process starts and flushed right after startup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PendingChatOptions {
+    pub mode: Option<String>,
+    pub config_options: Vec<(String, String)>,
+}
+
+impl PendingChatOptions {
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_none() && self.config_options.is_empty()
+    }
+
+    pub fn set_mode(&mut self, mode_id: String) {
+        self.mode = Some(mode_id);
+    }
+
+    pub fn set_config_option(&mut self, config_id: String, value: String) {
+        if config_id.eq_ignore_ascii_case("mode") {
+            self.set_mode(value);
+
+            return;
+        }
+
+        if config_id.eq_ignore_ascii_case("model") {
+            // Switching models invalidates any previously queued effort selection for the old model.
+            self.config_options
+                .retain(|(id, _)| !id.eq_ignore_ascii_case("thought_level"));
+        }
+
+        if let Some((_, existing)) = self
+            .config_options
+            .iter_mut()
+            .find(|(id, _)| id.eq_ignore_ascii_case(&config_id))
+        {
+            *existing = value;
+        } else {
+            self.config_options.push((config_id, value));
+        }
+    }
+
+    /// Returns queued config options ordered so `model` applies before `thought_level` and extras.
+    pub fn ordered_config_options(&self) -> Vec<(String, String)> {
+        let mut ordered = Vec::with_capacity(self.config_options.len());
+
+        for (id, value) in &self.config_options {
+            if id.eq_ignore_ascii_case("model") {
+                ordered.push((id.clone(), value.clone()));
+            }
+        }
+
+        for (id, value) in &self.config_options {
+            if !id.eq_ignore_ascii_case("model") {
+                ordered.push((id.clone(), value.clone()));
+            }
+        }
+
+        ordered
+    }
+}
+
+fn is_bypass_mode_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+
+    lower == CLAUDE_FULL_ACCESS_UI_MODE
+        || lower == CODEX_FULL_ACCESS_UI_MODE
+        || lower == DSH_BYPASS_MODE_ID
+        || lower == "bypasspermissions"
+        || lower == "yolo"
+}
+
+fn ensure_full_access_mode_choice(opt: &mut ChatConfigOption, provider_kind: ProviderKind) {
+    if opt
+        .options
+        .iter()
+        .any(|choice| is_bypass_mode_value(&choice.value))
+    {
+        return;
+    }
+
+    let (value, name, description) = if provider_kind == ProviderKind::Dsh {
+        (
+            DSH_BYPASS_MODE_ID.to_string(),
+            "Full Access".to_string(),
+            "Allow full filesystem and shell execution without approval prompts.".to_string(),
+        )
+    } else {
+        (
+            CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
+            "Full access".to_string(),
+            "Auto-approve all tool permission requests without asking.".to_string(),
+        )
+    };
+
+    opt.options.push(ConfigSelectOption {
+        value,
+        name,
+        description: Some(description),
+        is_custom: None,
+        is_favorite: None,
+    });
+}
+
+pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfigOption {
+    match provider.kind() {
+        ProviderKind::Claude => {
+            let choices = vec![
+                ConfigSelectOption {
+                    value: "auto".to_string(),
+                    name: "Auto".to_string(),
+                    description: Some(
+                        "Classifier approves safe actions and prompts when uncertain.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "default".to_string(),
+                    name: "Ask".to_string(),
+                    description: Some(
+                        "Prompt for confirmation before sensitive tool actions.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "acceptEdits".to_string(),
+                    name: "Accept edits".to_string(),
+                    description: Some(
+                        "Auto-approve file edits and prompt for other actions.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: Some(
+                        "Read-only planning mode without editing files or running shell commands."
+                            .to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "dontAsk".to_string(),
+                    name: "Don't ask".to_string(),
+                    description: Some(
+                        "Only execute pre-approved tools and deny everything else.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
+                    name: "Full access".to_string(),
+                    description: Some("Bypass all permission checks.".to_string()),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ];
+
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "auto".to_string(),
+                options: choices,
+            }
+        }
+        ProviderKind::Codex => {
+            let choices: Vec<ConfigSelectOption> = CODEX_MODE_PRESETS
+                .iter()
+                .map(|preset| ConfigSelectOption {
+                    value: preset.id.to_string(),
+                    name: preset.name.to_string(),
+                    description: Some(preset.description.to_string()),
+                    is_custom: None,
+                    is_favorite: None,
+                })
+                .collect();
+
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "auto".to_string(),
+                options: choices,
+            }
+        }
+        ProviderKind::Dsh => {
+            let choices = vec![
+                ConfigSelectOption {
+                    value: DSH_DEFAULT_MODE_ID.to_string(),
+                    name: "Workspace Write".to_string(),
+                    description: Some(
+                        "Read anywhere in workspace, write within workspace, ask before escalation."
+                            .to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "read-only".to_string(),
+                    name: "Read Only".to_string(),
+                    description: Some(
+                        "Read files and inspect workspace without writing or running mutating commands."
+                            .to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: DSH_BYPASS_MODE_ID.to_string(),
+                    name: "Full Access".to_string(),
+                    description: Some(
+                        "Allow full filesystem and shell execution without approval prompts."
+                            .to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: DSH_PLAN_MODE_ID.to_string(),
+                    name: "Plan".to_string(),
+                    description: Some(
+                        "Research and draft an implementation plan before making changes."
+                            .to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ];
+
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: DSH_DEFAULT_MODE_ID.to_string(),
+                options: choices,
+            }
+        }
+        ProviderKind::Antigravity => {
+            let choices = vec![
+                ConfigSelectOption {
+                    value: "auto".to_string(),
+                    name: "Auto".to_string(),
+                    description: Some(
+                        "Automatically approve safe tool actions and ask when needed.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "ask".to_string(),
+                    name: "Ask".to_string(),
+                    description: Some(
+                        "Ask for confirmation before executing sensitive actions.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: Some(
+                        "Design and review a plan before making workspace edits.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
+                    name: "Full access".to_string(),
+                    description: Some(
+                        "Auto-approve all tool permission requests without asking.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ];
+
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "auto".to_string(),
+                options: choices,
+            }
+        }
+        ProviderKind::Acp => {
+            let choices = vec![
+                ConfigSelectOption {
+                    value: "default".to_string(),
+                    name: "Default".to_string(),
+                    description: Some("Standard agent permission mode.".to_string()),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: Some("Plan changes before modifying files.".to_string()),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: CLAUDE_FULL_ACCESS_UI_MODE.to_string(),
+                    name: "Full access".to_string(),
+                    description: Some(
+                        "Auto-approve all tool permission requests without asking.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ];
+
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "default".to_string(),
+                options: choices,
+            }
+        }
+    }
+}
+
+fn is_mode_opt(opt: &ChatConfigOption) -> bool {
+    opt.id.eq_ignore_ascii_case("mode")
+        || opt
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+}
+
+fn is_model_opt(opt: &ChatConfigOption) -> bool {
+    opt.id.eq_ignore_ascii_case("model")
+        || opt
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+}
+
+fn is_thought_opt(opt: &ChatConfigOption) -> bool {
+    opt.id.eq_ignore_ascii_case("thought_level")
+        || opt
+            .category
+            .as_deref()
+            .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+}
+
+fn find_thought_option_for_model(
+    model_slug: &str,
+    provider: &ProviderConfig,
+    discovered_models: &[DiscoveredProviderModel],
+    preferred_effort: Option<&str>,
+) -> Option<ChatConfigOption> {
+    let settings = provider.models.as_ref();
+
+    let model_options = settings
+        .and_then(|s| {
+            s.custom_models
+                .iter()
+                .find(|entry| entry.slug == model_slug)
+        })
+        .and_then(|entry| entry.options.as_deref())
+        .or_else(|| {
+            discovered_models
+                .iter()
+                .find(|entry| entry.slug == model_slug)
+                .and_then(|entry| entry.options.as_deref())
+        })?;
+
+    let (id, label, description, choices) = model_options.iter().find_map(|desc| match desc {
+        ModelOptionDescriptor::Select {
+            id,
+            label,
+            description,
+            choices,
+        } if id.eq_ignore_ascii_case("thought_level") && !choices.is_empty() => {
+            Some((id, label, description, choices))
+        }
+        _ => None,
+    })?;
+
+    let select_choices: Vec<ConfigSelectOption> = choices
+        .iter()
+        .map(|choice| ConfigSelectOption {
+            value: choice.value.clone(),
+            name: choice.label.clone(),
+            description: choice.description.clone(),
+            is_custom: None,
+            is_favorite: None,
+        })
+        .collect();
+
+    let configured_for_model = settings
+        .and_then(|s| s.model_thought_levels.as_ref())
+        .and_then(|map| map.get(model_slug))
+        .map(String::as_str);
+
+    let default_effort = settings.and_then(|s| s.default_thought_level.as_deref());
+
+    let model_default = choices
+        .iter()
+        .find(|choice| choice.is_default == Some(true))
+        .map(|choice| choice.value.as_str());
+
+    let current_value = [
+        preferred_effort,
+        configured_for_model,
+        default_effort,
+        model_default,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|candidate| {
+        select_choices
+            .iter()
+            .any(|choice| choice.value == *candidate)
+    })
+    .map(str::to_string)
+    .or_else(|| select_choices.first().map(|choice| choice.value.clone()))
+    .unwrap_or_default();
+
+    Some(ChatConfigOption {
+        id: id.clone(),
+        name: if label.trim().is_empty() {
+            "Effort".to_string()
+        } else {
+            label.clone()
+        },
+        category: Some("thought_level".to_string()),
+        description: description.clone(),
+        option_type: ChatConfigOptionType::Select,
+        current_value,
+        options: select_choices,
+    })
+}
+
+fn curate_model_choices(
+    base_choices: &[ConfigSelectOption],
+    current_value: &str,
+    settings: Option<&ProviderModelSettings>,
+) -> Vec<ConfigSelectOption> {
+    let favorites: HashSet<&str> = settings
+        .map(|s| s.favorite_models.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+
+    let hidden: HashSet<&str> = settings
+        .map(|s| s.hidden_models.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+
+    let mut by_slug: HashMap<String, ConfigSelectOption> = HashMap::new();
+    let mut natural_order: Vec<String> = Vec::new();
+
+    for entry in base_choices {
+        if !by_slug.contains_key(&entry.value) {
+            natural_order.push(entry.value.clone());
+        }
+
+        by_slug.insert(
+            entry.value.clone(),
+            ConfigSelectOption {
+                value: entry.value.clone(),
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                is_custom: entry.is_custom,
+                is_favorite: favorites.contains(entry.value.as_str()).then_some(true),
+            },
+        );
+    }
+
+    if let Some(s) = settings {
+        for custom in &s.custom_models {
+            let trimmed_slug = custom.slug.trim();
+
+            if trimmed_slug.is_empty() {
+                continue;
+            }
+
+            let existed = by_slug.contains_key(trimmed_slug);
+
+            if !existed {
+                natural_order.push(trimmed_slug.to_string());
+            }
+
+            let fallback_desc = by_slug
+                .get(trimmed_slug)
+                .and_then(|existing| existing.description.clone());
+
+            let display_name = custom
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| trimmed_slug.to_string());
+
+            by_slug.insert(
+                trimmed_slug.to_string(),
+                ConfigSelectOption {
+                    value: trimmed_slug.to_string(),
+                    name: display_name,
+                    description: fallback_desc,
+                    is_custom: (!existed).then_some(true),
+                    is_favorite: favorites.contains(trimmed_slug).then_some(true),
+                },
+            );
+        }
+    }
+
+    let mut ordered_slugs: Vec<String> = Vec::with_capacity(by_slug.len());
+    let mut seen: HashSet<String> = HashSet::new();
+
+    if let Some(s) = settings {
+        for slug in &s.model_order {
+            if by_slug.contains_key(slug) && seen.insert(slug.clone()) {
+                ordered_slugs.push(slug.clone());
+            }
+        }
+    }
+
+    for slug in natural_order {
+        if by_slug.contains_key(&slug) && seen.insert(slug.clone()) {
+            ordered_slugs.push(slug);
+        }
+    }
+
+    let mut fav_rows = Vec::new();
+    let mut regular_rows = Vec::new();
+
+    for slug in ordered_slugs {
+        if hidden.contains(slug.as_str()) && slug != current_value {
+            continue;
+        }
+
+        if let Some(choice) = by_slug.remove(&slug) {
+            if choice.is_favorite == Some(true) {
+                fav_rows.push(choice);
+            } else {
+                regular_rows.push(choice);
+            }
+        }
+    }
+
+    fav_rows.extend(regular_rows);
+
+    fav_rows
+}
+
+/// Applies provider settings curation (ensuring Full access mode availability, custom models,
+/// model order, favorites, and hidden models) onto a set of composer `ChatConfigOption` slots.
+pub fn apply_provider_model_curation(
+    options: Vec<ChatConfigOption>,
+    provider: &ProviderConfig,
+    _discovered_models: &[DiscoveredProviderModel],
+) -> Vec<ChatConfigOption> {
+    let provider_kind = provider.kind();
+    let settings = provider.models.as_ref();
+
+    options
+        .into_iter()
+        .map(|mut opt| {
+            if is_mode_opt(&opt) {
+                ensure_full_access_mode_choice(&mut opt, provider_kind);
+            } else if is_model_opt(&opt) {
+                let curated = curate_model_choices(&opt.options, &opt.current_value, settings);
+
+                if !curated.is_empty()
+                    && !curated
+                        .iter()
+                        .any(|choice| choice.value == opt.current_value)
+                {
+                    opt.current_value = curated[0].value.clone();
+                }
+
+                opt.options = curated;
+            }
+
+            opt
+        })
+        .collect()
+}
+
+/// Builds immediate pre-start `ChatConfigOption` slots (permission mode, curated models,
+/// and model effort options) for a new or dormant chat before its provider CLI launches.
+pub fn build_prestart_config_options(
+    provider: &ProviderConfig,
+    discovered_models: &[DiscoveredProviderModel],
+    template_options: Option<&[ChatConfigOption]>,
+    saved_mode: Option<&str>,
+    saved_model: Option<&str>,
+    saved_thought_level: Option<&str>,
+) -> Vec<ChatConfigOption> {
+    let provider_kind = provider.kind();
+    let settings = provider.models.as_ref();
+
+    let mut mode_opt = template_options
+        .and_then(|opts| {
+            opts.iter()
+                .find(|opt| is_mode_opt(opt) && !opt.options.is_empty())
+                .cloned()
+        })
+        .unwrap_or_else(|| default_mode_option_for_provider(provider));
+
+    ensure_full_access_mode_choice(&mut mode_opt, provider_kind);
+
+    let configured_default_mode = settings
+        .and_then(|s| s.default_mode.as_deref())
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    let preferred_mode = saved_mode
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .or(configured_default_mode);
+
+    if let Some(target_mode) = preferred_mode
+        && mode_opt
+            .options
+            .iter()
+            .any(|choice| choice.value == target_mode)
+    {
+        mode_opt.current_value = target_mode.to_string();
+    } else if !mode_opt
+        .options
+        .iter()
+        .any(|choice| choice.value == mode_opt.current_value)
+        && let Some(first) = mode_opt.options.first()
+    {
+        mode_opt.current_value = first.value.clone();
+    }
+
+    let base_model_choices: Vec<ConfigSelectOption> = if !discovered_models.is_empty() {
+        discovered_models
+            .iter()
+            .map(|entry| ConfigSelectOption {
+                value: entry.slug.clone(),
+                name: if entry.name.trim().is_empty() {
+                    entry.slug.clone()
+                } else {
+                    entry.name.clone()
+                },
+                description: entry.description.clone(),
+                is_custom: None,
+                is_favorite: None,
+            })
+            .collect()
+    } else {
+        template_options
+            .and_then(|opts| opts.iter().find(|opt| is_model_opt(opt)))
+            .map(|opt| opt.options.clone())
+            .unwrap_or_default()
+    };
+
+    let configured_default_model = settings
+        .and_then(|s| s.default_model.as_deref())
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    let discovered_default_model = discovered_models
+        .iter()
+        .find(|entry| entry.is_default == Some(true))
+        .map(|entry| entry.slug.as_str());
+
+    let preferred_model = saved_model
+        .filter(|val| !val.trim().is_empty())
+        .or(configured_default_model)
+        .or(discovered_default_model)
+        .unwrap_or("");
+
+    let curated_models = curate_model_choices(&base_model_choices, preferred_model, settings);
+
+    let resolved_model_slug = if !preferred_model.is_empty()
+        && curated_models
+            .iter()
+            .any(|choice| choice.value == preferred_model)
+    {
+        preferred_model.to_string()
+    } else if let Some(first) = curated_models.first() {
+        first.value.clone()
+    } else {
+        configured_default_model.unwrap_or("").to_string()
+    };
+
+    let mut options = vec![
+        mode_opt,
+        ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: resolved_model_slug.clone(),
+            options: curated_models,
+        },
+    ];
+
+    if !resolved_model_slug.is_empty() {
+        if let Some(thought_opt) = find_thought_option_for_model(
+            &resolved_model_slug,
+            provider,
+            discovered_models,
+            saved_thought_level,
+        ) {
+            options.push(thought_opt);
+        } else if let Some(template_thought) =
+            template_options.and_then(|opts| opts.iter().find(|opt| is_thought_opt(opt)).cloned())
+        {
+            options.push(template_thought);
+        }
+    }
+
+    if let Some(template) = template_options {
+        for extra in template {
+            if !is_mode_opt(extra) && !is_model_opt(extra) && !is_thought_opt(extra) {
+                options.push(extra.clone());
+            }
+        }
+    }
+
+    options
+}
+
+/// Overlays queued pre-start user selections (`PendingChatOptions`) onto composer `ChatConfigOption`
+/// slots so UI feedback is immediate while actual driver dispatch waits until provider startup.
+pub fn apply_pending_option_overlay(
+    options: &[ChatConfigOption],
+    pending: &PendingChatOptions,
+    provider: &ProviderConfig,
+    discovered_models: &[DiscoveredProviderModel],
+) -> Vec<ChatConfigOption> {
+    if pending.is_empty() {
+        return options.to_vec();
+    }
+
+    let mut working = options.to_vec();
+
+    if let Some(mode_id) = &pending.mode
+        && let Some(mode_opt) = working.iter_mut().find(|opt| is_mode_opt(opt))
+        && mode_opt
+            .options
+            .iter()
+            .any(|choice| choice.value == *mode_id)
+    {
+        mode_opt.current_value = mode_id.clone();
+    }
+
+    let mut model_changed_to: Option<String> = None;
+
+    for (config_id, value) in pending.ordered_config_options() {
+        if config_id.eq_ignore_ascii_case("model") {
+            if let Some(model_opt) = working.iter_mut().find(|opt| is_model_opt(opt))
+                && (model_opt.options.is_empty()
+                    || model_opt.options.iter().any(|choice| choice.value == value))
+            {
+                if model_opt.current_value != value {
+                    model_changed_to = Some(value.clone());
+                }
+
+                model_opt.current_value = value;
+            }
+        } else if config_id.eq_ignore_ascii_case("thought_level") {
+            if let Some(ref next_model) = model_changed_to.take() {
+                refresh_thought_option_for_model(
+                    &mut working,
+                    next_model,
+                    provider,
+                    discovered_models,
+                    Some(value.as_str()),
+                );
+            } else if let Some(thought_opt) = working.iter_mut().find(|opt| is_thought_opt(opt))
+                && thought_opt
+                    .options
+                    .iter()
+                    .any(|choice| choice.value == value)
+            {
+                thought_opt.current_value = value;
+            }
+        } else if let Some(opt) = working
+            .iter_mut()
+            .find(|opt| opt.id.eq_ignore_ascii_case(&config_id))
+        {
+            opt.current_value = value;
+        }
+    }
+
+    if let Some(next_model) = model_changed_to {
+        refresh_thought_option_for_model(
+            &mut working,
+            &next_model,
+            provider,
+            discovered_models,
+            None,
+        );
+    }
+
+    working
+}
+
+fn refresh_thought_option_for_model(
+    options: &mut Vec<ChatConfigOption>,
+    model_slug: &str,
+    provider: &ProviderConfig,
+    discovered_models: &[DiscoveredProviderModel],
+    preferred_effort: Option<&str>,
+) {
+    let next_thought =
+        find_thought_option_for_model(model_slug, provider, discovered_models, preferred_effort);
+
+    let existing_idx = options.iter().position(is_thought_opt);
+
+    match (existing_idx, next_thought) {
+        (Some(idx), Some(opt)) => {
+            options[idx] = opt;
+        }
+        (Some(idx), None) => {
+            options.remove(idx);
+        }
+        (None, Some(opt)) => {
+            let insert_at = options
+                .iter()
+                .position(is_model_opt)
+                .map_or(options.len(), |idx| idx + 1);
+
+            options.insert(insert_at, opt);
+        }
+        (None, None) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use nmt_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
+    use nmt_protocol::id::ProviderId;
+    use nmt_protocol::provider::{
+        ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DiscoveredProviderModel,
+        DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig,
+        ProviderEnvVar, ProviderModelSettings, ProviderOptions, ProviderStatusState,
+    };
+    use nmt_storage::secret_cipher::{SecretCipher, prepare_env_vars_for_storage};
+
+    use super::{
+        PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay, apply_resolved_env,
+        build_command_preview, build_prestart_config_options,
+        extract_discovered_models_from_config_options, is_provider_runtime_equal,
+        is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
+        resolve_effective_provider_env, verify_provider_draft,
+    };
+
+    fn sample_claude_provider() -> ProviderConfig {
+        ProviderConfig {
+            id: ProviderId::from("claude"),
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: Some("#d97706".to_string()),
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: String::new(),
+                config_dir: "/tmp/claude-cfg".to_string(),
+                allow_bypass_permissions: true,
+                extra_args: vec!["--verbose".to_string()],
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 1,
+        }
+    }
+
+    #[test]
+    fn shell_args_and_dotenv_parsing_handle_quotes_comments_and_exports() {
+        assert_eq!(
+            parse_shell_args("--flag \"hello world\" 'single quoted' --dir=/a\\ b"),
+            vec!["--flag", "hello world", "single quoted", "--dir=/a b"]
+        );
+
+        let dotenv = r#"
+            # comment
+            export OPENAI_API_KEY="sk-test-123"
+            HTTP_PROXY=http://127.0.0.1:7890 # trailing comment
+            SINGLE='a # not comment'
+            123BAD=skip
+            EMPTY_VAL=
+        "#;
+
+        assert_eq!(
+            parse_dotenv(dotenv),
+            vec![
+                ("OPENAI_API_KEY".to_string(), "sk-test-123".to_string()),
+                (
+                    "HTTP_PROXY".to_string(),
+                    "http://127.0.0.1:7890".to_string()
+                ),
+                ("SINGLE".to_string(), "a # not comment".to_string()),
+                ("EMPTY_VAL".to_string(), String::new()),
+            ]
+        );
+
+        assert!(is_sensitive_env_name("ANTHROPIC_AUTH_TOKEN"));
+        assert!(is_sensitive_env_name("OPENAI_API_KEY"));
+        assert!(is_sensitive_env_name("MY_CUSTOM_KEY"));
+        assert!(!is_sensitive_env_name("HTTP_PROXY"));
+        assert!(!is_sensitive_env_name("ANTHROPIC_BASE_URL"));
+    }
+
+    #[test]
+    fn cli_version_parser_extracts_semver_tokens() {
+        assert_eq!(
+            parse_cli_version("2.1.42 (Claude Code)\n", ""),
+            Some("2.1.42".to_string())
+        );
+        assert_eq!(
+            parse_cli_version("codex-cli v0.45.0-alpha.1", ""),
+            Some("0.45.0-alpha.1".to_string())
+        );
+        assert_eq!(
+            parse_cli_version("", "agy 1.8.2"),
+            Some("1.8.2".to_string())
+        );
+        assert_eq!(parse_cli_version("usage: tool [flags]", ""), None);
+    }
+
+    #[test]
+    fn effective_env_merges_global_provider_secrets_unset_and_driver_dir() {
+        let cipher = SecretCipher::ephemeral();
+
+        let global_raw = vec![
+            ProviderEnvVar {
+                id: "g1".to_string(),
+                name: "HTTP_PROXY".to_string(),
+                value: "http://global:8080".to_string(),
+                enabled: true,
+                sensitive: false,
+                unset: None,
+                redacted: None,
+            },
+            ProviderEnvVar {
+                id: "g2".to_string(),
+                name: "SHARED_TOKEN".to_string(),
+                value: "global-secret".to_string(),
+                enabled: true,
+                sensitive: true,
+                unset: None,
+                redacted: None,
+            },
+            ProviderEnvVar {
+                id: "g3".to_string(),
+                name: "DROP_ME".to_string(),
+                value: "global-val".to_string(),
+                enabled: true,
+                sensitive: false,
+                unset: None,
+                redacted: None,
+            },
+        ];
+
+        let global_sanitized = prepare_env_vars_for_storage(&global_raw, &BTreeMap::new(), &cipher)
+            .expect("prepare global");
+
+        let provider_raw = vec![
+            ProviderEnvVar {
+                id: "p1".to_string(),
+                name: "HTTP_PROXY".to_string(),
+                value: "http://provider:9090".to_string(),
+                enabled: true,
+                sensitive: false,
+                unset: None,
+                redacted: None,
+            },
+            ProviderEnvVar {
+                id: "p2".to_string(),
+                name: "DROP_ME".to_string(),
+                value: String::new(),
+                enabled: true,
+                sensitive: false,
+                unset: Some(true),
+                redacted: None,
+            },
+            ProviderEnvVar {
+                id: "p3".to_string(),
+                name: "ANTHROPIC_API_KEY".to_string(),
+                value: "sk-ant-999".to_string(),
+                enabled: true,
+                sensitive: true,
+                unset: None,
+                redacted: None,
+            },
+        ];
+
+        let provider_sanitized =
+            prepare_env_vars_for_storage(&provider_raw, &BTreeMap::new(), &cipher)
+                .expect("prepare provider");
+
+        let mut provider = sample_claude_provider();
+
+        provider.env = provider_sanitized.sanitized_env.clone();
+
+        let effective = resolve_effective_provider_env(
+            &provider,
+            &provider_sanitized.encrypted_secrets,
+            &global_sanitized.sanitized_env,
+            &global_sanitized.encrypted_secrets,
+            &cipher,
+        );
+
+        assert_eq!(
+            effective.overrides.get("HTTP_PROXY").map(String::as_str),
+            Some("http://provider:9090")
+        );
+        assert_eq!(
+            effective.overrides.get("SHARED_TOKEN").map(String::as_str),
+            Some("global-secret")
+        );
+        assert_eq!(
+            effective
+                .overrides
+                .get("ANTHROPIC_API_KEY")
+                .map(String::as_str),
+            Some("sk-ant-999")
+        );
+        assert!(!effective.overrides.contains_key("CLAUDE_CONFIG_DIR"));
+        assert!(!effective.overrides.contains_key("DROP_ME"));
+        assert_eq!(effective.unset_env, vec!["DROP_ME".to_string()]);
+
+        let mut merged_env = BTreeMap::new();
+
+        merged_env.insert("DROP_ME".to_string(), "from-shell".to_string());
+
+        apply_resolved_env(&mut merged_env, &effective);
+        apply_driver_dir_env(&mut merged_env, &provider.options);
+
+        assert!(!merged_env.contains_key("DROP_ME"));
+        assert_eq!(
+            merged_env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/tmp/claude-cfg")
+        );
+
+        let preview = build_command_preview(&provider, &global_sanitized.sanitized_env);
+
+        assert!(preview.contains("env -u DROP_ME"));
+        assert!(preview.contains("ANTHROPIC_API_KEY=***"));
+        assert!(preview.contains("SHARED_TOKEN=***"));
+        assert!(!preview.contains("sk-ant-999"));
+        assert!(preview.contains("--allow-dangerously-skip-permissions"));
+        assert!(preview.contains("--verbose"));
+    }
+
+    #[test]
+    fn runtime_equality_ignores_presentation_fields() {
+        let base = sample_claude_provider();
+
+        let mut renamed = base.clone();
+
+        renamed.name = "Work Claude".to_string();
+        renamed.accent_color = Some("#10b981".to_string());
+        renamed.sort_order = 9;
+
+        assert!(is_provider_runtime_equal(&base, &renamed));
+
+        renamed.enabled = false;
+
+        assert!(!is_provider_runtime_equal(&base, &renamed));
+    }
+
+    #[test]
+    fn extract_discovered_models_attaches_thought_levels() {
+        let options = vec![
+            ChatConfigOption {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                description: None,
+                category: Some("model".to_string()),
+                option_type: ChatConfigOptionType::Select,
+                current_value: "claude-sonnet-4".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "claude-sonnet-4".to_string(),
+                        name: "Claude Sonnet 4".to_string(),
+                        description: Some("Balanced".to_string()),
+                        is_favorite: None,
+                        is_custom: None,
+                    },
+                    ConfigSelectOption {
+                        value: "claude-opus-4".to_string(),
+                        name: "Claude Opus 4".to_string(),
+                        description: None,
+                        is_favorite: None,
+                        is_custom: None,
+                    },
+                ],
+            },
+            ChatConfigOption {
+                id: "thought_level".to_string(),
+                name: "Effort".to_string(),
+                description: None,
+                category: Some("thought_level".to_string()),
+                option_type: ChatConfigOptionType::Select,
+                current_value: "high".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "low".to_string(),
+                        name: "Low".to_string(),
+                        description: None,
+                        is_favorite: None,
+                        is_custom: None,
+                    },
+                    ConfigSelectOption {
+                        value: "high".to_string(),
+                        name: "High".to_string(),
+                        description: None,
+                        is_favorite: None,
+                        is_custom: None,
+                    },
+                ],
+            },
+        ];
+
+        let discovered = extract_discovered_models_from_config_options(&options);
+
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered[0].slug, "claude-sonnet-4");
+        assert_eq!(discovered[0].is_default, Some(true));
+        assert!(discovered[0].options.is_some());
+        assert_eq!(discovered[1].is_default, None);
+    }
+
+    #[tokio::test]
+    async fn verify_provider_draft_handles_disabled_missing_and_real_script() {
+        let cipher = SecretCipher::ephemeral();
+
+        let mut disabled = sample_claude_provider();
+
+        disabled.enabled = false;
+
+        let snap = verify_provider_draft(
+            &disabled,
+            &BTreeMap::new(),
+            &[],
+            &BTreeMap::new(),
+            &cipher,
+            false,
+        )
+        .await;
+
+        assert_eq!(snap.status, ProviderStatusState::Disabled);
+
+        let mut missing = sample_claude_provider();
+
+        if let ProviderOptions::Claude(ref mut opts) = missing.options {
+            opts.binary_path = "/nonexistent/path/nmt-missing-cli-binary".to_string();
+        }
+
+        let snap = verify_provider_draft(
+            &missing,
+            &BTreeMap::new(),
+            &[],
+            &BTreeMap::new(),
+            &cipher,
+            true,
+        )
+        .await;
+
+        assert_eq!(snap.status, ProviderStatusState::NotFound);
+        assert!(!snap.installed);
+
+        #[cfg(unix)]
+        {
+            use std::fs;
+            use std::os::unix::fs::PermissionsExt;
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let script = dir.path().join("fake-claude");
+
+            fs::write(&script, "#!/bin/sh\necho '2.4.1 (Fake Claude)'\n").expect("write script");
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+            let mut ready = sample_claude_provider();
+
+            if let ProviderOptions::Claude(ref mut opts) = ready.options {
+                opts.binary_path = script.to_string_lossy().into_owned();
+            }
+
+            let snap = verify_provider_draft(
+                &ready,
+                &BTreeMap::new(),
+                &[],
+                &BTreeMap::new(),
+                &cipher,
+                true,
+            )
+            .await;
+
+            assert_eq!(snap.status, ProviderStatusState::Ready);
+            assert!(snap.installed);
+            assert_eq!(snap.version.as_deref(), Some("2.4.1"));
+        }
+    }
+
+    #[test]
+    fn prestart_config_options_apply_mode_bypass_model_curation_and_pending_overlay() {
+        let mut claude = sample_claude_provider();
+
+        if let ProviderOptions::Claude(ref mut opts) = claude.options {
+            opts.allow_bypass_permissions = false;
+        }
+
+        claude.models = Some(ProviderModelSettings {
+            default_mode: None,
+            default_model: Some("claude-opus-4".to_string()),
+            default_thought_level: Some("max".to_string()),
+            custom_models: vec![CustomModelEntry {
+                slug: "custom-model".to_string(),
+                name: Some("My Custom".to_string()),
+                options: None,
+            }],
+            hidden_models: vec!["claude-haiku-4".to_string()],
+            favorite_models: vec!["claude-opus-4".to_string()],
+            model_order: vec![
+                "claude-sonnet-4".to_string(),
+                "claude-opus-4".to_string(),
+                "custom-model".to_string(),
+            ],
+            model_thought_levels: None,
+        });
+
+        let discovered = vec![
+            DiscoveredProviderModel {
+                slug: "claude-sonnet-4".to_string(),
+                name: "Claude Sonnet 4".to_string(),
+                description: None,
+                is_default: Some(true),
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices: vec![
+                        ModelOptionChoice {
+                            value: "low".to_string(),
+                            label: "Low".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                        ModelOptionChoice {
+                            value: "high".to_string(),
+                            label: "High".to_string(),
+                            description: None,
+                            is_default: Some(true),
+                        },
+                    ],
+                }]),
+            },
+            DiscoveredProviderModel {
+                slug: "claude-opus-4".to_string(),
+                name: "Claude Opus 4".to_string(),
+                description: None,
+                is_default: None,
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Effort".to_string(),
+                    description: None,
+                    choices: vec![
+                        ModelOptionChoice {
+                            value: "high".to_string(),
+                            label: "High".to_string(),
+                            description: None,
+                            is_default: Some(true),
+                        },
+                        ModelOptionChoice {
+                            value: "max".to_string(),
+                            label: "Max".to_string(),
+                            description: None,
+                            is_default: None,
+                        },
+                    ],
+                }]),
+            },
+            DiscoveredProviderModel {
+                slug: "claude-haiku-4".to_string(),
+                name: "Claude Haiku 4".to_string(),
+                description: None,
+                is_default: None,
+                options: None,
+            },
+        ];
+
+        let opts = build_prestart_config_options(&claude, &discovered, None, None, None, None);
+
+        let mode_opt = opts.iter().find(|opt| opt.id == "mode").expect("mode");
+
+        assert!(
+            mode_opt
+                .options
+                .iter()
+                .any(|choice| choice.value == "full-access"),
+            "full-access must always be available in the permission selector"
+        );
+        assert_eq!(mode_opt.current_value, "auto");
+
+        // Configured provider default_mode applies to fresh pre-start chats while saved_mode still wins.
+        if let Some(ref mut settings) = claude.models {
+            settings.default_mode = Some("full-access".to_string());
+        }
+
+        let opts_with_default_mode =
+            build_prestart_config_options(&claude, &discovered, None, None, None, None);
+
+        assert_eq!(
+            opts_with_default_mode
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .map(|opt| opt.current_value.as_str()),
+            Some("full-access")
+        );
+
+        let opts_with_saved_mode =
+            build_prestart_config_options(&claude, &discovered, None, Some("plan"), None, None);
+
+        assert_eq!(
+            opts_with_saved_mode
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .map(|opt| opt.current_value.as_str()),
+            Some("plan")
+        );
+
+        let model_opt = opts.iter().find(|opt| opt.id == "model").expect("model");
+
+        assert_eq!(model_opt.current_value, "claude-opus-4");
+        assert_eq!(
+            model_opt
+                .options
+                .iter()
+                .map(|c| c.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["claude-opus-4", "claude-sonnet-4", "custom-model"]
+        );
+
+        let effort_opt = opts
+            .iter()
+            .find(|opt| opt.id == "thought_level")
+            .expect("thought_level");
+
+        assert_eq!(effort_opt.current_value, "max");
+
+        // Queue mode + effort, then switch model: stale effort must clear and choices refresh.
+        let mut pending = PendingChatOptions::default();
+
+        pending.set_mode("plan".to_string());
+        pending.set_config_option("thought_level".to_string(), "max".to_string());
+        pending.set_config_option("model".to_string(), "claude-sonnet-4".to_string());
+
+        assert_eq!(
+            pending.ordered_config_options(),
+            vec![("model".to_string(), "claude-sonnet-4".to_string())]
+        );
+
+        pending.set_config_option("thought_level".to_string(), "low".to_string());
+
+        assert_eq!(
+            pending.ordered_config_options(),
+            vec![
+                ("model".to_string(), "claude-sonnet-4".to_string()),
+                ("thought_level".to_string(), "low".to_string()),
+            ]
+        );
+
+        let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered);
+
+        assert_eq!(
+            overlaid
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .unwrap()
+                .current_value,
+            "plan"
+        );
+        assert_eq!(
+            overlaid
+                .iter()
+                .find(|opt| opt.id == "model")
+                .unwrap()
+                .current_value,
+            "claude-sonnet-4"
+        );
+        assert_eq!(
+            overlaid
+                .iter()
+                .find(|opt| opt.id == "thought_level")
+                .unwrap()
+                .current_value,
+            "low"
+        );
+
+        // Verify Codex & DSH pre-start mode options include driver-accurate defaults.
+        let codex = ProviderConfig {
+            id: ProviderId::from("codex"),
+            name: "Codex".to_string(),
+            icon: "codex".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Codex(CodexProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 2,
+        };
+
+        let codex_opts = build_prestart_config_options(&codex, &[], None, None, None, None);
+
+        assert!(
+            codex_opts
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .unwrap()
+                .options
+                .iter()
+                .any(|c| c.value == "full-access")
+        );
+
+        let dsh = ProviderConfig {
+            id: ProviderId::from("dsh"),
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: false,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 3,
+        };
+
+        let dsh_opts = build_prestart_config_options(&dsh, &[], None, None, None, None);
+
+        assert_eq!(
+            dsh_opts
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .unwrap()
+                .current_value,
+            "workspace-write"
+        );
+    }
+}

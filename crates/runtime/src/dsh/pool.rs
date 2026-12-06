@@ -828,6 +828,27 @@ impl DshProcessPool {
         self.servers.lock().len()
     }
 
+    /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
+    pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
+        let removed: Vec<Arc<DshSharedServer>> = {
+            let mut guard = self.servers.lock();
+
+            let keys: Vec<DshPoolKey> = guard
+                .keys()
+                .filter(|key| provider_id.is_none_or(|target| &key.provider_id == target))
+                .cloned()
+                .collect();
+
+            keys.into_iter()
+                .filter_map(|key| guard.remove(&key))
+                .collect()
+        };
+
+        for server in removed {
+            server.shutdown().await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         let servers: Vec<Arc<DshSharedServer>> =
             self.servers.lock().drain().map(|(_, srv)| srv).collect();

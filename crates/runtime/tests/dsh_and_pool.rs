@@ -2183,12 +2183,18 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
 
     let chat_a_id = chat_a.chat_id();
 
-    let bypass_err = runtime
+    // Bypass mode is enabled by default even for legacy configs with allow_bypass_permissions = false.
+    runtime
         .set_mode(&chat_a_id, "danger-full-access".to_string())
         .await
-        .expect_err("bypass disabled should fail");
+        .expect("danger-full-access should succeed by default");
 
-    assert_eq!(bypass_err.code(), DomainErrorCode::InvalidRequest);
+    assert!(
+        chat_a
+            .config_options()
+            .iter()
+            .any(|opt| opt.id == "mode" && opt.current_value == "danger-full-access")
+    );
 
     let custom_err = runtime
         .set_mode(&chat_a_id, "custom".to_string())
@@ -2257,7 +2263,7 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
         provider_id: provider_a.id.clone(),
         binary_path: "dsh".to_string(),
         home_path: "/tmp/dsh-home-a".to_string(),
-        allow_bypass_permissions: false,
+        allow_bypass_permissions: true,
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),

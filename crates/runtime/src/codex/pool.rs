@@ -601,6 +601,27 @@ impl CodexProcessPool {
         self.servers.lock().len()
     }
 
+    /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
+    pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
+        let removed: Vec<Arc<CodexSharedServer>> = {
+            let mut guard = self.servers.lock();
+
+            let keys: Vec<CodexPoolKey> = guard
+                .keys()
+                .filter(|key| provider_id.is_none_or(|target| &key.provider_id == target))
+                .cloned()
+                .collect();
+
+            keys.into_iter()
+                .filter_map(|key| guard.remove(&key))
+                .collect()
+        };
+
+        for server in removed {
+            server.shutdown().await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         let servers: Vec<Arc<CodexSharedServer>> =
             self.servers.lock().drain().map(|(_, s)| s).collect();

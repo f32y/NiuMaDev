@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use gpui::{
     Anchor, AnyElement, App, AppContext, ClickEvent, ClipboardEntry, ClipboardItem, Context,
-    ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla,
-    Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Window, anchored, deferred, div, img, point, px,
+    CursorStyle, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Subscription, Window, anchored, deferred, div, img, point, px,
 };
 use nmt_chat_ui::format_quote_block;
 use nmt_protocol::chat::{
@@ -29,16 +29,17 @@ use nmt_protocol::state::{
 };
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmt_runtime::provider_ops::is_chat_phase_working;
 use nmt_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
     sniff_image_media_type,
 };
 use nmt_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, ContextUsageRing, Icon,
-    IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo, SegmentOption,
-    SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut, TextAreaEvent,
-    TextAreaView, TextInputEvent, Theme, ToggleSwitch, UiLocale, UiSize, UiTone,
-    overlay_surface_transition, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, ContextUsageRing,
+    Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon,
+    ProviderLogo, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
+    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme, ToggleSwitch, UiLocale,
+    UiSize, UiTone, overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::completion_popup::{
@@ -489,12 +490,35 @@ impl ComposerView {
         &self.references
     }
 
+    #[cfg(test)]
+    pub(crate) fn session_config_options_for_test(&self) -> &[ChatConfigOption] {
+        &self.session.config_options
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_mode_dropdown_open_for_test(&self) -> bool {
+        matches!(self.dropdown.current(), Some((ActiveDropdown::Mode, true)))
+    }
+
+    pub fn is_live_session(&self) -> bool {
+        self.session.is_live
+    }
+
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
         if self.session != next {
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
 
             self.session = next;
+
+            if self.is_mode_locked()
+                && self
+                    .dropdown
+                    .current()
+                    .is_some_and(|(active, _)| *active == ActiveDropdown::Mode)
+            {
+                self.close_dropdown(cx);
+            }
 
             self.sync_question_draft(cx);
 
@@ -1272,7 +1296,15 @@ impl ComposerView {
         )
     }
 
+    fn is_mode_locked(&self) -> bool {
+        is_chat_phase_working(self.session.phase)
+    }
+
     fn set_dropdown_open(&mut self, target: ActiveDropdown, open: bool, cx: &mut Context<Self>) {
+        if open && target == ActiveDropdown::Mode && self.is_mode_locked() {
+            return;
+        }
+
         if open {
             self.dropdown.open(target, cx);
         } else if self
@@ -1421,7 +1453,7 @@ impl ComposerView {
         let current = enabled_providers[current_idx];
 
         if self.session.is_live {
-            let logo = ProviderLogo::resolve(Some(current.kind()), Some(&current.name));
+            let logo = resolve_provider_logo(current);
 
             return Some(
                 div()
@@ -1443,7 +1475,8 @@ impl ComposerView {
         let options: Vec<SelectOption> = enabled_providers
             .iter()
             .map(|provider| {
-                SelectOption::with_description(provider.name.clone(), provider.kind().as_str())
+                SelectOption::new(provider.name.clone())
+                    .provider_logo(resolve_provider_logo(provider))
             })
             .collect();
 
@@ -1459,7 +1492,6 @@ impl ComposerView {
                 .compact(true)
                 .open_upward(true)
                 .align(SelectAlign::Left)
-                .leading_icon(IconName::Bot)
                 .priority(OVERLAY_PRIORITY_SELECT)
                 .on_select(move |idx, _window, cx| {
                     if let Some(provider_id) = ids.get(*idx).cloned() {
@@ -1496,55 +1528,116 @@ impl ComposerView {
             .options
             .iter()
             .map(|entry| {
-                if let Some(desc) = &entry.description {
+                let opt = if let Some(desc) = &entry.description {
                     SelectOption::with_description(entry.name.clone(), desc.clone())
                 } else {
                     SelectOption::new(entry.name.clone())
-                }
+                };
+
+                opt.warn_highlight(is_full_access_mode(&entry.value, Some(&entry.name)))
             })
             .collect();
 
         let values: Vec<String> = option.options.iter().map(|e| e.value.clone()).collect();
-        let (mounted, open) = dropdown_state(&self.dropdown, ActiveDropdown::Mode);
+        let locked = self.is_mode_locked();
+
+        let (mounted, open) = if locked {
+            (false, false)
+        } else {
+            dropdown_state(&self.dropdown, ActiveDropdown::Mode)
+        };
+
         let this_select = cx.entity().clone();
         let this_open = cx.entity().clone();
-        let is_permissive = is_permissive_mode(&option.current_value);
 
-        Some(
-            Select::new("composer-cfg-mode", select_options, current_idx, open)
-                .mounted(mounted)
-                .compact(true)
-                .open_upward(true)
-                .align(SelectAlign::Left)
-                .leading_icon(IconName::Shield)
-                .warn_highlight(is_permissive)
-                .priority(OVERLAY_PRIORITY_SELECT)
-                .on_select(move |idx, _window, cx| {
-                    if let Some(value) = values.get(*idx).cloned() {
-                        this_select.update(cx, |_this, cx| {
+        let selected_name = option
+            .options
+            .get(current_idx)
+            .map(|entry| entry.name.as_str());
+
+        let is_full_access = is_full_access_mode(&option.current_value, selected_name);
+
+        let mut select = Select::new("composer-cfg-mode", select_options, current_idx, open)
+            .mounted(mounted)
+            .disabled(locked)
+            .compact(true)
+            .open_upward(true)
+            .align(SelectAlign::Left)
+            .leading_icon(IconName::Shield)
+            .warn_highlight(is_full_access)
+            .priority(OVERLAY_PRIORITY_SELECT)
+            .on_select(move |idx, _window, cx| {
+                if let Some(value) = values.get(*idx).cloned() {
+                    this_select.update(cx, |this, cx| {
+                        if !this.is_mode_locked() {
                             cx.emit(ComposerEvent::SetMode(value));
-                        });
-                    }
-                })
-                .on_open_change(move |next_open, _window, cx| {
-                    this_open.update(cx, |this, cx| {
-                        this.set_dropdown_open(ActiveDropdown::Mode, *next_open, cx);
+                        }
                     });
-                })
-                .into_any_element(),
-        )
+                }
+            })
+            .on_open_change(move |next_open, _window, cx| {
+                this_open.update(cx, |this, cx| {
+                    this.set_dropdown_open(ActiveDropdown::Mode, *next_open, cx);
+                });
+            });
+
+        if locked {
+            select = select.tooltip(tooltip_text(tr!(cx, "composer.mode_locked_working")));
+        }
+
+        Some(select.into_any_element())
     }
 
     fn render_model_and_options_picker(
         &self,
-        model_opt: Option<&ChatConfigOption>,
+        raw_model_opt: Option<&ChatConfigOption>,
         extra_options: &[&ChatConfigOption],
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let model_opt = model_opt.filter(|opt| !opt.options.is_empty());
+        let model_opt = raw_model_opt.filter(|opt| !opt.options.is_empty());
 
         if model_opt.is_none() && extra_options.is_empty() {
-            return None;
+            let placeholder = raw_model_opt?;
+            let theme = cx.theme();
+
+            let label = if placeholder.current_value.trim().is_empty() {
+                tr!(cx, "composer.model")
+            } else {
+                SharedString::from(placeholder.current_value.clone())
+            };
+
+            return Some(
+                div()
+                    .id("composer-model-select")
+                    .debug_selector(|| "composer-model-select".to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(28.0))
+                    .max_w(px(288.0))
+                    .px(px(9.0))
+                    .rounded_full()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_muted)
+                    .opacity(0.55)
+                    .cursor(CursorStyle::OperationNotAllowed)
+                    .tooltip(tooltip_text(tr!(cx, "composer.model_loading_hint")))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.0))
+                            .color(theme.fg_muted),
+                    )
+                    .into_any_element(),
+            );
         }
 
         let theme = cx.theme();
@@ -1783,41 +1876,21 @@ impl ComposerView {
                         );
                     }
 
-                    let mut text_col = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .flex_1()
-                        .min_w_0()
-                        .child(title_row);
-
-                    if let Some(desc) = &choice.description
-                        && !desc.trim().is_empty()
-                    {
-                        text_col = text_col.child(
-                            div()
-                                .text_size(px(11.0))
-                                .line_height(px(15.0))
-                                .text_color(theme.fg_muted)
-                                .child(desc.clone()),
-                        );
-                    }
-
                     let debug_val = choice.value.clone();
 
                     let mut item = div()
                         .id(("composer-model-opt", idx))
                         .debug_selector(move || format!("composer-model-opt:{debug_val}"))
                         .flex()
-                        .items_start()
+                        .items_center()
                         .justify_between()
                         .gap(px(8.0))
                         .w_full()
                         .px(px(10.0))
-                        .py(px(6.5))
+                        .py(px(6.0))
                         .rounded(px(8.0))
                         .cursor_pointer()
-                        .child(text_col);
+                        .child(title_row.flex_1());
 
                     if is_selected {
                         item = item.bg(theme.bg_control).child(
@@ -1826,7 +1899,6 @@ impl ComposerView {
                                 .items_center()
                                 .justify_center()
                                 .size(px(16.0))
-                                .mt(px(1.0))
                                 .flex_shrink_0()
                                 .child(
                                     Icon::new(IconName::Check)
@@ -2407,10 +2479,22 @@ fn is_model_option(opt: &ChatConfigOption) -> bool {
             .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
 }
 
-fn is_permissive_mode(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
+fn resolve_provider_logo(provider: &ProviderConfig) -> Option<ProviderLogo> {
+    ProviderLogo::resolve(Some(provider.kind()), Some(&provider.icon))
+        .or_else(|| ProviderLogo::resolve(Some(provider.kind()), Some(&provider.name)))
+}
 
-    lower.contains("full") || lower.contains("yolo") || lower.contains("auto")
+pub(crate) fn is_full_access_mode(value: &str, name: Option<&str>) -> bool {
+    let lower_val = value.to_ascii_lowercase();
+
+    if matches!(
+        lower_val.as_str(),
+        "full-access" | "full_access" | "danger-full-access" | "bypasspermissions"
+    ) {
+        return true;
+    }
+
+    name.is_some_and(|label| label.trim().eq_ignore_ascii_case("full access"))
 }
 
 fn partition_config_options(options: &[ChatConfigOption]) -> PartitionedConfigOptions<'_> {
