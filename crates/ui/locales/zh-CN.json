@@ -443,5 +443,20 @@
     "rendering": "正在渲染图表...",
     "expand": "放大查看",
     "fallback_notice": "无法渲染该 Mermaid 图表，已切换为源码显示。"
+  },
+  "auth_required": {
+    "title": "需要认证或登录",
+    "hint_cli_or_env": "请在终端运行 `%{command}`，或在提供方设置中配置 %{env_var} 后重新连接。",
+    "hint_env_or_cli": "请在提供方设置中配置 %{env_var} 或检查 %{provider} CLI 登录状态后重新连接。",
+    "hint_antigravity": "请登录 Antigravity CLI 或在提供方设置中检查凭证与环境变量后重新连接。",
+    "hint_generic": "请检查 %{provider} 的 CLI 登录状态或在提供方设置中配置凭证后重新连接。",
+    "copy_command": "复制命令",
+    "open_settings": "提供方设置",
+    "reconnect": "重新连接",
+    "reconnect_and_retry": "重连并重试",
+    "reconnecting": "正在重连...",
+    "command_copied": "已复制登录命令",
+    "reconnected_toast": "已重新连接提供方",
+    "reconnect_failed": "重新连接失败"
   }
 }

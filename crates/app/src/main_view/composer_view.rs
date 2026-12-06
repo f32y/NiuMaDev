@@ -48,8 +48,10 @@ use super::completion_popup::{
     detect_completion_trigger, filter_slash_commands, render_completion_popup,
 };
 use super::prompt_cards::{
-    QuestionCardHandlers, QuestionDraftState, estimate_prompt_stack_height, render_permission_card,
-    render_plan_bar, render_question_card, render_url_card,
+    AuthRequiredCardHandlers, QuestionCardHandlers, QuestionDraftState,
+    estimate_auth_required_card_height, estimate_prompt_stack_height, render_auth_required_card,
+    render_permission_card, render_plan_bar, render_question_card, render_url_card,
+    resolve_auth_required_guidance,
 };
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::RuntimeBridge;
@@ -106,6 +108,9 @@ pub enum ComposerEvent {
         request_id: String,
         decision: UrlDecision,
     },
+    ReconnectAuth,
+    OpenProviderSettings(ProviderId),
+    CopyAuthCommand(String),
     HeightChanged(Pixels),
 }
 
@@ -129,6 +134,8 @@ pub struct ComposerSessionState {
     pub plan: Vec<PlanStep>,
     pub plan_docked: bool,
     pub last_error: Option<String>,
+    pub auth_reconnecting: bool,
+    pub has_auth_retry_prompt: bool,
 }
 
 impl ComposerSessionState {
@@ -159,6 +166,8 @@ impl ComposerSessionState {
             plan: slots.plan.clone(),
             plan_docked,
             last_error: slots.last_error.clone(),
+            auth_reconnecting: false,
+            has_auth_retry_prompt: false,
         }
     }
 
@@ -322,6 +331,7 @@ impl ComposerView {
         let initial_height = compute_composer_height(
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
+            None,
             0.0,
             0,
             0,
@@ -351,10 +361,20 @@ impl ComposerView {
         }
     }
 
+    fn active_provider(&self) -> Option<&ProviderConfig> {
+        let provider_id = self.session.provider_id.as_ref()?;
+
+        self.prefs
+            .providers
+            .iter()
+            .find(|provider| &provider.id == provider_id)
+    }
+
     pub fn desired_height(&self, cx: &App) -> Pixels {
         compute_composer_height(
             self.input.read(cx).desired_height(),
             &self.session,
+            self.active_provider(),
             self.plan_steps_height_px,
             self.attachments.len(),
             self.references.len(),
@@ -3131,29 +3151,50 @@ impl Render for ComposerView {
             column = column.child(plan_bar);
         }
 
-        if let Some(error_msg) = &self.session.last_error
-            && !error_msg.trim().is_empty()
-        {
-            column = column.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .w_full()
-                    .mb(px(8.0))
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(10.0))
-                    .bg(theme.danger_soft)
-                    .text_size(px(12.0))
-                    .text_color(theme.danger)
-                    .child(
-                        Icon::new(IconName::CircleAlert)
-                            .size(px(13.0))
-                            .color(theme.danger),
-                    )
-                    .child(div().flex_1().min_w_0().child(error_msg.clone())),
-            );
+        if self.session.phase == ChatPhase::AuthRequired {
+            let active_provider = self.active_provider();
+
+            let guidance =
+                resolve_auth_required_guidance(active_provider, self.session.provider_kind);
+
+            let entity_reconnect = cx.entity().clone();
+            let entity_copy = cx.entity().clone();
+
+            let on_open_settings = self.session.provider_id.clone().map(|provider_id| {
+                let entity_settings = cx.entity().clone();
+
+                Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    entity_settings.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::OpenProviderSettings(provider_id.clone()));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>
+            });
+
+            let handlers = AuthRequiredCardHandlers {
+                on_reconnect: Rc::new(move |_window, cx| {
+                    entity_reconnect.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::ReconnectAuth);
+                    });
+                }),
+                on_open_settings,
+                on_copy_command: Rc::new(move |command, _window, cx| {
+                    entity_copy.update(cx, |_this, cx| {
+                        cx.emit(ComposerEvent::CopyAuthCommand(command));
+                    });
+                }),
+            };
+
+            column = column.child(render_auth_required_card(
+                &guidance,
+                active_provider
+                    .map(ProviderConfig::kind)
+                    .or(self.session.provider_kind),
+                self.session.last_error.as_deref(),
+                self.session.auth_reconnecting,
+                self.session.has_auth_retry_prompt,
+                handlers,
+                cx,
+            ));
         }
 
         if let Some(queued_panel) = self.render_queued_panel(cx) {
@@ -3329,9 +3370,11 @@ fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
     }
 }
 
-fn compute_composer_height(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_composer_height(
     textarea_height: Pixels,
     session: &ComposerSessionState,
+    active_provider: Option<&ProviderConfig>,
     plan_steps_height_px: f32,
     attachment_count: usize,
     reference_count: usize,
@@ -3360,12 +3403,16 @@ fn compute_composer_height(
         plan_steps_height_px,
     );
 
-    if session
-        .last_error
-        .as_deref()
-        .is_some_and(|msg| !msg.trim().is_empty())
-    {
-        height += 42.0;
+    if session.phase == ChatPhase::AuthRequired {
+        let has_error_detail = session
+            .last_error
+            .as_deref()
+            .is_some_and(|msg| !msg.trim().is_empty());
+
+        let guidance = resolve_auth_required_guidance(active_provider, session.provider_kind);
+
+        height +=
+            estimate_auth_required_card_height(guidance.login_command.is_some(), has_error_detail);
     }
 
     if !session.queued_prompts.is_empty() {

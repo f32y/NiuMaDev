@@ -773,6 +773,10 @@ impl ProvidersSettingsPanel {
         Some(config)
     }
 
+    pub fn select_provider_by_id(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
+        self.select_provider(provider_id, cx);
+    }
+
     fn select_provider(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
         if self.selection == RailSelection::Provider(provider_id.clone()) {
             return;
@@ -4714,6 +4718,14 @@ impl ProvidersSettingsPanel {
         cx: &mut Context<Self>,
     ) {
         self.select_provider(provider_id, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_provider_id_for_test(&self) -> Option<ProviderId> {
+        match &self.selection {
+            RailSelection::Provider(id) => Some(id.clone()),
+            RailSelection::GlobalEnv => None,
+        }
     }
 
     #[cfg(test)]

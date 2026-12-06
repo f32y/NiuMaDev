@@ -493,6 +493,12 @@ impl AgentClient for CodexClient {
         Box::pin(async move {
             let catalog = self.server.ensure_ready().await?;
 
+            if catalog.requires_auth {
+                return Err(RuntimeError::auth_required(
+                    "Codex account is not signed in.",
+                ));
+            }
+
             {
                 let mut guard = self.state.lock();
 
@@ -1362,6 +1368,28 @@ fn handle_notification(
                 settle_turn_from_status(state, turn_obj);
             }
         }
+        "error" => {
+            let will_retry = params
+                .get("willRetry")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            if !will_retry {
+                let message = params
+                    .get("error")
+                    .and_then(|err| {
+                        err.get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| err.as_str())
+                    })
+                    .or_else(|| params.get("message").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .unwrap_or("Codex turn failed");
+
+                settle_turn_with_error(state, message);
+            }
+        }
         "turn/plan/updated" => {
             let steps = normalize_codex_plan_steps(params.get("plan"));
             let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
@@ -1575,6 +1603,26 @@ fn handle_server_request(
     }
 }
 
+fn settle_turn_with_error(state: &Arc<Mutex<CodexClientState>>, message: &str) {
+    let finished = state.lock().active_turn.take();
+
+    let Some(mut turn) = finished else {
+        return;
+    };
+
+    let Some(done_tx) = turn.done_tx.take() else {
+        return;
+    };
+
+    let err = if is_codex_auth_error(message) {
+        RuntimeError::auth_required(message)
+    } else {
+        RuntimeError::internal(message)
+    };
+
+    let _ = done_tx.send(Err(err));
+}
+
 fn settle_turn_from_status(state: &Arc<Mutex<CodexClientState>>, turn_obj: &Map<String, Value>) {
     let status = turn_obj
         .get("status")
@@ -1642,8 +1690,10 @@ fn extract_response_thread_id(response: &Value) -> Result<String, RuntimeError> 
 }
 
 fn map_codex_error(error: RuntimeError) -> RuntimeError {
-    if is_codex_auth_error(&error.to_string()) {
-        RuntimeError::auth_required(error.to_string())
+    let message = error.user_message();
+
+    if is_codex_auth_error(&message) {
+        RuntimeError::auth_required(message)
     } else {
         error
     }

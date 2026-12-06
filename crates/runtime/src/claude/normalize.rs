@@ -93,6 +93,15 @@ pub fn is_claude_auth_error(raw: &str) -> bool {
         || lower.contains("invalid_api_key")
         || lower.contains("not logged in")
         || lower.contains("please run /login")
+        || lower.contains("account_on_hold")
+        || lower.contains("account is on hold")
+        || lower.contains("oauth_org_not_allowed")
+        || lower.contains("verification_required")
+        || lower.contains("cloud_credential_error")
+        || lower.contains("gateway_signin_required")
+        || lower.contains("gateway_access_denied")
+        || lower.contains("org_config_refused")
+        || lower.contains("org_pin_api_key_conflict")
 }
 
 pub fn is_claude_subagent_tool_name(name: &str) -> bool {

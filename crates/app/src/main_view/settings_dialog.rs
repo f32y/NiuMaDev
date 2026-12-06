@@ -86,6 +86,7 @@ pub(crate) struct SettingsDialog {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
+    applied_provider_request_seq: u64,
     was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
@@ -114,7 +115,33 @@ impl SettingsDialog {
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let is_open = overlays.read(cx).is_settings_open();
+            let (is_open, provider_request) = {
+                let state = overlays.read(cx);
+
+                (
+                    state.is_settings_open(),
+                    state
+                        .settings_provider_request()
+                        .map(|(seq, id)| (seq, id.clone())),
+                )
+            };
+
+            let mut applied_target = false;
+
+            if is_open
+                && let Some((seq, provider_id)) = provider_request
+                && seq != this.applied_provider_request_seq
+            {
+                this.applied_provider_request_seq = seq;
+
+                this.select_section(SettingsSection::Providers, cx);
+
+                this.providers_panel.update(cx, |panel, cx| {
+                    panel.select_provider_by_id(provider_id, cx);
+                });
+
+                applied_target = true;
+            }
 
             if this.was_open != is_open {
                 let was_open = this.was_open;
@@ -126,6 +153,8 @@ impl SettingsDialog {
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
                 }
 
+                cx.notify();
+            } else if applied_target {
                 cx.notify();
             }
         });
@@ -140,6 +169,7 @@ impl SettingsDialog {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
+            applied_provider_request_seq: 0,
             was_open: false,
             cold_start_duration,
             memory_snapshot,
@@ -187,6 +217,11 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.select_section(section, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_providers_section_for_test(&self) -> bool {
+        self.section == SettingsSection::Providers
     }
 
     #[cfg(test)]

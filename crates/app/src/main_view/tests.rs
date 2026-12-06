@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -22,8 +23,9 @@ use nmt_protocol::chat::{
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, ToolCallId, TranscriptItemId};
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::{
-    DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderKind,
-    ProviderOptions,
+    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
+    DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
+    ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
 use nmt_runtime::agent_client::{
@@ -49,7 +51,10 @@ use crate::main_view::MainView;
 use crate::main_view::completion_popup::{
     CompletionTrigger, detect_completion_trigger, filter_slash_commands,
 };
-use crate::main_view::composer_view::{ComposerEvent, ComposerSessionState};
+use crate::main_view::composer_view::{
+    ComposerEvent, ComposerSessionState, compute_composer_height,
+};
+use crate::main_view::prompt_cards::resolve_auth_required_guidance;
 use crate::main_view::settings_dialog::SettingsSection;
 use crate::menus::build_app_menus;
 use crate::runtime_bridge::RuntimeBridge;
@@ -7346,4 +7351,949 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
 
     assert!(written.contains("# Export Architecture"));
     assert!(written.contains("Here is the architecture for: Explain architecture"));
+}
+
+#[test]
+fn auth_required_guidance_and_composer_height_cover_all_providers() {
+    let claude = ProviderConfig {
+        id: ProviderId::from("claude"),
+        name: "Claude Code".to_string(),
+        icon: "claudecode".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Claude(ClaudeProviderOptions {
+            binary_path: String::new(),
+            config_dir: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 0,
+    };
+
+    let claude_guidance = resolve_auth_required_guidance(Some(&claude), Some(ProviderKind::Claude));
+
+    assert_eq!(claude_guidance.provider_name, "Claude Code");
+    assert_eq!(
+        claude_guidance.login_command.as_deref(),
+        Some("claude auth login")
+    );
+    assert_eq!(claude_guidance.env_var_hint, Some("ANTHROPIC_API_KEY"));
+
+    let mut custom_claude = claude.clone();
+
+    custom_claude.options = ProviderOptions::Claude(ClaudeProviderOptions {
+        binary_path: "/Applications/Claude CLI/claude".to_string(),
+        config_dir: String::new(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        debug_log: false,
+    });
+
+    let custom_guidance =
+        resolve_auth_required_guidance(Some(&custom_claude), Some(ProviderKind::Claude));
+
+    assert_eq!(
+        custom_guidance.login_command.as_deref(),
+        Some("\"/Applications/Claude CLI/claude\" auth login")
+    );
+
+    let codex = ProviderConfig {
+        id: ProviderId::from("codex"),
+        name: "Codex".to_string(),
+        icon: "codex".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Codex(CodexProviderOptions {
+            binary_path: String::new(),
+            home_path: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 1,
+    };
+
+    let codex_guidance = resolve_auth_required_guidance(Some(&codex), Some(ProviderKind::Codex));
+
+    assert_eq!(codex_guidance.login_command.as_deref(), Some("codex login"));
+    assert_eq!(codex_guidance.env_var_hint, Some("OPENAI_API_KEY"));
+
+    let dsh = ProviderConfig {
+        id: ProviderId::from("dsh"),
+        name: "DeepSeek".to_string(),
+        icon: "deepseek".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Dsh(DshProviderOptions {
+            binary_path: String::new(),
+            home_path: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 2,
+    };
+
+    let dsh_guidance = resolve_auth_required_guidance(Some(&dsh), Some(ProviderKind::Dsh));
+
+    assert_eq!(dsh_guidance.login_command, None);
+    assert_eq!(dsh_guidance.env_var_hint, Some("DEEPSEEK_API_KEY"));
+
+    let antigravity = ProviderConfig {
+        id: ProviderId::from("antigravity"),
+        name: "Antigravity".to_string(),
+        icon: "antigravity".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+            binary_path: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 3,
+    };
+
+    let agy_guidance =
+        resolve_auth_required_guidance(Some(&antigravity), Some(ProviderKind::Antigravity));
+
+    assert_eq!(agy_guidance.provider_name, "Antigravity");
+    assert_eq!(agy_guidance.login_command, None);
+    assert_eq!(agy_guidance.env_var_hint, None);
+
+    let acp = ProviderConfig {
+        id: ProviderId::from("gemini-acp"),
+        name: "Gemini CLI".to_string(),
+        icon: "geminicli".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some("gemini-cli".to_string()),
+            command: "gemini".to_string(),
+            args: Vec::new(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 4,
+    };
+
+    let acp_guidance = resolve_auth_required_guidance(Some(&acp), Some(ProviderKind::Acp));
+
+    assert_eq!(acp_guidance.provider_name, "Gemini CLI");
+    assert_eq!(acp_guidance.login_command, None);
+    assert_eq!(acp_guidance.env_var_hint, None);
+
+    let error_session = ComposerSessionState {
+        provider_id: Some(claude.id.clone()),
+        provider_kind: Some(ProviderKind::Claude),
+        phase: ChatPhase::Error,
+        last_error: Some("401 unauthorized".to_string()),
+        ..ComposerSessionState::default()
+    };
+
+    let auth_session = ComposerSessionState {
+        phase: ChatPhase::AuthRequired,
+        ..error_session.clone()
+    };
+
+    let error_height = compute_composer_height(
+        px(56.0),
+        &error_session,
+        Some(&claude),
+        0.0,
+        0,
+        0,
+        false,
+        false,
+    );
+
+    let auth_claude_height = compute_composer_height(
+        px(56.0),
+        &auth_session,
+        Some(&claude),
+        0.0,
+        0,
+        0,
+        false,
+        false,
+    );
+
+    let auth_acp_height =
+        compute_composer_height(px(56.0), &auth_session, Some(&acp), 0.0, 0, 0, false, false);
+
+    assert!(
+        auth_claude_height > error_height,
+        "auth recovery card must reserve more vertical space than the 1-line error strip"
+    );
+    assert!(
+        auth_claude_height > auth_acp_height,
+        "providers with a CLI login command row must reserve space for the command snippet"
+    );
+}
+
+#[gpui::test]
+async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &mut TestAppContext) {
+    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    struct AuthRecoveryClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        fail_prompt: Arc<AtomicBool>,
+    }
+
+    impl AgentClient for AuthRecoveryClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities::default(),
+                    agent_name: Some("Claude Test".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-auth-turn-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+            let should_fail = self.fail_prompt.load(Ordering::SeqCst);
+
+            Box::pin(async move {
+                if should_fail {
+                    let message = "401 unauthorized: please run claude auth login";
+
+                    // Simulate a CLI emitting the error text as an assistant delta right before
+                    // returning the turn error so we verify deduplication into a single Notice.
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: message.to_string(),
+                    });
+
+                    return Err(RuntimeError::auth_required(message));
+                }
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Authenticated reply: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct AuthRecoveryFactory {
+        spawn_count: Arc<AtomicUsize>,
+        fail_prompt: Arc<AtomicBool>,
+    }
+
+    impl AgentClientFactory for AuthRecoveryFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+
+            let fail_prompt = Arc::clone(&self.fail_prompt);
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(AuthRecoveryClient {
+                    events_tx: tx,
+                    fail_prompt,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_dir = TempDir::new().expect("ws dir");
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let fail_prompt = Arc::new(AtomicBool::new(true));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(AuthRecoveryFactory {
+        spawn_count: Arc::clone(&spawn_count),
+        fail_prompt: Arc::clone(&fail_prompt),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("Auth Lab".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let claude_id = ProviderId::from("claude");
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(claude_id.clone()),
+            Some("Claude Auth".to_string()),
+            cx,
+        )
+        .expect("create claude chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Say hello", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("auth-required-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("auth-required-card").is_some(),
+        "AuthRequired card must render above the composer"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("auth-required-error-detail")
+            .is_some(),
+        "AuthRequired card must display the error detail once inside the card"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-last-error-banner")
+            .is_none(),
+        "duplicate generic red error bar must stay hidden while AuthRequired card is visible"
+    );
+
+    let (assistant_count, notices) = chat_view.read_with(visual_cx, |pane, _| {
+        let assistant_count = pane
+            .rows()
+            .iter()
+            .filter(|row| matches!(row.as_ref(), PreparedRow::AssistantMarkdown(_)))
+            .count();
+
+        let notices: Vec<String> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::Notice(notice) => Some(notice.message.to_string()),
+                _ => None,
+            })
+            .collect();
+
+        (assistant_count, notices)
+    });
+
+    assert_eq!(
+        assistant_count, 0,
+        "duplicate black assistant text matching the auth error must be removed"
+    );
+    assert!(
+        notices.is_empty(),
+        "AuthRequired error must not emit a duplicate red notice row above the auth card"
+    );
+
+    let phase = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|entry| entry.chat_id == chat.chat_id)
+            .map(|entry| entry.phase)
+    });
+
+    assert_eq!(phase, Some(ChatPhase::AuthRequired));
+
+    // 1. Copy login command -> clipboard holds `claude auth login`.
+    let copy_btn = visual_cx
+        .debug_bounds("auth-copy-command-btn")
+        .expect("copy login command button");
+
+    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let copied = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied login command");
+
+    assert_eq!(copied, "claude auth login");
+
+    // 2. Open Provider Settings -> Settings opens on Providers with Claude selected.
+    let settings_btn = visual_cx
+        .debug_bounds("auth-open-settings-btn")
+        .expect("open provider settings button");
+
+    visual_cx.simulate_click(settings_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let (settings_open, is_providers_tab, selected_provider) =
+        view.read_with(visual_cx, |v, cx| {
+            let dialog = v.settings_dialog().read(cx);
+
+            (
+                v.overlays().read(cx).is_settings_open(),
+                dialog.is_providers_section_for_test(),
+                dialog
+                    .providers_panel_for_test()
+                    .read(cx)
+                    .selected_provider_id_for_test(),
+            )
+        });
+
+    assert!(settings_open, "Settings dialog must open");
+    assert!(
+        is_providers_tab,
+        "Settings dialog must navigate straight to the Providers tab"
+    );
+    assert_eq!(selected_provider, Some(claude_id));
+
+    // Close settings, resolve credentials, then click Reconnect.
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    overlays.update(visual_cx, |ov, cx| ov.dismiss_dialogs(cx));
+
+    visual_cx
+        .background_executor
+        .timer(Duration::from_millis(250))
+        .await;
+
+    visual_cx.run_until_parked();
+
+    fail_prompt.store(false, Ordering::SeqCst);
+
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    let reconnect_btn = visual_cx
+        .debug_bounds("auth-reconnect-btn")
+        .expect("reconnect button");
+
+    visual_cx.simulate_click(reconnect_btn.center(), Modifiers::none());
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let current_phase = store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|entry| entry.chat_id == chat.chat_id)
+                .map(|entry| entry.phase)
+        });
+
+        if current_phase == Some(ChatPhase::Ready)
+            && visual_cx.debug_bounds("auth-required-card").is_none()
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        spawn_count.load(Ordering::SeqCst),
+        2,
+        "Reconnect must spawn a fresh client process so updated credentials take effect"
+    );
+    assert!(
+        visual_cx.debug_bounds("auth-required-card").is_none(),
+        "AuthRequired card must disappear after successful reconnect"
+    );
+
+    let recovered_phase = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|entry| entry.chat_id == chat.chat_id)
+            .map(|entry| entry.phase)
+    });
+
+    assert_eq!(recovered_phase, Some(ChatPhase::Ready));
+}
+
+#[gpui::test]
+async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
+    cx: &mut TestAppContext,
+) {
+    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    struct StartupAuthClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        fail_initialize: Arc<AtomicBool>,
+    }
+
+    impl AgentClient for StartupAuthClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            let should_fail = self.fail_initialize.load(Ordering::SeqCst);
+
+            Box::pin(async move {
+                if should_fail {
+                    return Err(RuntimeError::auth_required(
+                        "Missing OPENAI_API_KEY; run codex login",
+                    ));
+                }
+
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities::default(),
+                    agent_name: Some("Codex Test".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-startup-auth-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Recovered answer: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct StartupAuthFactory {
+        spawn_count: Arc<AtomicUsize>,
+        fail_initialize: Arc<AtomicBool>,
+    }
+
+    impl AgentClientFactory for StartupAuthFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+
+            let fail_initialize = Arc::clone(&self.fail_initialize);
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(StartupAuthClient {
+                    events_tx: tx,
+                    fail_initialize,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_dir = TempDir::new().expect("ws dir");
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let fail_initialize = Arc::new(AtomicBool::new(true));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(StartupAuthFactory {
+        spawn_count: Arc::clone(&spawn_count),
+        fail_initialize: Arc::clone(&fail_initialize),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("Codex Lab".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(ProviderId::from("codex")),
+            Some("Codex Startup Auth".to_string()),
+            cx,
+        )
+        .expect("create codex chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Check auth recovery", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("auth-required-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("auth-required-card").is_some(),
+        "startup AuthRequired failure must show the AuthRequired recovery card"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("auth-required-error-detail")
+            .is_some(),
+        "startup AuthRequired failure has no transcript notice, so the card shows the detail once"
+    );
+
+    let toasts_empty = view.read_with(visual_cx, |v, cx| {
+        v.overlays().read(cx).toasts.read(cx).is_empty()
+    });
+
+    assert!(
+        toasts_empty,
+        "AuthRequired card must not also pop a bottom-right toast"
+    );
+
+    let phase = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|entry| entry.chat_id == chat.chat_id)
+            .map(|entry| entry.phase)
+    });
+
+    assert_eq!(
+        phase,
+        Some(ChatPhase::AuthRequired),
+        "startup AuthRequired error must stay AuthRequired instead of degrading to Error"
+    );
+
+    // Fix credentials and click Reconnect & Retry.
+    fail_initialize.store(false, Ordering::SeqCst);
+
+    let reconnect_btn = visual_cx
+        .debug_bounds("auth-reconnect-btn")
+        .expect("reconnect and retry button");
+
+    visual_cx.simulate_click(reconnect_btn.center(), Modifiers::none());
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let footers = chat_view.read_with(visual_cx, |pane, _| {
+            pane.rows()
+                .iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+        });
+
+        if footers >= 1 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        spawn_count.load(Ordering::SeqCst) >= 2,
+        "Reconnect & Retry must spawn a fresh authenticated client"
+    );
+    assert!(
+        visual_cx.debug_bounds("auth-required-card").is_none(),
+        "AuthRequired card must disappear after successful retry"
+    );
+
+    let assistant_reply = chat_view.read_with(visual_cx, |pane, _| {
+        pane.rows().iter().find_map(|row| match row.as_ref() {
+            PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+            _ => None,
+        })
+    });
+
+    assert_eq!(
+        assistant_reply.as_deref(),
+        Some("Recovered answer: Check auth recovery")
+    );
 }

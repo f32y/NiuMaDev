@@ -8,6 +8,7 @@ use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
     FileReference, RewindScope, TranscriptItem, ViewSlots,
 };
+use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::{
@@ -279,6 +280,12 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         .map_err(|_| {
                             RuntimeError::internal("Timed out discovering Codex models")
                         })??;
+
+                    if catalog.requires_auth {
+                        return Err(RuntimeError::auth_required(
+                            "Codex account is not signed in.",
+                        ));
+                    }
 
                     Ok(codex_models_to_discovered(&catalog.models))
                 }
@@ -1291,6 +1298,7 @@ impl AppRuntime {
             Ok(pair) => pair,
             Err(error) => {
                 self.mcp_server.revoke_chat(&request.chat_id);
+                self.record_resume_auth_failure(&request.chat_id, &error);
 
                 return Err(error);
             }
@@ -1301,6 +1309,7 @@ impl AppRuntime {
             Err(error) => {
                 client.close().await;
                 self.mcp_server.revoke_chat(&request.chat_id);
+                self.record_resume_auth_failure(&request.chat_id, &error);
 
                 return Err(error);
             }
@@ -1325,6 +1334,13 @@ impl AppRuntime {
                     .await
                 {
                     Ok(started) => (started, true),
+                    Err(error) if error.code() == DomainErrorCode::AuthRequired => {
+                        client.close().await;
+                        self.mcp_server.revoke_chat(&request.chat_id);
+                        self.record_resume_auth_failure(&request.chat_id, &error);
+
+                        return Err(error);
+                    }
                     Err(error) => {
                         warn!(
                             chat_id = request.chat_id.as_str(),
@@ -1337,6 +1353,7 @@ impl AppRuntime {
                             Err(start_error) => {
                                 client.close().await;
                                 self.mcp_server.revoke_chat(&request.chat_id);
+                                self.record_resume_auth_failure(&request.chat_id, &start_error);
 
                                 return Err(start_error);
                             }
@@ -1349,6 +1366,7 @@ impl AppRuntime {
                     Err(error) => {
                         client.close().await;
                         self.mcp_server.revoke_chat(&request.chat_id);
+                        self.record_resume_auth_failure(&request.chat_id, &error);
 
                         return Err(error);
                     }
@@ -1379,11 +1397,19 @@ impl AppRuntime {
 
             let started = match resume_attempt {
                 Ok(started) => started,
+                Err(error) if error.code() == DomainErrorCode::AuthRequired => {
+                    client.close().await;
+                    self.mcp_server.revoke_chat(&request.chat_id);
+                    self.record_resume_auth_failure(&request.chat_id, &error);
+
+                    return Err(error);
+                }
                 Err(_) => match client.start_chat(record.cwd.clone(), merged_mcp).await {
                     Ok(fallback) => fallback,
                     Err(error) => {
                         client.close().await;
                         self.mcp_server.revoke_chat(&request.chat_id);
+                        self.record_resume_auth_failure(&request.chat_id, &error);
 
                         return Err(error);
                     }
@@ -1955,6 +1981,58 @@ impl AppRuntime {
 
         if let Some(active) = self.get_active_chat(chat_id) {
             active.hibernate().await;
+        }
+    }
+
+    /// Tears down any stale client process and attaches a fresh one with current provider config.
+    pub async fn reconnect_chat(
+        &self,
+        request: ResumeChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        let chat_id = request.chat_id.clone();
+        let provider_id = request.provider.id.clone();
+
+        self.mcp_server.revoke_chat(&chat_id);
+
+        if let Some(active) = self.get_active_chat(&chat_id) {
+            active.prepare_reconnect().await;
+        }
+
+        let has_other_live_provider_chat = {
+            let chats = self.active_chats.lock();
+
+            chats.iter().any(|(id, chat)| {
+                id != &chat_id && chat.is_live() && chat.provider_id() == provider_id
+            })
+        };
+
+        if !has_other_live_provider_chat {
+            self.client_factory
+                .invalidate_provider_pools(Some(&provider_id))
+                .await;
+        }
+
+        match self.resume_chat(request).await {
+            Ok(active) => Ok(active),
+            Err(error) => {
+                if let Some(active) = self.get_active_chat(&chat_id) {
+                    if error.code() == DomainErrorCode::AuthRequired {
+                        active.mark_auth_required(error.user_message());
+                    } else {
+                        active.mark_error(error.user_message());
+                    }
+                }
+
+                Err(error)
+            }
+        }
+    }
+
+    fn record_resume_auth_failure(&self, chat_id: &ChatId, error: &RuntimeError) {
+        if error.code() == DomainErrorCode::AuthRequired
+            && let Some(active) = self.get_active_chat(chat_id)
+        {
+            active.mark_auth_required(error.user_message());
         }
     }
 

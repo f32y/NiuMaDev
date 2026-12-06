@@ -31,7 +31,7 @@ use nmt_chat_ui::{
     MermaidLightboxRequest,
 };
 use nmt_protocol::chat::{RewindCapabilities, RewindScope};
-use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_runtime::active_chat::RewindRuntimeOutcome;
 use nmt_ui::{
@@ -89,6 +89,8 @@ pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
     quick_search: AnimatedPresence<()>,
     settings: AnimatedPresence<()>,
+    settings_provider_request: Option<(u64, ProviderId)>,
+    settings_request_seq: u64,
     image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<ConfirmTarget>,
     rewind_scope: RewindScope,
@@ -103,6 +105,8 @@ impl ShellOverlayState {
             add_workspace: AnimatedPresence::closed(),
             quick_search: AnimatedPresence::closed(),
             settings: AnimatedPresence::closed(),
+            settings_provider_request: None,
+            settings_request_seq: 0,
             image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
             rewind_scope: RewindScope::ConversationOnly,
@@ -120,6 +124,12 @@ impl ShellOverlayState {
 
     pub fn is_settings_open(&self) -> bool {
         self.settings.is_open()
+    }
+
+    pub fn settings_provider_request(&self) -> Option<(u64, &ProviderId)> {
+        self.settings_provider_request
+            .as_ref()
+            .map(|(seq, id)| (*seq, id))
     }
 
     pub fn is_image_lightbox_open(&self) -> bool {
@@ -165,6 +175,18 @@ impl ShellOverlayState {
         self.quick_search.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
+        self.settings.open((), cx);
+    }
+
+    pub fn open_provider_settings(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+
+        self.settings_request_seq = self.settings_request_seq.saturating_add(1);
+        self.settings_provider_request = Some((self.settings_request_seq, provider_id));
+
         self.settings.open((), cx);
     }
 

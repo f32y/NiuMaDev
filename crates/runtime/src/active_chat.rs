@@ -449,6 +449,34 @@ impl ActiveChat {
         self.core.lock().client.is_some()
     }
 
+    pub fn is_queue_paused_by_error(&self) -> bool {
+        self.core.lock().queue.paused_reason() == Some(QueuePauseReason::Error)
+    }
+
+    pub fn mark_auth_required(&self, message: String) {
+        let mut core = self.core.lock();
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::LastError(Some(message)));
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::Phase(ChatPhase::AuthRequired));
+
+        core.publisher.flush();
+    }
+
+    pub fn mark_error(&self, message: String) {
+        let mut core = self.core.lock();
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::LastError(Some(message)));
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
+
+        core.publisher.flush();
+    }
+
     pub fn config_options(&self) -> Vec<ChatConfigOption> {
         self.core.lock().publisher.slots().config_options.clone()
     }
@@ -1501,6 +1529,12 @@ impl ActiveChat {
         self.teardown_client(ChatPhase::Idle, false).await;
     }
 
+    /// Releases the current agent process while marking the chat as restarting so a fresh
+    /// client with updated credentials or environment can attach without flickering to idle.
+    pub async fn prepare_reconnect(&self) {
+        self.teardown_client(ChatPhase::Starting, false).await;
+    }
+
     /// Permanently closes the active chat instance and releases all handles.
     pub async fn close(&self) {
         self.teardown_client(ChatPhase::Closed, true).await;
@@ -1685,22 +1719,51 @@ impl ActiveChat {
                     }
                 }
                 Err(error) => {
-                    let phase = match error.code() {
-                        DomainErrorCode::AuthRequired => ChatPhase::AuthRequired,
-                        _ => ChatPhase::Error,
+                    let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
+
+                    let phase = if is_auth_required {
+                        ChatPhase::AuthRequired
+                    } else {
+                        ChatPhase::Error
                     };
 
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::LastError(Some(error.to_string())));
+                    let error_message = error.user_message();
 
                     core.publisher
-                        .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                        .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
+
+                    let duplicate_assistant_index =
+                        core.publisher.items().last().and_then(|last| {
+                            if let TranscriptItem::AssistantMessage(msg) = last
+                                && msg.turn == turn
+                                && msg.images.as_ref().is_none_or(Vec::is_empty)
+                                && is_duplicate_error_text(&msg.text, &error_message)
+                            {
+                                Some(core.publisher.items().len() - 1)
+                            } else {
+                                None
+                            }
+                        });
+
+                    if is_auth_required {
+                        if let Some(index) = duplicate_assistant_index {
+                            core.publisher.truncate_from(index);
+                        }
+                    } else {
+                        let notice = TranscriptItem::Notice(Box::new(NoticeItem {
                             id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                             turn,
                             level: NoticeLevel::Error,
-                            message: error.to_string(),
+                            message: error_message,
                             created_at_ms: ended_at_ms,
-                        })));
+                        }));
+
+                        if let Some(index) = duplicate_assistant_index {
+                            core.publisher.replace_item(index, notice);
+                        } else {
+                            core.publisher.push_item(notice);
+                        }
+                    }
 
                     (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
                 }
@@ -2092,8 +2155,19 @@ impl ActiveChat {
                     core.client = None;
 
                     if core.publisher.slots().phase != ChatPhase::Closed {
+                        let disconnect_turn = core.turn_counter;
+
                         core.publisher
-                            .replace_slot(ViewSlotPatch::LastError(Some(reason)));
+                            .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
+
+                        core.publisher
+                            .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                                turn: disconnect_turn,
+                                level: NoticeLevel::Error,
+                                message: reason,
+                                created_at_ms: now_ms(),
+                            })));
 
                         core.publisher
                             .replace_slot(ViewSlotPatch::Phase(ChatPhase::Error));
@@ -2501,6 +2575,13 @@ fn load_prompt_images(blobs: &BlobStore, attachments: &[BlobRef]) -> Vec<PromptI
     }
 
     images
+}
+
+fn is_duplicate_error_text(assistant_text: &str, error_message: &str) -> bool {
+    let assistant = assistant_text.trim();
+    let error = error_message.trim();
+
+    !assistant.is_empty() && !error.is_empty() && assistant == error
 }
 
 pub(crate) fn now_ms() -> u64 {

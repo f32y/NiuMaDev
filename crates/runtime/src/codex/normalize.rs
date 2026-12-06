@@ -495,7 +495,16 @@ pub fn is_codex_auth_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
 
     lower.contains("unauthorized")
+        || lower.contains("401")
         || lower.contains("authentication")
+        || lower.contains("not authenticated")
+        || lower.contains("not logged in")
+        || lower.contains("login required")
+        || lower.contains("token expired")
+        || lower.contains("invalid api key")
+        || lower.contains("invalid_api_key")
+        || lower.contains("missing bearer")
+        || lower.contains("auth required")
         || lower.contains("openai_api_key")
         || lower.contains("codex login")
         || lower.contains("sign in")

@@ -443,5 +443,20 @@
     "rendering": "Rendering diagram...",
     "expand": "Expand diagram",
     "fallback_notice": "Could not render Mermaid diagram; showing source instead."
+  },
+  "auth_required": {
+    "title": "Authentication required",
+    "hint_cli_or_env": "Run `%{command}` in your terminal, or configure %{env_var} in Provider Settings, then reconnect.",
+    "hint_env_or_cli": "Configure %{env_var} in Provider Settings or verify your %{provider} CLI login, then reconnect.",
+    "hint_antigravity": "Sign in to Antigravity CLI or check credentials and environment variables in Provider Settings, then reconnect.",
+    "hint_generic": "Verify %{provider} is signed in or configure its credentials in Provider Settings, then reconnect.",
+    "copy_command": "Copy command",
+    "open_settings": "Provider Settings",
+    "reconnect": "Reconnect",
+    "reconnect_and_retry": "Reconnect & Retry",
+    "reconnecting": "Reconnecting...",
+    "command_copied": "Login command copied",
+    "reconnected_toast": "Reconnected to provider",
+    "reconnect_failed": "Reconnect failed"
   }
 }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
@@ -2320,4 +2320,240 @@ async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
     assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
 
     runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error_notification() {
+    struct AuthTestConnector {
+        spawn_count: Arc<AtomicUsize>,
+        signed_in: Arc<AtomicBool>,
+        emit_error_without_completed: Arc<AtomicBool>,
+    }
+
+    impl CodexServerConnector for AuthTestConnector {
+        fn connect(
+            &self,
+            config: &CodexServerConfig,
+        ) -> BoxFuture<'_, Result<ConnectedCodexServer, RuntimeError>> {
+            let spawn_count = Arc::clone(&self.spawn_count);
+            let signed_in = Arc::clone(&self.signed_in);
+            let emit_error = Arc::clone(&self.emit_error_without_completed);
+            let transport_config = config.transport_config;
+
+            Box::pin(async move {
+                spawn_count.fetch_add(1, Ordering::SeqCst);
+
+                let (client_stream, server_stream) = duplex(128 * 1024);
+                let (client_read, client_write) = split(client_stream);
+
+                let (server_read, mut server_write) = split(server_stream);
+
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(server_read).lines();
+
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+
+                        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                        let id = value.get("id").cloned();
+
+                        let mut outgoing = Vec::new();
+
+                        match method {
+                            "initialize" => {
+                                if let Some(req_id) = id {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "result": { "userAgent": "codex/0.116.0" }
+                                    }));
+                                }
+                            }
+                            "account/read" => {
+                                if let Some(req_id) = id {
+                                    let account = if signed_in.load(Ordering::SeqCst) {
+                                        json!({ "email": "dev@example.com" })
+                                    } else {
+                                        Value::Null
+                                    };
+
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "result": {
+                                            "requiresOpenaiAuth": true,
+                                            "account": account
+                                        }
+                                    }));
+                                }
+                            }
+                            "model/list" => {
+                                if let Some(req_id) = id {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "result": {
+                                            "data": [
+                                                {
+                                                    "id": "gpt-5.4-codex",
+                                                    "model": "gpt-5.4-codex",
+                                                    "displayName": "GPT-5.4 Codex",
+                                                    "isDefault": true,
+                                                    "defaultReasoningEffort": "medium",
+                                                    "supportedReasoningEfforts": [
+                                                        { "reasoningEffort": "medium" }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    }));
+                                }
+                            }
+                            "thread/start" => {
+                                if let Some(req_id) = id {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "result": {
+                                            "thread": {
+                                                "id": "thread-auth-1",
+                                                "model": "gpt-5.4-codex"
+                                            }
+                                        }
+                                    }));
+                                }
+                            }
+                            "turn/start" => {
+                                if let Some(req_id) = id {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "result": {
+                                            "turn": {
+                                                "id": "turn-auth-1",
+                                                "status": "inProgress"
+                                            }
+                                        }
+                                    }));
+                                }
+
+                                if emit_error.load(Ordering::SeqCst) {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "error",
+                                        "params": {
+                                            "threadId": "thread-auth-1",
+                                            "willRetry": false,
+                                            "error": {
+                                                "message": "401 Unauthorized: token expired"
+                                            }
+                                        }
+                                    }));
+                                }
+                            }
+                            _ => {}
+                        }
+
+                        for payload in outgoing {
+                            let encoded = format!("{payload}\n");
+
+                            if server_write.write_all(encoded.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                });
+
+                let (transport, incoming_rx) =
+                    StdioLineTransport::start(client_read, client_write, transport_config);
+
+                Ok(ConnectedCodexServer {
+                    transport,
+                    incoming_rx,
+                    process: None,
+                })
+            })
+        }
+    }
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let signed_in = Arc::new(AtomicBool::new(false));
+    let emit_error = Arc::new(AtomicBool::new(true));
+
+    let connector = Arc::new(AuthTestConnector {
+        spawn_count: Arc::clone(&spawn_count),
+        signed_in: Arc::clone(&signed_in),
+        emit_error_without_completed: Arc::clone(&emit_error),
+    });
+
+    let pool = CodexProcessPool::new(connector);
+
+    let key = CodexPoolKey {
+        provider_id: ProviderId::from("codex"),
+        binary_path: String::new(),
+        home_path: String::new(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+    };
+
+    // 1. Unauthenticated initialize must fail fast with AuthRequired instead of hanging on turn/start.
+    let server = pool.acquire(key.clone());
+    let (client_1, _events_1) = CodexClient::new(Arc::clone(&server));
+
+    let init_err = timeout(Duration::from_secs(3), client_1.initialize())
+        .await
+        .expect("unauthenticated initialize must not hang")
+        .expect_err("unauthenticated initialize must return AuthRequired");
+
+    assert_eq!(init_err.code(), DomainErrorCode::AuthRequired);
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    client_1.close().await;
+
+    // 2. After running `codex login`, the next initialize spawns a fresh server and succeeds.
+    signed_in.store(true, Ordering::SeqCst);
+
+    let (client_2, _events_2) = CodexClient::new(pool.acquire(key));
+
+    timeout(Duration::from_secs(3), client_2.initialize())
+        .await
+        .expect("signed-in initialize must finish quickly")
+        .expect("signed-in initialize must succeed");
+
+    assert_eq!(
+        spawn_count.load(Ordering::SeqCst),
+        2,
+        "unauthenticated server must not be cached stale across reconnect"
+    );
+
+    // 3. A fatal `error` notification without `turn/completed` must settle send_prompt immediately.
+    let started = client_2
+        .start_chat("/tmp".to_string(), Vec::new())
+        .await
+        .expect("start codex thread");
+
+    let turn_err = timeout(
+        Duration::from_secs(3),
+        client_2.send_prompt(
+            started.external_chat_id,
+            PromptSubmission {
+                text: "Hello".to_string(),
+                images: Vec::new(),
+                references: Vec::new(),
+            },
+        ),
+    )
+    .await
+    .expect("fatal error notification must settle turn instead of hanging")
+    .expect_err("error notification must fail turn");
+
+    assert_eq!(turn_err.code(), DomainErrorCode::AuthRequired);
+    assert_eq!(turn_err.user_message(), "401 Unauthorized: token expired");
+
+    client_2.close().await;
+    pool.shutdown().await;
 }

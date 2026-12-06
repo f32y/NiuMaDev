@@ -3,7 +3,7 @@
 //! mounted as flat parallel `PaneSlot` islands.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -52,6 +52,19 @@ struct CachedChatEntry {
     _patch_task: Option<Task<()>>,
 }
 
+#[derive(Clone)]
+struct PendingAuthRetryPrompt {
+    text: String,
+    attachments: Vec<BlobRef>,
+    references: Vec<FileReference>,
+    steer: bool,
+}
+
+struct AuthRequiredOverride {
+    error_message: String,
+    retry_prompt: Option<PendingAuthRetryPrompt>,
+}
+
 pub(crate) struct WorkspaceView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
@@ -63,6 +76,8 @@ pub(crate) struct WorkspaceView {
     minimap_jump_task: Option<Task<()>>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
+    auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
+    reconnecting_auth_chats: HashSet<ChatId>,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
     pending_trust: AnimatedPresence<PendingTrustApproval>,
@@ -119,6 +134,8 @@ impl WorkspaceView {
             minimap_jump_task: None,
             composer_height,
             cached_views: HashMap::new(),
+            auth_overrides: HashMap::new(),
+            reconnecting_auth_chats: HashSet::new(),
             active_chat_id: None,
             last_git_cwd: None,
             pending_trust: AnimatedPresence::closed(),
@@ -330,6 +347,29 @@ impl WorkspaceView {
             state.config_options = effective_options;
         }
 
+        let is_reconnecting = self.reconnecting_auth_chats.contains(&chat.chat_id);
+        let auth_override = self.auth_overrides.get(&chat.chat_id);
+
+        if is_reconnecting {
+            state.phase = ChatPhase::AuthRequired;
+
+            if state.last_error.is_none()
+                && let Some(override_info) = auth_override
+            {
+                state.last_error = Some(override_info.error_message.clone());
+            }
+        } else if let Some(override_info) = auth_override
+            && state.phase != ChatPhase::AuthRequired
+        {
+            state.phase = ChatPhase::AuthRequired;
+            state.last_error = Some(override_info.error_message.clone());
+        }
+
+        state.auth_reconnecting = is_reconnecting;
+
+        state.has_auth_retry_prompt =
+            auth_override.is_some_and(|override_info| override_info.retry_prompt.is_some());
+
         state
     }
 
@@ -384,6 +424,18 @@ impl WorkspaceView {
                     .is_some_and(|chat| !chat.hibernated);
 
                 still_open && bg_lru.contains(chat_id)
+            });
+
+            self.auth_overrides.retain(|chat_id, _| {
+                chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+            });
+
+            self.reconnecting_auth_chats.retain(|chat_id| {
+                chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
             });
 
             self.cached_views.len() < before
@@ -846,6 +898,17 @@ impl WorkspaceView {
                 if *phase_changed {
                     let phase = slots.phase;
 
+                    if matches!(
+                        phase,
+                        ChatPhase::Ready
+                            | ChatPhase::Prompting
+                            | ChatPhase::AwaitingPermission
+                            | ChatPhase::Idle
+                    ) && !self.reconnecting_auth_chats.contains(chat_id)
+                    {
+                        self.auth_overrides.remove(chat_id);
+                    }
+
                     self.store.update(cx, |store, cx| {
                         store.update_chat_phase(chat_id, phase, cx);
                     });
@@ -1054,7 +1117,13 @@ impl WorkspaceView {
                     self.attach_chat_entry(&chat, cx);
                 }
 
+                self.auth_overrides.remove(&chat.chat_id);
+
                 let is_live = bridge.is_chat_live(&chat.chat_id);
+                let effective_phase = self.active_chat_effective_phase(&chat, cx);
+
+                let needs_start_or_reconnect =
+                    !is_live || effective_phase == ChatPhase::AuthRequired;
 
                 let is_running = matches!(
                     chat.phase,
@@ -1065,7 +1134,7 @@ impl WorkspaceView {
                         | ChatPhase::Replaying
                 );
 
-                let status_label = (!is_live).then(|| {
+                let status_label = needs_start_or_reconnect.then(|| {
                     tr!(
                         cx,
                         "chat.starting_provider",
@@ -1093,7 +1162,7 @@ impl WorkspaceView {
                     None
                 };
 
-                if !is_live {
+                if needs_start_or_reconnect {
                     let chat_id = chat.chat_id.clone();
 
                     self.store.update(cx, |store, cx| {
@@ -1111,7 +1180,7 @@ impl WorkspaceView {
 
                         let next_state = self.build_composer_session_state(
                             &chat,
-                            false,
+                            is_live,
                             &slots,
                             plan_docked,
                             cx,
@@ -1210,15 +1279,29 @@ impl WorkspaceView {
                     store.switch_chat_provider(&chat_id, provider_id, cx)
                 });
 
-                if let Err(err) = result {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Could not switch provider",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                match result {
+                    Ok(()) => {
+                        let had_auth_state = self.auth_overrides.remove(&chat_id).is_some()
+                            || self.reconnecting_auth_chats.remove(&chat_id);
+
+                        if had_auth_state {
+                            self.store.update(cx, |store, cx| {
+                                store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
+                            });
+
+                            self.sync_composer_for_active_chat(cx);
+                        }
+                    }
+                    Err(err) => {
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Could not switch provider",
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
                 }
             }
             ComposerEvent::SetConfigOption { config_id, value } => {
@@ -1488,7 +1571,191 @@ impl WorkspaceView {
                     });
                 }
             }
+            ComposerEvent::ReconnectAuth => {
+                self.reconnect_active_chat_after_auth(cx);
+            }
+            ComposerEvent::OpenProviderSettings(provider_id) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.open_provider_settings(provider_id.clone(), cx);
+                });
+            }
+            ComposerEvent::CopyAuthCommand(command) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "auth_required.command_copied"),
+                        Some(SharedString::from(command.clone())),
+                        cx,
+                    );
+                });
+            }
         }
+    }
+
+    fn reconnect_active_chat_after_auth(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.last_slice.active_chat.clone() else {
+            return;
+        };
+
+        if self.reconnecting_auth_chats.contains(&chat.chat_id) {
+            return;
+        }
+
+        let (bridge, provider) = {
+            let store = self.store.read(cx);
+
+            let provider = store
+                .provider_by_id(&chat.provider_id)
+                .or_else(|| store.default_provider())
+                .cloned();
+
+            (store.bridge().clone(), provider)
+        };
+
+        let Some(provider) = provider else {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
+            });
+
+            return;
+        };
+
+        if self
+            .cached_views
+            .get(&chat.chat_id)
+            .is_none_or(|entry| !entry.attached_live)
+            && bridge.runtime().is_some()
+        {
+            self.attach_chat_entry(&chat, cx);
+        }
+
+        self.reconnecting_auth_chats.insert(chat.chat_id.clone());
+
+        self.sync_composer_for_active_chat(cx);
+
+        let has_retry_prompt = self
+            .auth_overrides
+            .get(&chat.chat_id)
+            .is_some_and(|override_info| override_info.retry_prompt.is_some());
+
+        let this_weak = cx.weak_entity();
+        let target_chat_id = chat.chat_id.clone();
+        let target_workspace_id = chat.workspace_id.clone();
+        let target_provider = provider.clone();
+
+        bridge.reconnect_chat_after_auth(
+            chat.chat_id,
+            chat.workspace_id,
+            provider,
+            !has_retry_prompt,
+            cx,
+            move |result, async_cx| {
+                let _ = this_weak.update(async_cx, |this, cx| {
+                    this.reconnecting_auth_chats.remove(&target_chat_id);
+
+                    match result {
+                        Ok(()) => {
+                            let pending_retry = this
+                                .auth_overrides
+                                .remove(&target_chat_id)
+                                .and_then(|override_info| override_info.retry_prompt);
+
+                            this.store.update(cx, |store, cx| {
+                                store.update_chat_phase(&target_chat_id, ChatPhase::Ready, cx);
+                            });
+
+                            if let Some(retry) = pending_retry {
+                                let optimistic_entry =
+                                    this.cached_views.get(&target_chat_id).map(|entry| {
+                                        let pane = entry.pane.clone();
+
+                                        let optimistic_id = pane.update(cx, |pane, cx| {
+                                            pane.push_optimistic_user_message_with_extras(
+                                                retry.text.clone(),
+                                                retry.attachments.clone(),
+                                                retry.references.clone(),
+                                                None,
+                                                cx,
+                                            )
+                                        });
+
+                                        (pane.downgrade(), optimistic_id)
+                                    });
+
+                                this.dispatch_prompt_submission(
+                                    target_chat_id.clone(),
+                                    target_workspace_id.clone(),
+                                    target_provider.clone(),
+                                    retry.text,
+                                    retry.attachments,
+                                    retry.references,
+                                    retry.steer,
+                                    optimistic_entry,
+                                    cx,
+                                );
+                            } else {
+                                if this.active_chat_id.as_ref() == Some(&target_chat_id) {
+                                    this.sync_composer_for_active_chat(cx);
+                                }
+
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Success,
+                                        tr!(cx, "auth_required.reconnected_toast"),
+                                        None,
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            if err.is_auth_required {
+                                this.auth_overrides
+                                    .entry(target_chat_id.clone())
+                                    .and_modify(|override_info| {
+                                        override_info.error_message = err.message.clone();
+                                    })
+                                    .or_insert_with(|| AuthRequiredOverride {
+                                        error_message: err.message.clone(),
+                                        retry_prompt: None,
+                                    });
+
+                                this.store.update(cx, |store, cx| {
+                                    store.update_chat_phase(
+                                        &target_chat_id,
+                                        ChatPhase::AuthRequired,
+                                        cx,
+                                    );
+                                });
+                            } else {
+                                this.auth_overrides.remove(&target_chat_id);
+
+                                this.store.update(cx, |store, cx| {
+                                    store.update_chat_phase(&target_chat_id, ChatPhase::Error, cx);
+                                });
+                            }
+
+                            if this.active_chat_id.as_ref() == Some(&target_chat_id) {
+                                this.sync_composer_for_active_chat(cx);
+                            }
+
+                            if !err.is_auth_required {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        tr!(cx, "auth_required.reconnect_failed"),
+                                        Some(SharedString::from(err.message)),
+                                        cx,
+                                    );
+                                });
+                            }
+                        }
+                    }
+                });
+            },
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1507,7 +1774,15 @@ impl WorkspaceView {
         let bridge = self.store.read(cx).bridge().clone();
         let overlays = self.overlays.downgrade();
         let store_weak = self.store.downgrade();
+        let this_weak = cx.weak_entity();
         let chat_id_for_err = chat_id.clone();
+
+        let retry_candidate = PendingAuthRetryPrompt {
+            text: text.clone(),
+            attachments: attachments.clone(),
+            references: references.clone(),
+            steer,
+        };
 
         bridge.submit_prompt(
             chat_id,
@@ -1526,18 +1801,44 @@ impl WorkspaceView {
                         });
                     }
 
-                    let _ = store_weak.update(async_cx, |store, cx| {
-                        store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
-                    });
+                    if err.is_auth_required {
+                        let error_message = err.message;
 
-                    let _ = overlays.update(async_cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to send message",
-                            Some(SharedString::from(err)),
-                            cx,
-                        );
-                    });
+                        let _ = this_weak.update(async_cx, |this, cx| {
+                            this.auth_overrides.insert(
+                                chat_id_for_err.clone(),
+                                AuthRequiredOverride {
+                                    error_message,
+                                    retry_prompt: Some(retry_candidate),
+                                },
+                            );
+
+                            this.store.update(cx, |store, cx| {
+                                store.update_chat_phase(
+                                    &chat_id_for_err,
+                                    ChatPhase::AuthRequired,
+                                    cx,
+                                );
+                            });
+
+                            if this.active_chat_id.as_ref() == Some(&chat_id_for_err) {
+                                this.sync_composer_for_active_chat(cx);
+                            }
+                        });
+                    } else {
+                        let _ = store_weak.update(async_cx, |store, cx| {
+                            store.update_chat_phase(&chat_id_for_err, ChatPhase::Error, cx);
+                        });
+
+                        let _ = overlays.update(async_cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to send message",
+                                Some(SharedString::from(err.message)),
+                                cx,
+                            );
+                        });
+                    }
                 }
             },
         );

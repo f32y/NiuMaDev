@@ -14,7 +14,7 @@ use tokio::time::sleep;
 use crate::agent_client::BoxFuture;
 use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_thread_id,
-    parse_codex_models, parse_version_from_user_agent,
+    is_codex_auth_error, parse_codex_models, parse_version_from_user_agent,
 };
 use crate::error::RuntimeError;
 use crate::json_rpc::{
@@ -26,6 +26,8 @@ use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLau
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 
 pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
+
+const CODEX_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CLIENT_NAME: &str = "NiumaTerm";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -351,7 +353,7 @@ impl CodexSharedServer {
                         "requestAttestation": false,
                     }
                 }),
-                DEFAULT_JSON_RPC_TIMEOUT,
+                CODEX_BOOTSTRAP_TIMEOUT,
             )
             .await;
 
@@ -376,6 +378,37 @@ impl CodexSharedServer {
             .and_then(Value::as_str)
             .and_then(parse_version_from_user_agent);
 
+        let requires_auth = match rpc
+            .request(
+                "account/read",
+                json!({ "refreshToken": false }),
+                CODEX_BOOTSTRAP_TIMEOUT,
+            )
+            .await
+        {
+            Ok(resp) => {
+                resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
+                    && resp.get("account").is_none_or(Value::is_null)
+            }
+            Err(error) if is_codex_auth_error(&error.user_message()) => true,
+            Err(_) => false,
+        };
+
+        if requires_auth {
+            router_task.abort();
+            rpc.close().await;
+
+            if let Some(process) = connected.process {
+                process.terminate(DEFAULT_TERMINATE_GRACE).await;
+            }
+
+            return Ok(CodexCatalog {
+                agent_version,
+                models: Vec::new(),
+                requires_auth: true,
+            });
+        }
+
         let models = match rpc
             .request("model/list", json!({}), DEFAULT_JSON_RPC_TIMEOUT)
             .await
@@ -384,25 +417,10 @@ impl CodexSharedServer {
             Err(_) => Vec::new(),
         };
 
-        let requires_auth = match rpc
-            .request(
-                "account/read",
-                json!({ "refreshToken": false }),
-                DEFAULT_JSON_RPC_TIMEOUT,
-            )
-            .await
-        {
-            Ok(resp) => {
-                resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
-                    && resp.get("account").is_none_or(Value::is_null)
-            }
-            Err(_) => false,
-        };
-
         let catalog = CodexCatalog {
             agent_version,
             models,
-            requires_auth,
+            requires_auth: false,
         };
 
         let (old_rpc, old_process, old_router) = {
@@ -642,21 +660,35 @@ fn spawn_event_router(
                 JsonRpcEvent::Notification { method, params } => {
                     let thread_id = extract_codex_thread_id(&params);
 
-                    let target = {
-                        let guard = inner.lock();
+                    if let Some(tid) = thread_id.as_deref() {
+                        let target = {
+                            let guard = inner.lock();
 
-                        thread_id
-                            .as_deref()
-                            .and_then(|tid| guard.thread_routes.get(tid).copied())
-                            .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
-                    };
+                            guard
+                                .thread_routes
+                                .get(tid)
+                                .copied()
+                                .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
+                        };
 
-                    if let Some(tx) = target {
-                        let _ = tx.send(CodexServerMessage::Notification {
-                            method,
-                            params,
-                            thread_id,
-                        });
+                        if let Some(tx) = target {
+                            let _ = tx.send(CodexServerMessage::Notification {
+                                method,
+                                params,
+                                thread_id,
+                            });
+                        }
+                    } else if method == "error" {
+                        let targets: Vec<mpsc::UnboundedSender<CodexServerMessage>> =
+                            inner.lock().subscribers.values().cloned().collect();
+
+                        for tx in targets {
+                            let _ = tx.send(CodexServerMessage::Notification {
+                                method: method.clone(),
+                                params: params.clone(),
+                                thread_id: None,
+                            });
+                        }
                     }
                 }
                 JsonRpcEvent::ServerRequest {

@@ -176,6 +176,7 @@ struct StreamTrackerState {
     announced_tool_ids: HashSet<String>,
     known_window_tokens: u64,
     last_auth_error: Option<String>,
+    last_assistant_error: Option<String>,
 }
 
 impl StreamTrackerState {
@@ -188,6 +189,7 @@ impl StreamTrackerState {
             announced_tool_ids: HashSet::new(),
             known_window_tokens: DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS,
             last_auth_error: None,
+            last_assistant_error: None,
         }
     }
 
@@ -200,6 +202,7 @@ impl StreamTrackerState {
         self.announced_tool_ids.clear();
 
         self.last_auth_error = None;
+        self.last_assistant_error = None;
     }
 }
 
@@ -1846,10 +1849,24 @@ fn handle_assistant_message(
         });
     }
 
-    if let Some(err_str) = message.get("error").and_then(Value::as_str)
-        && is_claude_auth_error(err_str)
+    if let Some(err_str) = message
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
     {
-        core.lock().stream_tracker.last_auth_error = Some(err_str.to_string());
+        let content_text = extract_assistant_text_blocks(message);
+        let detail = content_text.unwrap_or_else(|| err_str.to_string());
+
+        let mut guard = core.lock();
+
+        if is_claude_auth_error(err_str) || is_claude_auth_error(&detail) {
+            guard.stream_tracker.last_auth_error = Some(detail.clone());
+        }
+
+        guard.stream_tracker.last_assistant_error = Some(detail);
+
+        return;
     }
 
     let Some(inner) = message.get("message").and_then(Value::as_object) else {
@@ -2085,7 +2102,7 @@ fn handle_result_message(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let (usage, active_turn, auth_error) = {
+    let (usage, active_turn, auth_error, assistant_error) = {
         let mut guard = core.lock();
 
         let usage = extract_claude_context_usage(
@@ -2100,10 +2117,11 @@ fn handle_result_message(
         }
 
         let auth_err = guard.stream_tracker.last_auth_error.clone();
+        let assistant_err = guard.stream_tracker.last_assistant_error.clone();
 
         guard.stream_tracker.reset_turn();
 
-        (usage, guard.active_turn.take(), auth_err)
+        (usage, guard.active_turn.take(), auth_err, assistant_err)
     };
 
     if let Some(usage) = usage {
@@ -2128,11 +2146,14 @@ fn handle_result_message(
     }
 
     if is_error || subtype.starts_with("error") {
+        let had_auth_error = auth_error.is_some();
+
         let error_text = extract_result_error_text(message)
             .or(auth_error)
+            .or(assistant_error)
             .unwrap_or_else(|| format!("Claude turn failed ({subtype})"));
 
-        let err = if is_claude_auth_error(&error_text) {
+        let err = if had_auth_error || is_claude_auth_error(&error_text) {
             RuntimeError::auth_required(error_text)
         } else {
             RuntimeError::internal(error_text)
@@ -2147,6 +2168,31 @@ fn handle_result_message(
         stop_reason: PromptStopReason::EndTurn,
         usage,
     }));
+}
+
+fn extract_assistant_text_blocks(message: &Value) -> Option<String> {
+    let blocks = message
+        .get("message")
+        .and_then(|inner| inner.get("content"))
+        .and_then(Value::as_array)?;
+
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter_map(|block| {
+            let obj = block.as_object()?;
+
+            if obj.get("type").and_then(Value::as_str) != Some("text") {
+                return None;
+            }
+
+            obj.get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        })
+        .collect();
+
+    (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
 fn extract_result_error_text(message: &Value) -> Option<String> {
@@ -2227,5 +2273,89 @@ fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
         if let Some(responder) = turn.responder.take() {
             let _ = responder.send(Err(RuntimeError::not_ready(reason)));
         }
+    }
+}
+
+#[cfg(test)]
+mod error_dedup_tests {
+    use nmt_protocol::error::DomainErrorCode;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn claude_assistant_error_frame_skips_text_delta_and_classifies_account_on_hold_as_auth() {
+        let core = Arc::new(Mutex::new(ClaudeClientCore {
+            session_id: "sess-1".to_string(),
+            transport: None,
+            process: None,
+            config: ClaudeConfigSnapshot {
+                permission_mode: "default".to_string(),
+                models: Vec::new(),
+                current_model: None,
+                current_effort: Some("high".to_string()),
+                fast_mode: false,
+                thinking_enabled: true,
+                allow_bypass_permissions: false,
+            },
+            pending_control_requests: HashMap::new(),
+            incoming_control_cancels: HashMap::new(),
+            active_turn: None,
+            stream_tracker: StreamTrackerState::new(),
+            closed: false,
+        }));
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (done_tx, mut done_rx) = oneshot::channel();
+
+        core.lock().active_turn = Some(ActiveTurnState {
+            responder: Some(done_tx),
+            write_cancel: None,
+            cancel_requested: false,
+        });
+
+        let error_text = "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted";
+
+        let assistant_frame = json!({
+            "type": "assistant",
+            "error": "account_on_hold",
+            "message": {
+                "id": "msg-err-1",
+                "model": "<synthetic>",
+                "content": [
+                    { "type": "text", "text": error_text }
+                ]
+            }
+        });
+
+        handle_assistant_message(&core, &events_tx, &assistant_frame);
+
+        let mut emitted_text = Vec::new();
+
+        while let Ok(event) = events_rx.try_recv() {
+            if let ClientEvent::AssistantTextDelta { delta } = event {
+                emitted_text.push(delta);
+            }
+        }
+
+        assert!(
+            emitted_text.is_empty(),
+            "assistant frame with an error field must not emit black AssistantTextDelta"
+        );
+
+        let result_frame = json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": true,
+            "result": error_text
+        });
+
+        handle_result_message(&core, &events_tx, &result_frame);
+
+        let outcome = done_rx.try_recv().expect("turn responder settled");
+        let err = outcome.expect_err("error result must resolve to Err");
+
+        assert_eq!(err.code(), DomainErrorCode::AuthRequired);
+        assert_eq!(err.user_message(), error_text);
     }
 }

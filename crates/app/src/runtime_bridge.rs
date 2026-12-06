@@ -15,6 +15,7 @@ use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
     FileReference, RewindCapabilities, RewindScope, TranscriptItem, ViewCursor, ViewSlots,
 };
+use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmt_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
@@ -34,6 +35,7 @@ use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
     default_builtin_providers, fork_local_chat_in_db,
 };
+use nmt_runtime::error::RuntimeError;
 use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
     verify_provider_draft as run_verify_provider_draft,
@@ -62,6 +64,29 @@ use uuid::Uuid;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
 pub const HISTORY_PAGE_SIZE: usize = 200;
+
+/// Structured error returned by prompt submission and authentication reconnect actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptActionError {
+    pub message: String,
+    pub is_auth_required: bool,
+}
+
+impl PromptActionError {
+    pub fn from_runtime(error: RuntimeError) -> Self {
+        Self {
+            is_auth_required: error.code() == DomainErrorCode::AuthRequired,
+            message: error.user_message(),
+        }
+    }
+
+    pub fn generic(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            is_auth_required: false,
+        }
+    }
+}
 
 /// Result of attaching a conversation view to either a live `AppRuntime` broadcast stream or an
 /// immediate SQLite snapshot before runtime startup finishes.
@@ -1100,7 +1125,7 @@ impl RuntimeBridge {
         references: Vec<FileReference>,
         steer: bool,
         cx: &mut App,
-        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+        on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
         let db = Arc::clone(&self.inner.db);
@@ -1109,53 +1134,29 @@ impl RuntimeBridge {
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
-                return Err("Runtime is still starting".to_string());
+                return Err(PromptActionError::generic("Runtime is still starting"));
             };
 
-            let active = match runtime.get_active_chat(&chat_id) {
-                Some(existing) if existing.is_live() => existing,
-                _ => {
-                    let is_fresh_chat =
-                        db.lock()
-                            .get_chat(&chat_id)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|record| {
-                                record.external_chat_id.as_str().starts_with("local-")
-                            });
+            let existing = runtime.get_active_chat(&chat_id);
 
-                    let mcp_servers = runtime
-                        .effective_mcp_servers(&workspace_id)
-                        .unwrap_or_default();
+            let active = match existing {
+                Some(chat) if chat.is_live() && chat.phase() != ChatPhase::AuthRequired => chat,
+                maybe_chat => {
+                    let force_reconnect = maybe_chat
+                        .as_ref()
+                        .is_some_and(|chat| chat.phase() == ChatPhase::AuthRequired);
 
-                    let started = runtime
-                        .resume_chat(ResumeChatRequest {
-                            chat_id: chat_id.clone(),
-                            provider: provider.clone(),
-                            mcp_servers,
-                            allow_html_file_read: false,
-                        })
-                        .await
-                        .map_err(|err| err.to_string())?;
-
-                    let started_options = started.config_options();
-
-                    if !started_options.is_empty() {
-                        template_cache
-                            .lock()
-                            .insert(provider.id.clone(), started_options);
-                    }
-
-                    flush_pending_options_after_start(
-                        &started,
-                        &chat_id,
-                        &provider,
-                        is_fresh_chat,
+                    start_or_reconnect_chat(
+                        &runtime,
+                        &db,
                         &pending_options_map,
+                        &template_cache,
+                        &chat_id,
+                        &workspace_id,
+                        &provider,
+                        force_reconnect,
                     )
-                    .await;
-
-                    started
+                    .await?
                 }
             };
 
@@ -1168,18 +1169,73 @@ impl RuntimeBridge {
                 return active
                     .steer_prompt(text, attachments, references)
                     .await
-                    .map_err(|err| err.to_string());
+                    .map_err(PromptActionError::from_runtime);
             }
 
             active
                 .submit_prompt(text, attachments, references)
-                .map_err(|err| err.to_string())
+                .map_err(PromptActionError::from_runtime)
         });
 
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
                 Ok(result) => result,
-                Err(err) => Err(format!("Prompt task failed: {err}")),
+                Err(err) => Err(PromptActionError::generic(format!(
+                    "Prompt task failed: {err}"
+                ))),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    /// Restarts the chat's agent process with fresh provider settings and optionally resumes a
+    /// prompt queue paused by the prior authentication failure.
+    pub fn reconnect_chat_after_auth(
+        &self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        provider: ProviderConfig,
+        resume_paused_queue: bool,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let pending_options_map = Arc::clone(&self.inner.pending_options);
+        let template_cache = Arc::clone(&self.inner.provider_option_templates);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Err(PromptActionError::generic("Runtime is still starting"));
+            };
+
+            let started = start_or_reconnect_chat(
+                &runtime,
+                &db,
+                &pending_options_map,
+                &template_cache,
+                &chat_id,
+                &workspace_id,
+                &provider,
+                true,
+            )
+            .await?;
+
+            if resume_paused_queue && started.is_queue_paused_by_error() {
+                let _ = started.resume_queue();
+            }
+
+            Ok(())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(PromptActionError::generic(format!(
+                    "Reconnect task failed: {err}"
+                ))),
             };
 
             on_result(outcome, cx);
@@ -1767,6 +1823,67 @@ fn seed_default_providers_if_empty(db: &SqliteDatabase) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_or_reconnect_chat(
+    runtime: &Arc<AppRuntime>,
+    db: &Arc<Mutex<SqliteDatabase>>,
+    pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
+    template_cache: &Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
+    chat_id: &ChatId,
+    workspace_id: &WorkspaceId,
+    provider: &ProviderConfig,
+    force_reconnect: bool,
+) -> Result<Arc<ActiveChat>, PromptActionError> {
+    let is_fresh_chat = db
+        .lock()
+        .get_chat(chat_id)
+        .ok()
+        .flatten()
+        .is_some_and(|record| record.external_chat_id.as_str().starts_with("local-"));
+
+    let mcp_servers = runtime
+        .effective_mcp_servers(workspace_id)
+        .unwrap_or_default();
+
+    let request = ResumeChatRequest {
+        chat_id: chat_id.clone(),
+        provider: provider.clone(),
+        mcp_servers,
+        allow_html_file_read: false,
+    };
+
+    let started = if force_reconnect {
+        runtime
+            .reconnect_chat(request)
+            .await
+            .map_err(PromptActionError::from_runtime)?
+    } else {
+        runtime
+            .resume_chat(request)
+            .await
+            .map_err(PromptActionError::from_runtime)?
+    };
+
+    let started_options = started.config_options();
+
+    if !started_options.is_empty() {
+        template_cache
+            .lock()
+            .insert(provider.id.clone(), started_options);
+    }
+
+    flush_pending_options_after_start(
+        &started,
+        chat_id,
+        provider,
+        is_fresh_chat,
+        pending_options_map,
+    )
+    .await;
+
+    Ok(started)
 }
 
 async fn flush_pending_options_after_start(
