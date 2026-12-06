@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
-    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, canvas, div, list,
     px,
 };
@@ -22,7 +22,9 @@ use nmt_protocol::chat::{
     format_assistant_reply_preview,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
-use nmt_protocol::state::{CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference};
+use nmt_protocol::state::{
+    CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
+};
 use nmt_ui::{
     ActiveTheme, AnimatedDisclosureSet, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme,
     UiLocale, tr,
@@ -254,6 +256,17 @@ pub struct ChatView {
     loading_older_history: bool,
     metrics_tracker: TurnMetricsTracker,
     elapsed_ticker: Option<Task<()>>,
+    render_window: Option<AnyWindowHandle>,
+    window_visible: bool,
+    frame_rate_limit: FrameRateLimit,
+    display_refresh_interval: Option<Duration>,
+    deferred_rows_dirty: bool,
+    deferred_minimap_dirty: bool,
+    last_stream_reconcile_at: Option<Instant>,
+    deferred_flush_task: Option<Task<()>>,
+    pending_vsync_flush: bool,
+    vsync_flush_generation: u64,
+    reconcile_count: Cell<usize>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -387,6 +400,17 @@ impl ChatView {
             loading_older_history: false,
             metrics_tracker: TurnMetricsTracker::default(),
             elapsed_ticker: None,
+            render_window: None,
+            window_visible: true,
+            frame_rate_limit: FrameRateLimit::Vsync,
+            display_refresh_interval: None,
+            deferred_rows_dirty: false,
+            deferred_minimap_dirty: false,
+            last_stream_reconcile_at: None,
+            deferred_flush_task: None,
+            pending_vsync_flush: false,
+            vsync_flush_generation: 0,
+            reconcile_count: Cell::new(0),
             render_count: Cell::new(0),
             _subscriptions: vec![theme_sub, locale_sub],
         }
@@ -394,6 +418,69 @@ impl ChatView {
 
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
+    }
+
+    pub fn set_render_window(&mut self, window: Option<AnyWindowHandle>) {
+        self.render_window = window;
+    }
+
+    pub fn is_window_visible(&self) -> bool {
+        self.window_visible
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        if !visible {
+            self.deferred_flush_task = None;
+            self.pending_vsync_flush = false;
+            self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+            self.elapsed_ticker = None;
+
+            self.stream_fade_items.clear();
+
+            return;
+        }
+
+        self.sync_elapsed_ticker(cx);
+
+        if self.deferred_rows_dirty || self.deferred_minimap_dirty {
+            self.flush_deferred_stream_updates(cx);
+        }
+    }
+
+    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
+        if self.frame_rate_limit == limit {
+            return;
+        }
+
+        self.frame_rate_limit = limit;
+
+        if self.window_visible && (self.deferred_rows_dirty || self.deferred_minimap_dirty) {
+            self.deferred_flush_task = None;
+
+            self.flush_deferred_stream_updates(cx);
+        }
+    }
+
+    pub fn set_display_refresh_interval(&mut self, interval: Option<Duration>) {
+        self.display_refresh_interval = interval;
+    }
+
+    pub fn reconcile_count(&self) -> usize {
+        self.reconcile_count.get()
+    }
+
+    pub fn has_deferred_updates(&self) -> bool {
+        self.deferred_rows_dirty || self.deferred_minimap_dirty
+    }
+
+    pub fn is_elapsed_ticker_active(&self) -> bool {
+        self.elapsed_ticker.is_some()
     }
 
     pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
@@ -1465,7 +1552,8 @@ impl ChatView {
     }
 
     fn should_tick_elapsed(&self) -> bool {
-        self.is_turn_active()
+        self.window_visible
+            && self.is_turn_active()
             && self.slots.phase != ChatPhase::AwaitingPermission
             && self.slots.pending_permissions.is_empty()
     }
@@ -1507,6 +1595,8 @@ impl ChatView {
     }
 
     fn reconcile_rows(&mut self) -> GrouperUpdate {
+        self.reconcile_count.set(self.reconcile_count.get() + 1);
+
         let pending_status = self.active_pending_status();
 
         self.grouper.reconcile_with_pending(
@@ -1540,6 +1630,13 @@ impl ChatView {
         self.slots = snapshot.slots;
         self.hovered_message_row = None;
         self.loading_older_history = false;
+
+        self.deferred_rows_dirty = false;
+        self.deferred_minimap_dirty = false;
+        self.deferred_flush_task = None;
+        self.pending_vsync_flush = false;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+        self.last_stream_reconcile_at = None;
 
         self.stream_fade_items.clear();
 
@@ -1639,7 +1736,7 @@ impl ChatView {
         let now = now_ms();
         let fade_now = cx.background_executor().now();
 
-        let fade_duration_ms = if cx.reduce_motion() {
+        let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
             0
         } else {
             cx.theme().motion.stream_fade_ms
@@ -1844,22 +1941,6 @@ impl ChatView {
             self.cursor.revision = patch.to_revision;
         }
 
-        if summary.items_changed || summary.phase_changed {
-            let update = self.reconcile_rows();
-
-            self.apply_list_update(update, false);
-            self.reconcile_selection_after_rows_changed();
-            self.sync_elapsed_ticker(cx);
-
-            if minimap_turns_dirty {
-                self.rebuild_minimap_turns(cx);
-            }
-
-            if self.slots.plan.is_empty() {
-                self.set_plan_docked(false, cx);
-            }
-        }
-
         if summary.phase_changed || summary.title_changed || summary.composer_slots_changed {
             cx.emit(ChatViewEvent::SlotsChanged {
                 chat_id: self.chat_id.clone(),
@@ -1878,11 +1959,173 @@ impl ChatView {
             });
         }
 
-        if summary.items_changed || summary.phase_changed || summary.title_changed {
-            cx.notify();
+        if !self.window_visible {
+            if summary.items_changed || summary.phase_changed {
+                self.deferred_rows_dirty = true;
+            }
+
+            if minimap_turns_dirty {
+                self.deferred_minimap_dirty = true;
+            }
+
+            if self.slots.plan.is_empty() {
+                self.set_plan_docked(false, cx);
+            }
+
+            self.sync_elapsed_ticker(cx);
+
+            return summary;
+        }
+
+        let needs_row_reconcile = summary.items_changed || summary.phase_changed;
+
+        let is_urgent = summary.phase_changed
+            || summary.title_changed
+            || summary.composer_slots_changed
+            || turn_settled_at.is_some();
+
+        if needs_row_reconcile {
+            self.deferred_rows_dirty = true;
+        }
+
+        if minimap_turns_dirty {
+            self.deferred_minimap_dirty = true;
+        }
+
+        if is_urgent {
+            self.deferred_flush_task = None;
+
+            if self.deferred_rows_dirty || self.deferred_minimap_dirty {
+                self.flush_deferred_stream_updates(cx);
+            } else if summary.title_changed {
+                cx.notify();
+            }
+        } else if needs_row_reconcile {
+            self.schedule_paced_stream_flush(cx);
         }
 
         summary
+    }
+
+    fn flush_deferred_stream_updates(&mut self, cx: &mut Context<Self>) {
+        if !self.window_visible {
+            return;
+        }
+
+        let rows_dirty = self.deferred_rows_dirty;
+        let minimap_dirty = self.deferred_minimap_dirty;
+
+        self.deferred_rows_dirty = false;
+        self.deferred_minimap_dirty = false;
+
+        if !rows_dirty && !minimap_dirty {
+            return;
+        }
+
+        self.last_stream_reconcile_at = Some(cx.background_executor().now());
+
+        if rows_dirty {
+            let update = self.reconcile_rows();
+
+            self.apply_list_update(update, false);
+            self.reconcile_selection_after_rows_changed();
+            self.sync_elapsed_ticker(cx);
+
+            if self.slots.plan.is_empty() {
+                self.set_plan_docked(false, cx);
+            }
+        }
+
+        if minimap_dirty {
+            self.rebuild_minimap_turns(cx);
+        }
+
+        cx.notify();
+    }
+
+    fn schedule_paced_stream_flush(&mut self, cx: &mut Context<Self>) {
+        let target_interval = self
+            .frame_rate_limit
+            .frame_interval(self.display_refresh_interval);
+
+        let now = cx.background_executor().now();
+
+        let elapsed = self
+            .last_stream_reconcile_at
+            .map(|last| now.saturating_duration_since(last));
+
+        if elapsed.is_none_or(|delta| delta >= target_interval) {
+            self.deferred_flush_task = None;
+
+            self.flush_deferred_stream_updates(cx);
+
+            return;
+        }
+
+        let remaining = target_interval.saturating_sub(elapsed.unwrap_or(Duration::ZERO));
+
+        match self.frame_rate_limit {
+            FrameRateLimit::Vsync => {
+                if let Some(window_handle) = self.render_window {
+                    self.schedule_vsync_flush(window_handle, cx);
+                } else {
+                    self.schedule_interval_flush(remaining, cx);
+                }
+            }
+            _ => {
+                self.schedule_interval_flush(remaining, cx);
+            }
+        }
+    }
+
+    fn schedule_interval_flush(&mut self, remaining: Duration, cx: &mut Context<Self>) {
+        if self.deferred_flush_task.is_some() {
+            return;
+        }
+
+        self.deferred_flush_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(remaining).await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.deferred_flush_task = None;
+
+                this.flush_deferred_stream_updates(cx);
+            });
+        }));
+    }
+
+    fn schedule_vsync_flush(&mut self, window_handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.pending_vsync_flush {
+            return;
+        }
+
+        self.pending_vsync_flush = true;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+
+        let generation = self.vsync_flush_generation;
+        let weak_self = cx.weak_entity();
+
+        let scheduled = window_handle
+            .update(cx, |_root, window, _cx| {
+                window.on_next_frame(move |_window, cx| {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.vsync_flush_generation != generation {
+                            return;
+                        }
+
+                        this.pending_vsync_flush = false;
+
+                        this.flush_deferred_stream_updates(cx);
+                    });
+                });
+            })
+            .is_ok();
+
+        if !scheduled {
+            self.pending_vsync_flush = false;
+
+            self.flush_deferred_stream_updates(cx);
+        }
     }
 
     fn apply_slot_patch(
@@ -2339,7 +2582,7 @@ impl ChatView {
         let active_target = self.active_action_target();
         let selection_bg = cx.theme().accent.opacity(0.24);
 
-        let fade_duration_ms = if cx.reduce_motion() {
+        let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
             0
         } else {
             cx.theme().motion.stream_fade_ms

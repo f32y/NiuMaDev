@@ -405,12 +405,20 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = window.appearance();
+        let initial_visible = window.is_visible();
+        let initial_refresh_interval = window.refresh_interval(cx);
 
         let hydrated = bridge
             .hydrate_initial_state()
             .expect("initial SQLite shell state should hydrate");
 
         let store = cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, appearance, cx));
+
+        store.update(cx, |store, cx| {
+            store.set_display_refresh_interval(initial_refresh_interval, cx);
+            store.set_window_visible(initial_visible, cx);
+        });
+
         let overlays = cx.new(ShellOverlayState::new);
         let layout_slice = store.read(cx).shell_layout_slice();
 
@@ -622,6 +630,36 @@ impl MainView {
             });
         });
 
+        let store_for_visibility = store.clone();
+        let workspace_for_visibility = workspace_view.clone();
+
+        let visibility_sub = window.observe_window_visibility(move |visibility, _window, cx| {
+            let visible = visibility.is_visible();
+
+            store_for_visibility.update(cx, |store, cx| {
+                store.set_window_visible(visible, cx);
+            });
+
+            workspace_for_visibility.update(cx, |pane, cx| {
+                pane.set_window_visible(visible, cx);
+            });
+        });
+
+        let store_for_display = store.clone();
+        let workspace_for_display = workspace_view.clone();
+
+        let display_sub = window.observe_window_display(move |window, cx| {
+            let interval = window.refresh_interval(cx);
+
+            store_for_display.update(cx, |store, cx| {
+                store.set_display_refresh_interval(interval, cx);
+            });
+
+            workspace_for_display.update(cx, |pane, cx| {
+                pane.set_display_refresh_interval(interval, cx);
+            });
+        });
+
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.workspace_view.update(cx, |pane, cx| {
@@ -662,6 +700,8 @@ impl MainView {
                 ws_submit_sub,
                 ws_name_submit_sub,
                 appearance_sub,
+                visibility_sub,
+                display_sub,
                 activation_sub,
             ],
         }

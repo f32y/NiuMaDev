@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext, VisualTestContext,
-    WindowAppearance, point, px,
+    DisplayId, Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext,
+    VisualTestContext, WindowAppearance, WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{
@@ -27,7 +27,10 @@ use nmt_protocol::provider::{
     DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
     ProviderConfig, ProviderKind, ProviderOptions,
 };
-use nmt_protocol::state::{LocalePreference, ResolvedLocale, StatusBarItemId, ThemePreference};
+use nmt_protocol::state::{
+    FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, ResolvedLocale,
+    StatusBarItemId, ThemePreference,
+};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
@@ -8296,4 +8299,388 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
         assistant_reply.as_deref(),
         Some("Recovered answer: Check auth recovery")
     );
+}
+
+#[gpui::test]
+async fn window_visibility_throttles_streaming_and_flushes_on_restore(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("visibility-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(workspace_dir.display().to_string(), None, cx)
+            .expect("add workspace");
+
+        store
+            .create_chat(None, None, Some("Visibility throttle".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("u-1"),
+                        turn: 1,
+                        text: "Stream slowly".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_700_000_000_000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("a-1"),
+                        turn: 1,
+                        text: "Initial".to_string(),
+                        images: None,
+                        streaming: true,
+                        created_at_ms: 1_700_000_000_100,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Visibility throttle".to_string(),
+                    active_turn_started_at_ms: Some(1_700_000_000_000),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
+    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
+    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+
+    // Hide the window (minimized, Cmd+H, or occluded).
+    visual_cx.simulate_visibility_change(WindowVisibility::Hidden);
+    visual_cx.run_until_parked();
+
+    assert!(!store.read_with(visual_cx, |s, _| s.is_window_visible()));
+    assert_eq!(
+        bridge.desired_stream_coalesce_ms(),
+        HIDDEN_PUBLISHER_COALESCE_MS
+    );
+    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+
+    let (reconciles_before, renders_before) = chat_view.read_with(visual_cx, |pane, _| {
+        (pane.reconcile_count(), pane.render_count())
+    });
+
+    for rev in 2..=6 {
+        chat_view.update(visual_cx, |pane, cx| {
+            pane.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat.chat_id.clone(),
+                    from_revision: rev - 1,
+                    to_revision: rev,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a-1"),
+                        delta: format!(" chunk-{rev}"),
+                    }],
+                }],
+                cx,
+            );
+        });
+
+        visual_cx.run_until_parked();
+    }
+
+    let (reconciles_hidden, renders_hidden, has_deferred, hidden_item_text) =
+        chat_view.read_with(visual_cx, |pane, _| {
+            let text = pane.items().iter().find_map(|item| match item {
+                TranscriptItem::AssistantMessage(msg) => Some(msg.text.clone()),
+                _ => None,
+            });
+
+            (
+                pane.reconcile_count(),
+                pane.render_count(),
+                pane.has_deferred_updates(),
+                text,
+            )
+        });
+
+    assert_eq!(
+        reconciles_hidden, reconciles_before,
+        "hidden streaming patches must skip transcript row reconciliation"
+    );
+    assert_eq!(
+        renders_hidden, renders_before,
+        "hidden streaming patches must not trigger ChatView redraws"
+    );
+    assert!(has_deferred);
+    assert_eq!(
+        hidden_item_text.as_deref(),
+        Some("Initial chunk-2 chunk-3 chunk-4 chunk-5 chunk-6")
+    );
+
+    // Restore visibility and confirm a single flush reconciles all buffered text.
+    visual_cx.simulate_visibility_change(WindowVisibility::Visible);
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.is_window_visible()));
+    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
+    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_window_visible()));
+    assert!(chat_view.read_with(visual_cx, |pane, _| pane.is_elapsed_ticker_active()));
+
+    let (reconciles_after, has_deferred_after, rendered_text) =
+        chat_view.read_with(visual_cx, |pane, _| {
+            let text = pane.rows().iter().find_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+                _ => None,
+            });
+
+            (pane.reconcile_count(), pane.has_deferred_updates(), text)
+        });
+
+    assert_eq!(
+        reconciles_after,
+        reconciles_before + 1,
+        "restoring visibility must flush buffered streaming patches in one reconcile"
+    );
+    assert!(!has_deferred_after);
+    assert_eq!(
+        rendered_text.as_deref(),
+        Some("Initial chunk-2 chunk-3 chunk-4 chunk-5 chunk-6")
+    );
+}
+
+#[gpui::test]
+async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("fps-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(workspace_dir.display().to_string(), None, cx)
+            .expect("add workspace");
+
+        store
+            .create_chat(None, None, Some("Frame pacing".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    // Default VSync tracks the initial 60Hz TestDisplay refresh interval (16ms).
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.frame_rate_limit()),
+        FrameRateLimit::Vsync
+    );
+    assert_eq!(bridge.desired_stream_coalesce_ms(), 16);
+
+    // Moving to a 144Hz display under VSync lowers backend coalescing to 6ms.
+    visual_cx.simulate_display_refresh_interval_change(
+        DisplayId::new(1),
+        Some(Duration::from_secs(1) / 144),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(bridge.desired_stream_coalesce_ms(), 6);
+
+    // Open Settings -> General and verify the frame rate dropdown renders and toggles.
+    overlays.update(visual_cx, |o, cx| {
+        o.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let select_trigger = visual_cx
+        .debug_bounds("settings-frame-rate-select")
+        .expect("settings frame rate dropdown trigger");
+
+    visual_cx.simulate_click(select_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
+
+    // Escape closes the dropdown without dismissing the Settings modal.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(!settings_dialog.read_with(visual_cx, |d, _| d.is_frame_rate_select_open_for_test()));
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+
+    // Verify all explicit FPS options update backend coalescing and persist cleanly.
+    let cases = [
+        (FrameRateLimit::Fps144, 6),
+        (FrameRateLimit::Fps120, 8),
+        (FrameRateLimit::Fps60, 16),
+        (FrameRateLimit::Fps30, 33),
+        (FrameRateLimit::Vsync, 6),
+    ];
+
+    for (limit, expected_ms) in cases {
+        store.update(visual_cx, |store, cx| {
+            store.set_frame_rate_limit(limit, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        assert_eq!(bridge.desired_stream_coalesce_ms(), expected_ms);
+
+        let hydrated = bridge
+            .hydrate_initial_state()
+            .expect("rehydrate saved preferences");
+
+        assert_eq!(
+            hydrated.persisted_app_state.preferences.frame_rate_limit,
+            limit
+        );
+    }
+
+    // Verify 30 fps pacing coalesces back-to-back streaming patches until the 33ms interval elapses.
+    store.update(visual_cx, |store, cx| {
+        store.set_frame_rate_limit(FrameRateLimit::Fps30, cx);
+    });
+
+    overlays.update(visual_cx, |o, cx| {
+        o.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 1,
+                    total_items: 1,
+                },
+                items: vec![TranscriptItem::AssistantMessage(Box::new(
+                    AssistantMessageItem {
+                        id: TranscriptItemId::from("a-fps"),
+                        turn: 1,
+                        text: "Start".to_string(),
+                        images: None,
+                        streaming: true,
+                        created_at_ms: 1_700_000_000_000,
+                    },
+                ))],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Frame pacing".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let reconciles_before = chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count());
+
+    for rev in 2..=4 {
+        chat_view.update(visual_cx, |pane, cx| {
+            pane.apply_patches_batch(
+                &[ChatPatch {
+                    chat_id: chat.chat_id.clone(),
+                    from_revision: rev - 1,
+                    to_revision: rev,
+                    ops: vec![ViewOp::AppendText {
+                        item_id: TranscriptItemId::from("a-fps"),
+                        delta: format!(" p{rev}"),
+                    }],
+                }],
+                cx,
+            );
+        });
+    }
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count()),
+        reconciles_before + 1,
+        "first patch flushes immediately while rapid follow-up patches wait for the 30fps budget"
+    );
+    assert!(chat_view.read_with(visual_cx, |pane, _| pane.has_deferred_updates()));
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(35));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.reconcile_count()),
+        reconciles_before + 2
+    );
+    assert!(!chat_view.read_with(visual_cx, |pane, _| pane.has_deferred_updates()));
+
+    let final_text = chat_view.read_with(visual_cx, |pane, _| {
+        pane.rows().iter().find_map(|row| match row.as_ref() {
+            PreparedRow::AssistantMarkdown(assistant) => Some(assistant.raw_text.to_string()),
+            _ => None,
+        })
+    });
+
+    assert_eq!(final_text.as_deref(), Some("Start p2 p3 p4"));
 }

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
@@ -40,6 +41,7 @@ use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
     verify_provider_draft as run_verify_provider_draft,
 };
+use nmt_runtime::view_publisher::DEFAULT_COALESCE_MS;
 use nmt_runtime::workspace::{
     GitBranchReader, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust, prepare_workspace_pre_trust,
@@ -123,6 +125,7 @@ struct RuntimeBridgeInner {
     runtime_error: Mutex<Option<String>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
+    desired_coalesce_ms: AtomicU64,
 }
 
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
@@ -218,6 +221,7 @@ impl RuntimeBridge {
                 runtime_error: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
+                desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
             }),
         })
     }
@@ -228,6 +232,21 @@ impl RuntimeBridge {
 
     pub fn runtime(&self) -> Option<Arc<AppRuntime>> {
         self.inner.runtime.lock().clone()
+    }
+
+    pub fn desired_stream_coalesce_ms(&self) -> u64 {
+        self.inner.desired_coalesce_ms.load(Ordering::Relaxed)
+    }
+
+    /// Updates the backend streaming coalesce interval for active and newly attached chats.
+    pub fn set_stream_coalesce_ms(&self, coalesce_ms: u64) {
+        self.inner
+            .desired_coalesce_ms
+            .store(coalesce_ms, Ordering::Relaxed);
+
+        if let Some(runtime) = self.runtime() {
+            runtime.set_stream_coalesce_ms(coalesce_ms);
+        }
     }
 
     pub fn runtime_error(&self) -> Option<String> {
@@ -349,6 +368,7 @@ impl RuntimeBridge {
 
         config.cipher = Arc::clone(&self.inner.cipher);
         config.client_factory = self.inner.client_factory.clone();
+        config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
 
         let tokio_task =
             gpui_tokio::Tokio::spawn(cx, async move { AppRuntime::start(config).await });
@@ -356,6 +376,11 @@ impl RuntimeBridge {
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
                 Ok(Ok(runtime)) => {
+                    let latest_coalesce_ms =
+                        bridge.inner.desired_coalesce_ms.load(Ordering::Relaxed);
+
+                    runtime.set_stream_coalesce_ms(latest_coalesce_ms);
+
                     *bridge.inner.runtime.lock() = Some(runtime);
                     *bridge.inner.runtime_error.lock() = None;
 

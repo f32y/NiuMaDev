@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{App, Context, WindowAppearance};
@@ -13,8 +14,8 @@ use nmt_protocol::provider::{
 };
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
-    DesktopUiStatePatch, LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig,
-    StatusBarItemId, ThemePreference, normalize_status_bar_items,
+    DesktopUiStatePatch, FrameRateLimit, LocalePreference, ResolvedLocale, SendShortcut,
+    StatusBarItemConfig, StatusBarItemId, ThemePreference, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
 use nmt_protocol::workspace::WorkspaceConfig;
@@ -281,6 +282,7 @@ pub struct ActiveContentSlice {
     pub provider_name: Option<String>,
     pub providers_revision: u64,
     pub chat_width: ChatWidthPreference,
+    pub frame_rate_limit: FrameRateLimit,
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
     pub cached_background_views: usize,
@@ -328,6 +330,7 @@ pub struct AppStore {
     runtime_ready: bool,
     runtime_error: Option<String>,
     window_visible: bool,
+    display_refresh_interval: Option<Duration>,
 }
 
 impl AppStore {
@@ -409,10 +412,12 @@ impl AppStore {
             runtime_ready: false,
             runtime_error: None,
             window_visible: true,
+            display_refresh_interval: None,
         };
 
         store.apply_theme(cx);
         store.apply_locale(cx);
+        store.sync_stream_coalesce();
 
         apply_keybindings(&store.preferences.keybindings, cx);
 
@@ -490,6 +495,18 @@ impl AppStore {
 
     pub fn preferences(&self) -> &AppPreferences {
         &self.preferences
+    }
+
+    pub fn is_window_visible(&self) -> bool {
+        self.window_visible
+    }
+
+    pub fn display_refresh_interval(&self) -> Option<Duration> {
+        self.display_refresh_interval
+    }
+
+    pub fn frame_rate_limit(&self) -> FrameRateLimit {
+        self.preferences.frame_rate_limit
     }
 
     pub fn contrast(&self) -> ThemeContrast {
@@ -610,6 +627,7 @@ impl AppStore {
             provider_name,
             providers_revision: self.providers_revision,
             chat_width: self.preferences.chat_width,
+            frame_rate_limit: self.preferences.frame_rate_limit,
             runtime_ready: self.runtime_ready,
             runtime_error: self.runtime_error.clone(),
             cached_background_views: self.background_views.len(),
@@ -654,9 +672,35 @@ impl AppStore {
 
         self.window_visible = visible;
 
+        self.sync_stream_coalesce();
+
         if visible {
             cx.notify();
         }
+    }
+
+    pub fn set_display_refresh_interval(
+        &mut self,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.display_refresh_interval == interval {
+            return;
+        }
+
+        self.display_refresh_interval = interval;
+
+        self.sync_stream_coalesce();
+        self.notify_if_visible(cx);
+    }
+
+    fn sync_stream_coalesce(&self) {
+        let coalesce_ms = self
+            .preferences
+            .frame_rate_limit
+            .effective_coalesce_ms(self.window_visible, self.display_refresh_interval);
+
+        self.bridge.set_stream_coalesce_ms(coalesce_ms);
     }
 
     pub fn set_system_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
@@ -1451,6 +1495,22 @@ impl AppStore {
             ..AppPreferencesPatch::default()
         });
 
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_frame_rate_limit(&mut self, limit: FrameRateLimit, cx: &mut Context<Self>) {
+        if self.preferences.frame_rate_limit == limit {
+            return;
+        }
+
+        self.preferences.frame_rate_limit = limit;
+
+        self.persist_preferences(AppPreferencesPatch {
+            frame_rate_limit: Some(limit),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.sync_stream_coalesce();
         self.notify_if_visible(cx);
     }
 

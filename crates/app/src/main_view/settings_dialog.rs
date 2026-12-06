@@ -9,12 +9,15 @@ use gpui::{
     div, px,
 };
 use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
-use nmt_protocol::state::{BusySubmitBehavior, ResolvedLocale, SendShortcut, ThemePreference};
+use nmt_protocol::state::{
+    BusySubmitBehavior, FrameRateLimit, ResolvedLocale, SendShortcut, ThemePreference,
+};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, Badge, Button, ColorSwatchPill, Icon, IconButton, IconName, Kbd,
-    OVERLAY_PRIORITY_DIALOG, OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Selectable,
-    SettingGroup, SettingRow, Theme, ThemeContrast, ToggleSwitch, UiLocale, UiSize, UiTone,
-    overlay_backdrop_transition, overlay_surface_transition, tr,
+    OVERLAY_PRIORITY_DIALOG, OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, Selectable, SettingGroup, SettingRow, Theme, ThemeContrast,
+    ToggleSwitch, UiLocale, UiSize, UiTone, overlay_backdrop_transition,
+    overlay_surface_transition, tr,
 };
 
 use super::ShellOverlayState;
@@ -86,6 +89,7 @@ pub(crate) struct SettingsDialog {
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
+    frame_rate_select_open: bool,
     applied_provider_request_seq: u64,
     was_open: bool,
     cold_start_duration: Duration,
@@ -149,6 +153,8 @@ impl SettingsDialog {
                 this.was_open = is_open;
 
                 if was_open && !is_open {
+                    this.frame_rate_select_open = false;
+
                     this.providers_panel
                         .update(cx, |panel, cx| panel.flush_pending_saves(cx));
                 }
@@ -169,6 +175,7 @@ impl SettingsDialog {
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
+            frame_rate_select_open: false,
             applied_provider_request_seq: 0,
             was_open: false,
             cold_start_duration,
@@ -200,6 +207,7 @@ impl SettingsDialog {
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
 
+        self.frame_rate_select_open = false;
         self.section = section;
 
         if section == SettingsSection::Providers {
@@ -229,6 +237,11 @@ impl SettingsDialog {
         &self.providers_panel
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_frame_rate_select_open_for_test(&self) -> bool {
+        self.frame_rate_select_open
+    }
+
     fn refresh_memory(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 
@@ -244,7 +257,8 @@ impl SettingsDialog {
     }
 
     fn render_general(&self, cx: &Context<Self>) -> AnyElement {
-        let prefs = self.store.read(cx).preferences();
+        let store_ref = self.store.read(cx);
+        let prefs = store_ref.preferences();
 
         let send_index = match prefs.send_shortcut {
             SendShortcut::Enter => 0,
@@ -258,6 +272,29 @@ impl SettingsDialog {
 
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
         let reduce_motion = prefs.reduce_motion;
+        let frame_rate_limit = prefs.frame_rate_limit;
+        let refresh_interval = store_ref.display_refresh_interval();
+
+        let selected_frame_rate_index = FrameRateLimit::ALL
+            .iter()
+            .position(|&candidate| candidate == frame_rate_limit)
+            .unwrap_or(0);
+
+        let vsync_label = match refresh_interval.and_then(refresh_rate_hz) {
+            Some(hz) => tr!(cx, "settings.frame_rate_vsync_hz", hz = hz),
+            None => tr!(cx, "settings.frame_rate_vsync"),
+        };
+
+        let frame_rate_options: Vec<SelectOption> = FrameRateLimit::ALL
+            .iter()
+            .map(|&option| match option {
+                FrameRateLimit::Vsync => SelectOption::new(vsync_label.clone()),
+                FrameRateLimit::Fps144 => SelectOption::new("144 fps"),
+                FrameRateLimit::Fps120 => SelectOption::new("120 fps"),
+                FrameRateLimit::Fps60 => SelectOption::new("60 fps"),
+                FrameRateLimit::Fps30 => SelectOption::new("30 fps"),
+            })
+            .collect();
 
         let store_send = self.store.clone();
         let store_queued = self.store.clone();
@@ -341,6 +378,39 @@ impl SettingsDialog {
                                 });
                             },
                         ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.frame_rate_limit"))
+                    .description(tr!(cx, "settings.frame_rate_limit_desc"))
+                    .control(
+                        Select::new(
+                            "settings-frame-rate-select",
+                            frame_rate_options,
+                            selected_frame_rate_index,
+                            self.frame_rate_select_open,
+                        )
+                        .align(SelectAlign::Right)
+                        .min_width(px(164.0))
+                        .priority(OVERLAY_PRIORITY_DIALOG + 5)
+                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                            this.frame_rate_select_open = open;
+
+                            cx.notify();
+                        }))
+                        .on_select(cx.listener(
+                            |this, &index: &usize, _window, cx| {
+                                this.frame_rate_select_open = false;
+
+                                if let Some(&limit) = FrameRateLimit::ALL.get(index) {
+                                    this.store.update(cx, |store, cx| {
+                                        store.set_frame_rate_limit(limit, cx);
+                                    });
+                                }
+
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .into_any_element()
@@ -1001,15 +1071,21 @@ impl Render for SettingsDialog {
             .child(animated_card);
 
         if is_open {
-            let providers_for_esc = self.providers_panel.clone();
-
             backdrop = backdrop
                 .occlude()
-                .on_key_down(move |event: &KeyDownEvent, _window, cx| {
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
                     if event.keystroke.key == "escape" {
                         cx.stop_propagation();
 
-                        let handled = providers_for_esc.update(cx, |panel, cx| {
+                        if this.frame_rate_select_open {
+                            this.frame_rate_select_open = false;
+
+                            cx.notify();
+
+                            return;
+                        }
+
+                        let handled = this.providers_panel.update(cx, |panel, cx| {
                             if panel.has_active_submodal() {
                                 panel.dismiss_active_submodal(cx)
                             } else {
@@ -1023,7 +1099,7 @@ impl Render for SettingsDialog {
                             });
                         }
                     }
-                })
+                }))
                 .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
                     cx.stop_propagation();
 
@@ -1040,5 +1116,21 @@ impl Render for SettingsDialog {
             backdrop,
         ))
         .with_priority(OVERLAY_PRIORITY_DIALOG)
+    }
+}
+
+fn refresh_rate_hz(interval: Duration) -> Option<u32> {
+    let secs = interval.as_secs_f64();
+
+    if secs <= 0.0 || !secs.is_finite() {
+        return None;
+    }
+
+    let hz = (1.0 / secs).round();
+
+    if (1.0..=1000.0).contains(&hz) {
+        Some(hz as u32)
+    } else {
+        None
     }
 }

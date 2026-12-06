@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -93,29 +94,82 @@ pub enum BusySubmitBehavior {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameRateLimit {
-    #[serde(rename = "30")]
-    Fps30,
-    #[serde(rename = "60")]
-    Fps60,
     #[default]
     #[serde(rename = "vsync")]
     Vsync,
+    #[serde(rename = "144")]
+    Fps144,
+    #[serde(rename = "120")]
+    Fps120,
+    #[serde(rename = "60")]
+    Fps60,
+    #[serde(rename = "30")]
+    Fps30,
 }
 
 impl FrameRateLimit {
+    pub const ALL: &'static [Self] = &[
+        Self::Vsync,
+        Self::Fps144,
+        Self::Fps120,
+        Self::Fps60,
+        Self::Fps30,
+    ];
+
     pub fn resolve_effective(self, on_battery: bool) -> Self {
-        if on_battery && self == Self::Vsync {
+        if on_battery && matches!(self, Self::Vsync | Self::Fps144 | Self::Fps120) {
             Self::Fps60
         } else {
             self
         }
     }
 
+    pub fn frame_interval(self, display_refresh_interval: Option<Duration>) -> Duration {
+        match self {
+            Self::Vsync => display_refresh_interval
+                .unwrap_or(Duration::from_micros(16_667))
+                .clamp(Duration::from_millis(4), Duration::from_millis(33)),
+            Self::Fps144 => Duration::from_micros(6_944),
+            Self::Fps120 => Duration::from_micros(8_333),
+            Self::Fps60 => Duration::from_micros(16_667),
+            Self::Fps30 => Duration::from_micros(33_333),
+        }
+    }
+
     pub fn publisher_coalesce_ms(self) -> u64 {
         match self {
-            Self::Fps30 => 33,
-            Self::Fps60 => 16,
             Self::Vsync => 8,
+            Self::Fps144 => 6,
+            Self::Fps120 => 8,
+            Self::Fps60 => 16,
+            Self::Fps30 => 33,
+        }
+    }
+
+    pub fn publisher_coalesce_ms_for_display(
+        self,
+        display_refresh_interval: Option<Duration>,
+    ) -> u64 {
+        match self {
+            Self::Vsync => display_refresh_interval
+                .map_or(16, |interval| interval.as_millis() as u64)
+                .clamp(4, 16),
+            Self::Fps144 => 6,
+            Self::Fps120 => 8,
+            Self::Fps60 => 16,
+            Self::Fps30 => 33,
+        }
+    }
+
+    pub fn effective_coalesce_ms(
+        self,
+        window_visible: bool,
+        display_refresh_interval: Option<Duration>,
+    ) -> u64 {
+        if !window_visible {
+            HIDDEN_PUBLISHER_COALESCE_MS
+        } else {
+            self.publisher_coalesce_ms_for_display(display_refresh_interval)
         }
     }
 }
@@ -900,4 +954,98 @@ pub struct PersistedAppState {
     pub preferences: AppPreferences,
     pub desktop_ui: DesktopUiState,
     pub drafts: BTreeMap<ChatId, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS};
+
+    #[test]
+    fn frame_rate_limit_intervals_and_coalesce_cover_display_rates_and_hidden_state() {
+        assert_eq!(
+            FrameRateLimit::ALL,
+            [
+                FrameRateLimit::Vsync,
+                FrameRateLimit::Fps144,
+                FrameRateLimit::Fps120,
+                FrameRateLimit::Fps60,
+                FrameRateLimit::Fps30,
+            ]
+        );
+
+        let pairs = [
+            (FrameRateLimit::Vsync, "\"vsync\""),
+            (FrameRateLimit::Fps144, "\"144\""),
+            (FrameRateLimit::Fps120, "\"120\""),
+            (FrameRateLimit::Fps60, "\"60\""),
+            (FrameRateLimit::Fps30, "\"30\""),
+        ];
+
+        for (variant, expected_json) in pairs {
+            let encoded = serde_json::to_string(&variant).expect("serialize frame rate limit");
+
+            assert_eq!(encoded, expected_json);
+
+            let decoded: FrameRateLimit =
+                serde_json::from_str(&encoded).expect("deserialize frame rate limit");
+
+            assert_eq!(decoded, variant);
+        }
+
+        let hz_144 = Some(Duration::from_secs(1) / 144);
+        let hz_120 = Some(Duration::from_secs(1) / 120);
+        let hz_60 = Some(Duration::from_secs(1) / 60);
+        let hz_240 = Some(Duration::from_secs(1) / 240);
+
+        assert_eq!(
+            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_144),
+            6
+        );
+        assert_eq!(
+            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_120),
+            8
+        );
+        assert_eq!(
+            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_60),
+            16
+        );
+        assert_eq!(
+            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(hz_240),
+            4
+        );
+        assert_eq!(
+            FrameRateLimit::Vsync.publisher_coalesce_ms_for_display(None),
+            16
+        );
+
+        assert_eq!(
+            FrameRateLimit::Fps144.publisher_coalesce_ms_for_display(hz_60),
+            6
+        );
+        assert_eq!(
+            FrameRateLimit::Fps120.publisher_coalesce_ms_for_display(hz_60),
+            8
+        );
+        assert_eq!(
+            FrameRateLimit::Fps60.publisher_coalesce_ms_for_display(hz_144),
+            16
+        );
+        assert_eq!(
+            FrameRateLimit::Fps30.publisher_coalesce_ms_for_display(hz_144),
+            33
+        );
+
+        for variant in FrameRateLimit::ALL {
+            assert_eq!(
+                variant.effective_coalesce_ms(false, hz_144),
+                HIDDEN_PUBLISHER_COALESCE_MS
+            );
+            assert_eq!(
+                variant.effective_coalesce_ms(true, hz_144),
+                variant.publisher_coalesce_ms_for_display(hz_144)
+            );
+        }
+    }
 }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
@@ -439,7 +440,7 @@ pub struct AppRuntime {
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
-    coalesce_ms: u64,
+    coalesce_ms: AtomicU64,
     mcp_bridge_binary: Option<String>,
 }
 
@@ -460,9 +461,24 @@ impl AppRuntime {
             active_chats: Mutex::new(HashMap::new()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
-            coalesce_ms: config.coalesce_ms,
+            coalesce_ms: AtomicU64::new(config.coalesce_ms),
             mcp_bridge_binary: config.mcp_bridge_binary,
         }))
+    }
+
+    pub fn stream_coalesce_ms(&self) -> u64 {
+        self.coalesce_ms.load(Ordering::Relaxed)
+    }
+
+    /// Updates the streaming patch coalesce window for all live chats and future sessions.
+    pub fn set_stream_coalesce_ms(&self, coalesce_ms: u64) {
+        self.coalesce_ms.store(coalesce_ms, Ordering::Relaxed);
+
+        let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+        for chat in chats {
+            chat.set_coalesce_ms(coalesce_ms);
+        }
     }
 
     pub fn db(&self) -> &Arc<Mutex<SqliteDatabase>> {
@@ -2083,7 +2099,7 @@ impl AppRuntime {
 
     fn publisher_config(&self) -> ViewPublisherConfig {
         ViewPublisherConfig {
-            coalesce_ms: self.coalesce_ms,
+            coalesce_ms: self.coalesce_ms.load(Ordering::Relaxed),
             ..ViewPublisherConfig::default()
         }
     }

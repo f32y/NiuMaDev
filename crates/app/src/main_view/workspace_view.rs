@@ -6,12 +6,13 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window,
-    div, px,
+    AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
+    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task,
+    WeakEntity, Window, div, px,
 };
 use nmt_chat_ui::{
     ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
@@ -80,6 +81,9 @@ pub(crate) struct WorkspaceView {
     reconnecting_auth_chats: HashSet<ChatId>,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
+    window_handle: AnyWindowHandle,
+    window_visible: bool,
+    display_refresh_interval: Option<Duration>,
     pending_trust: AnimatedPresence<PendingTrustApproval>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
@@ -94,6 +98,9 @@ impl WorkspaceView {
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
+        let window_handle = window.window_handle();
+        let window_visible = window.is_visible();
+        let display_refresh_interval = window.refresh_interval(cx);
         let minimap = cx.new(MinimapView::new);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
@@ -103,11 +110,27 @@ impl WorkspaceView {
             let next = store.read(cx).active_content_slice();
 
             if this.last_slice != next {
+                let frame_rate_changed = this.last_slice.frame_rate_limit != next.frame_rate_limit;
+
+                let frame_rate_only = frame_rate_changed && {
+                    let mut normalized = next.clone();
+
+                    normalized.frame_rate_limit = this.last_slice.frame_rate_limit;
+
+                    this.last_slice == normalized
+                };
+
                 this.last_slice = next;
 
-                this.sync_active_chat(cx);
+                if frame_rate_changed {
+                    this.propagate_frame_rate_limit(cx);
+                }
 
-                cx.notify();
+                if !frame_rate_only {
+                    this.sync_active_chat(cx);
+
+                    cx.notify();
+                }
             }
         });
 
@@ -138,6 +161,9 @@ impl WorkspaceView {
             reconnecting_auth_chats: HashSet::new(),
             active_chat_id: None,
             last_git_cwd: None,
+            window_handle,
+            window_visible,
+            display_refresh_interval,
             pending_trust: AnimatedPresence::closed(),
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, minimap_sub, composer_sub, theme_sub, locale_sub],
@@ -152,6 +178,88 @@ impl WorkspaceView {
         if let Some(chat) = self.last_slice.active_chat.clone() {
             self.fetch_git_branch(chat.cwd, cx);
         }
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        let panes: Vec<Entity<ChatView>> = self
+            .cached_views
+            .values()
+            .map(|entry| entry.pane.clone())
+            .collect();
+
+        for pane in panes {
+            pane.update(cx, |pane, cx| {
+                pane.set_window_visible(visible, cx);
+            });
+        }
+
+        if visible {
+            self.sync_composer_for_active_chat(cx);
+            self.sync_status_bar_metrics_for_active_chat(cx);
+            self.refresh_active_git_branch(cx);
+        }
+    }
+
+    pub fn set_display_refresh_interval(
+        &mut self,
+        interval: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.display_refresh_interval == interval {
+            return;
+        }
+
+        self.display_refresh_interval = interval;
+
+        let panes: Vec<Entity<ChatView>> = self
+            .cached_views
+            .values()
+            .map(|entry| entry.pane.clone())
+            .collect();
+
+        for pane in panes {
+            pane.update(cx, |pane, _cx| {
+                pane.set_display_refresh_interval(interval);
+            });
+        }
+    }
+
+    fn propagate_frame_rate_limit(&self, cx: &mut Context<Self>) {
+        let limit = self.last_slice.frame_rate_limit;
+
+        let panes: Vec<Entity<ChatView>> = self
+            .cached_views
+            .values()
+            .map(|entry| entry.pane.clone())
+            .collect();
+
+        for pane in panes {
+            pane.update(cx, |pane, cx| {
+                pane.set_frame_rate_limit(limit, cx);
+            });
+        }
+    }
+
+    fn sync_status_bar_metrics_for_active_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(chat_id) = self.active_chat_id.as_ref() else {
+            return;
+        };
+
+        let Some(entry) = self.cached_views.get(chat_id) else {
+            return;
+        };
+
+        let metrics = entry.pane.read(cx).latest_metrics().cloned();
+
+        self.status_bar.update(cx, |bar, cx| {
+            bar.set_metrics(metrics, cx);
+        });
     }
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -468,9 +576,18 @@ impl WorkspaceView {
                 (!chat.cwd.trim().is_empty()).then(|| SharedString::from(chat.cwd.clone()))
             });
 
+        let window_handle = self.window_handle;
+        let window_visible = self.window_visible;
+        let display_refresh_interval = self.display_refresh_interval;
+        let frame_rate_limit = self.last_slice.frame_rate_limit;
+
         let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
-            existing.pane.update(cx, |pane, _cx| {
+            existing.pane.update(cx, |pane, cx| {
                 pane.set_workspace_root(workspace_root.clone());
+                pane.set_render_window(Some(window_handle));
+                pane.set_display_refresh_interval(display_refresh_interval);
+                pane.set_frame_rate_limit(frame_rate_limit, cx);
+                pane.set_window_visible(window_visible, cx);
             });
 
             (existing.pane, existing._pane_sub)
@@ -482,6 +599,10 @@ impl WorkspaceView {
 
                 view.set_workspace_root(workspace_root.clone());
                 view.set_image_loader(image_loader);
+                view.set_render_window(Some(window_handle));
+                view.set_display_refresh_interval(display_refresh_interval);
+                view.set_frame_rate_limit(frame_rate_limit, cx);
+                view.set_window_visible(window_visible, cx);
 
                 view
             });
@@ -917,7 +1038,9 @@ impl WorkspaceView {
                         && self.active_chat_id.as_ref() == Some(chat_id)
                         && let Some(chat) = self.last_slice.active_chat.clone()
                     {
-                        self.fetch_git_branch(chat.cwd, cx);
+                        if self.window_visible {
+                            self.fetch_git_branch(chat.cwd, cx);
+                        }
 
                         let discovered = self
                             .store
@@ -943,7 +1066,8 @@ impl WorkspaceView {
                     });
                 }
 
-                if (*composer_slots_changed || *phase_changed)
+                if self.window_visible
+                    && (*composer_slots_changed || *phase_changed)
                     && self.active_chat_id.as_ref() == Some(chat_id)
                     && let Some(chat) = self.last_slice.active_chat.as_ref()
                 {
@@ -958,7 +1082,7 @@ impl WorkspaceView {
                 }
             }
             ChatViewEvent::MetricsChanged { chat_id, metrics } => {
-                if self.active_chat_id.as_ref() == Some(chat_id) {
+                if self.window_visible && self.active_chat_id.as_ref() == Some(chat_id) {
                     let next = metrics.clone();
 
                     self.status_bar.update(cx, |bar, cx| {
