@@ -588,6 +588,8 @@ impl AgentClient for DshClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: true,
+                    supports_rewind_conversation: false,
+                    supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                 },
             })

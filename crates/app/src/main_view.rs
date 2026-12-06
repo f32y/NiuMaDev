@@ -19,20 +19,25 @@ mod tests;
 use std::env;
 use std::time::Instant;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
-    SpringConfig, SpringPlayback, Styled, Subscription, Window, div, px,
+    AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
+    SharedString, SpringAnimation, SpringConfig, SpringPlayback, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 use nmt_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
 };
+use nmt_protocol::chat::{RewindCapabilities, RewindScope};
 use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_protocol::provider::ProviderConfig;
+use nmt_runtime::active_chat::RewindRuntimeOutcome;
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost,
-    OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit, TextInputEvent, TextInputView,
-    ToastQueue, ToastTone, ToastViewport, UiSize, tr,
+    ActiveTheme, AnimatedPresence, Button, ConfirmDialog, Icon, IconName, ModalDialog,
+    OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize, tr,
 };
 
 use self::content_view::ContentView;
@@ -71,6 +76,12 @@ enum ConfirmTarget {
         preview: Option<SharedString>,
         is_latest_turn: bool,
     },
+    RewindTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        capabilities: RewindCapabilities,
+    },
 }
 
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
@@ -80,6 +91,7 @@ pub(crate) struct ShellOverlayState {
     settings: AnimatedPresence<()>,
     image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<ConfirmTarget>,
+    rewind_scope: RewindScope,
     pub toasts: Entity<ToastQueue>,
 }
 
@@ -93,6 +105,7 @@ impl ShellOverlayState {
             settings: AnimatedPresence::closed(),
             image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
+            rewind_scope: RewindScope::ConversationOnly,
             toasts,
         }
     }
@@ -230,6 +243,46 @@ impl ShellOverlayState {
             },
             cx,
         );
+    }
+
+    pub fn confirm_rewind_turn(
+        &mut self,
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        capabilities: RewindCapabilities,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+
+        self.rewind_scope = capabilities
+            .default_scope()
+            .unwrap_or(RewindScope::ConversationOnly);
+
+        self.confirm_delete.open(
+            ConfirmTarget::RewindTurn {
+                chat_id,
+                turn,
+                preview,
+                capabilities,
+            },
+            cx,
+        );
+    }
+
+    pub fn set_rewind_scope(&mut self, scope: RewindScope, cx: &mut Context<Self>) {
+        if self.rewind_scope != scope {
+            self.rewind_scope = scope;
+
+            cx.notify();
+        }
+    }
+
+    pub fn rewind_scope(&self) -> RewindScope {
+        self.rewind_scope
     }
 
     pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
@@ -1041,6 +1094,137 @@ impl MainView {
 
                     host = host.mount(OverlayLayer::Confirm, confirm);
                 }
+                ConfirmTarget::RewindTurn {
+                    chat_id,
+                    turn,
+                    preview,
+                    capabilities,
+                } => {
+                    let selected_scope = self.overlays.read(cx).rewind_scope();
+                    let store_ref = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let workspace_focus = self.workspace_view.clone();
+
+                    let run_rewind = move |scope: RewindScope,
+                                           window: &mut Window,
+                                           cx: &mut App| {
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+
+                        let Some((bridge, workspace_id, provider)) =
+                            resolve_rewind_context(&store_ref, &chat_id, cx)
+                        else {
+                            overlays_ok.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    tr!(cx, "chat.rewind_failed"),
+                                    Some(SharedString::new_static(
+                                        "Could not resolve conversation provider.",
+                                    )),
+                                    cx,
+                                );
+                            });
+
+                            return;
+                        };
+
+                        let window_handle = window.window_handle();
+                        let overlays_done = overlays_ok.clone();
+                        let workspace_done = workspace_focus.clone();
+
+                        bridge.rewind_chat(
+                            chat_id.clone(),
+                            workspace_id,
+                            provider,
+                            turn,
+                            scope,
+                            cx,
+                            move |result, cx| match result {
+                                Ok(outcome) => {
+                                    if let Some(draft) = outcome.restored_prompt.clone() {
+                                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                                            workspace_done.update(cx, |workspace, cx| {
+                                                workspace.load_rewound_draft(&draft, window, cx);
+                                            });
+
+                                            let handle =
+                                                workspace_done.read(cx).composer_focus_handle(cx);
+
+                                            window.focus(&handle, cx);
+                                        });
+                                    }
+
+                                    overlays_done.update(cx, |overlays, cx| {
+                                        let msg = format_rewind_success_toast(&outcome, cx);
+
+                                        overlays.push_toast(ToastTone::Success, msg, None, cx);
+                                    });
+                                }
+                                Err(err) => {
+                                    overlays_done.update(cx, |overlays, cx| {
+                                        overlays.push_toast(
+                                            ToastTone::Error,
+                                            tr!(cx, "chat.rewind_failed"),
+                                            Some(SharedString::from(err)),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        );
+                    };
+
+                    if capabilities.conversation && capabilities.files {
+                        let modal = render_rewind_scope_modal(
+                            is_open,
+                            turn,
+                            preview,
+                            selected_scope,
+                            self.overlays.clone(),
+                            run_rewind,
+                            overlays_cancel,
+                            cx,
+                        );
+
+                        host = host.mount(OverlayLayer::Confirm, modal);
+                    } else {
+                        let scope = capabilities
+                            .default_scope()
+                            .unwrap_or(RewindScope::ConversationOnly);
+
+                        let mut confirm = ConfirmDialog::new(
+                            "confirm-rewind-turn",
+                            tr!(cx, "confirm.rewind_turn_title", turn = turn),
+                            tr!(
+                                cx,
+                                "confirm.rewind_turn_conversation_only_message",
+                                turn = turn
+                            ),
+                        )
+                        .open(is_open)
+                        .confirm_label(tr!(cx, "confirm.rewind_confirm"))
+                        .cancel_label(tr!(cx, "common.cancel"))
+                        .destructive(true);
+
+                        if let Some(snippet) = preview {
+                            confirm = confirm.detail(snippet);
+                        }
+
+                        confirm = confirm
+                            .on_confirm(move |window, cx| {
+                                run_rewind(scope, window, cx);
+                            })
+                            .on_cancel(move |_window, cx| {
+                                overlays_cancel.update(cx, |overlays, cx| {
+                                    overlays.dismiss_confirm(cx);
+                                });
+                            });
+
+                        host = host.mount(OverlayLayer::Confirm, confirm);
+                    }
+                }
             }
         }
 
@@ -1209,4 +1393,272 @@ impl Render for MainView {
             .child(body)
             .child(self.render_overlays(cx))
     }
+}
+
+fn resolve_rewind_context(
+    store: &Entity<AppStore>,
+    chat_id: &ChatId,
+    cx: &App,
+) -> Option<(RuntimeBridge, WorkspaceId, ProviderConfig)> {
+    let state = store.read(cx);
+
+    let chat = state
+        .chats()
+        .iter()
+        .find(|entry| &entry.chat_id == chat_id)?;
+
+    let provider = state.provider_by_id(&chat.provider_id)?.clone();
+
+    Some((state.bridge().clone(), chat.workspace_id.clone(), provider))
+}
+
+fn format_rewind_success_toast(outcome: &RewindRuntimeOutcome, cx: &App) -> SharedString {
+    let turn = outcome.target_turn;
+    let file_count = outcome.files_changed.as_ref().map(Vec::len);
+
+    match outcome.scope {
+        RewindScope::ConversationOnly => tr!(cx, "chat.rewound_conversation_toast", turn = turn),
+        RewindScope::FilesOnly => match file_count {
+            Some(count) if count > 0 => {
+                tr!(
+                    cx,
+                    "chat.rewound_files_count_toast",
+                    count = count,
+                    turn = turn
+                )
+            }
+            _ => tr!(cx, "chat.rewound_files_toast", turn = turn),
+        },
+        RewindScope::ConversationAndFiles => match file_count {
+            Some(count) if count > 0 => {
+                tr!(
+                    cx,
+                    "chat.rewound_both_files_toast",
+                    turn = turn,
+                    count = count
+                )
+            }
+            _ => tr!(cx, "chat.rewound_both_toast", turn = turn),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_rewind_scope_modal(
+    is_open: bool,
+    turn: u32,
+    preview: Option<SharedString>,
+    selected_scope: RewindScope,
+    overlays_scope: Entity<ShellOverlayState>,
+    run_rewind: impl Fn(RewindScope, &mut Window, &mut App) + 'static,
+    overlays_cancel: Entity<ShellOverlayState>,
+    cx: &App,
+) -> ModalDialog {
+    let theme = cx.theme();
+    let overlays_close = overlays_cancel.clone();
+
+    let mut body = div().flex().flex_col().gap(px(10.0)).child(
+        div()
+            .text_size(px(13.0))
+            .line_height(px(19.0))
+            .text_color(theme.fg_secondary)
+            .child(tr!(
+                cx,
+                "confirm.rewind_turn_choose_scope_message",
+                turn = turn
+            )),
+    );
+
+    if let Some(snippet) = preview {
+        body = body.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_control)
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(theme.fg_primary)
+                .child(snippet),
+        );
+    }
+
+    let options = [
+        (
+            RewindScope::ConversationAndFiles,
+            "both",
+            tr!(cx, "confirm.rewind_scope_both_title"),
+            tr!(cx, "confirm.rewind_scope_both_desc", turn = turn),
+        ),
+        (
+            RewindScope::ConversationOnly,
+            "conversation",
+            tr!(cx, "confirm.rewind_scope_conversation_title"),
+            tr!(cx, "confirm.rewind_scope_conversation_desc", turn = turn),
+        ),
+        (
+            RewindScope::FilesOnly,
+            "files",
+            tr!(cx, "confirm.rewind_scope_files_title"),
+            tr!(cx, "confirm.rewind_scope_files_desc", turn = turn),
+        ),
+    ];
+
+    let mut scope_list = div().flex().flex_col().gap(px(6.0));
+
+    for (scope, slug, title, desc) in options {
+        let active = selected_scope == scope;
+        let overlays_click = overlays_scope.clone();
+
+        let border_color = if active {
+            theme.accent
+        } else {
+            theme.border_subtle
+        };
+
+        let bg = if active {
+            theme.accent.opacity(0.10)
+        } else {
+            theme.bg_control
+        };
+
+        let hover_bg = theme.bg_control_hover;
+
+        scope_list = scope_list.child(
+            div()
+                .id(SharedString::from(format!("rewind-scope-opt-{slug}")))
+                .debug_selector(move || format!("rewind-scope:{slug}"))
+                .flex()
+                .items_start()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(border_color)
+                .bg(bg)
+                .cursor_pointer()
+                .hover(move |s| if active { s } else { s.bg(hover_bg) })
+                .on_click(move |_event, _window, cx| {
+                    overlays_click.update(cx, |overlays, cx| {
+                        overlays.set_rewind_scope(scope, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .mt(px(2.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(14.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if active {
+                            theme.accent
+                        } else {
+                            theme.border_strong
+                        })
+                        .when(active, |dot| {
+                            dot.child(div().size(px(6.0)).rounded_full().bg(theme.accent))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg_primary)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.0))
+                                .text_color(theme.fg_muted)
+                                .child(desc),
+                        ),
+                ),
+        );
+    }
+
+    body = body.child(scope_list);
+
+    if selected_scope.includes_files() {
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.0))
+                .pt(px(2.0))
+                .child(
+                    div().mt(px(1.0)).child(
+                        Icon::new(IconName::Info)
+                            .size(px(13.0))
+                            .color(theme.fg_muted),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.5))
+                        .line_height(px(16.0))
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "confirm.rewind_files_bash_note")),
+                ),
+        );
+    }
+
+    let cancel_btn = Button::new(("confirm-rewind-turn", 10usize), tr!(cx, "common.cancel"))
+        .secondary()
+        .on_click(move |_event, _window, cx| {
+            overlays_cancel.update(cx, |overlays, cx| {
+                overlays.dismiss_confirm(cx);
+            });
+        });
+
+    let confirm_btn = Button::new(
+        ("confirm-rewind-turn", 11usize),
+        tr!(cx, "confirm.rewind_confirm"),
+    )
+    .danger()
+    .on_click(move |_event, window, cx| {
+        run_rewind(selected_scope, window, cx);
+    });
+
+    ModalDialog::new("confirm-rewind-turn")
+        .width(px(460.0))
+        .open(is_open)
+        .priority(OVERLAY_PRIORITY_CONFIRM)
+        .title(tr!(cx, "confirm.rewind_turn_title", turn = turn))
+        .body(body)
+        .footer(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .debug_selector(|| "confirm-cancel:confirm-rewind-turn".to_string())
+                        .child(cancel_btn),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "confirm-ok:confirm-rewind-turn".to_string())
+                        .child(confirm_btn),
+                ),
+        )
+        .on_close(move |_window, cx| {
+            overlays_close.update(cx, |overlays, cx| {
+                overlays.dismiss_confirm(cx);
+            });
+        })
 }

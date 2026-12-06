@@ -24,6 +24,7 @@ use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
 use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::active_chat::RewoundPromptDraft;
 use nmt_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
     is_chat_phase_working,
@@ -138,6 +139,17 @@ impl WorkspaceView {
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).input_focus_handle(cx)
+    }
+
+    pub fn load_rewound_draft(
+        &mut self,
+        draft: &RewoundPromptDraft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |composer, cx| {
+            composer.load_rewound_draft(draft, window, cx);
+        });
     }
 
     #[cfg(test)]
@@ -757,6 +769,21 @@ impl WorkspaceView {
 
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.confirm_fork_turn(chat_id, turn, preview, is_latest_turn, cx);
+                });
+            }
+            ChatViewEvent::RewindTurn {
+                chat_id,
+                turn,
+                preview,
+                capabilities,
+            } => {
+                let chat_id = chat_id.clone();
+                let turn = *turn;
+                let preview = preview.clone();
+                let capabilities = *capabilities;
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.confirm_rewind_turn(chat_id, turn, preview, capabilities, cx);
                 });
             }
             ChatViewEvent::LoadOlderHistory {

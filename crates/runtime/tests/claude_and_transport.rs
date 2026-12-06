@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
-    ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+    RewindScope, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ProviderId, WorkspaceId};
@@ -18,7 +18,7 @@ use nmt_runtime::agent_client::{
 };
 use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
-    ForkChatRequest, ResumeChatRequest,
+    ForkChatRequest, ResumeChatRequest, RewindRuntimeRequest,
 };
 use nmt_runtime::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
 use nmt_runtime::error::RuntimeError;
@@ -47,6 +47,8 @@ struct FakeClaudeState {
     reject_next_model: Option<String>,
     interrupt_tx: Option<oneshot::Sender<()>>,
     permission_waiters: BTreeMap<String, oneshot::Sender<Value>>,
+    next_message_seq: usize,
+    rewind_file_requests: Vec<String>,
 }
 
 impl FakeClaudeState {
@@ -62,6 +64,8 @@ impl FakeClaudeState {
             reject_next_model: None,
             interrupt_tx: None,
             permission_waiters: BTreeMap::new(),
+            next_message_seq: 1,
+            rewind_file_requests: Vec::new(),
         }
     }
 }
@@ -333,6 +337,28 @@ fn spawn_fake_claude_cli<R, W>(
                                 "subtype": "success",
                                 "request_id": req_id,
                                 "response": {}
+                            }
+                        }));
+                    }
+                    "rewind_files" => {
+                        let user_msg_id = msg["request"]["user_message_id"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+
+                        state.lock().rewind_file_requests.push(user_msg_id);
+
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {
+                                    "canRewind": true,
+                                    "filesChanged": ["src/main.rs"],
+                                    "insertions": 4,
+                                    "deletions": 1
+                                }
                             }
                         }));
                     }
@@ -672,11 +698,32 @@ async fn handle_fake_claude_turn(
         return;
     }
 
+    let seq = {
+        let mut guard = state.lock();
+
+        let current = guard.next_message_seq;
+
+        guard.next_message_seq += 1;
+
+        current
+    };
+
     let _ = out_tx.send(json!({
-        "type": "assistant",
+        "type": "user",
+        "uuid": format!("claude-user-{seq}"),
         "parent_tool_use_id": Value::Null,
         "message": {
-            "id": "msg_echo",
+            "role": "user",
+            "content": scenario
+        }
+    }));
+
+    let _ = out_tx.send(json!({
+        "type": "assistant",
+        "uuid": format!("claude-asst-{seq}"),
+        "parent_tool_use_id": Value::Null,
+        "message": {
+            "id": format!("msg_echo_{seq}"),
             "content": [{ "type": "text", "text": format!("echo:{scenario}") }]
         }
     }));
@@ -1527,4 +1574,149 @@ async fn claude_client_teardown_while_permission_and_turn_awaiting_completes_cle
     timeout(Duration::from_secs(2), harness.runtime.shutdown())
         .await
         .expect("shutdown must complete promptly");
+}
+
+#[tokio::test]
+async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() {
+    let harness = setup_claude_harness().await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Claude Rewind".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create claude chat");
+
+    let chat_id = chat.chat_id();
+    let initial_ext_id = chat.external_chat_id();
+
+    let initial_args = harness.state.lock().spawned_args[0].clone();
+
+    assert!(
+        initial_args
+            .iter()
+            .any(|arg| arg == "--replay-user-messages"),
+        "Claude CLI args must request user message replay UUIDs"
+    );
+
+    let (snap0, _) = chat.attach(None);
+
+    let caps = snap0
+        .slots
+        .rewind_capabilities
+        .expect("Claude rewind capabilities exposed in slots");
+
+    assert!(caps.conversation);
+    assert!(caps.files);
+
+    for (prompt, turns) in [("turn_one_prompt", 1), ("turn_two_prompt", 2)] {
+        harness
+            .runtime
+            .submit_prompt(&chat_id, prompt.to_string(), Vec::new(), Vec::new())
+            .expect("submit prompt");
+
+        wait_for_turns(&chat, turns).await;
+        wait_until_phase(&chat, ChatPhase::Ready).await;
+    }
+
+    // 1. FilesOnly rewind reverts tracked files without modifying transcript or restarting CLI.
+    let files_only = harness
+        .runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            target_turn: 2,
+            scope: RewindScope::FilesOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("files-only rewind");
+
+    assert_eq!(files_only.scope, RewindScope::FilesOnly);
+    assert!(files_only.restored_prompt.is_none());
+    assert_eq!(
+        files_only.files_changed.as_deref(),
+        Some(&["src/main.rs".to_string()][..])
+    );
+    assert_eq!(
+        harness.state.lock().rewind_file_requests,
+        vec!["claude-user-2".to_string()]
+    );
+    assert_eq!(harness.state.lock().spawned_args.len(), 1);
+    assert_eq!(
+        chat.attach(None)
+            .0
+            .items
+            .iter()
+            .filter(|i| matches!(i, TranscriptItem::UserMessage(_)))
+            .count(),
+        2
+    );
+
+    // 2. ConversationAndFiles runs rewind_files first, then restarts with --resume-session-at.
+    let both = harness
+        .runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            target_turn: 2,
+            scope: RewindScope::ConversationAndFiles,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("conversation + files rewind");
+
+    assert_eq!(
+        both.restored_prompt.as_ref().map(|d| d.text.as_str()),
+        Some("turn_two_prompt")
+    );
+    assert_eq!(
+        harness.state.lock().rewind_file_requests,
+        vec!["claude-user-2".to_string(), "claude-user-2".to_string()]
+    );
+
+    let restart_args = harness
+        .state
+        .lock()
+        .spawned_args
+        .last()
+        .cloned()
+        .expect("restarted Claude args");
+
+    assert_eq!(
+        extract_flag_value(&restart_args, "--resume").as_deref(),
+        Some(initial_ext_id.as_str())
+    );
+    assert_eq!(
+        extract_flag_value(&restart_args, "--resume-session-at").as_deref(),
+        Some("claude-asst-1")
+    );
+    assert!(restart_args.iter().any(|arg| arg == "--fork-session"));
+    assert_ne!(chat.external_chat_id(), initial_ext_id);
+
+    let (after_snap, _) = chat.attach(None);
+
+    assert!(
+        after_snap.items.iter().all(|item| item.turn() < 2),
+        "turn 2 items must be truncated from active transcript"
+    );
+
+    let persisted_tail = harness
+        .runtime
+        .db()
+        .lock()
+        .get_transcript_tail(&chat_id, 50)
+        .expect("load persisted transcript");
+
+    assert!(persisted_tail.items.iter().all(|item| item.turn() < 2));
+
+    harness.runtime.shutdown().await;
 }

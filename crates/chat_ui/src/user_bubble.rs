@@ -18,6 +18,8 @@ use crate::selection::SelectionRenderContext;
 
 pub type UserCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
+pub type UserRewindHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
+
 pub type UserHoverHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 pub struct UserBubbleRenderContext<'a> {
@@ -26,6 +28,7 @@ pub struct UserBubbleRenderContext<'a> {
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub on_hover: Option<UserHoverHandler>,
     pub on_copy: Option<UserCopyHandler>,
+    pub on_rewind: Option<UserRewindHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
 }
 
@@ -144,11 +147,14 @@ pub fn render_user_bubble(
         .child(bubble);
 
     let has_copy = !row.text.is_empty();
+    let has_rewind = ctx.on_rewind.is_some();
     let timestamp = format_exact_timestamp(row.created_at_ms, ctx.now_ms);
     let show_actions = ctx.show_actions;
     let on_copy = ctx.on_copy.clone();
+    let on_rewind = ctx.on_rewind.clone();
+    let turn = row.turn;
 
-    if has_copy || timestamp.is_some() {
+    if has_copy || has_rewind || timestamp.is_some() {
         if let Some(on_hover) = ctx.on_hover.clone() {
             column = column.on_hover(move |hovered, window, cx| {
                 on_hover(*hovered, window, cx);
@@ -156,6 +162,7 @@ pub fn render_user_bubble(
         }
 
         let copy_tooltip = tr!(cx, "chat.copy");
+        let rewind_tooltip = tr!(cx, "chat.rewind");
 
         let action_row = div()
             .flex()
@@ -198,6 +205,37 @@ pub fn render_user_bubble(
                         );
                     }
 
+                    if let Some(handler) = on_rewind.clone() {
+                        let btn_group = SharedString::from(format!("{row_key}-rewind-btn"));
+
+                        let rewind_button = div()
+                            .id(SharedString::from(format!("{row_key}-rewind")))
+                            .debug_selector(move || format!("user-rewind:turn-{turn}"))
+                            .group(btn_group.clone())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .rounded(px(6.0))
+                            .opacity(0.55)
+                            .hover(move |s| s.bg(hover_bg).opacity(1.0))
+                            .cursor_pointer()
+                            .tooltip(tooltip_text(rewind_tooltip.clone()))
+                            .on_click(move |_event: &ClickEvent, window, cx| {
+                                handler(turn, window, cx);
+                            })
+                            .child(
+                                svg()
+                                    .path(IconName::RotateCcw.path())
+                                    .size(px(13.5))
+                                    .flex_shrink_0()
+                                    .text_color(fg_muted)
+                                    .group_hover(btn_group, move |s| s.text_color(hover_fg)),
+                            );
+
+                        actions = actions.child(rewind_button);
+                    }
+
                     if has_copy {
                         let btn_group = SharedString::from(format!("{row_key}-copy-btn"));
 
@@ -212,7 +250,7 @@ pub fn render_user_bubble(
                             .opacity(0.55)
                             .hover(move |s| s.bg(hover_bg).opacity(1.0))
                             .cursor_pointer()
-                            .tooltip(tooltip_text(copy_tooltip))
+                            .tooltip(tooltip_text(copy_tooltip.clone()))
                             .child(
                                 svg()
                                     .path(IconName::Copy.path())
@@ -222,7 +260,7 @@ pub fn render_user_bubble(
                                     .group_hover(btn_group, move |s| s.text_color(hover_fg)),
                             );
 
-                        if let Some(handler) = on_copy {
+                        if let Some(handler) = on_copy.clone() {
                             copy_button =
                                 copy_button.on_click(move |_event: &ClickEvent, window, cx| {
                                     handler(copy_text.clone(), window, cx);

@@ -1464,6 +1464,7 @@ pub fn build_claude_cli_args(
         "--input-format".to_string(),
         "stream-json".to_string(),
         "--include-partial-messages".to_string(),
+        "--replay-user-messages".to_string(),
         "--permission-prompt-tool=stdio".to_string(),
         "--permission-mode".to_string(),
         permission_mode.to_string(),
@@ -1492,6 +1493,16 @@ pub fn build_claude_cli_args(
             args.push(source_session_id.to_string());
             args.push("--fork-session".to_string());
         }
+        ClaudeStartMode::ResumeAt {
+            source_session_id,
+            resume_session_at,
+        } => {
+            args.push("--resume".to_string());
+            args.push(source_session_id.to_string());
+            args.push("--resume-session-at".to_string());
+            args.push(resume_session_at.to_string());
+            args.push("--fork-session".to_string());
+        }
     }
 
     for extra in extra_args {
@@ -1504,9 +1515,19 @@ pub fn build_claude_cli_args(
 }
 
 pub enum ClaudeStartMode<'a> {
-    New { session_id: &'a str },
-    Resume { session_id: &'a str },
-    Fork { source_session_id: &'a str },
+    New {
+        session_id: &'a str,
+    },
+    Resume {
+        session_id: &'a str,
+    },
+    Fork {
+        source_session_id: &'a str,
+    },
+    ResumeAt {
+        source_session_id: &'a str,
+        resume_session_at: &'a str,
+    },
 }
 
 pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {

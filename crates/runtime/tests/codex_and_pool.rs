@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
-    ChatPhase, QueuePauseReason, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+    ChatPhase, QueuePauseReason, RewindScope, ToolCallStatus, ToolDiffChangeKind, TranscriptItem,
+    TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
@@ -20,7 +21,7 @@ use nmt_runtime::agent_client::{
 };
 use nmt_runtime::app_runtime::{
     AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
-    ResumeChatRequest,
+    ResumeChatRequest, RewindRuntimeRequest,
 };
 use nmt_runtime::codex::{
     CodexClient, CodexPoolKey, CodexProcessPool, CodexServerConfig, CodexServerConnector,
@@ -57,6 +58,9 @@ struct FakeCodexState {
     turn_interrupt_waiters: Mutex<HashMap<String, oneshot::Sender<()>>>,
     controls: Mutex<Vec<FakeCodexServerControl>>,
     threads: Mutex<Vec<Value>>,
+    reject_thread_revert: Mutex<bool>,
+    revert_requests: Mutex<Vec<(String, String)>>,
+    rollback_requests: Mutex<Vec<(String, usize)>>,
 }
 
 impl FakeCodexState {
@@ -75,6 +79,9 @@ impl FakeCodexState {
             turn_interrupt_waiters: Mutex::new(HashMap::new()),
             controls: Mutex::new(Vec::new()),
             threads: Mutex::new(Vec::new()),
+            reject_thread_revert: Mutex::new(false),
+            revert_requests: Mutex::new(Vec::new()),
+            rollback_requests: Mutex::new(Vec::new()),
         })
     }
 
@@ -366,6 +373,53 @@ fn spawn_fake_codex_server<R, W>(
                                 "sandbox": { "type": "workspaceWrite" }
                             }),
                         );
+                    }
+                }
+                "thread/revert" => {
+                    let thread_id = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    let before_turn_id = params
+                        .get("beforeTurnId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    state
+                        .revert_requests
+                        .lock()
+                        .push((thread_id, before_turn_id));
+
+                    if let Some(req_id) = id {
+                        if *state.reject_thread_revert.lock() {
+                            send_rpc_err(
+                                &out_tx,
+                                req_id,
+                                -32600,
+                                "Invalid request: unknown variant thread/revert",
+                            );
+                        } else {
+                            send_rpc_ok(&out_tx, req_id, json!({}));
+                        }
+                    }
+                }
+                "thread/rollback" => {
+                    let thread_id = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+
+                    let num_turns =
+                        params.get("numTurns").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+                    state.rollback_requests.lock().push((thread_id, num_turns));
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({}));
                     }
                 }
                 "thread/list" => {
@@ -2145,4 +2199,125 @@ async fn wait_for_url(chat: &Arc<ActiveChat>) -> String {
     }
 
     panic!("timed out waiting for pending url prompt");
+}
+
+#[tokio::test]
+async fn codex_native_rewind_uses_thread_revert_and_falls_back_to_rollback() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_codex_provider("codex", "/tmp/codex-home", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: provider.clone(),
+            cwd,
+            title: Some("Codex Rewind".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create codex chat");
+
+    let chat_id = chat.chat_id();
+    let thread_id = chat.external_chat_id();
+
+    let (snap0, _) = chat.attach(None);
+
+    let caps = snap0
+        .slots
+        .rewind_capabilities
+        .expect("Codex rewind capabilities exposed");
+
+    assert!(caps.conversation);
+    assert!(!caps.files);
+
+    for (prompt, turns) in [("codex_turn_one", 1), ("codex_turn_two", 2)] {
+        runtime
+            .submit_prompt(&chat_id, prompt.to_string(), Vec::new(), Vec::new())
+            .expect("submit codex prompt");
+
+        wait_for_turns(&chat, turns, Duration::from_secs(5)).await;
+        wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+    }
+
+    // Codex rejects file rewind cleanly.
+    let files_err = runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat_id.clone(),
+            provider: provider.clone(),
+            target_turn: 2,
+            scope: RewindScope::FilesOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await;
+
+    assert!(files_err.is_err());
+
+    // Modern Codex server uses thread/revert with beforeTurnId.
+    let outcome = runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat_id.clone(),
+            provider: provider.clone(),
+            target_turn: 2,
+            scope: RewindScope::ConversationOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("codex thread/revert");
+
+    assert_eq!(
+        outcome.restored_prompt.as_ref().map(|d| d.text.as_str()),
+        Some("codex_turn_two")
+    );
+    assert_eq!(
+        *state.revert_requests.lock(),
+        vec![(thread_id.as_str().to_string(), "turn-2".to_string())]
+    );
+    assert!(state.rollback_requests.lock().is_empty());
+    assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
+
+    // Send a replacement Turn 2, then simulate an older Codex server lacking thread/revert.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "codex_turn_two_retry".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit retry turn 2");
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    *state.reject_thread_revert.lock() = true;
+
+    let fallback = runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat_id.clone(),
+            provider,
+            target_turn: 2,
+            scope: RewindScope::ConversationOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("codex thread/rollback fallback");
+
+    assert_eq!(
+        fallback.restored_prompt.as_ref().map(|d| d.text.as_str()),
+        Some("codex_turn_two_retry")
+    );
+    assert_eq!(
+        *state.rollback_requests.lock(),
+        vec![(thread_id.as_str().to_string(), 1)]
+    );
+    assert!(chat.attach(None).0.items.iter().all(|item| item.turn() < 2));
+
+    runtime.shutdown().await;
 }

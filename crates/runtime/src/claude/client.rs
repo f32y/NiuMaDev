@@ -21,7 +21,8 @@ use crate::active_chat::now_ms;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, ToolCallUpdateData, UrlDecision,
+    QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
+    UrlDecision,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -45,6 +46,7 @@ use crate::stdio_transport::{
 };
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CLAUDE_FILE_CHECKPOINTING_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
 
 #[derive(Clone, Debug)]
 pub struct ClaudeLaunchConfig {
@@ -109,6 +111,15 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
                 &launch.unset_env,
                 launch.config_dir.as_deref(),
             );
+
+            if !env.contains_key(CLAUDE_FILE_CHECKPOINTING_ENV)
+                && !launch
+                    .unset_env
+                    .iter()
+                    .any(|key| key == CLAUDE_FILE_CHECKPOINTING_ENV)
+            {
+                env.insert(CLAUDE_FILE_CHECKPOINTING_ENV.to_string(), "1".to_string());
+            }
 
             let command_name = if launch.binary_path.trim().is_empty() {
                 "claude"
@@ -539,6 +550,8 @@ impl AgentClient for ClaudeClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: false,
+                    supports_rewind_conversation: true,
+                    supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
                 },
             })
@@ -846,6 +859,121 @@ impl AgentClient for ClaudeClient {
                     "Unsupported Claude config option: {other}"
                 ))),
             }
+        })
+    }
+
+    fn rewind_chat(
+        &self,
+        request: RewindChatRequest,
+    ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
+        Box::pin(async move {
+            let _guard = self.config_mutation_lock.lock().await;
+
+            {
+                let core = self.core.lock();
+
+                if core.closed {
+                    return Err(RuntimeError::not_ready("Claude client is closed"));
+                }
+
+                if core.active_turn.is_some() {
+                    return Err(RuntimeError::busy("Cannot rewind while a turn is running"));
+                }
+            }
+
+            let mut outcome = RewindChatOutcome::default();
+
+            if request.scope.includes_files() {
+                let user_msg_id = request
+                    .target_user_message_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .ok_or_else(|| {
+                        RuntimeError::invalid_request(
+                            "This turn does not have a Claude file checkpoint available",
+                        )
+                    })?;
+
+                let response = self
+                    .send_control_request(json!({
+                        "subtype": "rewind_files",
+                        "user_message_id": user_msg_id,
+                        "dry_run": false,
+                    }))
+                    .await?;
+
+                if response.get("canRewind").and_then(Value::as_bool) == Some(false) {
+                    let reason = response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                        .unwrap_or("Claude cannot rewind files to this turn");
+
+                    return Err(RuntimeError::internal(reason));
+                }
+
+                outcome.files_changed =
+                    response
+                        .get("filesChanged")
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        });
+
+                outcome.insertions = response.get("insertions").and_then(Value::as_u64);
+                outcome.deletions = response.get("deletions").and_then(Value::as_u64);
+            }
+
+            if request.scope.includes_conversation() {
+                let started = if request.target_turn <= 1 {
+                    let session_id = Uuid::new_v4().to_string();
+
+                    self.core.lock().session_id = session_id.clone();
+
+                    self.start_session_process(
+                        ClaudeStartMode::New {
+                            session_id: &session_id,
+                        },
+                        request.cwd,
+                        request.mcp_servers,
+                    )
+                    .await?
+                } else {
+                    let prev_assistant_id = request
+                        .previous_assistant_message_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                        .ok_or_else(|| {
+                            RuntimeError::invalid_request(
+                                "This turn does not have a preceding Claude message checkpoint",
+                            )
+                        })?;
+
+                    self.core.lock().session_id.clear();
+
+                    self.start_session_process(
+                        ClaudeStartMode::ResumeAt {
+                            source_session_id: request.external_chat_id.as_str(),
+                            resume_session_at: prev_assistant_id,
+                        },
+                        request.cwd,
+                        request.mcp_servers,
+                    )
+                    .await?
+                };
+
+                outcome.new_external_chat_id = Some(started.external_chat_id);
+                outcome.config_options = Some(started.config_options);
+                outcome.commands = Some(started.commands);
+            }
+
+            Ok(outcome)
         })
     }
 
@@ -1706,6 +1834,18 @@ fn handle_assistant_message(
         return;
     }
 
+    if let Some(uuid) = message
+        .get("uuid")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    {
+        let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+            kind: TurnCheckpointKind::AssistantMessage,
+            id: uuid.to_string(),
+        });
+    }
+
     if let Some(err_str) = message.get("error").and_then(Value::as_str)
         && is_claude_auth_error(err_str)
     {
@@ -1851,12 +1991,29 @@ fn handle_user_message(
     }
 
     let tool_use_result = message.get("tool_use_result");
+    let content_val = message.get("message").and_then(|msg| msg.get("content"));
 
-    let Some(content) = message
-        .get("message")
-        .and_then(|msg| msg.get("content"))
-        .and_then(Value::as_array)
-    else {
+    let has_tool_result = content_val.and_then(Value::as_array).is_some_and(|blocks| {
+        blocks
+            .iter()
+            .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+    });
+
+    if !has_tool_result
+        && tool_use_result.is_none_or(Value::is_null)
+        && let Some(uuid) = message
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    {
+        let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+            kind: TurnCheckpointKind::UserMessage,
+            id: uuid.to_string(),
+        });
+    }
+
+    let Some(content) = content_val.and_then(Value::as_array) else {
         return;
     };
 

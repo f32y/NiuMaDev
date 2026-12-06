@@ -15,7 +15,8 @@ use tokio::task::JoinHandle;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, ToolCallUpdateData, UrlDecision,
+    QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
+    UrlDecision,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -62,6 +63,7 @@ pub struct CodexClient {
     server: Arc<CodexSharedServer>,
     subscriber_id: u64,
     state: Arc<Mutex<CodexClientState>>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
     config_mutation_lock: AsyncMutex<()>,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -97,13 +99,14 @@ impl CodexClient {
             Arc::clone(&server),
             Arc::clone(&state),
             server_rx,
-            events_tx,
+            events_tx.clone(),
         );
 
         let client = Arc::new(Self {
             server,
             subscriber_id,
             state,
+            events_tx,
             config_mutation_lock: AsyncMutex::new(()),
             pump_handle: Mutex::new(Some(pump_handle)),
         });
@@ -527,6 +530,8 @@ impl AgentClient for CodexClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: true,
+                    supports_rewind_conversation: true,
+                    supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
                 },
             })
@@ -850,6 +855,13 @@ impl AgentClient for CodexClient {
                         .or_else(|| response.get("turnId").and_then(Value::as_str))
                         .map(str::to_string);
 
+                    if let Some(ref tid) = resp_turn_id {
+                        let _ = self.events_tx.send(ClientEvent::TurnCheckpointRecorded {
+                            kind: TurnCheckpointKind::RemoteTurn,
+                            id: tid.clone(),
+                        });
+                    }
+
                     let immediate_interrupt = {
                         let mut guard = self.state.lock();
 
@@ -1012,6 +1024,69 @@ impl AgentClient for CodexClient {
                     "Unsupported Codex config option '{other}'"
                 ))),
             }
+        })
+    }
+
+    fn rewind_chat(
+        &self,
+        request: RewindChatRequest,
+    ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            if request.scope.includes_files() {
+                return Err(RuntimeError::invalid_request(
+                    "Codex does not support native file rewind",
+                ));
+            }
+
+            if self.state.lock().active_turn.is_some() {
+                return Err(RuntimeError::busy("Cannot rewind while a turn is running"));
+            }
+
+            let _mutation_guard = self.config_mutation_lock.lock().await;
+            let thread_id = request.external_chat_id.as_str().to_string();
+
+            if let Some(before_turn_id) = request
+                .target_remote_turn_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+            {
+                let revert_result = self
+                    .server
+                    .request(
+                        "thread/revert",
+                        json!({
+                            "threadId": thread_id,
+                            "beforeTurnId": before_turn_id,
+                        }),
+                    )
+                    .await;
+
+                match revert_result {
+                    Ok(_) => return Ok(RewindChatOutcome::default()),
+                    Err(error) if is_codex_method_unavailable(&error) => {}
+                    Err(error) => return Err(map_codex_error(error)),
+                }
+            }
+
+            if request.turns_to_rollback == 0 {
+                return Err(RuntimeError::invalid_request("No Codex turns to roll back"));
+            }
+
+            self.server
+                .request(
+                    "thread/rollback",
+                    json!({
+                        "threadId": thread_id,
+                        "numTurns": request.turns_to_rollback,
+                    }),
+                )
+                .await
+                .map_err(map_codex_error)?;
+
+            Ok(RewindChatOutcome::default())
         })
     }
 
@@ -1238,6 +1313,13 @@ fn handle_notification(
                 .and_then(|val| val.get("id"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
+
+            if let Some(ref tid) = turn_id {
+                let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+                    kind: TurnCheckpointKind::RemoteTurn,
+                    id: tid.clone(),
+                });
+            }
 
             let interrupt_target = {
                 let mut guard = state.lock();
@@ -1565,6 +1647,16 @@ fn map_codex_error(error: RuntimeError) -> RuntimeError {
     } else {
         error
     }
+}
+
+fn is_codex_method_unavailable(error: &RuntimeError) -> bool {
+    let lower = error.to_string().to_ascii_lowercase();
+
+    lower.contains("method not found")
+        || lower.contains("unknown variant")
+        || lower.contains("unknown method")
+        || lower.contains("-32601")
+        || (lower.contains("-32600") && lower.contains("thread/revert"))
 }
 
 fn map_codex_resume_error(thread_id: &str, error: RuntimeError) -> RuntimeError {

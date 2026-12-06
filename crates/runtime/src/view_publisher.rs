@@ -194,6 +194,24 @@ impl ViewPublisher {
         });
     }
 
+    pub fn truncate_from(&mut self, from_index: usize) -> usize {
+        if from_index >= self.items.len() {
+            return 0;
+        }
+
+        let delete_count = self.items.len() - from_index;
+
+        self.items.truncate(from_index);
+
+        self.enqueue_op(ViewOp::SpliceItems {
+            from_index,
+            delete_count,
+            items: Vec::new(),
+        });
+
+        delete_count
+    }
+
     pub fn append_text(&mut self, index: usize, item_id: &TranscriptItemId, delta: &str) {
         if delta.is_empty() || index >= self.items.len() {
             return;
@@ -410,6 +428,9 @@ fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) -> bool {
         }
         ViewSlotPatch::CanBackgroundTools(value) => {
             update_field(&mut slots.can_background_tools, Some(*value))
+        }
+        ViewSlotPatch::RewindCapabilities(value) => {
+            update_field(&mut slots.rewind_capabilities, Some(*value))
         }
     }
 }

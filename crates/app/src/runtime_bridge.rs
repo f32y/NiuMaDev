@@ -12,7 +12,7 @@ use gpui::{App, AsyncApp};
 use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, ViewCursor, ViewSlots,
+    FileReference, RewindCapabilities, RewindScope, ViewCursor, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, WorkspaceId};
 use nmt_protocol::provider::{
@@ -27,11 +27,11 @@ use nmt_protocol::trust::{
     WorkspaceTrustPrepareResult,
 };
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig, WorkspaceGitBranch};
-use nmt_runtime::active_chat::ActiveChat;
+use nmt_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::app_runtime::{
-    AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, default_builtin_providers,
-    fork_local_chat_in_db,
+    AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
+    default_builtin_providers, fork_local_chat_in_db,
 };
 use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
@@ -1063,6 +1063,9 @@ impl RuntimeBridge {
                 title: record.title,
                 plan: record.plan,
                 usage: record.usage,
+                rewind_capabilities: Some(RewindCapabilities::for_provider_kind(
+                    record.provider_kind,
+                )),
                 ..ViewSlots::default()
             },
         };
@@ -1202,6 +1205,52 @@ impl RuntimeBridge {
             let outcome = match tokio_task.await {
                 Ok(result) => result,
                 Err(err) => Err(format!("Cancel task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rewind_chat(
+        &self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        provider: ProviderConfig,
+        target_turn: u32,
+        scope: RewindScope,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<RewindRuntimeOutcome, String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Err("Runtime is still starting".to_string());
+            };
+
+            let mcp_servers = runtime
+                .effective_mcp_servers(&workspace_id)
+                .unwrap_or_default();
+
+            runtime
+                .rewind_chat(RewindRuntimeRequest {
+                    chat_id,
+                    provider,
+                    target_turn,
+                    scope,
+                    mcp_servers,
+                    allow_html_file_read: false,
+                })
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Rewind task failed: {err}")),
             };
 
             on_result(outcome, cx);

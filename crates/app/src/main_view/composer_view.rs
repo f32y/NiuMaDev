@@ -28,6 +28,7 @@ use nmt_protocol::state::{
     SendShortcut,
 };
 use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_runtime::active_chat::RewoundPromptDraft;
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::provider_ops::is_chat_phase_working;
 use nmt_storage::blob_store::{
@@ -332,6 +333,43 @@ impl ComposerView {
 
     pub fn input_focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.focus_handle(cx)
+    }
+
+    pub fn load_rewound_draft(
+        &mut self,
+        draft: &RewoundPromptDraft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input.update(cx, |input, cx| {
+            input.set_text(&draft.text, window, cx);
+        });
+
+        self.references = draft.references.clone();
+
+        self.attachments.clear();
+
+        let blobs = self.bridge.blob_store();
+
+        for blob_ref in &draft.attachments {
+            if let Some(stored) = blobs.get(&blob_ref.blob_id) {
+                let format =
+                    image_format_from_media_type(&blob_ref.media_type).unwrap_or(ImageFormat::Png);
+
+                let preview = Arc::new(Image::from_bytes(format, stored.bytes));
+
+                self.attachments.push(DraftAttachment {
+                    blob: blob_ref.clone(),
+                    preview,
+                    label: SharedString::from("image"),
+                });
+            }
+        }
+
+        self.refresh_completion_trigger(cx);
+        self.report_height_if_changed(cx);
+
+        cx.notify();
     }
 
     #[cfg(test)]

@@ -4545,6 +4545,8 @@ impl AgentClient for RecordingPrestartClient {
                     supports_resume: false,
                     supports_fork: false,
                     supports_list: false,
+                    supports_rewind_conversation: false,
+                    supports_rewind_files: false,
                     steering_mode: None,
                 },
             })
@@ -5936,4 +5938,473 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
             .contains("Second turn deep dive excluded")
     );
     assert!(submissions[0].text.ends_with("Try Option B instead"));
+}
+
+#[gpui::test]
+async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills_composer(
+    cx: &mut TestAppContext,
+) {
+    use nmt_protocol::chat::RewindScope;
+    use nmt_runtime::agent_client::{RewindChatOutcome, RewindChatRequest};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::time::sleep;
+
+    struct MockRewindClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        rewinds: Arc<Mutex<Vec<RewindChatRequest>>>,
+        supports_rewind: bool,
+    }
+
+    impl AgentClient for MockRewindClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            let supports_rewind = self.supports_rewind;
+
+            Box::pin(async move {
+                Ok(InitializeOutcome {
+                    agent_name: Some("MockRewind".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                    capabilities: ClientCapabilities {
+                        supports_images: true,
+                        supports_rewind_conversation: supports_rewind,
+                        supports_rewind_files: supports_rewind,
+                        ..ClientCapabilities::default()
+                    },
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-rewind-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("ok: {}", submission.text),
+                });
+
+                sleep(Duration::from_millis(15)).await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn rewind_chat(
+            &self,
+            request: RewindChatRequest,
+        ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
+            self.rewinds.lock().push(request);
+
+            Box::pin(async { Ok(RewindChatOutcome::default()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct MockRewindFactory {
+        rewinds: Arc<Mutex<Vec<RewindChatRequest>>>,
+    }
+
+    impl AgentClientFactory for MockRewindFactory {
+        fn spawn_client(
+            &self,
+            request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            let rewinds = Arc::clone(&self.rewinds);
+            let supports_rewind = request.provider.kind() == ProviderKind::Claude;
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(MockRewindClient {
+                    events_tx: tx,
+                    rewinds,
+                    supports_rewind,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let rewinds = Arc::new(Mutex::new(Vec::new()));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(MockRewindFactory {
+        rewinds: Arc::clone(&rewinds),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let workspace = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("Rewind WS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let providers = store.read_with(visual_cx, |s, _| s.providers().to_vec());
+
+    let claude_provider = providers
+        .iter()
+        .find(|p| p.kind() == ProviderKind::Claude)
+        .cloned()
+        .expect("builtin claude provider");
+
+    let acp_provider = providers
+        .iter()
+        .find(|p| p.kind() == ProviderKind::Antigravity)
+        .cloned()
+        .expect("builtin antigravity provider");
+
+    let acp_chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(workspace.id.clone()),
+            Some(acp_provider.id.clone()),
+            Some("ACP No Rewind".to_string()),
+            cx,
+        )
+        .expect("create acp chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (acp_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("acp active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    // 1. Run 1 turn on ACP/Antigravity chat and verify Rewind button stays hidden on hover.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("No native rewind here", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let footers = acp_view.read_with(visual_cx, |pane, _| {
+            pane.rows()
+                .iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+        });
+
+        if footers >= 1 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let acp_user_key = acp_view.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(u) if u.turn == 1 => Some(u.key.clone()),
+                _ => None,
+            })
+            .expect("acp turn 1 user row")
+    });
+
+    acp_view.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            acp_user_key.clone(),
+            MessageActionTarget::User(acp_user_key.clone()),
+            true,
+            cx,
+        );
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("user-rewind:turn-1").is_none(),
+        "ACP chat must hide Rewind button"
+    );
+
+    let _ = acp_chat;
+
+    // 2. Create Claude chat, run 2 real turns, hover Turn 2 user bubble, pick scope, and rewind.
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(workspace.id.clone()),
+            Some(claude_provider.id.clone()),
+            Some("Rewind UI Chat".to_string()),
+            cx,
+        )
+        .expect("create claude chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("claude active chat view")
+    });
+
+    for (expected_footers, prompt) in [
+        (1usize, "First prompt stays"),
+        (2usize, "Second prompt to edit"),
+    ] {
+        composer.update_in(visual_cx, |composer, window, cx| {
+            composer.set_draft_text(prompt, window, cx);
+            composer.submit_current(window, cx);
+        });
+
+        for _ in 0..120 {
+            visual_cx.run_until_parked();
+
+            let footers = chat_view.read_with(visual_cx, |pane, _| {
+                pane.rows()
+                    .iter()
+                    .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                    .count()
+            });
+
+            if footers >= expected_footers {
+                break;
+            }
+
+            visual_cx
+                .background_executor
+                .timer(Duration::from_millis(15))
+                .await;
+        }
+    }
+
+    let turn_2_user_key = chat_view.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(u) if u.turn == 2 => Some(u.key.clone()),
+                _ => None,
+            })
+            .expect("claude turn 2 user row")
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            turn_2_user_key.clone(),
+            MessageActionTarget::User(turn_2_user_key.clone()),
+            true,
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("user-rewind:turn-2").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+
+    let rewind_btn = visual_cx
+        .debug_bounds("user-rewind:turn-2")
+        .expect("rewind button bounds on Claude user bubble");
+
+    visual_cx.simulate_click(rewind_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let conv_only_bounds = visual_cx
+        .debug_bounds("rewind-scope:conversation")
+        .expect("conversation-only scope option");
+
+    visual_cx.simulate_click(conv_only_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let confirm_bounds = visual_cx
+        .debug_bounds("confirm-ok:confirm-rewind-turn")
+        .expect("rewind confirm button");
+
+    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if !rewinds.lock().is_empty()
+            && chat_view.read_with(visual_cx, |pane, _| {
+                !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() < 2)
+            })
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(16))
+            .await;
+    }
+
+    let _ = chat;
+    let captured_rewinds = rewinds.lock().clone();
+
+    assert_eq!(captured_rewinds.len(), 1);
+    assert_eq!(captured_rewinds[0].target_turn, 2);
+    assert_eq!(captured_rewinds[0].scope, RewindScope::ConversationOnly);
+
+    assert!(
+        chat_view.read_with(visual_cx, |pane, _| {
+            !pane.items().is_empty() && pane.items().iter().all(|item| item.turn() < 2)
+        }),
+        "chat view must truncate turn 2 items after rewind"
+    );
+
+    let composer_text = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .composer_view()
+            .read(cx)
+            .draft_text(cx)
+    });
+
+    assert_eq!(
+        composer_text, "Second prompt to edit",
+        "rewound prompt must be restored to composer"
+    );
 }

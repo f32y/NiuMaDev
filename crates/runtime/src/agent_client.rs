@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use nmt_protocol::chat::{
     BackgroundTask, ChatConfigOption, ContextUsage, FileReference, PermissionPrompt, PlanStep,
-    QuestionPrompt, SlashCommand, SteeringMode, SubagentSummary, ToolCallKind, ToolCallStatus,
-    ToolDiff, ToolLocation, UrlPrompt,
+    QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode, SubagentSummary,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmt_protocol::id::{ExternalChatId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
@@ -24,7 +24,48 @@ pub struct ClientCapabilities {
     pub supports_resume: bool,
     pub supports_fork: bool,
     pub supports_list: bool,
+    pub supports_rewind_conversation: bool,
+    pub supports_rewind_files: bool,
     pub steering_mode: Option<SteeringMode>,
+}
+
+impl ClientCapabilities {
+    pub fn rewind_capabilities(&self) -> RewindCapabilities {
+        RewindCapabilities {
+            conversation: self.supports_rewind_conversation,
+            files: self.supports_rewind_files,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnCheckpointKind {
+    UserMessage,
+    AssistantMessage,
+    RemoteTurn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindChatRequest {
+    pub external_chat_id: ExternalChatId,
+    pub cwd: String,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub scope: RewindScope,
+    pub target_turn: u32,
+    pub turns_to_rollback: usize,
+    pub target_user_message_id: Option<String>,
+    pub previous_assistant_message_id: Option<String>,
+    pub target_remote_turn_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewindChatOutcome {
+    pub new_external_chat_id: Option<ExternalChatId>,
+    pub config_options: Option<Vec<ChatConfigOption>>,
+    pub commands: Option<Vec<SlashCommand>>,
+    pub files_changed: Option<Vec<String>>,
+    pub insertions: Option<u64>,
+    pub deletions: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +192,10 @@ pub enum ClientEvent {
     UrlCompleted {
         elicitation_id: String,
     },
+    TurnCheckpointRecorded {
+        kind: TurnCheckpointKind,
+        id: String,
+    },
     Disconnected {
         reason: String,
     },
@@ -215,6 +260,17 @@ pub trait AgentClient: Send + Sync {
         config_id: String,
         value: String,
     ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>>;
+
+    fn rewind_chat(
+        &self,
+        _request: RewindChatRequest,
+    ) -> BoxFuture<'_, Result<RewindChatOutcome, RuntimeError>> {
+        Box::pin(async move {
+            Err(RuntimeError::invalid_request(
+                "Native rewind is not supported by this provider",
+            ))
+        })
+    }
 
     fn close(&self) -> BoxFuture<'_, ()>;
 }

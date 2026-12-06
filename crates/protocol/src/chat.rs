@@ -5,6 +5,7 @@ use crate::id::{
     BackgroundTaskId, BlobId, ChatId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
     is_valid_sha256_hex,
 };
+use crate::provider::ProviderKind;
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 pub const HTML_RENDER_MIN_HEIGHT: u32 = 80;
@@ -857,6 +858,73 @@ pub enum SteeringMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindCapabilities {
+    #[serde(default)]
+    pub conversation: bool,
+    #[serde(default)]
+    pub files: bool,
+}
+
+impl RewindCapabilities {
+    pub const fn any(self) -> bool {
+        self.conversation || self.files
+    }
+
+    pub const fn for_provider_kind(kind: ProviderKind) -> Self {
+        match kind {
+            ProviderKind::Claude => Self {
+                conversation: true,
+                files: true,
+            },
+            ProviderKind::Codex => Self {
+                conversation: true,
+                files: false,
+            },
+            ProviderKind::Acp | ProviderKind::Antigravity | ProviderKind::Dsh => Self {
+                conversation: false,
+                files: false,
+            },
+        }
+    }
+
+    pub const fn default_scope(self) -> Option<RewindScope> {
+        match (self.conversation, self.files) {
+            (true, true) => Some(RewindScope::ConversationAndFiles),
+            (true, false) => Some(RewindScope::ConversationOnly),
+            (false, true) => Some(RewindScope::FilesOnly),
+            (false, false) => None,
+        }
+    }
+
+    pub const fn supports_scope(self, scope: RewindScope) -> bool {
+        match scope {
+            RewindScope::ConversationOnly => self.conversation,
+            RewindScope::FilesOnly => self.files,
+            RewindScope::ConversationAndFiles => self.conversation && self.files,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindScope {
+    ConversationOnly,
+    FilesOnly,
+    ConversationAndFiles,
+}
+
+impl RewindScope {
+    pub const fn includes_conversation(self) -> bool {
+        matches!(self, Self::ConversationOnly | Self::ConversationAndFiles)
+    }
+
+    pub const fn includes_files(self) -> bool {
+        matches!(self, Self::FilesOnly | Self::ConversationAndFiles)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatPhase {
     #[default]
@@ -909,6 +977,8 @@ pub struct ViewSlots {
     pub background_tasks: Option<Vec<BackgroundTask>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_background_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind_capabilities: Option<RewindCapabilities>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,6 +1022,7 @@ pub enum ViewSlotPatch {
     Subagents(Vec<SubagentSummary>),
     BackgroundTasks(Vec<BackgroundTask>),
     CanBackgroundTools(bool),
+    RewindCapabilities(RewindCapabilities),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

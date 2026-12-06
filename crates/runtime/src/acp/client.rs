@@ -390,6 +390,8 @@ impl AgentClient for AcpClient {
                 supports_resume: agent_caps.session_capabilities.resume.is_some(),
                 supports_fork: agent_caps.session_capabilities.fork.is_some(),
                 supports_list: agent_caps.session_capabilities.list.is_some(),
+                supports_rewind_conversation: false,
+                supports_rewind_files: false,
                 steering_mode: Some(SteeringMode::CancelRestart),
             };
 

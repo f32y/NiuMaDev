@@ -17,8 +17,8 @@ use gpui::{
 };
 use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
-    FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, SubagentStatus,
-    TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities,
+    SubagentStatus, TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
     format_assistant_reply_preview,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
@@ -79,6 +79,12 @@ pub enum ChatViewEvent {
         turn: u32,
         preview: Option<SharedString>,
         is_latest_turn: bool,
+    },
+    RewindTurn {
+        chat_id: ChatId,
+        turn: u32,
+        preview: Option<SharedString>,
+        capabilities: RewindCapabilities,
     },
     LoadOlderHistory {
         chat_id: ChatId,
@@ -1638,6 +1644,21 @@ impl ChatView {
                             self.cursor.total_items = self.cursor.end_index;
                             summary.items_changed = true;
                             minimap_turns_dirty = true;
+                        } else if items.is_empty()
+                            && from_index.saturating_add(*delete_count) >= self.cursor.start_index
+                        {
+                            let overlap = from_index
+                                .saturating_add(*delete_count)
+                                .saturating_sub(self.cursor.start_index)
+                                .min(self.items.len());
+
+                            self.items.drain(0..overlap);
+
+                            self.cursor.start_index = *from_index;
+                            self.cursor.end_index = self.cursor.start_index + self.items.len();
+                            self.cursor.total_items = self.cursor.end_index;
+                            summary.items_changed = true;
+                            minimap_turns_dirty = true;
                         }
                     }
                     ViewOp::ReplaceSlot { slot } => {
@@ -1841,6 +1862,14 @@ impl ChatView {
             }
             ViewSlotPatch::CanBackgroundTools(can_bg) => {
                 self.slots.can_background_tools = Some(*can_bg);
+            }
+            ViewSlotPatch::RewindCapabilities(caps) => {
+                let next = Some(*caps);
+
+                if self.slots.rewind_capabilities != next {
+                    self.slots.rewind_capabilities = next;
+                    summary.items_changed = true;
+                }
             }
         }
     }
@@ -2180,6 +2209,39 @@ impl ChatView {
                     }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
                 });
 
+                let rewind_caps = self.slots.rewind_capabilities.unwrap_or_default();
+
+                let is_working = matches!(
+                    self.slots.phase,
+                    ChatPhase::Starting
+                        | ChatPhase::Replaying
+                        | ChatPhase::Prompting
+                        | ChatPhase::AwaitingPermission
+                        | ChatPhase::Cancelling
+                );
+
+                let on_rewind = (!is_working && rewind_caps.any()).then(|| {
+                    let entity_rewind = entity.clone();
+                    let chat_id = self.chat_id.clone();
+
+                    let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
+                        .map(SharedString::from);
+
+                    Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
+                        let chat_id = chat_id.clone();
+                        let preview = preview.clone();
+
+                        entity_rewind.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::RewindTurn {
+                                chat_id,
+                                turn,
+                                preview,
+                                capabilities: rewind_caps,
+                            });
+                        });
+                    }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                });
+
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: now_ms(),
                     show_actions,
@@ -2190,6 +2252,7 @@ impl ChatView {
                             cx.emit(ChatViewEvent::CopyText(text));
                         });
                     })),
+                    on_rewind,
                     on_open_image: Some(Rc::new(move |request, _window, cx| {
                         entity_image.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::OpenImageLightbox(request));

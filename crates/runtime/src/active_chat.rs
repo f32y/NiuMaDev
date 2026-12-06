@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,9 +9,9 @@ use nmt_protocol::chat::{
     ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
     NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
-    SlashCommand, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind,
-    ToolCallStatus, TranscriptItem, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem,
-    ViewSlotPatch, ViewSlots, extract_html_render_ref_from_tool_output,
+    RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary, ThoughtItem,
+    ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, TurnStatusItem,
+    UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
@@ -19,12 +19,14 @@ use nmt_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, ToolCallId, TranscriptItemId,
     WorkspaceId,
 };
+use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::ProviderKind;
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -32,13 +34,43 @@ use uuid::Uuid;
 
 use crate::agent_client::{
     ClientCapabilities, ClientEvent, PermissionDecision, PromptImagePayload, PromptOutcome,
-    PromptStopReason, PromptSubmission, QuestionDecision, SharedAgentClient, ToolCallUpdateData,
-    UrlDecision,
+    PromptStopReason, PromptSubmission, QuestionDecision, RewindChatRequest, SharedAgentClient,
+    ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
 };
 use crate::error::RuntimeError;
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
+
+pub const TURN_CHECKPOINTS_META_KEY: &str = "turn_checkpoints";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpointRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_turn_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewoundPromptDraft {
+    pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindRuntimeOutcome {
+    pub scope: RewindScope,
+    pub target_turn: u32,
+    pub restored_prompt: Option<RewoundPromptDraft>,
+    pub files_changed: Option<Vec<String>>,
+    pub insertions: Option<u64>,
+    pub deletions: Option<u64>,
+}
 
 struct PendingPermission {
     prompt: PermissionPrompt,
@@ -85,6 +117,7 @@ struct ChatCore {
     pending_urls: Vec<PendingUrl>,
     pending_handoff_text: Option<String>,
     handoff_in_flight: Option<String>,
+    turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
     driver_has_native_full_access: bool,
     full_access_active: bool,
     flush_scheduled: bool,
@@ -289,6 +322,16 @@ impl ActiveChat {
             &mut full_access_active,
         );
 
+        if initial_slots.rewind_capabilities.is_none() {
+            initial_slots.rewind_capabilities = Some(if client.is_some() {
+                capabilities.rewind_capabilities()
+            } else {
+                RewindCapabilities::for_provider_kind(record.provider_kind)
+            });
+        }
+
+        let turn_checkpoints = parse_turn_checkpoints(&record.backend_meta);
+
         let publisher = ViewPublisher::new(
             record.chat_id.clone(),
             initial_items,
@@ -321,6 +364,7 @@ impl ActiveChat {
             pending_urls: Vec::new(),
             pending_handoff_text: record.pending_handoff_text.clone(),
             handoff_in_flight: None,
+            turn_checkpoints,
             driver_has_native_full_access,
             full_access_active,
             flush_scheduled: false,
@@ -451,6 +495,11 @@ impl ActiveChat {
 
             core.publisher
                 .replace_slot(ViewSlotPatch::SupportsImages(capabilities.supports_images));
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::RewindCapabilities(
+                    capabilities.rewind_capabilities(),
+                ));
 
             if let Some(steering) = capabilities.steering_mode {
                 core.publisher
@@ -683,6 +732,198 @@ impl ActiveChat {
         core.publisher.flush();
 
         Ok(())
+    }
+
+    pub async fn rewind_to_turn(
+        &self,
+        target_turn: u32,
+        scope: RewindScope,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<RewindRuntimeOutcome, RuntimeError> {
+        let (client, request, restored_prompt) = {
+            let core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            if is_chat_phase_working(core.publisher.slots().phase) {
+                return Err(RuntimeError::busy("Cannot rewind while a turn is running"));
+            }
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is not running"));
+            };
+
+            let rewind_caps = core.capabilities.rewind_capabilities();
+
+            if !rewind_caps.supports_scope(scope) {
+                return Err(RuntimeError::invalid_request(
+                    "Selected rewind mode is not supported by this provider",
+                ));
+            }
+
+            let user_msg = core
+                .publisher
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    TranscriptItem::UserMessage(msg) if msg.turn == target_turn => Some(msg),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    RuntimeError::not_found(format!("Turn {target_turn} not found in chat"))
+                })?;
+
+            let restored_prompt = RewoundPromptDraft {
+                text: user_msg.text.clone(),
+                attachments: user_msg.attachments.clone(),
+                references: user_msg.references.clone().unwrap_or_default(),
+            };
+
+            let turns_to_rollback = core
+                .publisher
+                .items()
+                .iter()
+                .filter_map(|item| match item {
+                    TranscriptItem::UserMessage(msg) if msg.turn >= target_turn => Some(msg.turn),
+                    _ => None,
+                })
+                .collect::<HashSet<_>>()
+                .len();
+
+            let target_cp = core.turn_checkpoints.get(&target_turn);
+
+            let previous_assistant_message_id = core
+                .turn_checkpoints
+                .range(..target_turn)
+                .rev()
+                .find_map(|(_, cp)| cp.assistant_message_id.clone());
+
+            let req = RewindChatRequest {
+                external_chat_id: core.external_chat_id.clone(),
+                cwd: core.cwd.clone(),
+                mcp_servers,
+                scope,
+                target_turn,
+                turns_to_rollback,
+                target_user_message_id: target_cp.and_then(|cp| cp.user_message_id.clone()),
+                previous_assistant_message_id,
+                target_remote_turn_id: target_cp.and_then(|cp| cp.remote_turn_id.clone()),
+            };
+
+            (client, req, restored_prompt)
+        };
+
+        let client_outcome = client.rewind_chat(request).await?;
+
+        if scope.includes_conversation() {
+            let (chat_id, new_ext_id, remaining_items, checkpoints) = {
+                let mut core = self.core.lock();
+
+                let cut_index = core
+                    .publisher
+                    .items()
+                    .iter()
+                    .position(|item| item.turn() >= target_turn)
+                    .unwrap_or_else(|| core.publisher.items().len());
+
+                core.publisher.truncate_from(cut_index);
+                core.rebuild_indices_from_items();
+
+                core.active_assistant = None;
+                core.active_thought = None;
+                core.active_turn_started_at_ms = None;
+
+                core.subagents.retain(|_, sub| sub.turn < target_turn);
+
+                core.background_tasks
+                    .retain(|_, task| task.turn < target_turn);
+
+                core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
+
+                let subagents: Vec<SubagentSummary> = core.subagents.values().cloned().collect();
+
+                let bg_tasks: Vec<BackgroundTask> =
+                    core.background_tasks.values().cloned().collect();
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Subagents(subagents));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
+
+                core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+                core.publisher.replace_slot(ViewSlotPatch::Usage(None));
+                core.publisher.replace_slot(ViewSlotPatch::LastError(None));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+                if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
+                    core.external_chat_id = new_ext;
+                }
+
+                if let Some(mut options) = client_outcome.config_options.clone()
+                    && !options.is_empty()
+                {
+                    core.driver_has_native_full_access =
+                        config_options_have_native_full_access(&options);
+
+                    apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ConfigOptions(options));
+                }
+
+                if let Some(commands) = client_outcome.commands.clone()
+                    && !commands.is_empty()
+                {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Commands(commands));
+                }
+
+                core.flush_scheduled = false;
+
+                core.publisher.flush();
+
+                (
+                    core.chat_id.clone(),
+                    client_outcome.new_external_chat_id.clone(),
+                    core.publisher.items().to_vec(),
+                    core.turn_checkpoints.clone(),
+                )
+            };
+
+            let db = self.db.lock();
+            let _ = db.replace_transcript(&chat_id, &remaining_items);
+
+            if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
+                if let Some(new_ext) = new_ext_id {
+                    record.external_chat_id = new_ext;
+                }
+
+                write_turn_checkpoints(&mut record.backend_meta, &checkpoints);
+
+                record.usage = None;
+                record.plan = Vec::new();
+                record.updated_at_ms = now_ms();
+
+                let _ = db.upsert_chat(&record);
+            }
+        }
+
+        Ok(RewindRuntimeOutcome {
+            scope,
+            target_turn,
+            restored_prompt: scope.includes_conversation().then_some(restored_prompt),
+            files_changed: client_outcome.files_changed,
+            insertions: client_outcome.insertions,
+            deletions: client_outcome.deletions,
+        })
     }
 
     pub async fn set_mode(&self, mode_id: String) -> Result<(), RuntimeError> {
@@ -1471,6 +1712,34 @@ impl ActiveChat {
 
                     flush_immediately = true;
                 }
+                ClientEvent::TurnCheckpointRecorded { kind, id } => {
+                    let turn = core.turn_counter;
+
+                    if turn > 0 && !id.trim().is_empty() {
+                        let entry = core.turn_checkpoints.entry(turn).or_default();
+
+                        match kind {
+                            TurnCheckpointKind::UserMessage => {
+                                if entry.user_message_id.is_none() {
+                                    entry.user_message_id = Some(id);
+                                    checkpoint_needed = true;
+                                }
+                            }
+                            TurnCheckpointKind::AssistantMessage => {
+                                if entry.assistant_message_id.as_deref() != Some(id.as_str()) {
+                                    entry.assistant_message_id = Some(id);
+                                    checkpoint_needed = true;
+                                }
+                            }
+                            TurnCheckpointKind::RemoteTurn => {
+                                if entry.remote_turn_id.is_none() {
+                                    entry.remote_turn_id = Some(id);
+                                    checkpoint_needed = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 ClientEvent::Disconnected { reason } => {
                     core.cancel_all_pending_interactions();
                     core.finish_streaming_blocks();
@@ -1519,7 +1788,7 @@ impl ActiveChat {
     }
 
     pub fn checkpoint_to_storage(&self) {
-        let (chat_id, items, title, usage, plan) = {
+        let (chat_id, items, title, usage, plan, turn_checkpoints) = {
             let core = self.core.lock();
 
             (
@@ -1528,22 +1797,111 @@ impl ActiveChat {
                 core.publisher.slots().title.clone(),
                 core.publisher.slots().usage,
                 core.publisher.slots().plan.clone(),
+                core.turn_checkpoints.clone(),
             )
         };
 
         let db = self.db.lock();
         let _ = db.replace_transcript(&chat_id, &items);
 
+        let backend_meta = if turn_checkpoints.is_empty() {
+            None
+        } else {
+            let mut meta = db
+                .get_chat(&chat_id)
+                .ok()
+                .flatten()
+                .map(|record| record.backend_meta)
+                .unwrap_or_default();
+
+            write_turn_checkpoints(&mut meta, &turn_checkpoints);
+
+            Some(meta)
+        };
+
         let patch = ChatRecordPatch {
             title: (!title.is_empty()).then_some(title),
             usage: Some(usage),
             plan: Some(plan),
+            backend_meta,
             updated_at_ms: Some(now_ms()),
             ..ChatRecordPatch::default()
         };
 
         let _ = db.update_chat(&chat_id, &patch);
     }
+}
+
+impl ChatCore {
+    fn rebuild_indices_from_items(&mut self) {
+        self.tool_indices.clear();
+        self.subagent_indices.clear();
+        self.background_task_indices.clear();
+
+        self.turn_counter = 0;
+
+        for (index, item) in self.publisher.items().iter().enumerate() {
+            self.turn_counter = self.turn_counter.max(item.turn());
+
+            match item {
+                TranscriptItem::ToolCall(tool) => {
+                    self.tool_indices.insert(tool.tool_call_id.clone(), index);
+                }
+                TranscriptItem::Subagent(sub) => {
+                    self.subagent_indices.insert(sub.subagent_id.clone(), index);
+                }
+                TranscriptItem::BackgroundTask(task) => {
+                    self.background_task_indices
+                        .insert(task.task_id.clone(), index);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn parse_turn_checkpoints(
+    backend_meta: &Map<String, Value>,
+) -> BTreeMap<u32, TurnCheckpointRecord> {
+    let Some(map) = backend_meta
+        .get(TURN_CHECKPOINTS_META_KEY)
+        .and_then(Value::as_object)
+    else {
+        return BTreeMap::new();
+    };
+
+    let mut parsed = BTreeMap::new();
+
+    for (key, value) in map {
+        if let Ok(turn) = key.parse::<u32>()
+            && let Ok(record) = serde_json::from_value::<TurnCheckpointRecord>(value.clone())
+        {
+            parsed.insert(turn, record);
+        }
+    }
+
+    parsed
+}
+
+fn write_turn_checkpoints(
+    backend_meta: &mut Map<String, Value>,
+    checkpoints: &BTreeMap<u32, TurnCheckpointRecord>,
+) {
+    if checkpoints.is_empty() {
+        backend_meta.remove(TURN_CHECKPOINTS_META_KEY);
+
+        return;
+    }
+
+    let mut map = Map::with_capacity(checkpoints.len());
+
+    for (turn, record) in checkpoints {
+        if let Ok(val) = serde_json::to_value(record) {
+            map.insert(turn.to_string(), val);
+        }
+    }
+
+    backend_meta.insert(TURN_CHECKPOINTS_META_KEY.to_string(), Value::Object(map));
 }
 
 fn apply_tool_call_update(core: &mut ChatCore, update: ToolCallUpdateData, now: u64) {

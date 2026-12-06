@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, TranscriptItem, ViewSlots,
+    FileReference, RewindScope, TranscriptItem, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::mcp::McpServerConfig;
@@ -39,7 +39,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
-use crate::active_chat::{ActiveChat, ActiveChatInit, now_ms};
+use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome, now_ms};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
     SharedAgentClient, UrlDecision,
@@ -407,6 +407,16 @@ pub struct ForkChatRequest {
     pub source_chat_id: ChatId,
     pub provider: ProviderConfig,
     pub max_seq_inclusive: Option<usize>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub allow_html_file_read: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct RewindRuntimeRequest {
+    pub chat_id: ChatId,
+    pub provider: ProviderConfig,
+    pub target_turn: u32,
+    pub scope: RewindScope,
     pub mcp_servers: Vec<McpServerConfig>,
     pub allow_html_file_read: bool,
 }
@@ -1855,6 +1865,39 @@ impl AppRuntime {
         let active = self.require_active_chat(chat_id)?;
 
         active.cancel_turn().await
+    }
+
+    pub async fn rewind_chat(
+        &self,
+        request: RewindRuntimeRequest,
+    ) -> Result<RewindRuntimeOutcome, RuntimeError> {
+        let active = match self.get_active_chat(&request.chat_id) {
+            Some(existing) if existing.is_live() => existing,
+            _ => {
+                self.resume_chat(ResumeChatRequest {
+                    chat_id: request.chat_id.clone(),
+                    provider: request.provider.clone(),
+                    mcp_servers: request.mcp_servers.clone(),
+                    allow_html_file_read: request.allow_html_file_read,
+                })
+                .await?
+            }
+        };
+
+        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
+            chat_id: request.chat_id.clone(),
+            workspace_roots: vec![PathBuf::from(active.cwd())],
+            allow_file_read: request.allow_html_file_read,
+        })?;
+
+        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
+
+        merged_mcp.push(mcp_endpoint.to_http_server_config());
+        merged_mcp.extend(request.mcp_servers);
+
+        active
+            .rewind_to_turn(request.target_turn, request.scope, merged_mcp)
+            .await
     }
 
     pub fn respond_permission(
