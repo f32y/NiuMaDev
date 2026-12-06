@@ -69,6 +69,26 @@ image = { version = "0.25.1", default-features = false, features = [
 imara-diff = "0.2"
 libc = "0.2"
 mach2 = "0.6"
+merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
+    "diagram-architecture",
+    "diagram-block",
+    "diagram-c4",
+    "diagram-class",
+    "diagram-er",
+    "diagram-flowchart",
+    "diagram-gantt",
+    "diagram-git-graph",
+    "diagram-journey",
+    "diagram-kanban",
+    "diagram-mindmap",
+    "diagram-pie",
+    "diagram-quadrant-chart",
+    "diagram-sequence",
+    "diagram-state",
+    "diagram-timeline",
+    "diagram-xychart",
+    "svg",
+] }
 mimalloc = "0.1.48"
 nmt_chat_ui = { path = "crates/chat_ui" }
 nmt_profiling = { path = "crates/profiling" }
@@ -103,5 +123,8 @@ khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42
 
 [profile.dev.package]
 gpui_macros = { opt-level = 3 }
+merman = { opt-level = 3 }
+merman-core = { opt-level = 3 }
+merman-render = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }

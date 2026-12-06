@@ -38,7 +38,8 @@ use crate::image_cache::{
     ImageByteLoader, ImageDecodeRequest, ImageGalleryItem, ImageLightboxRequest, ImageOpenHandler,
     dispatch_image_requests, render_inline_image_gallery,
 };
-use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
+use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
+use crate::mermaid::{MermaidLightboxRequest, MermaidRenderRequest, dispatch_mermaid_requests};
 use crate::minimap::{
     ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, derive_loaded_minimap_turns,
     merge_outline_with_loaded_turns, resolve_active_turn_index,
@@ -71,6 +72,7 @@ pub enum ChatViewEvent {
     OpenFile(SharedString),
     RevealFile(SharedString),
     OpenImageLightbox(ImageLightboxRequest),
+    OpenMermaidLightbox(MermaidLightboxRequest),
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -217,6 +219,7 @@ pub struct ChatView {
     expanded_diff_files: AnimatedDisclosureSet,
     expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
+    mermaid_code_blocks: HashSet<SharedString>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
     plan_docked: bool,
@@ -348,6 +351,7 @@ impl ChatView {
             expanded_diff_files: AnimatedDisclosureSet::new(),
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
+            mermaid_code_blocks: HashSet::new(),
             hovered_message_row: None,
             show_scroll_to_bottom: false,
             plan_docked: false,
@@ -2008,6 +2012,20 @@ impl ChatView {
         cx.notify();
     }
 
+    pub fn toggle_mermaid_code(&mut self, block_key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        if !self.mermaid_code_blocks.remove(&block_key) {
+            self.mermaid_code_blocks.insert(block_key.clone());
+        }
+
+        self.remeasure_row_by_prefix(&block_key);
+
+        cx.notify();
+    }
+
     fn apply_list_update(&self, update: GrouperUpdate, force_reset: bool) {
         if force_reset {
             self.list_state.reset(self.grouper.len());
@@ -2060,6 +2078,7 @@ impl ChatView {
         entity: Entity<Self>,
         pending_highlights: &mut Vec<HighlightRequest>,
         pending_images: &mut Vec<ImageDecodeRequest>,
+        pending_mermaid: &mut Vec<MermaidRenderRequest>,
         cx: &App,
     ) -> AnyElement {
         let Some(row) = self.grouper.get(index).cloned() else {
@@ -2154,7 +2173,9 @@ impl ChatView {
             PreparedRow::AssistantMarkdown(assistant) => {
                 let entity_copy = entity.clone();
                 let entity_expand = entity.clone();
+                let entity_mermaid_toggle = entity.clone();
                 let entity_image = entity.clone();
+                let entity_mermaid = entity.clone();
                 let entity_url = entity.clone();
 
                 let on_open_image: ImageOpenHandler = Rc::new(move |request, _window, cx| {
@@ -2167,6 +2188,7 @@ impl ChatView {
                     row_key: assistant.key.as_ref(),
                     workspace_root: self.workspace_root.as_deref(),
                     expanded_code_blocks: &self.expanded_code_blocks,
+                    mermaid_code_blocks: &self.mermaid_code_blocks,
                     selection: Some(&sel_ctx),
                     on_copy_code: Some(Rc::new(move |code, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
@@ -2178,7 +2200,17 @@ impl ChatView {
                             this.toggle_code_block(block_key, cx);
                         });
                     })),
+                    on_toggle_mermaid_code: Some(Rc::new(move |block_key, _window, cx| {
+                        entity_mermaid_toggle.update(cx, |this, cx| {
+                            this.toggle_mermaid_code(block_key, cx);
+                        });
+                    })),
                     on_open_image: Some(Rc::clone(&on_open_image)),
+                    on_open_mermaid: Some(Rc::new(move |request, _window, cx| {
+                        entity_mermaid.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenMermaidLightbox(request));
+                        });
+                    })),
                     on_open_url: Some(Rc::new(move |url, _window, cx| {
                         entity_url.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::OpenUrl(url));
@@ -2189,11 +2221,16 @@ impl ChatView {
                 let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
 
                 if !assistant.blocks.is_empty() {
+                    let mut pending_md = MarkdownPendingRequests {
+                        highlights: pending_highlights,
+                        images: pending_images,
+                        mermaid: pending_mermaid,
+                    };
+
                     body = body.child(render_markdown_blocks(
                         &assistant.blocks,
                         &md_ctx,
-                        pending_highlights,
-                        pending_images,
+                        &mut pending_md,
                         cx,
                     ));
                 }
@@ -2511,12 +2548,14 @@ impl Render for ChatView {
         let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
             let mut pending_highlights = Vec::new();
             let mut pending_images = Vec::new();
+            let mut pending_mermaid = Vec::new();
 
             let element = list_entity.read(cx).render_row(
                 ix,
                 list_entity.clone(),
                 &mut pending_highlights,
                 &mut pending_images,
+                &mut pending_mermaid,
                 cx,
             );
 
@@ -2528,6 +2567,10 @@ impl Render for ChatView {
                 let loader = list_entity.read(cx).image_loader.clone();
 
                 dispatch_image_requests(pending_images, loader, list_entity.downgrade(), cx);
+            }
+
+            if !pending_mermaid.is_empty() {
+                dispatch_mermaid_requests(pending_mermaid, list_entity.downgrade(), cx);
             }
 
             element

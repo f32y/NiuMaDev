@@ -5,19 +5,25 @@ use std::collections::HashSet;
 use std::mem;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, FontStyle, FontWeight, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, StrikethroughStyle,
-    Styled, StyledText, UnderlineStyle, Window, div, px,
+    IntoElement, ObjectFit, ParentElement, SharedString, StatefulInteractiveElement,
+    StrikethroughStyle, Styled, StyledImage, StyledText, UnderlineStyle, Window, div, img, px,
+    transparent_black,
 };
-use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tr};
+use nmt_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text, tr};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
 use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, MarkdownImageTarget,
-    classify_markdown_image_src, render_inline_image_gallery,
+    classify_markdown_image_src, compute_inline_display_size, render_inline_image_gallery,
+};
+use crate::mermaid::{
+    MermaidCacheEntry, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
+    is_mermaid_language, peek_or_queue_mermaid,
 };
 use crate::selection::SelectionRenderContext;
 
@@ -893,19 +899,28 @@ pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
     pub workspace_root: Option<&'a str>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
+    pub mermaid_code_blocks: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
+    pub on_toggle_mermaid_code: Option<CodeBlockActionHandler>,
     pub on_open_image: Option<ImageOpenHandler>,
+    pub on_open_mermaid: Option<MermaidOpenHandler>,
     pub on_open_url: Option<CodeBlockActionHandler>,
+}
+
+/// Asynchronous asset queues populated during a single Markdown render pass.
+pub struct MarkdownPendingRequests<'a> {
+    pub highlights: &'a mut Vec<HighlightRequest>,
+    pub images: &'a mut Vec<ImageDecodeRequest>,
+    pub mermaid: &'a mut Vec<MermaidRenderRequest>,
 }
 
 /// Renders precomputed Markdown blocks into flat GPUI elements without re-parsing text.
 pub fn render_markdown_blocks(
     blocks: &[MarkdownBlock],
     ctx: &MarkdownRenderContext<'_>,
-    pending_highlights: &mut Vec<HighlightRequest>,
-    pending_images: &mut Vec<ImageDecodeRequest>,
+    pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -913,15 +928,7 @@ pub fn render_markdown_blocks(
     let mut column = div().flex().flex_col().gap(px(8.0)).w_full();
 
     for (idx, block) in blocks.iter().enumerate() {
-        column = column.child(render_markdown_block(
-            block,
-            idx,
-            ctx,
-            theme,
-            pending_highlights,
-            pending_images,
-            cx,
-        ));
+        column = column.child(render_markdown_block(block, idx, ctx, theme, pending, cx));
     }
 
     column.into_any_element()
@@ -932,8 +939,7 @@ fn render_markdown_block(
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
-    pending_highlights: &mut Vec<HighlightRequest>,
-    pending_images: &mut Vec<ImageDecodeRequest>,
+    pending: &mut MarkdownPendingRequests<'_>,
     cx: &App,
 ) -> AnyElement {
     let chat_size = theme.typography.chat_font_size;
@@ -970,17 +976,23 @@ fn render_markdown_block(
             code,
             line_count,
             is_closed,
-        } => render_code_block(
-            language.as_ref(),
-            code,
-            *line_count,
-            *is_closed,
-            block_idx,
-            ctx,
-            theme,
-            pending_highlights,
-            cx,
-        ),
+        } => {
+            if *is_closed && is_mermaid_language(language.as_ref()) {
+                render_mermaid_block(code, *line_count, block_idx, ctx, theme, pending, cx)
+            } else {
+                render_code_block(
+                    language.as_ref(),
+                    code,
+                    *line_count,
+                    *is_closed,
+                    block_idx,
+                    ctx,
+                    theme,
+                    pending.highlights,
+                    cx,
+                )
+            }
+        }
         MarkdownBlock::List {
             ordered_start,
             items,
@@ -1041,8 +1053,7 @@ fn render_markdown_block(
                         block_idx * 31 + item_idx * 7 + child_idx + 1,
                         ctx,
                         theme,
-                        pending_highlights,
-                        pending_images,
+                        pending,
                         cx,
                     ));
                 }
@@ -1077,8 +1088,7 @@ fn render_markdown_block(
                     block_idx * 17 + idx + 1,
                     ctx,
                     theme,
-                    pending_highlights,
-                    pending_images,
+                    pending,
                     cx,
                 ));
             }
@@ -1087,7 +1097,7 @@ fn render_markdown_block(
         }
         MarkdownBlock::Table { headers, rows } => render_table(headers, rows, ctx, theme),
         MarkdownBlock::Image { alt, src } => {
-            render_markdown_image(alt, src, block_idx, ctx, theme, pending_images, cx)
+            render_markdown_image(alt, src, block_idx, ctx, theme, pending.images, cx)
         }
         MarkdownBlock::ThematicBreak => div()
             .w_full()
@@ -1460,6 +1470,578 @@ fn render_code_block(
     }
 
     card.into_any_element()
+}
+
+fn render_mermaid_block(
+    code: &SharedString,
+    line_count: usize,
+    block_idx: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending: &mut MarkdownPendingRequests<'_>,
+    cx: &App,
+) -> AnyElement {
+    let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
+    let show_code = ctx.mermaid_code_blocks.contains(&block_key);
+
+    let cache_entry = if show_code {
+        None
+    } else {
+        peek_or_queue_mermaid(code, theme, pending.mermaid)
+    };
+
+    if let Some(MermaidCacheEntry::Failed(reason)) = cache_entry {
+        return render_mermaid_fallback_block(
+            code,
+            line_count,
+            block_idx,
+            reason,
+            ctx,
+            theme,
+            pending.highlights,
+            cx,
+        );
+    }
+
+    let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+    let title = tr!(cx, "mermaid.title");
+
+    let toggle_to_diagram = {
+        let key = block_key.clone();
+        let debug_id = format!("{}-mermaid-diagram-tab-{block_idx}", ctx.row_key);
+        let active = !show_code;
+
+        let mut btn = div()
+            .id(SharedString::from(format!("{block_key}-tab-diagram")))
+            .debug_selector(move || debug_id.clone())
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(22.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .text_size(px(11.5))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if active {
+                theme.fg_primary
+            } else {
+                theme.fg_muted
+            })
+            .bg(if active {
+                theme.bg_control
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover_fg))
+            .child(tr!(cx, "mermaid.diagram_tab"));
+
+        if show_code && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+            btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+
+                on_toggle(key.clone(), window, cx);
+            });
+        }
+
+        btn
+    };
+
+    let toggle_to_code = {
+        let key = block_key.clone();
+        let debug_id = format!("{}-mermaid-code-tab-{block_idx}", ctx.row_key);
+        let active = show_code;
+
+        let mut btn = div()
+            .id(SharedString::from(format!("{block_key}-tab-code")))
+            .debug_selector(move || debug_id.clone())
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(22.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .text_size(px(11.5))
+            .font_weight(if active {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if active {
+                theme.fg_primary
+            } else {
+                theme.fg_muted
+            })
+            .bg(if active {
+                theme.bg_control
+            } else {
+                transparent_black()
+            })
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover_fg))
+            .child(tr!(cx, "mermaid.code_tab"));
+
+        if !show_code && let Some(on_toggle) = ctx.on_toggle_mermaid_code.as_ref().map(Rc::clone) {
+            btn = btn.on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+
+                on_toggle(key.clone(), window, cx);
+            });
+        }
+
+        btn
+    };
+
+    let mode_tabs = div()
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(7.0))
+        .bg(theme.bg_canvas)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .child(toggle_to_diagram)
+        .child(toggle_to_code);
+
+    let copy_code_text = code.clone();
+
+    let mut copy_btn = div()
+        .id(SharedString::from(format!("{block_key}-copy")))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(11.5))
+        .text_color(theme.fg_muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(
+            Icon::new(IconName::Copy)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.copy"));
+
+    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
+        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+
+            on_copy(copy_code_text.clone(), window, cx);
+        });
+    }
+
+    let mut right_controls = div().flex().items_center().gap(px(6.0)).child(mode_tabs);
+
+    if let Some(MermaidCacheEntry::Ready(ref diagram)) = cache_entry {
+        let req = MermaidLightboxRequest {
+            source: code.clone(),
+            title: title.clone(),
+            diagram: diagram.clone(),
+        };
+
+        let mut expand_btn = div()
+            .id(SharedString::from(format!("{block_key}-expand-lightbox")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(22.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .tooltip(tooltip_text(tr!(cx, "mermaid.expand")))
+            .child(
+                Icon::new(IconName::ExternalLink)
+                    .size(px(12.5))
+                    .color(theme.fg_muted),
+            );
+
+        if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
+            expand_btn = expand_btn.on_click(move |_event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+
+                on_open(req.clone(), window, cx);
+            });
+        }
+
+        right_controls = right_controls.child(expand_btn);
+    }
+
+    right_controls = right_controls.child(copy_btn);
+
+    let header = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .h(px(34.0))
+        .px(px(12.0))
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(12.5))
+                        .color(theme.fg_muted),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(title.clone()),
+                ),
+        )
+        .child(right_controls);
+
+    let card_debug_id = format!("{}-mermaid-card-{block_idx}", ctx.row_key);
+
+    if show_code {
+        let code_body = render_code_body_section(
+            Some(&SharedString::from("mermaid")),
+            code,
+            line_count,
+            true,
+            block_idx,
+            ctx,
+            theme,
+            pending.highlights,
+            cx,
+        );
+
+        let mut card = div()
+            .debug_selector(move || card_debug_id.clone())
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .overflow_hidden()
+            .child(header)
+            .child(code_body.body);
+
+        if let Some(footer) = code_body.footer {
+            card = card.child(footer);
+        }
+
+        return card.into_any_element();
+    }
+
+    let stage: AnyElement = match cache_entry {
+        Some(MermaidCacheEntry::Ready(diagram)) => {
+            let (draw_w, draw_h) = compute_inline_display_size(
+                diagram.natural_width,
+                diagram.natural_height,
+                680.0,
+                420.0,
+            );
+
+            let req = MermaidLightboxRequest {
+                source: code.clone(),
+                title,
+                diagram: diagram.clone(),
+            };
+
+            let stage_debug = format!("{}-mermaid-img-{block_idx}", ctx.row_key);
+
+            let mut canvas_box = div()
+                .id(SharedString::from(format!("{block_key}-stage")))
+                .debug_selector(move || stage_debug.clone())
+                .w_full()
+                .px(px(16.0))
+                .py(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.bg_panel)
+                .cursor_pointer()
+                .child(
+                    img(Arc::clone(&diagram.render_image))
+                        .w(px(draw_w))
+                        .h(px(draw_h))
+                        .object_fit(ObjectFit::Contain),
+                );
+
+            if let Some(on_open) = ctx.on_open_mermaid.as_ref().map(Rc::clone) {
+                canvas_box = canvas_box.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    on_open(req.clone(), window, cx);
+                });
+            }
+
+            canvas_box.into_any_element()
+        }
+        None => div()
+            .w_full()
+            .h(px(180.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .bg(theme.bg_panel)
+            .child(Spinner::new().size(px(15.0)).color(theme.fg_muted))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "mermaid.rendering")),
+            )
+            .into_any_element(),
+        Some(MermaidCacheEntry::Failed(_)) => div().into_any_element(),
+    };
+
+    div()
+        .debug_selector(move || card_debug_id.clone())
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
+        .overflow_hidden()
+        .child(header)
+        .child(stage)
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_mermaid_fallback_block(
+    code: &SharedString,
+    line_count: usize,
+    block_idx: usize,
+    reason: SharedString,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
+    cx: &App,
+) -> AnyElement {
+    let block_key = SharedString::from(format!("{}-mermaid-{block_idx}", ctx.row_key));
+    let fallback_debug = format!("{}-mermaid-fallback-{block_idx}", ctx.row_key);
+    let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+    let copy_code_text = code.clone();
+
+    let mut copy_btn = div()
+        .id(SharedString::from(format!("{block_key}-fallback-copy")))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .h(px(22.0))
+        .px(px(7.0))
+        .rounded(px(6.0))
+        .text_size(px(11.5))
+        .text_color(theme.fg_muted)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .child(
+            Icon::new(IconName::Copy)
+                .size(px(12.0))
+                .color(theme.fg_muted),
+        )
+        .child(tr!(cx, "chat.copy"));
+
+    if let Some(on_copy) = ctx.on_copy_code.as_ref().map(Rc::clone) {
+        copy_btn = copy_btn.on_click(move |_event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+
+            on_copy(copy_code_text.clone(), window, cx);
+        });
+    }
+
+    let code_body = render_code_body_section(
+        Some(&SharedString::from("mermaid")),
+        code,
+        line_count,
+        true,
+        block_idx,
+        ctx,
+        theme,
+        pending_highlights,
+        cx,
+    );
+
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_code)
+        .overflow_hidden()
+        .child(
+            div()
+                .id(SharedString::from(format!("{block_key}-fallback-banner")))
+                .debug_selector(move || fallback_debug.clone())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .min_h(px(32.0))
+                .px(px(12.0))
+                .py(px(4.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.warn_soft)
+                .tooltip(tooltip_text(reason))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(12.5))
+                                .color(theme.warn),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.fg_secondary)
+                                .truncate()
+                                .child(tr!(cx, "mermaid.fallback_notice")),
+                        ),
+                )
+                .child(copy_btn),
+        )
+        .child(code_body.body);
+
+    if let Some(footer) = code_body.footer {
+        card = card.child(footer);
+    }
+
+    card.into_any_element()
+}
+
+struct CodeBodySection {
+    body: AnyElement,
+    footer: Option<AnyElement>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_code_body_section(
+    language: Option<&SharedString>,
+    code: &SharedString,
+    line_count: usize,
+    is_closed: bool,
+    block_idx: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending_highlights: &mut Vec<HighlightRequest>,
+    cx: &App,
+) -> CodeBodySection {
+    let block_key = SharedString::from(format!("{}-code-{block_idx}", ctx.row_key));
+    let is_expanded = ctx.expanded_code_blocks.contains(&block_key);
+    let code_font_size = theme.typography.code_font_size;
+
+    let hidden_lines = if is_closed && !is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES {
+        line_count - INITIAL_VISIBLE_CODE_LINES
+    } else {
+        0
+    };
+
+    let visible_code: SharedString = if hidden_lines > 0 {
+        let truncated: String = code
+            .lines()
+            .take(INITIAL_VISIBLE_CODE_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        SharedString::from(truncated)
+    } else {
+        code.clone()
+    };
+
+    let highlighted_runs = peek_or_queue_code_highlight(
+        language,
+        &visible_code,
+        is_closed,
+        theme,
+        pending_highlights,
+    );
+
+    let code_styled = match highlighted_runs {
+        Some(runs) if !runs.is_empty() => {
+            StyledText::new(visible_code.clone()).with_highlights(runs.iter().cloned())
+        }
+        _ => StyledText::new(visible_code.clone()),
+    };
+
+    let code_body_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
+        sel_ctx
+            .wrap_text(code_styled, visible_code, Vec::new(), language.cloned())
+            .into_any_element()
+    } else {
+        code_styled.into_any_element()
+    };
+
+    let body = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .font_family("Menlo")
+        .text_size(px(code_font_size))
+        .line_height(px(code_font_size * 1.55))
+        .text_color(theme.fg_primary)
+        .child(code_body_el)
+        .into_any_element();
+
+    let footer = if hidden_lines > 0
+        || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES)
+    {
+        let toggle_label = if hidden_lines > 0 {
+            tr!(cx, "chat.show_more_lines", count = hidden_lines)
+        } else {
+            tr!(cx, "chat.collapse_output")
+        };
+
+        let toggle_key = block_key.clone();
+        let footer_hover_bg = theme.bg_control;
+
+        let mut footer_el = div()
+            .id(SharedString::from(format!("{block_key}-expand")))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(30.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(footer_hover_bg))
+            .child(toggle_label);
+
+        if let Some(on_toggle) = ctx.on_toggle_code_expand.as_ref().map(Rc::clone) {
+            footer_el = footer_el.on_click(move |_event: &ClickEvent, window, cx| {
+                on_toggle(toggle_key.clone(), window, cx);
+            });
+        }
+
+        Some(footer_el.into_any_element())
+    } else {
+        None
+    };
+
+    CodeBodySection { body, footer }
 }
 
 fn render_table(

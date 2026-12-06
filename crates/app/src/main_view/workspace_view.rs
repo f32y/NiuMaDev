@@ -15,7 +15,7 @@ use gpui::{
 };
 use nmt_chat_ui::{
     ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
-    flush_pending_image_gpu_drops,
+    flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
 };
 use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference, ViewSlots};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
@@ -378,6 +378,7 @@ impl WorkspaceView {
 
         if pruned {
             flush_pending_image_gpu_drops(cx);
+            flush_pending_mermaid_gpu_drops(cx);
         }
     }
 
@@ -734,6 +735,13 @@ impl WorkspaceView {
 
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.open_image_lightbox(request, cx);
+                });
+            }
+            ChatViewEvent::OpenMermaidLightbox(request) => {
+                let request = request.clone();
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.open_mermaid_lightbox(request, cx);
                 });
             }
             ChatViewEvent::ForkTurn { chat_id, .. } => {

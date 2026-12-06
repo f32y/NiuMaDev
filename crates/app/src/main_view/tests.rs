@@ -8,7 +8,7 @@ use gpui::{
     WindowAppearance, point, px,
 };
 use gpui_tokio::Tokio;
-use nmt_chat_ui::{MINIMAP_RESTING_MAX_BARS, PreparedRow};
+use nmt_chat_ui::{MINIMAP_RESTING_MAX_BARS, PreparedRow, clear_mermaid_cache};
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
@@ -5398,4 +5398,252 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()));
     assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()));
     assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 0);
+}
+
+#[gpui::test]
+async fn mermaid_diagrams_render_toggle_fallback_and_open_lightbox(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws_id = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("MermaidWS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+        .id
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    // Unclosed mermaid fence during streaming must remain plain code and skip diagram rendering.
+    let streaming_snapshot = ChatSnapshot {
+        chat_id: chat.chat_id.clone(),
+        cursor: ViewCursor {
+            revision: 1,
+            start_index: 0,
+            end_index: 1,
+            total_items: 1,
+        },
+        items: vec![TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from("a-mmd"),
+                turn: 1,
+                text: "```mermaid\nflowchart LR\n  A[输入] --> B[渲染]".to_string(),
+                images: None,
+                streaming: true,
+                created_at_ms: 1_700_000_000_000,
+            },
+        ))],
+        slots: ViewSlots {
+            phase: ChatPhase::Prompting,
+            ..ViewSlots::default()
+        },
+    };
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(streaming_snapshot, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-card-0")
+            .is_none(),
+        "streaming unclosed mermaid block must stay plain code"
+    );
+
+    // Finalized message containing one valid CJK flowchart and one invalid mermaid block.
+    let final_snapshot = ChatSnapshot {
+        chat_id: chat.chat_id.clone(),
+        cursor: ViewCursor {
+            revision: 2,
+            start_index: 0,
+            end_index: 1,
+            total_items: 1,
+        },
+        items: vec![TranscriptItem::AssistantMessage(Box::new(
+            AssistantMessageItem {
+                id: TranscriptItemId::from("a-mmd"),
+                turn: 1,
+                text: concat!(
+                    "```mermaid\nflowchart LR\n  A[用户输入] --> B[后台渲染]\n```\n\n",
+                    "```mermaid\nnot_a_real_diagram_kind_xyz\n  ??? -> !!!\n```"
+                )
+                .to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 1_700_000_000_000,
+            },
+        ))],
+        slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+    };
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(final_snapshot, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-img-0")
+            .is_some()
+            && visual_cx
+                .debug_bounds("assistant-a-mmd-mermaid-fallback-1")
+                .is_some()
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-card-0")
+            .is_some(),
+        "valid mermaid diagram card must render"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-img-0")
+            .is_some(),
+        "valid mermaid diagram raster image must render"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-fallback-1")
+            .is_some(),
+        "invalid mermaid syntax must fall back to highlighted code with notice banner"
+    );
+
+    // Toggle valid diagram card to Code mode and verify diagram image unmounts.
+    let code_tab_bounds = visual_cx
+        .debug_bounds("assistant-a-mmd-mermaid-code-tab-0")
+        .expect("mermaid code tab bounds");
+
+    visual_cx.simulate_click(code_tab_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-mmd-mermaid-img-0")
+            .is_none(),
+        "switching to Code mode must unmount diagram image"
+    );
+
+    // Toggle back to Diagram mode and verify immediate cache hit.
+    let diagram_tab_bounds = visual_cx
+        .debug_bounds("assistant-a-mmd-mermaid-diagram-tab-0")
+        .expect("mermaid diagram tab bounds");
+
+    visual_cx.simulate_click(diagram_tab_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let stage_bounds = visual_cx
+        .debug_bounds("assistant-a-mmd-mermaid-img-0")
+        .expect("mermaid diagram image must reappear from cache");
+
+    // Click diagram to open unified Lightbox in Mermaid mode.
+    visual_cx.simulate_click(stage_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+
+    assert!(
+        visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
+        "mermaid lightbox dialog must open"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-copy-source").is_some(),
+        "mermaid lightbox must expose copy source button"
+    );
+    assert!(lightbox.read_with(visual_cx, |lb, _| lb.is_mermaid()));
+    assert_eq!(
+        lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()),
+        Some(1.0)
+    );
+
+    // Zoom past 1.25x and wait for 150ms debounced 2x vector re-rasterization.
+    lightbox.update(visual_cx, |lb, cx| {
+        lb.zoom_in(cx);
+        lb.zoom_in(cx);
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()) == Some(2.0) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(25))
+            .await;
+    }
+
+    assert_eq!(
+        lightbox.read_with(visual_cx, |lb, _| lb.mermaid_raster_tier()),
+        Some(2.0),
+        "zooming past 1.25x must upgrade mermaid vector raster tier to 2x"
+    );
+
+    // Dismiss via Escape and verify cleanup.
+    visual_cx.simulate_keystrokes("escape");
+
+    for _ in 0..30 {
+        visual_cx.run_until_parked();
+
+        let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+        if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()));
+    assert!(!lightbox.read_with(visual_cx, |lb, _| lb.is_mermaid()));
+
+    visual_cx.update(|_window, cx| clear_mermaid_cache(cx));
 }

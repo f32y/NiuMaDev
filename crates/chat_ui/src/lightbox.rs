@@ -7,13 +7,14 @@ use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task,
-    Window, canvas, div, img, px,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, EventEmitter,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, ParsedSvg, Pixels,
+    Point, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Task, Window, canvas, div, img, px,
 };
 use nmt_ui::{
     ActiveTheme, Icon, IconButton, IconName, OverlayMotion, Spinner, UiSize,
@@ -24,27 +25,64 @@ use crate::image_cache::{
     DecodedImageAsset, ImageByteLoader, ImageGalleryItem, ImageLightboxRequest,
     decode_image_for_lightbox, load_gpui_image_for_clipboard,
 };
+use crate::mermaid::{
+    MermaidLightboxRequest, rasterize_mermaid_at_scale, rasterize_mermaid_png_for_clipboard,
+};
 
 pub const LIGHTBOX_MIN_SCALE: f32 = 0.25;
 pub const LIGHTBOX_MAX_SCALE: f32 = 5.0;
+pub const MERMAID_LIGHTBOX_MAX_SCALE: f32 = 4.0;
 const LIGHTBOX_ZOOM_STEP: f32 = 1.25;
+const MERMAID_RERASTER_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// Maps a Lightbox zoom factor to a discrete SVG rasterization tier (`1x / 2x / 4x`).
+pub fn desired_mermaid_raster_tier(scale: f32) -> f32 {
+    if scale <= 1.25 {
+        1.0
+    } else if scale <= 2.5 {
+        2.0
+    } else {
+        4.0
+    }
+}
+
+/// Content payload opened inside the unified Lightbox overlay.
+#[derive(Clone, Debug)]
+pub enum LightboxPayload {
+    Images(ImageLightboxRequest),
+    Mermaid(MermaidLightboxRequest),
+}
 
 #[derive(Clone, Debug)]
 pub enum ImageLightboxEvent {
     Close,
     CopySuccess,
+    SourceCopied,
     CopyFailed(SharedString),
     RevealFile(PathBuf),
+}
+
+struct MermaidLightboxState {
+    source: SharedString,
+    title: SharedString,
+    parsed_svg: Arc<ParsedSvg>,
+    background_rgba: [u8; 4],
+    natural_width: u32,
+    natural_height: u32,
+    current_image: Arc<RenderImage>,
+    owns_current_texture: bool,
+    raster_tier: f32,
 }
 
 enum LightboxLoadState {
     Idle,
     Loading,
     Ready(DecodedImageAsset),
+    Mermaid(MermaidLightboxState),
     Failed(SharedString),
 }
 
-/// Interactive full-window image preview overlay with gallery navigation, zoom, and pan.
+/// Interactive full-window image and Mermaid diagram preview overlay with zoom and pan.
 pub struct ImageLightboxView {
     open: bool,
     focus_handle: FocusHandle,
@@ -54,6 +92,8 @@ pub struct ImageLightboxView {
     loaded: LightboxLoadState,
     load_epoch: u64,
     load_task: Option<Task<()>>,
+    mermaid_zoom_epoch: u64,
+    zoom_reraster_task: Option<Task<()>>,
     scale: f32,
     offset_x: f32,
     offset_y: f32,
@@ -82,6 +122,8 @@ impl ImageLightboxView {
             loaded: LightboxLoadState::Idle,
             load_epoch: 0,
             load_task: None,
+            mermaid_zoom_epoch: 0,
+            zoom_reraster_task: None,
             scale: 1.0,
             offset_x: 0.0,
             offset_y: 0.0,
@@ -92,10 +134,20 @@ impl ImageLightboxView {
         }
     }
 
+    pub fn open_payload(&mut self, payload: LightboxPayload, cx: &mut Context<Self>) {
+        match payload {
+            LightboxPayload::Images(request) => self.open_request(request, cx),
+            LightboxPayload::Mermaid(request) => self.open_mermaid_request(request, cx),
+        }
+    }
+
     pub fn open_request(&mut self, request: ImageLightboxRequest, cx: &mut Context<Self>) {
         if request.images.is_empty() {
             return;
         }
+
+        self.zoom_reraster_task = None;
+        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
 
         let target_index = request.initial_index.min(request.images.len() - 1);
 
@@ -105,6 +157,39 @@ impl ImageLightboxView {
 
         self.reset_viewport();
         self.begin_load_current(cx);
+
+        cx.notify();
+    }
+
+    pub fn open_mermaid_request(
+        &mut self,
+        request: MermaidLightboxRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_task = None;
+        self.load_epoch = self.load_epoch.wrapping_add(1);
+        self.zoom_reraster_task = None;
+        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
+
+        self.release_loaded_gpu_texture(cx);
+        self.images.clear();
+
+        self.current_index = 0;
+        self.open = true;
+
+        self.reset_viewport();
+
+        self.loaded = LightboxLoadState::Mermaid(MermaidLightboxState {
+            source: request.source,
+            title: request.title,
+            parsed_svg: request.diagram.parsed_svg,
+            background_rgba: request.diagram.background_rgba,
+            natural_width: request.diagram.natural_width,
+            natural_height: request.diagram.natural_height,
+            current_image: request.diagram.render_image,
+            owns_current_texture: false,
+            raster_tier: 1.0,
+        });
 
         cx.notify();
     }
@@ -120,15 +205,19 @@ impl ImageLightboxView {
         if !open {
             self.load_task = None;
             self.load_epoch = self.load_epoch.wrapping_add(1);
+            self.zoom_reraster_task = None;
+            self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
         }
 
         cx.notify();
     }
 
-    /// Drops the full-resolution lightbox GPU texture once the modal has finished unmounting.
+    /// Drops any lightbox-owned GPU texture once the modal has finished unmounting.
     pub fn release_resources(&mut self, cx: &mut Context<Self>) {
         self.load_task = None;
         self.load_epoch = self.load_epoch.wrapping_add(1);
+        self.zoom_reraster_task = None;
+        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
 
         self.release_loaded_gpu_texture(cx);
         self.images.clear();
@@ -155,7 +244,29 @@ impl ImageLightboxView {
     }
 
     pub fn is_ready(&self) -> bool {
-        matches!(self.loaded, LightboxLoadState::Ready(_))
+        matches!(
+            self.loaded,
+            LightboxLoadState::Ready(_) | LightboxLoadState::Mermaid(_)
+        )
+    }
+
+    pub fn is_mermaid(&self) -> bool {
+        matches!(self.loaded, LightboxLoadState::Mermaid(_))
+    }
+
+    pub fn mermaid_raster_tier(&self) -> Option<f32> {
+        match &self.loaded {
+            LightboxLoadState::Mermaid(state) => Some(state.raster_tier),
+            _ => None,
+        }
+    }
+
+    fn max_scale(&self) -> f32 {
+        if self.is_mermaid() {
+            MERMAID_LIGHTBOX_MAX_SCALE
+        } else {
+            LIGHTBOX_MAX_SCALE
+        }
     }
 
     pub fn select_index(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -184,25 +295,24 @@ impl ImageLightboxView {
     }
 
     pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
-        self.apply_zoom_at(
-            (self.scale * LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, LIGHTBOX_MAX_SCALE),
-            None,
-        );
+        let next = (self.scale * LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
+
+        self.apply_zoom_at(next, None, cx);
 
         cx.notify();
     }
 
     pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
-        self.apply_zoom_at(
-            (self.scale / LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, LIGHTBOX_MAX_SCALE),
-            None,
-        );
+        let next = (self.scale / LIGHTBOX_ZOOM_STEP).clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
+
+        self.apply_zoom_at(next, None, cx);
 
         cx.notify();
     }
 
     pub fn reset_zoom(&mut self, cx: &mut Context<Self>) {
         self.reset_viewport();
+        self.schedule_mermaid_reraster(cx);
 
         cx.notify();
     }
@@ -217,9 +327,91 @@ impl ImageLightboxView {
     fn release_loaded_gpu_texture(&mut self, cx: &mut Context<Self>) {
         let previous = mem::replace(&mut self.loaded, LightboxLoadState::Idle);
 
-        if let LightboxLoadState::Ready(asset) = previous {
-            cx.drop_image(asset.render_image, None);
+        match previous {
+            LightboxLoadState::Ready(asset) => {
+                cx.drop_image(asset.render_image, None);
+            }
+            LightboxLoadState::Mermaid(state) if state.owns_current_texture => {
+                cx.drop_image(state.current_image, None);
+            }
+            _ => {}
         }
+    }
+
+    fn schedule_mermaid_reraster(&mut self, cx: &mut Context<Self>) {
+        let LightboxLoadState::Mermaid(state) = &self.loaded else {
+            self.zoom_reraster_task = None;
+
+            return;
+        };
+
+        let desired = desired_mermaid_raster_tier(self.scale);
+
+        self.mermaid_zoom_epoch = self.mermaid_zoom_epoch.wrapping_add(1);
+
+        if (desired - state.raster_tier).abs() < 0.01 {
+            self.zoom_reraster_task = None;
+
+            return;
+        }
+
+        let epoch = self.mermaid_zoom_epoch;
+        let parsed_svg = Arc::clone(&state.parsed_svg);
+        let svg_renderer = cx.svg_renderer();
+        let bg = cx.background_executor().clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(MERMAID_RERASTER_DEBOUNCE)
+                .await;
+
+            let still_needed = this
+                .read_with(cx, |view, _cx| {
+                    view.mermaid_zoom_epoch == epoch && view.open
+                })
+                .unwrap_or(false);
+
+            if !still_needed {
+                return;
+            }
+
+            let result = bg
+                .spawn(
+                    async move { rasterize_mermaid_at_scale(&parsed_svg, desired, &svg_renderer) },
+                )
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                if view.mermaid_zoom_epoch != epoch || !view.open {
+                    if let Ok(image) = result {
+                        cx.drop_image(image, None);
+                    }
+
+                    return;
+                }
+
+                view.zoom_reraster_task = None;
+
+                if let Ok(next_image) = result {
+                    if let LightboxLoadState::Mermaid(state) = &mut view.loaded {
+                        let prev_image = mem::replace(&mut state.current_image, next_image);
+                        let prev_owned = mem::replace(&mut state.owns_current_texture, true);
+
+                        state.raster_tier = desired;
+
+                        if prev_owned {
+                            cx.drop_image(prev_image, None);
+                        }
+
+                        cx.notify();
+                    } else {
+                        cx.drop_image(next_image, None);
+                    }
+                }
+            });
+        });
+
+        self.zoom_reraster_task = Some(task);
     }
 
     fn begin_load_current(&mut self, cx: &mut Context<Self>) {
@@ -272,8 +464,13 @@ impl ImageLightboxView {
         self.load_task = Some(task);
     }
 
-    fn apply_zoom_at(&mut self, next_scale: f32, cursor_pos: Option<Point<Pixels>>) {
-        let clamped = next_scale.clamp(LIGHTBOX_MIN_SCALE, LIGHTBOX_MAX_SCALE);
+    fn apply_zoom_at(
+        &mut self,
+        next_scale: f32,
+        cursor_pos: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped = next_scale.clamp(LIGHTBOX_MIN_SCALE, self.max_scale());
 
         if (clamped - self.scale).abs() < 0.001 {
             return;
@@ -295,6 +492,8 @@ impl ImageLightboxView {
             self.offset_x = 0.0;
             self.offset_y = 0.0;
         }
+
+        self.schedule_mermaid_reraster(cx);
     }
 
     fn handle_wheel_zoom(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -309,7 +508,7 @@ impl ImageLightboxView {
 
         let factor = (1.0 + (delta_y * 0.0025)).clamp(0.75, 1.35);
 
-        self.apply_zoom_at(self.scale * factor, Some(event.position));
+        self.apply_zoom_at(self.scale * factor, Some(event.position), cx);
 
         cx.notify();
     }
@@ -318,8 +517,9 @@ impl ImageLightboxView {
         if event.click_count >= 2 {
             if (self.scale - 1.0).abs() > 0.05 {
                 self.reset_viewport();
+                self.schedule_mermaid_reraster(cx);
             } else {
-                self.apply_zoom_at(2.0, Some(event.position));
+                self.apply_zoom_at(2.0, Some(event.position), cx);
             }
 
             cx.notify();
@@ -397,7 +597,48 @@ impl ImageLightboxView {
         }
     }
 
+    fn copy_mermaid_source(&self, cx: &mut Context<Self>) {
+        if let LightboxLoadState::Mermaid(state) = &self.loaded {
+            cx.write_to_clipboard(ClipboardItem::new_string(state.source.to_string()));
+
+            cx.emit(ImageLightboxEvent::SourceCopied);
+        }
+    }
+
     fn copy_current_image(&mut self, cx: &mut Context<Self>) {
+        if let LightboxLoadState::Mermaid(state) = &self.loaded {
+            let parsed_svg = Arc::clone(&state.parsed_svg);
+            let background_rgba = state.background_rgba;
+            let svg_renderer = cx.svg_renderer();
+            let bg = cx.background_executor().clone();
+
+            cx.spawn(async move |this, cx| {
+                let result = bg
+                    .spawn(async move {
+                        rasterize_mermaid_png_for_clipboard(
+                            &parsed_svg,
+                            background_rgba,
+                            &svg_renderer,
+                        )
+                    })
+                    .await;
+
+                let _ = this.update(cx, |_view, cx| match result {
+                    Ok(gpui_img) => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
+
+                        cx.emit(ImageLightboxEvent::CopySuccess);
+                    }
+                    Err(err) => {
+                        cx.emit(ImageLightboxEvent::CopyFailed(SharedString::from(err)));
+                    }
+                });
+            })
+            .detach();
+
+            return;
+        }
+
         let Some(item) = self.images.get(self.current_index).cloned() else {
             return;
         };
@@ -443,9 +684,12 @@ impl Render for ImageLightboxView {
         let current_item = self.images.get(self.current_index);
         let total_images = self.images.len();
 
-        let title = current_item
-            .map(|item| item.label.clone())
-            .unwrap_or_default();
+        let title = match &self.loaded {
+            LightboxLoadState::Mermaid(state) => state.title.clone(),
+            _ => current_item
+                .map(|item| item.label.clone())
+                .unwrap_or_default(),
+        };
 
         let meta_text = match &self.loaded {
             LightboxLoadState::Ready(asset) => {
@@ -454,8 +698,14 @@ impl Render for ImageLightboxView {
 
                 Some(SharedString::from(format!("{dims} · {size_str}")))
             }
+            LightboxLoadState::Mermaid(state) => Some(SharedString::from(format!(
+                "{}×{}",
+                state.natural_width, state.natural_height
+            ))),
             _ => None,
         };
+
+        let is_mermaid = self.is_mermaid();
 
         let reveal_available = matches!(
             &self.loaded,
@@ -561,20 +811,38 @@ impl Render for ImageLightboxView {
                     .h(px(16.0))
                     .mx(px(4.0))
                     .bg(theme.border_subtle),
-            )
-            .child(
+            );
+
+        if is_mermaid {
+            controls = controls.child(
                 div()
-                    .id("lightbox-copy-wrap")
-                    .tooltip(tooltip_text(tr!(cx, "lightbox.copy_image")))
+                    .id("lightbox-copy-source-wrap")
+                    .debug_selector(|| "lightbox-copy-source".to_string())
+                    .tooltip(tooltip_text(tr!(cx, "lightbox.copy_source")))
                     .child(
-                        IconButton::new("lightbox-copy-image", IconName::Copy)
+                        IconButton::new("lightbox-copy-source-btn", IconName::FileCode)
                             .size(UiSize::Sm)
                             .ghost()
                             .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.copy_current_image(cx);
+                                this.copy_mermaid_source(cx);
                             })),
                     ),
             );
+        }
+
+        controls = controls.child(
+            div()
+                .id("lightbox-copy-wrap")
+                .tooltip(tooltip_text(tr!(cx, "lightbox.copy_image")))
+                .child(
+                    IconButton::new("lightbox-copy-image", IconName::Copy)
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .on_click(cx.listener(|this, _event, _window, cx| {
+                            this.copy_current_image(cx);
+                        })),
+                ),
+        );
 
         if reveal_available {
             controls = controls.child(
@@ -638,33 +906,24 @@ impl Render for ImageLightboxView {
         };
 
         let stage_content = match &self.loaded {
-            LightboxLoadState::Ready(asset) => {
-                let nat_w = asset.natural_width.max(1) as f32;
-                let nat_h = asset.natural_height.max(1) as f32;
-
-                let fit_scale = ((vp_w - 24.0).max(64.0) / nat_w)
-                    .min((vp_h - 24.0).max(64.0) / nat_h)
-                    .min(1.0);
-
-                let draw_w = (nat_w * fit_scale * self.scale).max(24.0);
-                let draw_h = (nat_h * fit_scale * self.scale).max(24.0);
-                let left = (vp_w - draw_w) * 0.5 + self.offset_x;
-                let top = (vp_h - draw_h) * 0.5 + self.offset_y;
-
-                div()
-                    .debug_selector(|| "lightbox-rendered-image".to_string())
-                    .absolute()
-                    .left(px(left))
-                    .top(px(top))
-                    .w(px(draw_w))
-                    .h(px(draw_h))
-                    .child(
-                        img(Arc::clone(&asset.render_image))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .into_any_element()
-            }
+            LightboxLoadState::Ready(asset) => render_lightbox_stage_image(
+                &asset.render_image,
+                asset.natural_width,
+                asset.natural_height,
+                vp_w,
+                vp_h,
+                self.scale,
+                (self.offset_x, self.offset_y),
+            ),
+            LightboxLoadState::Mermaid(state) => render_lightbox_stage_image(
+                &state.current_image,
+                state.natural_width,
+                state.natural_height,
+                vp_w,
+                vp_h,
+                self.scale,
+                (self.offset_x, self.offset_y),
+            ),
             LightboxLoadState::Loading | LightboxLoadState::Idle => div()
                 .flex()
                 .flex_col()
@@ -935,6 +1194,42 @@ pub fn compute_cursor_centered_offset(
     (next_x, next_y)
 }
 
+fn render_lightbox_stage_image(
+    render_image: &Arc<RenderImage>,
+    natural_width: u32,
+    natural_height: u32,
+    vp_w: f32,
+    vp_h: f32,
+    scale: f32,
+    offset: (f32, f32),
+) -> AnyElement {
+    let nat_w = natural_width.max(1) as f32;
+    let nat_h = natural_height.max(1) as f32;
+
+    let fit_scale = ((vp_w - 24.0).max(64.0) / nat_w)
+        .min((vp_h - 24.0).max(64.0) / nat_h)
+        .min(1.0);
+
+    let draw_w = (nat_w * fit_scale * scale).max(24.0);
+    let draw_h = (nat_h * fit_scale * scale).max(24.0);
+    let left = (vp_w - draw_w) * 0.5 + offset.0;
+    let top = (vp_h - draw_h) * 0.5 + offset.1;
+
+    div()
+        .debug_selector(|| "lightbox-rendered-image".to_string())
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(draw_w))
+        .h(px(draw_h))
+        .child(
+            img(Arc::clone(render_image))
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
+        .into_any_element()
+}
+
 fn format_byte_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
@@ -962,5 +1257,14 @@ mod tests {
         // Doubling scale around (+50, +20) shifts image center by (-50, -20).
         assert!((ox + 50.0).abs() < 0.01);
         assert!((oy + 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn mermaid_raster_tiers_snap_to_discrete_scales() {
+        assert!((desired_mermaid_raster_tier(0.5) - 1.0).abs() < f32::EPSILON);
+        assert!((desired_mermaid_raster_tier(1.25) - 1.0).abs() < f32::EPSILON);
+        assert!((desired_mermaid_raster_tier(1.5) - 2.0).abs() < f32::EPSILON);
+        assert!((desired_mermaid_raster_tier(2.5) - 2.0).abs() < f32::EPSILON);
+        assert!((desired_mermaid_raster_tier(3.0) - 4.0).abs() < f32::EPSILON);
     }
 }

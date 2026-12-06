@@ -388,6 +388,16 @@
     "image_copied": "Image copied",
     "image_copy_failed": "Could not copy image",
     "reveal_file": "Reveal in Finder",
-    "close": "Close"
+    "close": "Close",
+    "copy_source": "Copy source",
+    "source_copied": "Mermaid source copied"
+  },
+  "mermaid": {
+    "title": "Mermaid",
+    "diagram_tab": "Diagram",
+    "code_tab": "Code",
+    "rendering": "Rendering diagram...",
+    "expand": "Expand diagram",
+    "fallback_notice": "Could not render Mermaid diagram; showing source instead."
   }
 }

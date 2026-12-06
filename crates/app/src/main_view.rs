@@ -24,7 +24,10 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
     SpringConfig, SpringPlayback, Styled, Subscription, Window, div, px,
 };
-use nmt_chat_ui::{ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView};
+use nmt_chat_ui::{
+    ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
+    MermaidLightboxRequest,
+};
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost,
@@ -69,7 +72,7 @@ pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
     quick_search: AnimatedPresence<()>,
     settings: AnimatedPresence<()>,
-    image_lightbox: AnimatedPresence<ImageLightboxRequest>,
+    image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<DeleteConfirmTarget>,
     pub toasts: Entity<ToastQueue>,
 }
@@ -108,7 +111,7 @@ impl ShellOverlayState {
         self.image_lightbox.is_mounted()
     }
 
-    pub fn image_lightbox_request(&self) -> Option<&ImageLightboxRequest> {
+    pub fn image_lightbox_payload(&self) -> Option<&LightboxPayload> {
         self.image_lightbox.current().map(|(req, _)| req)
     }
 
@@ -151,7 +154,23 @@ impl ShellOverlayState {
         self.quick_search.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
-        self.image_lightbox.open(request, cx);
+
+        self.image_lightbox
+            .open(LightboxPayload::Images(request), cx);
+    }
+
+    pub fn open_mermaid_lightbox(
+        &mut self,
+        request: MermaidLightboxRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+
+        self.image_lightbox
+            .open(LightboxPayload::Mermaid(request), cx);
     }
 
     pub fn dismiss_image_lightbox(&mut self, cx: &mut Context<Self>) {
@@ -352,7 +371,7 @@ impl MainView {
                     state.is_settings_open(),
                     state.is_image_lightbox_open(),
                     state.is_image_lightbox_mounted(),
-                    state.image_lightbox_request().cloned(),
+                    state.image_lightbox_payload().cloned(),
                 )
             };
 
@@ -375,9 +394,9 @@ impl MainView {
             }
 
             if lightbox_open && !this.image_lightbox_was_open {
-                if let Some(req) = lightbox_req {
+                if let Some(payload) = lightbox_req {
                     this.image_lightbox.update(cx, |lightbox, cx| {
-                        lightbox.open_request(req, cx);
+                        lightbox.open_payload(payload, cx);
                     });
                 }
 
@@ -427,6 +446,16 @@ impl MainView {
                     overlays.push_toast(
                         ToastTone::Success,
                         tr!(cx, "lightbox.image_copied"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            ImageLightboxEvent::SourceCopied => {
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "lightbox.source_copied"),
                         None,
                         cx,
                     );

@@ -388,6 +388,16 @@
     "image_copied": "图片已复制",
     "image_copy_failed": "复制图片失败",
     "reveal_file": "在访达中显示",
-    "close": "关闭"
+    "close": "关闭",
+    "copy_source": "复制源码",
+    "source_copied": "已复制 Mermaid 源码"
+  },
+  "mermaid": {
+    "title": "Mermaid",
+    "diagram_tab": "图表",
+    "code_tab": "源码",
+    "rendering": "正在渲染图表...",
+    "expand": "放大查看",
+    "fallback_notice": "无法渲染该 Mermaid 图表，已切换为源码显示。"
   }
 }

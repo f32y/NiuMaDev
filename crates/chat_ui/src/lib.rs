@@ -35,13 +35,22 @@ pub use crate::image_cache::{
     render_image_thumbnail_strip, render_inline_image_gallery, validate_image_dimensions,
 };
 pub use crate::lightbox::{
-    ImageLightboxEvent, ImageLightboxView, LIGHTBOX_MAX_SCALE, LIGHTBOX_MIN_SCALE,
-    compute_cursor_centered_offset,
+    ImageLightboxEvent, ImageLightboxView, LIGHTBOX_MAX_SCALE, LIGHTBOX_MIN_SCALE, LightboxPayload,
+    MERMAID_LIGHTBOX_MAX_SCALE, compute_cursor_centered_offset, desired_mermaid_raster_tier,
 };
 pub use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,
-    MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
-    render_markdown_blocks,
+    MarkdownPendingRequests, MarkdownRenderContext, StyledSpans, find_stable_markdown_split,
+    parse_markdown_blocks, render_markdown_blocks,
+};
+pub use crate::mermaid::{
+    MAX_CONCURRENT_MERMAID_JOBS, MAX_MERMAID_CACHE_BYTES, MAX_MERMAID_CACHE_ENTRIES,
+    MAX_MERMAID_SOURCE_BYTES, MAX_QUEUED_MERMAID_JOBS, MermaidCacheEntry, MermaidCacheKey,
+    MermaidCacheStats, MermaidLightboxRequest, MermaidOpenHandler, MermaidRenderRequest,
+    MermaidThemeSnapshot, RenderedMermaidDiagram, clear_mermaid_cache, compute_mermaid_cache_key,
+    dispatch_mermaid_requests, flush_pending_mermaid_gpu_drops, is_mermaid_language,
+    mermaid_cache_stats, peek_or_queue_mermaid, rasterize_mermaid_at_scale,
+    rasterize_mermaid_png_for_clipboard, render_mermaid_blocking,
 };
 pub use crate::minimap::{
     ActiveTurnQuery, ComputedMinimapBar, MINIMAP_EXPANDED_MAX_BARS, MINIMAP_MIN_TURNS,
@@ -72,6 +81,7 @@ pub mod highlight;
 pub mod image_cache;
 pub mod lightbox;
 pub mod markdown;
+pub mod mermaid;
 pub mod minimap;
 pub mod plan_card;
 pub mod selection;
