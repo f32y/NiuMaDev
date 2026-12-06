@@ -7,15 +7,27 @@ use gpui::{
     IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
     StyledText, Window, div, px, relative, svg,
 };
-use nmt_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
+use nmt_ui::{ActiveTheme, IconName, tooltip_text, tr};
 
 use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
 use crate::grouper::UserRow;
+use crate::image_cache::{
+    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
+};
 use crate::selection::SelectionRenderContext;
 
 pub type UserCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub type UserHoverHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+pub struct UserBubbleRenderContext<'a> {
+    pub now_ms: u64,
+    pub show_actions: bool,
+    pub selection: Option<&'a SelectionRenderContext<'a>>,
+    pub on_hover: Option<UserHoverHandler>,
+    pub on_copy: Option<UserCopyHandler>,
+    pub on_open_image: Option<ImageOpenHandler>,
+}
 
 /// Renders a right-aligned adaptive-width user message bubble (`20px` radius, `max_w 75%`)
 /// with a compact timestamp and copy button aligned directly below the bubble.
@@ -24,11 +36,8 @@ pub type UserHoverHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// layout height.
 pub fn render_user_bubble(
     row: &UserRow,
-    now_ms: u64,
-    show_actions: bool,
-    selection: Option<&SelectionRenderContext<'_>>,
-    on_hover: Option<UserHoverHandler>,
-    on_copy: Option<UserCopyHandler>,
+    ctx: &UserBubbleRenderContext<'_>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -49,7 +58,24 @@ pub fn render_user_bubble(
 
     let mut bubble_body = div().flex().flex_col().min_w_0().gap(px(8.0));
 
-    if !row.references.is_empty() || !row.attachments.is_empty() {
+    if !row.attachments.is_empty() {
+        let gallery_items: Vec<ImageGalleryItem> = row
+            .attachments
+            .iter()
+            .map(ImageGalleryItem::from_blob_ref)
+            .collect();
+
+        bubble_body = bubble_body.child(render_image_thumbnail_strip(
+            &format!("{}-att", row.key),
+            &gallery_items,
+            88.0,
+            pending_images,
+            ctx.on_open_image.as_ref(),
+            cx,
+        ));
+    }
+
+    if !row.references.is_empty() {
         let mut chips = div().flex().flex_wrap().items_center().gap(px(6.0));
 
         for file_ref in &row.references {
@@ -69,40 +95,11 @@ pub fn render_user_bubble(
             );
         }
 
-        if !row.attachments.is_empty() {
-            let count = row.attachments.len();
-
-            let label = if count == 1 {
-                "1 attachment".to_string()
-            } else {
-                format!("{count} attachments")
-            };
-
-            chips = chips.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .bg(theme.bg_inline_code)
-                    .text_size(px(11.5))
-                    .text_color(theme.fg_secondary)
-                    .child(
-                        Icon::new(IconName::Paperclip)
-                            .size(px(11.0))
-                            .color(theme.fg_muted),
-                    )
-                    .child(label),
-            );
-        }
-
         bubble_body = bubble_body.child(chips);
     }
 
     if !row.text.is_empty() {
-        let text_el: AnyElement = if let Some(sel_ctx) = selection {
+        let text_el: AnyElement = if let Some(sel_ctx) = ctx.selection {
             sel_ctx
                 .wrap_text(
                     StyledText::new(row.text.clone()),
@@ -147,10 +144,12 @@ pub fn render_user_bubble(
         .child(bubble);
 
     let has_copy = !row.text.is_empty();
-    let timestamp = format_exact_timestamp(row.created_at_ms, now_ms);
+    let timestamp = format_exact_timestamp(row.created_at_ms, ctx.now_ms);
+    let show_actions = ctx.show_actions;
+    let on_copy = ctx.on_copy.clone();
 
     if has_copy || timestamp.is_some() {
-        if let Some(on_hover) = on_hover {
+        if let Some(on_hover) = ctx.on_hover.clone() {
             column = column.on_hover(move |hovered, window, cx| {
                 on_hover(*hovered, window, cx);
             });

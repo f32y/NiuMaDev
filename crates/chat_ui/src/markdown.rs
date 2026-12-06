@@ -15,6 +15,10 @@ use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tr};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
+use crate::image_cache::{
+    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, MarkdownImageTarget,
+    classify_markdown_image_src, render_inline_image_gallery,
+};
 use crate::selection::SelectionRenderContext;
 
 pub const INITIAL_VISIBLE_CODE_LINES: usize = 160;
@@ -82,6 +86,10 @@ pub enum MarkdownBlock {
     Table {
         headers: Vec<StyledSpans>,
         rows: Vec<Vec<StyledSpans>>,
+    },
+    Image {
+        alt: SharedString,
+        src: SharedString,
     },
     ThematicBreak,
 }
@@ -317,6 +325,7 @@ fn count_code_lines(code: &str) -> usize {
     }
 }
 
+#[derive(Default)]
 struct InlineBuilder {
     text: String,
     runs: Vec<InlineStyleRun>,
@@ -434,6 +443,10 @@ enum ContainerFrame {
         current_row: Vec<StyledSpans>,
         current_cell: Option<InlineBuilder>,
     },
+    Image {
+        src: SharedString,
+        alt: String,
+    },
 }
 
 fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
@@ -545,6 +558,12 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                             .link_stack
                             .push(SharedString::from(dest_url.to_string()));
                     }
+                }
+                Tag::Image { dest_url, .. } => {
+                    stack.push(ContainerFrame::Image {
+                        src: SharedString::from(dest_url.to_string()),
+                        alt: String::new(),
+                    });
                 }
                 _ => {}
             },
@@ -699,17 +718,59 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         inline.link_stack.pop();
                     }
                 }
+                TagEnd::Image => {
+                    if let Some(ContainerFrame::Image { src, alt }) = stack.pop()
+                        && !src.trim().is_empty()
+                    {
+                        if let Some(ContainerFrame::Paragraph(inline)) = stack.last_mut()
+                            && !inline.text.is_empty()
+                        {
+                            let preceding = mem::take(inline).finish();
+
+                            if !preceding.is_empty() {
+                                let paragraph = stack.pop();
+
+                                push_block(&mut stack, MarkdownBlock::Paragraph(preceding));
+
+                                if let Some(frame) = paragraph {
+                                    stack.push(frame);
+                                }
+                            }
+                        }
+
+                        let block = MarkdownBlock::Image {
+                            alt: SharedString::from(alt.trim().to_string()),
+                            src,
+                        };
+
+                        if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
+                            let para = stack.pop();
+
+                            push_block(&mut stack, block);
+
+                            if let Some(frame) = para {
+                                stack.push(frame);
+                            }
+                        } else {
+                            push_block(&mut stack, block);
+                        }
+                    }
+                }
                 _ => {}
             },
             Event::Text(text) => {
                 if let Some(ContainerFrame::CodeBlock { code, .. }) = stack.last_mut() {
                     code.push_str(&text);
+                } else if let Some(ContainerFrame::Image { alt, .. }) = stack.last_mut() {
+                    alt.push_str(&text);
                 } else if let Some(inline) = active_inline_mut(&mut stack) {
                     inline.push_text(&text);
                 }
             }
             Event::Code(code) => {
-                if let Some(inline) = active_inline_mut(&mut stack) {
+                if let Some(ContainerFrame::Image { alt, .. }) = stack.last_mut() {
+                    alt.push_str(&code);
+                } else if let Some(inline) = active_inline_mut(&mut stack) {
                     inline.push_inline_code(&code);
                 }
             }
@@ -830,10 +891,13 @@ pub type CodeBlockActionHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)
 
 pub struct MarkdownRenderContext<'a> {
     pub row_key: &'a str,
+    pub workspace_root: Option<&'a str>,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub on_copy_code: Option<CodeBlockActionHandler>,
     pub on_toggle_code_expand: Option<CodeBlockActionHandler>,
+    pub on_open_image: Option<ImageOpenHandler>,
+    pub on_open_url: Option<CodeBlockActionHandler>,
 }
 
 /// Renders precomputed Markdown blocks into flat GPUI elements without re-parsing text.
@@ -841,6 +905,7 @@ pub fn render_markdown_blocks(
     blocks: &[MarkdownBlock],
     ctx: &MarkdownRenderContext<'_>,
     pending_highlights: &mut Vec<HighlightRequest>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -854,6 +919,7 @@ pub fn render_markdown_blocks(
             ctx,
             theme,
             pending_highlights,
+            pending_images,
             cx,
         ));
     }
@@ -867,6 +933,7 @@ fn render_markdown_block(
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let chat_size = theme.typography.chat_font_size;
@@ -975,6 +1042,7 @@ fn render_markdown_block(
                         ctx,
                         theme,
                         pending_highlights,
+                        pending_images,
                         cx,
                     ));
                 }
@@ -1010,6 +1078,7 @@ fn render_markdown_block(
                     ctx,
                     theme,
                     pending_highlights,
+                    pending_images,
                     cx,
                 ));
             }
@@ -1017,12 +1086,133 @@ fn render_markdown_block(
             inner.into_any_element()
         }
         MarkdownBlock::Table { headers, rows } => render_table(headers, rows, ctx, theme),
+        MarkdownBlock::Image { alt, src } => {
+            render_markdown_image(alt, src, block_idx, ctx, theme, pending_images, cx)
+        }
         MarkdownBlock::ThematicBreak => div()
             .w_full()
             .h(px(1.0))
             .my(px(4.0))
             .bg(theme.border_subtle)
             .into_any_element(),
+    }
+}
+
+fn render_markdown_image(
+    alt: &SharedString,
+    src: &SharedString,
+    block_idx: usize,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending_images: &mut Vec<ImageDecodeRequest>,
+    cx: &App,
+) -> AnyElement {
+    match classify_markdown_image_src(src, ctx.workspace_root) {
+        Some(MarkdownImageTarget::Local(source)) => {
+            let alt_opt = (!alt.trim().is_empty()).then(|| alt.clone());
+            let items = [ImageGalleryItem::from_source(source, alt_opt)];
+            let prefix = format!("{}-md-img-{block_idx}", ctx.row_key);
+
+            render_inline_image_gallery(
+                &prefix,
+                &items,
+                520.0,
+                360.0,
+                pending_images,
+                ctx.on_open_image.as_ref(),
+                cx,
+            )
+        }
+        Some(MarkdownImageTarget::ExternalUrl(url)) => {
+            let hover_bg = theme.bg_control_hover;
+            let card_id = SharedString::from(format!("{}-ext-img-{block_idx}", ctx.row_key));
+            let debug_id = card_id.clone();
+
+            let title = if alt.trim().is_empty() {
+                tr!(cx, "lightbox.external_image")
+            } else {
+                alt.clone()
+            };
+
+            let mut card = div()
+                .id(card_id)
+                .debug_selector(move || debug_id.to_string())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .max_w(px(480.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            Icon::new(IconName::Image)
+                                .size(px(15.0))
+                                .color(theme.fg_muted),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_primary)
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.fg_muted)
+                                        .truncate()
+                                        .child(url.clone()),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .text_size(px(11.5))
+                        .text_color(theme.fg_secondary)
+                        .child(tr!(cx, "lightbox.open_external"))
+                        .child(
+                            Icon::new(IconName::ExternalLink)
+                                .size(px(12.0))
+                                .color(theme.fg_muted),
+                        ),
+                );
+
+            if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
+                card = card.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    on_open_url(url.clone(), window, cx);
+                });
+            }
+
+            card.into_any_element()
+        }
+        None => div().into_any_element(),
     }
 }
 
@@ -1336,4 +1526,32 @@ fn render_table(
     }
 
     table.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markdown_parser_extracts_standalone_and_inline_images() {
+        let source = "Intro line\n\n![Architecture](./docs/arch.png)\n\nBefore ![Remote](https://example.com/pic.png) after";
+        let blocks = parse_markdown_blocks(source, false);
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src }
+                if alt.as_ref() == "Architecture" && src.as_ref() == "./docs/arch.png"
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src }
+                if alt.as_ref() == "Remote" && src.as_ref() == "https://example.com/pic.png"
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Paragraph(spans) if spans.text.contains("Before")
+        )));
+    }
 }

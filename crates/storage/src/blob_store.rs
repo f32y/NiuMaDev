@@ -216,6 +216,18 @@ impl BlobStore {
             && fs::metadata(self.blobs_dir.join(blob_id.as_str())).is_ok_and(|meta| meta.is_file())
     }
 
+    pub fn blob_path(&self, blob_id: &BlobId) -> Option<PathBuf> {
+        if !is_valid_sha256_hex(blob_id.as_str()) {
+            return None;
+        }
+
+        let data_path = self.blobs_dir.join(blob_id.as_str());
+
+        fs::metadata(&data_path)
+            .is_ok_and(|meta| meta.is_file())
+            .then_some(data_path)
+    }
+
     pub fn get(&self, blob_id: &BlobId) -> Option<StoredBlob> {
         if !is_valid_sha256_hex(blob_id.as_str()) {
             return None;

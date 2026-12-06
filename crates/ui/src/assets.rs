@@ -61,6 +61,7 @@ define_svg_enum!(
     GitFork => "git-fork",
     Globe => "globe",
     History => "history",
+    Image => "image",
     Info => "info",
     KeyRound => "key-round",
     Keyboard => "keyboard",

@@ -13,7 +13,10 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, WeakEntity, Window,
     div, px,
 };
-use nmt_chat_ui::{ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView};
+use nmt_chat_ui::{
+    ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
+    flush_pending_image_gpu_drops,
+};
 use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference, ViewSlots};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
@@ -354,19 +357,28 @@ impl WorkspaceView {
         }
     }
 
-    fn prune_cached_views(&mut self, cx: &App) {
-        let store = self.store.read(cx);
-        let bg_lru = store.background_views();
-        let chats = store.chats();
+    fn prune_cached_views(&mut self, cx: &mut Context<Self>) {
+        let pruned = {
+            let store = self.store.read(cx);
+            let bg_lru = store.background_views();
+            let chats = store.chats();
+            let before = self.cached_views.len();
 
-        self.cached_views.retain(|chat_id, _| {
-            let still_open = chats
-                .iter()
-                .find(|chat| &chat.chat_id == chat_id)
-                .is_some_and(|chat| !chat.hibernated);
+            self.cached_views.retain(|chat_id, _| {
+                let still_open = chats
+                    .iter()
+                    .find(|chat| &chat.chat_id == chat_id)
+                    .is_some_and(|chat| !chat.hibernated);
 
-            still_open && bg_lru.contains(chat_id)
-        });
+                still_open && bg_lru.contains(chat_id)
+            });
+
+            self.cached_views.len() < before
+        };
+
+        if pruned {
+            flush_pending_image_gpu_drops(cx);
+        }
     }
 
     fn attach_chat_entry(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
@@ -397,10 +409,13 @@ impl WorkspaceView {
 
             (existing.pane, existing._pane_sub)
         } else {
+            let image_loader = bridge.image_byte_loader();
+
             let pane = cx.new(|cx| {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
 
                 view.set_workspace_root(workspace_root.clone());
+                view.set_image_loader(image_loader);
 
                 view
             });
@@ -713,6 +728,13 @@ impl WorkspaceView {
                 let resolved = self.resolve_diff_path(raw_path.as_ref());
 
                 cx.reveal_path(&resolved);
+            }
+            ChatViewEvent::OpenImageLightbox(request) => {
+                let request = request.clone();
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.open_image_lightbox(request, cx);
+                });
             }
             ChatViewEvent::ForkTurn { chat_id, .. } => {
                 let result = self

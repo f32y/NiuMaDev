@@ -38,6 +38,7 @@ pub struct AssistantRow {
     pub turn: u32,
     pub raw_text: SharedString,
     pub blocks: Arc<Vec<MarkdownBlock>>,
+    pub images: Vec<BlobRef>,
     pub streaming: bool,
     pub created_at_ms: u64,
 }
@@ -60,6 +61,7 @@ pub enum WorkStep {
         status: ToolCallStatus,
         exit_code: Option<i32>,
         output: Option<SharedString>,
+        images: Vec<BlobRef>,
     },
     Read {
         id: SharedString,
@@ -80,6 +82,7 @@ pub enum WorkStep {
         label: SharedString,
         status: ToolCallStatus,
         output: Option<SharedString>,
+        images: Vec<BlobRef>,
     },
 }
 
@@ -477,7 +480,9 @@ impl TranscriptGrouper {
                         turn_copy_parts.push(msg.text.clone());
                     }
 
-                    if !msg.text.is_empty() || msg.streaming {
+                    let has_images = msg.images.as_ref().is_some_and(|imgs| !imgs.is_empty());
+
+                    if !msg.text.is_empty() || msg.streaming || has_images {
                         let cached = self.build_or_reuse_assistant_row(msg, &prev_by_key);
 
                         next_cached.push(cached);
@@ -782,6 +787,14 @@ impl TranscriptGrouper {
         msg.text.hash(&mut hasher);
         msg.streaming.hash(&mut hasher);
 
+        if let Some(images) = &msg.images {
+            images.len().hash(&mut hasher);
+
+            for blob in images {
+                blob.blob_id.hash(&mut hasher);
+            }
+        }
+
         let fp = hasher.finish();
 
         if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
@@ -814,6 +827,7 @@ impl TranscriptGrouper {
             turn: msg.turn,
             raw_text: SharedString::from(msg.text.clone()),
             blocks: Arc::new(blocks),
+            images: msg.images.clone().unwrap_or_default(),
             streaming: msg.streaming,
             created_at_ms: msg.created_at_ms,
         }));
@@ -1053,6 +1067,15 @@ fn build_or_reuse_work_group(
                 tool.title.hash(&mut hasher);
                 tool.name.hash(&mut hasher);
                 tool.tool_kind.hash(&mut hasher);
+
+                if let Some(images) = &tool.images {
+                    images.len().hash(&mut hasher);
+
+                    for blob in images {
+                        blob.blob_id.hash(&mut hasher);
+                    }
+                }
+
                 tool.status.hash(&mut hasher);
                 tool.exit_code.hash(&mut hasher);
                 tool.output_text.hash(&mut hasher);
@@ -1443,6 +1466,8 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
         return;
     }
 
+    let tool_images = tool.images.clone().unwrap_or_default();
+
     match tool.tool_kind {
         ToolCallKind::Execute => {
             out.push(WorkStep::Command {
@@ -1455,10 +1480,11 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                     .as_ref()
                     .filter(|text| !text.trim().is_empty())
                     .map(|text| SharedString::from(text.clone())),
+                images: tool_images,
             });
         }
         ToolCallKind::Read => {
-            if tool.locations.is_empty() {
+            if tool.locations.is_empty() || !tool_images.is_empty() {
                 out.push(WorkStep::GenericTool {
                     id: SharedString::from(base_id),
                     kind: tool.tool_kind,
@@ -1469,6 +1495,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                         .as_ref()
                         .filter(|text| !text.trim().is_empty())
                         .map(|text| SharedString::from(text.clone())),
+                    images: tool_images,
                 });
             } else {
                 for (idx, loc) in tool.locations.iter().enumerate() {
@@ -1494,6 +1521,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                     .as_ref()
                     .filter(|text| !text.trim().is_empty())
                     .map(|text| SharedString::from(text.clone())),
+                images: tool_images,
             });
         }
     }

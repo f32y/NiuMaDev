@@ -5138,3 +5138,264 @@ fn permission_mode_highlight_matches_only_full_access() {
         );
     }
 }
+
+#[gpui::test]
+async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
+    cx: &mut TestAppContext,
+) {
+    use nmt_chat_ui::clear_image_cache;
+    use nmt_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus};
+    use nmt_protocol::id::ToolCallId;
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::write(project_dir.path().join("diagram.png"), TINY_PNG).expect("write diagram.png");
+
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let blob_user_1 = bridge
+        .store_image_blob(TINY_PNG, "image/png")
+        .expect("store user blob 1");
+
+    // Distinct valid 1x1 PNG (slightly different chunk order/bytes via red pixel) for gallery index 2.
+    let mut second_png = Vec::new();
+
+    {
+        use std::io::Cursor;
+
+        let mut img_buf = image::RgbaImage::new(2, 2);
+
+        for pixel in img_buf.pixels_mut() {
+            *pixel = image::Rgba([220, 40, 40, 255]);
+        }
+
+        let mut cursor = Cursor::new(&mut second_png);
+
+        image::DynamicImage::ImageRgba8(img_buf)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode second png");
+    }
+
+    let blob_user_2 = bridge
+        .store_image_blob(&second_png, "image/png")
+        .expect("store user blob 2");
+
+    let blob_assistant = bridge
+        .store_image_blob(&second_png, "image/png")
+        .expect("store assistant blob");
+
+    let blob_tool = bridge
+        .store_image_blob(TINY_PNG, "image/png")
+        .expect("store tool blob");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.update(|_window, cx| clear_image_cache(cx));
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws_id = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("ImageWS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+        .id
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(Some(ws_id), Some(ProviderId::from("claude")), None, cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    let snapshot = ChatSnapshot {
+        chat_id: chat.chat_id.clone(),
+        cursor: ViewCursor {
+            revision: 1,
+            start_index: 0,
+            end_index: 3,
+            total_items: 3,
+        },
+        items: vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-img"),
+                turn: 1,
+                text: "Check these screenshots".to_string(),
+                attachments: vec![blob_user_1, blob_user_2],
+                references: None,
+                created_at_ms: 1_700_000_000_000,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-img"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-shot"),
+                name: "screenshot".to_string(),
+                title: "Capture screenshot".to_string(),
+                tool_kind: ToolCallKind::Other,
+                status: ToolCallStatus::Completed,
+                output_text: None,
+                exit_code: None,
+                locations: Vec::new(),
+                diffs: None,
+                images: Some(vec![blob_tool]),
+                html_render: None,
+                created_at_ms: 1_700_000_001_000,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-img"),
+                turn: 1,
+                text: "Local preview:\n\n![Local Diagram](./diagram.png)\n\n![External Pic](https://example.com/pic.png)".to_string(),
+                images: Some(vec![blob_assistant]),
+                streaming: false,
+                created_at_ms: 1_700_000_002_000,
+            })),
+        ],
+        slots: ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        },
+    };
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(snapshot, cx);
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+
+        if visual_cx.debug_bounds("user-u-img-att-img-0").is_some()
+            && visual_cx
+                .debug_bounds("assistant-a-img-resp-inline-img-0")
+                .is_some()
+        {
+            break;
+        }
+    }
+
+    let user_thumb_bounds = visual_cx
+        .debug_bounds("user-u-img-att-img-0")
+        .expect("user attachment thumbnail 0 must render");
+
+    assert!(
+        visual_cx.debug_bounds("user-u-img-att-img-1").is_some(),
+        "second user attachment thumbnail must render"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-img-resp-inline-img-0")
+            .is_some(),
+        "assistant response image must render"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-img-md-img-1-inline-img-0")
+            .is_some(),
+        "markdown local image must render"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("assistant-a-img-ext-img-2")
+            .is_some(),
+        "markdown external image must render as safe link card"
+    );
+
+    // Click first user thumbnail to open multi-image lightbox.
+    visual_cx.simulate_mouse_down(
+        user_thumb_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        user_thumb_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+
+    for _ in 0..60 {
+        visual_cx.run_until_parked();
+
+        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
+        "lightbox modal must open on thumbnail click"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-counter").is_some(),
+        "multi-image gallery must show counter"
+    );
+    assert!(
+        lightbox.read_with(visual_cx, |lb, _| lb.is_ready() && lb.image_count() == 2),
+        "lightbox must decode full image for 2-item gallery"
+    );
+
+    // Navigate gallery and zoom/reset.
+    lightbox.update(visual_cx, |lb, cx| {
+        lb.select_next(cx);
+        lb.zoom_in(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.current_index()), 1);
+    assert!(lightbox.read_with(visual_cx, |lb, _| lb.scale() > 1.1));
+
+    lightbox.update(visual_cx, |lb, cx| lb.reset_zoom(cx));
+
+    assert!((lightbox.read_with(visual_cx, |lb, _| lb.scale()) - 1.0).abs() < 0.01);
+
+    // Dismiss via Escape key and verify cleanup.
+    visual_cx.simulate_keystrokes("escape");
+
+    for _ in 0..30 {
+        visual_cx.run_until_parked();
+
+        let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+        if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_open()));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()));
+    assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 0);
+}

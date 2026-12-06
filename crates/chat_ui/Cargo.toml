@@ -13,13 +13,16 @@ path = "src/lib.rs"
 workspace = true
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 gpui.workspace = true
+image.workspace = true
 imara-diff.workspace = true
 nmt_protocol.workspace = true
 nmt_ui.workspace = true
 parking_lot.workspace = true
 pulldown-cmark.workspace = true
+smallvec.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 

@@ -3685,6 +3685,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "gpui_tokio",
+ "image",
  "mimalloc",
  "nmt_chat_ui",
  "nmt_profiling",
@@ -3704,13 +3705,16 @@ dependencies = [
 name = "nmt_chat_ui"
 version = "3.0.0-alpha.0"
 dependencies = [
+ "base64",
  "chrono",
  "gpui",
+ "image",
  "imara-diff",
  "nmt_protocol",
  "nmt_ui",
  "parking_lot",
  "pulldown-cmark",
+ "smallvec",
  "syntect",
  "two-face",
 ]

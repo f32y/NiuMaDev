@@ -16,6 +16,9 @@ use nmt_ui::{
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 use crate::highlight::HighlightRequest;
+use crate::image_cache::{
+    ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
+};
 use crate::selection::SelectionRenderContext;
 
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
@@ -38,6 +41,7 @@ pub struct WorkGroupRenderContext<'a> {
     pub on_copy_output: Option<WorkCopyHandler>,
     pub on_open_file: Option<WorkCopyHandler>,
     pub on_reveal_file: Option<WorkCopyHandler>,
+    pub on_open_image: Option<ImageOpenHandler>,
 }
 
 /// Renders a frameless 3-state WorkGroup (Streaming shimmer + 1 live line, Settled collapsed
@@ -46,6 +50,7 @@ pub fn render_work_group(
     row: &WorkGroupRow,
     ctx: &WorkGroupRenderContext<'_>,
     pending_highlights: &mut Vec<HighlightRequest>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -169,6 +174,7 @@ pub fn render_work_group(
                 ctx,
                 theme,
                 pending_highlights,
+                pending_images,
                 cx,
             ));
         }
@@ -229,6 +235,7 @@ fn render_semantic_group(
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let is_open = ctx.semantic_groups.is_open(&group.id);
@@ -276,7 +283,14 @@ fn render_semantic_group(
             .pl(px(12.0));
 
         for step in &group.steps {
-            steps_col = steps_col.child(render_work_step(step, ctx, theme, pending_highlights, cx));
+            steps_col = steps_col.child(render_work_step(
+                step,
+                ctx,
+                theme,
+                pending_highlights,
+                pending_images,
+                cx,
+            ));
         }
 
         let reveal_selector = group.id.clone();
@@ -304,6 +318,7 @@ fn render_work_step(
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     pending_highlights: &mut Vec<HighlightRequest>,
+    pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
     let hover_fg = theme.fg_primary;
@@ -343,6 +358,7 @@ fn render_work_step(
             status,
             exit_code,
             output,
+            images,
         } => {
             let is_open = ctx.expanded_steps.is_open(id);
             let is_mounted = ctx.expanded_steps.is_mounted(id);
@@ -425,13 +441,31 @@ fn render_work_step(
             if is_mounted {
                 let reveal_selector = id.clone();
 
-                let body = div().w_full().pt(px(4.0)).child(render_command_output_box(
-                    id,
-                    output.as_ref(),
-                    ctx,
-                    theme,
-                    cx,
-                ));
+                let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
+
+                if output.is_some() || images.is_empty() {
+                    body = body.child(render_command_output_box(
+                        id,
+                        output.as_ref(),
+                        ctx,
+                        theme,
+                        cx,
+                    ));
+                }
+
+                if !images.is_empty() {
+                    let gallery_items: Vec<ImageGalleryItem> =
+                        images.iter().map(ImageGalleryItem::from_blob_ref).collect();
+
+                    body = body.child(render_image_thumbnail_strip(
+                        &format!("{id}-cmd"),
+                        &gallery_items,
+                        88.0,
+                        pending_images,
+                        ctx.on_open_image.as_ref(),
+                        cx,
+                    ));
+                }
 
                 col = col.child(
                     div()
@@ -639,10 +673,11 @@ fn render_work_step(
             label,
             status,
             output,
+            images,
         } => {
-            let has_output = output.is_some();
-            let is_open = has_output && ctx.expanded_steps.is_open(id);
-            let is_mounted = has_output && ctx.expanded_steps.is_mounted(id);
+            let has_detail = output.is_some() || !images.is_empty();
+            let is_open = has_detail && ctx.expanded_steps.is_open(id);
+            let is_mounted = has_detail && ctx.expanded_steps.is_mounted(id);
             let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
 
@@ -684,7 +719,7 @@ fn render_work_step(
                         .size(px(12.0))
                         .color(theme.danger),
                 );
-            } else if has_output {
+            } else if has_detail {
                 row = row.cursor_pointer().child(render_rotating_chevron(
                     SharedString::from(format!("{id}-gen-chevron")),
                     is_open,
@@ -706,13 +741,31 @@ fn render_work_step(
             if is_mounted {
                 let reveal_selector = id.clone();
 
-                let body = div().w_full().pt(px(4.0)).child(render_command_output_box(
-                    id,
-                    output.as_ref(),
-                    ctx,
-                    theme,
-                    cx,
-                ));
+                let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
+
+                if output.is_some() {
+                    body = body.child(render_command_output_box(
+                        id,
+                        output.as_ref(),
+                        ctx,
+                        theme,
+                        cx,
+                    ));
+                }
+
+                if !images.is_empty() {
+                    let gallery_items: Vec<ImageGalleryItem> =
+                        images.iter().map(ImageGalleryItem::from_blob_ref).collect();
+
+                    body = body.child(render_image_thumbnail_strip(
+                        &format!("{id}-gen"),
+                        &gallery_items,
+                        88.0,
+                        pending_images,
+                        ctx.on_open_image.as_ref(),
+                        cx,
+                    ));
+                }
 
                 col = col.child(
                     div()

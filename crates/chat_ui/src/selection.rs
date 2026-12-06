@@ -1042,7 +1042,7 @@ fn collect_markdown_block_pieces(
                 }
             }
         }
-        MarkdownBlock::ThematicBreak => {}
+        MarkdownBlock::Image { .. } | MarkdownBlock::ThematicBreak => {}
     }
 }
 
@@ -1598,6 +1598,7 @@ mod tests {
             turn: 1,
             raw_text: SharedString::from(md),
             blocks,
+            images: Vec::new(),
             streaming: false,
             created_at_ms: 1500,
         }));

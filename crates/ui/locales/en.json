@@ -373,5 +373,21 @@
     "toggle_full_screen": "Toggle Full Screen",
     "minimize": "Minimize",
     "zoom": "Zoom"
+  },
+  "lightbox": {
+    "loading": "Loading image...",
+    "load_failed": "Could not load image",
+    "external_image": "External image",
+    "open_external": "Open in browser",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "zoom_reset": "Reset zoom",
+    "prev_image": "Previous image",
+    "next_image": "Next image",
+    "copy_image": "Copy image",
+    "image_copied": "Image copied",
+    "image_copy_failed": "Could not copy image",
+    "reveal_file": "Reveal in Finder",
+    "close": "Close"
   }
 }

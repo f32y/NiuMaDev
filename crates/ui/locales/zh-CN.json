@@ -373,5 +373,21 @@
     "toggle_full_screen": "进入/退出全屏",
     "minimize": "最小化",
     "zoom": "缩放"
+  },
+  "lightbox": {
+    "loading": "正在加载图片...",
+    "load_failed": "无法加载图片",
+    "external_image": "外部图片",
+    "open_external": "在浏览器中打开",
+    "zoom_in": "放大",
+    "zoom_out": "缩小",
+    "zoom_reset": "重置缩放",
+    "prev_image": "上一张",
+    "next_image": "下一张",
+    "copy_image": "复制图片",
+    "image_copied": "图片已复制",
+    "image_copy_failed": "复制图片失败",
+    "reveal_file": "在访达中显示",
+    "close": "关闭"
   }
 }

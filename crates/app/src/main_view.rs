@@ -24,6 +24,7 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Pixels, Render, SharedString, SpringAnimation,
     SpringConfig, SpringPlayback, Styled, Subscription, Window, div, px,
 };
+use nmt_chat_ui::{ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView};
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Button, ConfirmDialog, IconName, ModalDialog, OverlayHost,
@@ -68,6 +69,7 @@ pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
     quick_search: AnimatedPresence<()>,
     settings: AnimatedPresence<()>,
+    image_lightbox: AnimatedPresence<ImageLightboxRequest>,
     confirm_delete: AnimatedPresence<DeleteConfirmTarget>,
     pub toasts: Entity<ToastQueue>,
 }
@@ -80,6 +82,7 @@ impl ShellOverlayState {
             add_workspace: AnimatedPresence::closed(),
             quick_search: AnimatedPresence::closed(),
             settings: AnimatedPresence::closed(),
+            image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
             toasts,
         }
@@ -97,6 +100,18 @@ impl ShellOverlayState {
         self.settings.is_open()
     }
 
+    pub fn is_image_lightbox_open(&self) -> bool {
+        self.image_lightbox.is_open()
+    }
+
+    pub fn is_image_lightbox_mounted(&self) -> bool {
+        self.image_lightbox.is_mounted()
+    }
+
+    pub fn image_lightbox_request(&self) -> Option<&ImageLightboxRequest> {
+        self.image_lightbox.current().map(|(req, _)| req)
+    }
+
     #[cfg(test)]
     pub fn is_quick_search_mounted(&self) -> bool {
         self.quick_search.is_mounted()
@@ -110,6 +125,7 @@ impl ShellOverlayState {
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
         self.quick_search.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.add_workspace.open((), cx);
     }
@@ -117,6 +133,7 @@ impl ShellOverlayState {
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.quick_search.open((), cx);
     }
@@ -124,8 +141,25 @@ impl ShellOverlayState {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.settings.open((), cx);
+    }
+
+    pub fn open_image_lightbox(&mut self, request: ImageLightboxRequest, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.image_lightbox.open(request, cx);
+    }
+
+    pub fn dismiss_image_lightbox(&mut self, cx: &mut Context<Self>) {
+        self.image_lightbox.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.image_lightbox,
+            cx,
+        );
     }
 
     pub fn confirm_delete_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
@@ -176,6 +210,12 @@ impl ShellOverlayState {
             cx,
         );
 
+        self.image_lightbox.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.image_lightbox,
+            cx,
+        );
+
         self.confirm_delete.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.confirm_delete,
@@ -208,11 +248,14 @@ pub struct MainView {
     preview_view: Entity<ContentView>,
     quick_search: Entity<QuickSearchDialog>,
     settings_dialog: Entity<SettingsDialog>,
+    image_lightbox: Entity<ImageLightboxView>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
     add_workspace_was_open: bool,
     quick_search_was_open: bool,
     settings_was_open: bool,
+    image_lightbox_was_open: bool,
+    image_lightbox_was_mounted: bool,
     animate_sidebar: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -259,6 +302,9 @@ impl MainView {
         let settings_dialog =
             cx.new(|cx| SettingsDialog::new(started_at, store.clone(), overlays.clone(), cx));
 
+        let lightbox_loader = bridge.image_byte_loader();
+        let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
+
         let ws_path_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "workspace.path_placeholder")));
 
@@ -290,13 +336,23 @@ impl MainView {
         });
 
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
-            let (add_ws_open, search_open, settings_open) = {
+            let (
+                add_ws_open,
+                search_open,
+                settings_open,
+                lightbox_open,
+                lightbox_mounted,
+                lightbox_req,
+            ) = {
                 let state = overlays.read(cx);
 
                 (
                     state.is_add_workspace_open(),
                     state.is_quick_search_open(),
                     state.is_settings_open(),
+                    state.is_image_lightbox_open(),
+                    state.is_image_lightbox_mounted(),
+                    state.image_lightbox_request().cloned(),
                 )
             };
 
@@ -318,10 +374,34 @@ impl MainView {
                 });
             }
 
-            let any_was_open =
-                this.add_workspace_was_open || this.quick_search_was_open || this.settings_was_open;
+            if lightbox_open && !this.image_lightbox_was_open {
+                if let Some(req) = lightbox_req {
+                    this.image_lightbox.update(cx, |lightbox, cx| {
+                        lightbox.open_request(req, cx);
+                    });
+                }
 
-            let any_is_open = add_ws_open || search_open || settings_open;
+                let handle = this.image_lightbox.focus_handle(cx);
+
+                window.focus(&handle, cx);
+            } else if !lightbox_open && this.image_lightbox_was_open {
+                this.image_lightbox.update(cx, |lightbox, cx| {
+                    lightbox.set_open(false, cx);
+                });
+            }
+
+            if !lightbox_mounted && this.image_lightbox_was_mounted {
+                this.image_lightbox.update(cx, |lightbox, cx| {
+                    lightbox.release_resources(cx);
+                });
+            }
+
+            let any_was_open = this.add_workspace_was_open
+                || this.quick_search_was_open
+                || this.settings_was_open
+                || this.image_lightbox_was_open;
+
+            let any_is_open = add_ws_open || search_open || settings_open || lightbox_open;
 
             if any_was_open && !any_is_open {
                 window.focus(&this.focus_handle, cx);
@@ -330,8 +410,41 @@ impl MainView {
             this.add_workspace_was_open = add_ws_open;
             this.quick_search_was_open = search_open;
             this.settings_was_open = settings_open;
+            this.image_lightbox_was_open = lightbox_open;
+            this.image_lightbox_was_mounted = lightbox_mounted;
 
             cx.notify();
+        });
+
+        let lightbox_sub = cx.subscribe(&image_lightbox, |this, _lb, event, cx| match event {
+            ImageLightboxEvent::Close => {
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.dismiss_image_lightbox(cx);
+                });
+            }
+            ImageLightboxEvent::CopySuccess => {
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "lightbox.image_copied"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            ImageLightboxEvent::CopyFailed(err) => {
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        tr!(cx, "lightbox.image_copy_failed"),
+                        Some(err.clone()),
+                        cx,
+                    );
+                });
+            }
+            ImageLightboxEvent::RevealFile(path) => {
+                cx.reveal_path(path);
+            }
         });
 
         let toast_queue = overlays.read(cx).toasts.clone();
@@ -398,15 +511,19 @@ impl MainView {
             preview_view,
             quick_search,
             settings_dialog,
+            image_lightbox,
             ws_path_input,
             ws_name_input,
             add_workspace_was_open: false,
             quick_search_was_open: false,
             settings_was_open: false,
+            image_lightbox_was_open: false,
+            image_lightbox_was_mounted: false,
             animate_sidebar: false,
             _subscriptions: vec![
                 store_sub,
                 overlay_sub,
+                lightbox_sub,
                 toast_sub,
                 ws_submit_sub,
                 ws_name_submit_sub,
@@ -474,6 +591,11 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn settings_dialog(&self) -> &Entity<SettingsDialog> {
         &self.settings_dialog
+    }
+
+    #[cfg(test)]
+    pub(crate) fn image_lightbox(&self) -> &Entity<ImageLightboxView> {
+        &self.image_lightbox
     }
 
     fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -591,6 +713,7 @@ impl MainView {
         let toasts = overlays_ref.toasts.clone();
         let quick_search_mounted = overlays_ref.quick_search.is_mounted();
         let settings_mounted = overlays_ref.settings.is_mounted();
+        let lightbox_mounted = overlays_ref.image_lightbox.is_mounted();
         let add_workspace = overlays_ref.add_workspace.current().map(|(_, open)| open);
 
         let confirm_delete = overlays_ref
@@ -604,6 +727,8 @@ impl MainView {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
         } else if settings_mounted {
             host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
+        } else if lightbox_mounted {
+            host = host.mount(OverlayLayer::Lightbox, self.image_lightbox.clone());
         } else if let Some(is_open) = add_workspace {
             let overlays_close = self.overlays.clone();
             let overlays_cancel = self.overlays.clone();

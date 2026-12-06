@@ -34,6 +34,10 @@ use crate::grouper::{
     format_elapsed_duration,
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
+use crate::image_cache::{
+    ImageByteLoader, ImageDecodeRequest, ImageGalleryItem, ImageLightboxRequest, ImageOpenHandler,
+    dispatch_image_requests, render_inline_image_gallery,
+};
 use crate::markdown::{MarkdownRenderContext, render_markdown_blocks};
 use crate::minimap::{
     ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, derive_loaded_minimap_turns,
@@ -49,7 +53,7 @@ use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuCallbacks, render_link_menu,
     render_selection_menu,
 };
-use crate::user_bubble::render_user_bubble;
+use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
@@ -66,6 +70,7 @@ pub enum ChatViewEvent {
     OpenUrl(SharedString),
     OpenFile(SharedString),
     RevealFile(SharedString),
+    OpenImageLightbox(ImageLightboxRequest),
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -193,6 +198,7 @@ pub struct ChatView {
     chat_id: ChatId,
     workspace_name: SharedString,
     workspace_root: Option<SharedString>,
+    image_loader: Option<ImageByteLoader>,
     focus_handle: FocusHandle,
     list_state: ListState,
     grouper: TranscriptGrouper,
@@ -323,6 +329,7 @@ impl ChatView {
             chat_id,
             workspace_name: workspace_name.into(),
             workspace_root: None,
+            image_loader: None,
             focus_handle,
             list_state,
             grouper: TranscriptGrouper::new(),
@@ -371,6 +378,10 @@ impl ChatView {
 
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
+    }
+
+    pub fn set_image_loader(&mut self, loader: ImageByteLoader) {
+        self.image_loader = Some(loader);
     }
 
     pub fn cursor(&self) -> ViewCursor {
@@ -2048,6 +2059,7 @@ impl ChatView {
         index: usize,
         entity: Entity<Self>,
         pending_highlights: &mut Vec<HighlightRequest>,
+        pending_images: &mut Vec<ImageDecodeRequest>,
         cx: &App,
     ) -> AnyElement {
         let Some(row) = self.grouper.get(index).cloned() else {
@@ -2078,6 +2090,7 @@ impl ChatView {
             PreparedRow::UserMessage(user) => {
                 let entity_hover = entity.clone();
                 let entity_copy = entity.clone();
+                let entity_image = entity.clone();
                 let hover_key = user.key.clone();
 
                 let show_actions =
@@ -2100,19 +2113,24 @@ impl ChatView {
                     }) as Rc<dyn Fn(bool, &mut Window, &mut App)>
                 });
 
-                render_user_bubble(
-                    user,
-                    now_ms(),
+                let user_ctx = UserBubbleRenderContext {
+                    now_ms: now_ms(),
                     show_actions,
-                    Some(&sel_ctx),
+                    selection: Some(&sel_ctx),
                     on_hover,
-                    Some(Rc::new(move |text, _window, cx| {
+                    on_copy: Some(Rc::new(move |text, _window, cx| {
                         entity_copy.update(cx, |_this, cx| {
                             cx.emit(ChatViewEvent::CopyText(text));
                         });
                     })),
-                    cx,
-                )
+                    on_open_image: Some(Rc::new(move |request, _window, cx| {
+                        entity_image.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenImageLightbox(request));
+                        });
+                    })),
+                };
+
+                render_user_bubble(user, &user_ctx, pending_images, cx)
             }
             PreparedRow::PlanCard(plan_card) => {
                 let tracker = Rc::clone(&self.plan_card_bounds);
@@ -2136,9 +2154,18 @@ impl ChatView {
             PreparedRow::AssistantMarkdown(assistant) => {
                 let entity_copy = entity.clone();
                 let entity_expand = entity.clone();
+                let entity_image = entity.clone();
+                let entity_url = entity.clone();
+
+                let on_open_image: ImageOpenHandler = Rc::new(move |request, _window, cx| {
+                    entity_image.update(cx, |_this, cx| {
+                        cx.emit(ChatViewEvent::OpenImageLightbox(request));
+                    });
+                });
 
                 let md_ctx = MarkdownRenderContext {
                     row_key: assistant.key.as_ref(),
+                    workspace_root: self.workspace_root.as_deref(),
                     expanded_code_blocks: &self.expanded_code_blocks,
                     selection: Some(&sel_ctx),
                     on_copy_code: Some(Rc::new(move |code, _window, cx| {
@@ -2151,18 +2178,45 @@ impl ChatView {
                             this.toggle_code_block(block_key, cx);
                         });
                     })),
+                    on_open_image: Some(Rc::clone(&on_open_image)),
+                    on_open_url: Some(Rc::new(move |url, _window, cx| {
+                        entity_url.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenUrl(url));
+                        });
+                    })),
                 };
 
-                div()
-                    .w_full()
-                    .py(px(4.0))
-                    .child(render_markdown_blocks(
+                let mut body = div().flex().flex_col().gap(px(8.0)).w_full().py(px(4.0));
+
+                if !assistant.blocks.is_empty() {
+                    body = body.child(render_markdown_blocks(
                         &assistant.blocks,
                         &md_ctx,
                         pending_highlights,
+                        pending_images,
                         cx,
-                    ))
-                    .into_any_element()
+                    ));
+                }
+
+                if !assistant.images.is_empty() {
+                    let gallery_items: Vec<ImageGalleryItem> = assistant
+                        .images
+                        .iter()
+                        .map(ImageGalleryItem::from_blob_ref)
+                        .collect();
+
+                    body = body.child(render_inline_image_gallery(
+                        &format!("{}-resp", assistant.key),
+                        &gallery_items,
+                        520.0,
+                        360.0,
+                        pending_images,
+                        Some(&on_open_image),
+                        cx,
+                    ));
+                }
+
+                body.into_any_element()
             }
             PreparedRow::WorkGroup(work) => {
                 let entity_group = entity.clone();
@@ -2172,6 +2226,7 @@ impl ChatView {
                 let entity_copy = entity.clone();
                 let entity_open = entity.clone();
                 let entity_reveal = entity.clone();
+                let entity_image = entity.clone();
 
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: now_ms(),
@@ -2215,9 +2270,14 @@ impl ChatView {
                             cx.emit(ChatViewEvent::RevealFile(path));
                         });
                     })),
+                    on_open_image: Some(Rc::new(move |request, _window, cx| {
+                        entity_image.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenImageLightbox(request));
+                        });
+                    })),
                 };
 
-                render_work_group(work, &wg_ctx, pending_highlights, cx)
+                render_work_group(work, &wg_ctx, pending_highlights, pending_images, cx)
             }
             PreparedRow::TurnFooter(footer) => {
                 let entity_toggle = entity.clone();
@@ -2449,15 +2509,25 @@ impl Render for ChatView {
         let list_entity = entity.clone();
 
         let transcript_list = list(self.list_state.clone(), move |ix, _window, cx| {
-            let mut pending = Vec::new();
+            let mut pending_highlights = Vec::new();
+            let mut pending_images = Vec::new();
 
-            let element =
-                list_entity
-                    .read(cx)
-                    .render_row(ix, list_entity.clone(), &mut pending, cx);
+            let element = list_entity.read(cx).render_row(
+                ix,
+                list_entity.clone(),
+                &mut pending_highlights,
+                &mut pending_images,
+                cx,
+            );
 
-            if !pending.is_empty() {
-                dispatch_highlight_requests(pending, list_entity.downgrade(), cx);
+            if !pending_highlights.is_empty() {
+                dispatch_highlight_requests(pending_highlights, list_entity.downgrade(), cx);
+            }
+
+            if !pending_images.is_empty() {
+                let loader = list_entity.read(cx).image_loader.clone();
+
+                dispatch_image_requests(pending_images, loader, list_entity.downgrade(), cx);
             }
 
             element

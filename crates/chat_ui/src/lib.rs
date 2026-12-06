@@ -22,6 +22,22 @@ pub use crate::highlight::{
     highlight_cache_stats, highlight_code_blocking, is_highlight_engine_loaded,
     peek_or_queue_code_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
 };
+pub use crate::image_cache::{
+    DecodedImageAsset, FULL_LIGHTBOX_MAX_EDGE_PX, INLINE_MAX_EDGE_PX, ImageByteLoader,
+    ImageCacheEntry, ImageCacheKey, ImageCacheStats, ImageDecodeRequest, ImageGalleryItem,
+    ImageLightboxRequest, ImageLoadTier, ImageOpenHandler, ImageSourceRef, LoadedImageBytes,
+    MAX_IMAGE_CACHE_BYTES, MAX_IMAGE_CACHE_ENTRIES, MAX_IMAGE_EDGE_PX, MAX_IMAGE_TOTAL_PIXELS,
+    MAX_LOCAL_IMAGE_FILE_BYTES, MarkdownImageTarget, THUMBNAIL_MAX_EDGE_PX,
+    classify_markdown_image_src, clear_image_cache, compute_downsampled_dimensions,
+    compute_image_cache_key, compute_inline_display_size, decode_image_bytes_for_tier,
+    decode_image_for_lightbox, dispatch_image_requests, flush_pending_image_gpu_drops,
+    image_cache_stats, load_gpui_image_for_clipboard, peek_or_queue_image, read_local_image_file,
+    render_image_thumbnail_strip, render_inline_image_gallery, validate_image_dimensions,
+};
+pub use crate::lightbox::{
+    ImageLightboxEvent, ImageLightboxView, LIGHTBOX_MAX_SCALE, LIGHTBOX_MIN_SCALE,
+    compute_cursor_centered_offset,
+};
 pub use crate::markdown::{
     INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,
     MarkdownRenderContext, StyledSpans, find_stable_markdown_split, parse_markdown_blocks,
@@ -53,6 +69,8 @@ pub mod diff_stats;
 pub mod diff_summary;
 pub mod grouper;
 pub mod highlight;
+pub mod image_cache;
+pub mod lightbox;
 pub mod markdown;
 pub mod minimap;
 pub mod plan_card;

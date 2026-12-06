@@ -9,6 +9,7 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
+use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
     FileReference, ViewCursor, ViewSlots,
@@ -211,6 +212,28 @@ impl RuntimeBridge {
 
     pub fn blob_store(&self) -> &Arc<BlobStore> {
         &self.inner.blobs
+    }
+
+    pub fn image_byte_loader(&self) -> ImageByteLoader {
+        let blobs = Arc::clone(&self.inner.blobs);
+
+        Arc::new(move |source| match source {
+            ImageSourceRef::Blob { blob_id, .. } => {
+                let stored = blobs
+                    .get(blob_id)
+                    .ok_or_else(|| format!("Image blob {} not found", blob_id.as_str()))?;
+
+                Ok(LoadedImageBytes {
+                    bytes: stored.bytes,
+                    media_type: Some(stored.reference.media_type),
+                    reveal_path: blobs.blob_path(blob_id),
+                })
+            }
+            ImageSourceRef::LocalFile { path } => read_local_image_file(Path::new(path.as_ref())),
+            ImageSourceRef::DataUri { .. } => {
+                Err("Data URIs are decoded directly by the image cache".to_string())
+            }
+        })
     }
 
     pub fn store_image_blob(&self, bytes: &[u8], media_type: &str) -> Result<BlobRef> {
