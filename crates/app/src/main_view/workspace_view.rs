@@ -285,7 +285,8 @@ impl WorkspaceView {
             is_live,
             slots,
             plan_docked,
-        );
+        )
+        .with_chat_id(chat.chat_id.clone());
 
         let store = self.store.read(cx);
         let bridge = store.bridge();
@@ -1312,12 +1313,107 @@ impl WorkspaceView {
                     self.store
                         .read(cx)
                         .bridge()
-                        .remove_queued_prompt(chat_id, item_id);
+                        .remove_queued_prompt(chat_id, item_id, cx);
                 }
+            }
+            ComposerEvent::PauseQueue => {
+                if let Some(chat_id) = &self.active_chat_id {
+                    self.store.read(cx).bridge().pause_queue(chat_id);
+                }
+            }
+            ComposerEvent::ClearQueue => {
+                if let Some(chat_id) = &self.active_chat_id {
+                    self.store.read(cx).bridge().clear_queue(chat_id);
+                }
+            }
+            ComposerEvent::SetQueuedPromptEditing {
+                chat_id,
+                item_id,
+                editing,
+            } => {
+                let target_chat_id = chat_id.as_ref().or(self.active_chat_id.as_ref());
+
+                if let Some(target_chat_id) = target_chat_id
+                    && let Err(err) = self.store.read(cx).bridge().set_queued_prompt_editing(
+                        target_chat_id,
+                        item_id,
+                        *editing,
+                        cx,
+                    )
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to update queued message state",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ComposerEvent::UpdateQueuedPrompt {
+                item_id,
+                text,
+                attachments,
+                references,
+            } => {
+                if let Some(chat_id) = &self.active_chat_id
+                    && let Err(err) = self.store.read(cx).bridge().update_queued_prompt(
+                        chat_id,
+                        item_id,
+                        text.clone(),
+                        attachments.clone(),
+                        references.clone(),
+                        cx,
+                    )
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Failed to save queued message",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ComposerEvent::MoveQueuedPrompt { item_id, delta } => {
+                if let Some(chat_id) = &self.active_chat_id {
+                    self.store
+                        .read(cx)
+                        .bridge()
+                        .move_queued_prompt(chat_id, item_id, *delta);
+                }
+            }
+            ComposerEvent::SteerQueuedPrompt(item_id) => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let bridge = self.store.read(cx).bridge().clone();
+                let overlays = self.overlays.downgrade();
+
+                bridge.steer_queued_prompt(
+                    chat_id,
+                    item_id.clone(),
+                    cx,
+                    move |result, async_cx| {
+                        if let Err(err) = result {
+                            let _ = overlays.update(async_cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Failed to send queued message",
+                                    Some(SharedString::from(err)),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                );
             }
             ComposerEvent::ResumeQueue => {
                 if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().resume_queue(chat_id)
+                    && let Err(err) = self.store.read(cx).bridge().resume_queue(chat_id, cx)
                 {
                     self.overlays.update(cx, |overlays, cx| {
                         overlays.push_toast(
@@ -1506,6 +1602,7 @@ impl WorkspaceView {
                         &slots,
                         plan_docked,
                     )
+                    .with_chat_id(pending.chat_id.clone())
                 };
 
                 self.composer.update(cx, |composer, cx| {

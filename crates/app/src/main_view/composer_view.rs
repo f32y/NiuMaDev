@@ -21,7 +21,7 @@ use nmt_protocol::chat::{
     FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, SlashCommand, UrlPrompt, ViewSlots,
 };
-use nmt_protocol::id::ProviderId;
+use nmt_protocol::id::{ChatId, ProviderId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
@@ -36,11 +36,11 @@ use nmt_storage::blob_store::{
     sniff_image_media_type,
 };
 use nmt_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, ContextUsageRing,
-    Disableable, Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon,
-    ProviderLogo, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
-    SubmitShortcut, TextAreaEvent, TextAreaView, TextInputEvent, Theme, ToggleSwitch, UiLocale,
-    UiSize, UiTone, overlay_surface_transition, tooltip_text, tr,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
+    Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
+    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut,
+    TextAreaEvent, TextAreaView, TextInputEvent, Theme, ToggleSwitch, UiLocale, UiTone,
+    overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::completion_popup::{
@@ -75,7 +75,25 @@ pub enum ComposerEvent {
     },
     SetMode(String),
     RemoveQueuedPrompt(String),
+    PauseQueue,
     ResumeQueue,
+    ClearQueue,
+    SetQueuedPromptEditing {
+        chat_id: Option<ChatId>,
+        item_id: String,
+        editing: bool,
+    },
+    UpdateQueuedPrompt {
+        item_id: String,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    },
+    MoveQueuedPrompt {
+        item_id: String,
+        delta: isize,
+    },
+    SteerQueuedPrompt(String),
     RespondPermission {
         request_id: String,
         decision: PermissionDecision,
@@ -93,6 +111,7 @@ pub enum ComposerEvent {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerSessionState {
+    pub chat_id: Option<ChatId>,
     pub workspace: Option<WorkspaceConfig>,
     pub provider_id: Option<ProviderId>,
     pub provider_kind: Option<ProviderKind>,
@@ -122,6 +141,7 @@ impl ComposerSessionState {
         plan_docked: bool,
     ) -> Self {
         Self {
+            chat_id: None,
             workspace,
             provider_id: Some(provider_id),
             provider_kind: Some(provider_kind),
@@ -141,14 +161,29 @@ impl ComposerSessionState {
             last_error: slots.last_error.clone(),
         }
     }
+
+    pub fn with_chat_id(mut self, chat_id: ChatId) -> Self {
+        self.chat_id = Some(chat_id);
+
+        self
+    }
 }
 
 #[derive(Clone)]
 struct DraftAttachment {
     blob: BlobRef,
-    preview: Arc<Image>,
+    preview: Option<Arc<Image>>,
     label: SharedString,
 }
+
+#[derive(Clone)]
+struct StashedComposerDraft {
+    text: String,
+    attachments: Vec<DraftAttachment>,
+    references: Vec<FileReference>,
+}
+
+const VISIBLE_QUEUE_ROWS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDropdown {
@@ -167,6 +202,9 @@ pub(crate) struct ComposerView {
     input: Entity<TextAreaView>,
     attachments: Vec<DraftAttachment>,
     references: Vec<FileReference>,
+    editing_queued_id: Option<String>,
+    stashed_draft: Option<StashedComposerDraft>,
+    show_all_queued: bool,
     completion: Option<CompletionPopupState>,
     mention_search_gen: u64,
     dropdown: AnimatedPresence<ActiveDropdown>,
@@ -201,9 +239,9 @@ impl ComposerView {
             cx.subscribe_in(
                 &input,
                 window,
-                |this, _input, event, _window, cx| match event {
+                |this, _input, event, window, cx| match event {
                     TextInputEvent::Submit(text) => {
-                        this.handle_submit_text(text.as_ref(), cx);
+                        this.handle_submit_text(text.as_ref(), Some(window), cx);
                     }
                     TextInputEvent::Changed(_) => {
                         this.refresh_completion_trigger(cx);
@@ -216,6 +254,8 @@ impl ComposerView {
                             this.dismiss_completion(cx);
                         } else if this.dropdown.is_open() {
                             this.close_dropdown(cx);
+                        } else if this.editing_queued_id.is_some() {
+                            this.cancel_edit_queued_prompt(Some(window), cx);
                         } else if this.is_running() {
                             cx.emit(ComposerEvent::CancelTurn);
                         }
@@ -285,6 +325,8 @@ impl ComposerView {
             0.0,
             0,
             0,
+            false,
+            false,
         );
 
         Self {
@@ -294,6 +336,9 @@ impl ComposerView {
             input,
             attachments: Vec::new(),
             references: Vec::new(),
+            editing_queued_id: None,
+            stashed_draft: None,
+            show_all_queued: false,
             completion: None,
             mention_search_gen: 0,
             dropdown: AnimatedPresence::closed(),
@@ -313,6 +358,8 @@ impl ComposerView {
             self.plan_steps_height_px,
             self.attachments.len(),
             self.references.len(),
+            self.show_all_queued,
+            self.editing_queued_id.is_some(),
         )
     }
 
@@ -341,35 +388,191 @@ impl ComposerView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(item_id) = self.editing_queued_id.take() {
+            self.stashed_draft = None;
+
+            cx.emit(ComposerEvent::SetQueuedPromptEditing {
+                chat_id: self.session.chat_id.clone(),
+                item_id,
+                editing: false,
+            });
+        }
+
+        self.load_draft_content(
+            &draft.text,
+            &draft.attachments,
+            &draft.references,
+            Some(window),
+            cx,
+        );
+    }
+
+    fn load_draft_content(
+        &mut self,
+        text: &str,
+        attachments: &[BlobRef],
+        references: &[FileReference],
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
         self.input.update(cx, |input, cx| {
-            input.set_text(&draft.text, window, cx);
+            input.set_text_and_emit(text, window, cx);
         });
 
-        self.references = draft.references.clone();
+        self.references = references.to_vec();
 
         self.attachments.clear();
 
         let blobs = self.bridge.blob_store();
 
-        for blob_ref in &draft.attachments {
-            if let Some(stored) = blobs.get(&blob_ref.blob_id) {
+        for blob_ref in attachments {
+            let preview = blobs.get(&blob_ref.blob_id).map(|stored| {
                 let format =
                     image_format_from_media_type(&blob_ref.media_type).unwrap_or(ImageFormat::Png);
 
-                let preview = Arc::new(Image::from_bytes(format, stored.bytes));
+                Arc::new(Image::from_bytes(format, stored.bytes))
+            });
 
-                self.attachments.push(DraftAttachment {
-                    blob: blob_ref.clone(),
-                    preview,
-                    label: SharedString::from("image"),
-                });
-            }
+            self.attachments.push(DraftAttachment {
+                blob: blob_ref.clone(),
+                preview,
+                label: SharedString::from("image"),
+            });
         }
 
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
 
         cx.notify();
+    }
+
+    fn restore_stashed_draft(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        if let Some(stashed) = self.stashed_draft.take() {
+            self.input.update(cx, |input, cx| {
+                input.set_text_and_emit(&stashed.text, window, cx);
+            });
+
+            self.attachments = stashed.attachments;
+            self.references = stashed.references;
+        } else {
+            self.input.update(cx, |input, cx| {
+                input.set_text_and_emit("", window, cx);
+            });
+
+            self.attachments.clear();
+            self.references.clear();
+        }
+
+        self.dismiss_completion(cx);
+        self.refresh_completion_trigger(cx);
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+    }
+
+    fn begin_edit_queued_prompt(
+        &mut self,
+        item_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self
+            .session
+            .queued_prompts
+            .iter()
+            .find(|entry| entry.id == item_id)
+            .cloned()
+        else {
+            return;
+        };
+
+        if self.editing_queued_id.as_deref() == Some(item_id.as_str()) {
+            window.focus(&self.input.focus_handle(cx), cx);
+
+            return;
+        }
+
+        if self.editing_queued_id.is_none() {
+            self.stashed_draft = Some(StashedComposerDraft {
+                text: self.input.read(cx).text().to_string(),
+                attachments: self.attachments.clone(),
+                references: self.references.clone(),
+            });
+        }
+
+        let previous_id = self.editing_queued_id.replace(item_id.clone());
+
+        cx.emit(ComposerEvent::SetQueuedPromptEditing {
+            chat_id: self.session.chat_id.clone(),
+            item_id,
+            editing: true,
+        });
+
+        if let Some(prev_id) = previous_id {
+            cx.emit(ComposerEvent::SetQueuedPromptEditing {
+                chat_id: self.session.chat_id.clone(),
+                item_id: prev_id,
+                editing: false,
+            });
+        }
+
+        let refs = item.references.unwrap_or_default();
+
+        self.load_draft_content(&item.text, &item.attachments, &refs, Some(window), cx);
+
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    fn cancel_edit_queued_prompt(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        let Some(item_id) = self.editing_queued_id.take() else {
+            return;
+        };
+
+        self.restore_stashed_draft(window, cx);
+
+        cx.emit(ComposerEvent::SetQueuedPromptEditing {
+            chat_id: self.session.chat_id.clone(),
+            item_id,
+            editing: false,
+        });
+    }
+
+    fn save_edit_queued_prompt(
+        &mut self,
+        raw: &str,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(item_id) = self.editing_queued_id.clone() else {
+            return false;
+        };
+
+        let trimmed = raw.trim();
+
+        if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
+            return false;
+        }
+
+        let attachments: Vec<BlobRef> = self
+            .attachments
+            .iter()
+            .map(|entry| entry.blob.clone())
+            .collect();
+
+        let references = self.references.clone();
+
+        self.editing_queued_id = None;
+
+        self.restore_stashed_draft(window, cx);
+
+        cx.emit(ComposerEvent::UpdateQueuedPrompt {
+            item_id,
+            text: trimmed.to_string(),
+            attachments,
+            references,
+        });
+
+        true
     }
 
     #[cfg(test)]
@@ -544,10 +747,40 @@ impl ComposerView {
 
     pub fn sync_session(&mut self, next: ComposerSessionState, cx: &mut Context<Self>) {
         if self.session != next {
+            let chat_changed = self.session.chat_id != next.chat_id;
+            let previous_chat_id = self.session.chat_id.clone();
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
 
             self.session = next;
+
+            if chat_changed {
+                self.show_all_queued = false;
+
+                if let Some(item_id) = self.editing_queued_id.take() {
+                    self.restore_stashed_draft(None, cx);
+
+                    cx.emit(ComposerEvent::SetQueuedPromptEditing {
+                        chat_id: previous_chat_id,
+                        item_id,
+                        editing: false,
+                    });
+                }
+            } else if let Some(editing_id) = self.editing_queued_id.as_deref()
+                && !self
+                    .session
+                    .queued_prompts
+                    .iter()
+                    .any(|item| item.id == editing_id)
+            {
+                self.editing_queued_id = None;
+
+                self.restore_stashed_draft(None, cx);
+            }
+
+            if self.session.queued_prompts.len() <= VISIBLE_QUEUE_ROWS {
+                self.show_all_queued = false;
+            }
 
             if self.is_mode_locked()
                 && self
@@ -902,7 +1135,7 @@ impl ComposerView {
 
         self.attachments.push(DraftAttachment {
             blob,
-            preview,
+            preview: Some(preview),
             label: SharedString::from(label.to_string()),
         });
 
@@ -1040,11 +1273,24 @@ impl ComposerView {
                     .bg(theme.bg_control)
                     .overflow_hidden()
                     .tooltip(tooltip_text(thumb_label))
-                    .child(
-                        img(Arc::clone(&attachment.preview))
+                    .child(if let Some(preview) = attachment.preview.as_ref() {
+                        img(Arc::clone(preview))
                             .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size_full()
+                            .child(
+                                Icon::new(IconName::Image)
+                                    .size(px(18.0))
+                                    .color(theme.fg_muted),
+                            )
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("composer-remove-att-{idx}")))
@@ -1289,12 +1535,29 @@ impl ComposerView {
     pub fn submit_current(&mut self, window: &Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_string();
 
-        if self.handle_submit_text(&text, cx) {
+        if self.editing_queued_id.is_some() {
+            self.save_edit_queued_prompt(&text, Some(window), cx);
+
+            return;
+        }
+
+        if self.handle_submit_text(&text, Some(window), cx) {
             self.clear_draft(window, cx);
         }
     }
 
-    fn handle_submit_text(&mut self, raw: &str, cx: &mut Context<Self>) -> bool {
+    fn handle_submit_text(
+        &mut self,
+        raw: &str,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.editing_queued_id.is_some() {
+            self.save_edit_queued_prompt(raw, window, cx);
+
+            return false;
+        }
+
         let trimmed = raw.trim();
 
         if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
@@ -1369,106 +1632,573 @@ impl ComposerView {
 
         let theme = cx.theme();
         let count = self.session.queued_prompts.len();
-        let paused = self.session.queue_paused_reason.is_some();
+        let paused_reason = self.session.queue_paused_reason;
+        let running = self.is_running();
+        let cancelling = self.session.phase == ChatPhase::Cancelling;
+        let hover_bg = theme.bg_control_hover;
 
-        let mut header =
+        let paused_badge = paused_reason.map(|reason| {
+            let (label, tone) = match reason {
+                QueuePauseReason::Cancelled => {
+                    (tr!(cx, "composer.queue_paused_cancelled"), UiTone::Warn)
+                }
+                QueuePauseReason::Error => (tr!(cx, "composer.queue_paused_error"), UiTone::Danger),
+                QueuePauseReason::Manual => {
+                    (tr!(cx, "composer.queue_paused_manual"), UiTone::Neutral)
+                }
+            };
+
+            Badge::new(label).tone(tone)
+        });
+
+        let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+
+        if paused_reason.is_some() {
+            header_actions = header_actions.child(
+                div()
+                    .id("composer-resume-queue")
+                    .debug_selector(|| "queued-resume".to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded_full()
+                    .bg(theme.accent_soft)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                        cx.emit(ComposerEvent::ResumeQueue);
+                    }))
+                    .child(Icon::new(IconName::Play).size(px(11.0)).color(theme.accent))
+                    .child(tr!(cx, "composer.resume_queue")),
+            );
+        } else {
+            header_actions = header_actions.child(
+                div()
+                    .id("composer-pause-queue")
+                    .debug_selector(|| "queued-pause".to_string())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .h(px(22.0))
+                    .px(px(8.0))
+                    .rounded_full()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                        cx.emit(ComposerEvent::PauseQueue);
+                    }))
+                    .child(tr!(cx, "composer.pause_queue")),
+            );
+        }
+
+        header_actions = header_actions.child(
             div()
+                .id("composer-clear-queue")
+                .debug_selector(|| "queued-clear".to_string())
+                .flex()
+                .items_center()
+                .h(px(22.0))
+                .px(px(8.0))
+                .rounded_full()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                    cx.emit(ComposerEvent::ClearQueue);
+                }))
+                .child(tr!(cx, "composer.clear_queue")),
+        );
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_secondary)
+                            .child(tr!(cx, "composer.queued_heading", count = count)),
+                    )
+                    .children(paused_badge),
+            )
+            .child(header_actions);
+
+        let visible_count = if self.show_all_queued {
+            count
+        } else {
+            count.min(VISIBLE_QUEUE_ROWS)
+        };
+
+        let mut list = div().flex().flex_col().gap(px(4.0)).w_full();
+
+        let move_up_tip = tr!(cx, "composer.move_queued_up");
+        let move_down_tip = tr!(cx, "composer.move_queued_down");
+        let edit_tip = tr!(cx, "composer.edit_queued");
+        let remove_tip = tr!(cx, "composer.remove_queued");
+
+        let steer_tip = if running {
+            tr!(cx, "composer.steer_queued_interrupt")
+        } else {
+            tr!(cx, "composer.steer_queued")
+        };
+
+        for (idx, item) in self
+            .session
+            .queued_prompts
+            .iter()
+            .take(visible_count)
+            .enumerate()
+        {
+            let is_editing = self.editing_queued_id.as_deref() == Some(item.id.as_str())
+                || item.editing == Some(true);
+
+            let att_count = item.attachments.len();
+            let ref_count = item.references.as_ref().map_or(0, Vec::len);
+
+            let preview_text = {
+                let single_line = item.text.replace('\n', " ");
+
+                if single_line.trim().is_empty() {
+                    if att_count > 0 && ref_count > 0 {
+                        format!("{att_count} images, {ref_count} files")
+                    } else if att_count > 0 {
+                        format!("{att_count} images")
+                    } else {
+                        format!("{ref_count} files")
+                    }
+                } else {
+                    single_line
+                }
+            };
+
+            let mut row_left = div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(format!("#{}", idx + 1)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(12.5))
+                        .text_color(theme.fg_primary)
+                        .child(preview_text),
+                );
+
+            if is_editing {
+                row_left = row_left
+                    .child(Badge::new(tr!(cx, "composer.editing_badge")).tone(UiTone::Accent));
+            }
+
+            if att_count > 0 {
+                row_left = row_left.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .h(px(18.0))
+                        .rounded(px(5.0))
+                        .bg(theme.bg_panel)
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(
+                            Icon::new(IconName::Image)
+                                .size(px(10.5))
+                                .color(theme.fg_muted),
+                        )
+                        .child(att_count.to_string()),
+                );
+            }
+
+            if ref_count > 0 {
+                row_left = row_left.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .h(px(18.0))
+                        .rounded(px(5.0))
+                        .bg(theme.bg_panel)
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .size(px(10.5))
+                                .color(theme.fg_muted),
+                        )
+                        .child(ref_count.to_string()),
+                );
+            }
+
+            let mut actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+
+            if count > 1 {
+                let can_move_up = idx > 0 && !is_editing;
+                let up_id = item.id.clone();
+
+                let mut up_btn = div()
+                    .id(SharedString::from(format!("queued-up-{}", item.id)))
+                    .debug_selector(move || format!("queued-up:{idx}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(px(5.0))
+                    .tooltip(tooltip_text(move_up_tip.clone()))
+                    .child(
+                        Icon::new(IconName::ChevronUp)
+                            .size(px(12.0))
+                            .color(theme.fg_muted),
+                    );
+
+                if can_move_up {
+                    up_btn = up_btn
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
+                            cx.emit(ComposerEvent::MoveQueuedPrompt {
+                                item_id: up_id.clone(),
+                                delta: -1,
+                            });
+                        }));
+                } else {
+                    up_btn = up_btn.opacity(0.3);
+                }
+
+                let can_move_down = idx + 1 < count && !is_editing;
+                let down_id = item.id.clone();
+
+                let mut down_btn = div()
+                    .id(SharedString::from(format!("queued-down-{}", item.id)))
+                    .debug_selector(move || format!("queued-down:{idx}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(px(5.0))
+                    .tooltip(tooltip_text(move_down_tip.clone()))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(12.0))
+                            .color(theme.fg_muted),
+                    );
+
+                if can_move_down {
+                    down_btn = down_btn
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
+                            cx.emit(ComposerEvent::MoveQueuedPrompt {
+                                item_id: down_id.clone(),
+                                delta: 1,
+                            });
+                        }));
+                } else {
+                    down_btn = down_btn.opacity(0.3);
+                }
+
+                actions = actions.child(up_btn).child(down_btn);
+            }
+
+            let edit_id = item.id.clone();
+
+            let edit_icon_color = if is_editing {
+                theme.accent
+            } else {
+                theme.fg_muted
+            };
+
+            let edit_btn = div()
+                .id(SharedString::from(format!("queued-edit-{}", item.id)))
+                .debug_selector(move || format!("queued-edit:{idx}"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(tooltip_text(edit_tip.clone()))
+                .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                    this.begin_edit_queued_prompt(edit_id.clone(), window, cx);
+                }))
+                .child(
+                    Icon::new(IconName::Pencil)
+                        .size(px(11.5))
+                        .color(edit_icon_color),
+                );
+
+            let can_steer = !is_editing && !cancelling;
+            let steer_id = item.id.clone();
+
+            let mut steer_btn = div()
+                .id(SharedString::from(format!("queued-steer-{}", item.id)))
+                .debug_selector(move || format!("queued-steer:{idx}"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
+                .rounded(px(5.0))
+                .tooltip(tooltip_text(steer_tip.clone()))
+                .child(
+                    Icon::new(IconName::ArrowUp)
+                        .size(px(12.0))
+                        .color(if can_steer {
+                            theme.accent
+                        } else {
+                            theme.fg_muted
+                        }),
+                );
+
+            if can_steer {
+                steer_btn = steer_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
+                        cx.emit(ComposerEvent::SteerQueuedPrompt(steer_id.clone()));
+                    }));
+            } else {
+                steer_btn = steer_btn.opacity(0.3);
+            }
+
+            let remove_id = item.id.clone();
+
+            let remove_btn = div()
+                .id(SharedString::from(format!("queued-remove-{}", item.id)))
+                .debug_selector(move || format!("queued-remove:{idx}"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .tooltip(tooltip_text(remove_tip.clone()))
+                .on_click(cx.listener(move |_this, _event: &ClickEvent, _window, cx| {
+                    cx.emit(ComposerEvent::RemoveQueuedPrompt(remove_id.clone()));
+                }))
+                .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted));
+
+            actions = actions.child(edit_btn).child(steer_btn).child(remove_btn);
+
+            let row_bg = if is_editing {
+                theme.accent_soft
+            } else {
+                theme.bg_control
+            };
+
+            let row_border = if is_editing {
+                theme.accent
+            } else {
+                theme.border_subtle.opacity(0.6)
+            };
+
+            list = list.child(
+                div()
+                    .debug_selector(move || format!("queued-row:{idx}"))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(row_border)
+                    .bg(row_bg)
+                    .child(row_left)
+                    .child(actions),
+            );
+        }
+
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .w_full()
+            .mb(px(8.0))
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_panel)
+            .child(header)
+            .child(list);
+
+        if count > VISIBLE_QUEUE_ROWS {
+            let hidden = count.saturating_sub(VISIBLE_QUEUE_ROWS);
+
+            let (toggle_icon, toggle_label) = if self.show_all_queued {
+                (IconName::ChevronUp, tr!(cx, "composer.queued_show_fewer"))
+            } else {
+                (
+                    IconName::ChevronDown,
+                    tr!(cx, "composer.queued_show_more", count = hidden),
+                )
+            };
+
+            panel = panel.child(
+                div()
+                    .id("composer-queued-toggle-all")
+                    .debug_selector(|| "queued-show-more".to_string())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .h(px(22.0))
+                    .rounded(px(6.0))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_secondary)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        this.show_all_queued = !this.show_all_queued;
+
+                        this.report_height_if_changed(cx);
+
+                        cx.notify();
+                    }))
+                    .child(Icon::new(toggle_icon).size(px(12.0)).color(theme.fg_muted))
+                    .child(toggle_label),
+            );
+        }
+
+        Some(panel.into_any_element())
+    }
+
+    fn render_editing_queued_banner(
+        &self,
+        has_content: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        self.editing_queued_id.as_ref()?;
+
+        let theme = cx.theme();
+        let hover_bg = theme.bg_control_hover;
+        let accent_hover = theme.accent_hover;
+
+        let mut save_btn = div()
+            .id("composer-editing-save")
+            .debug_selector(|| "queued-editing-save".to_string())
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(22.0))
+            .px(px(9.0))
+            .rounded_full()
+            .bg(theme.accent)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.accent_fg)
+            .child(
+                Icon::new(IconName::Check)
+                    .size(px(11.0))
+                    .color(theme.accent_fg),
+            )
+            .child(tr!(cx, "composer.editing_queued_save"));
+
+        if has_content {
+            save_btn = save_btn
+                .cursor_pointer()
+                .hover(move |s| s.bg(accent_hover))
+                .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                    this.submit_current(window, cx);
+                }));
+        } else {
+            save_btn = save_btn.opacity(0.35);
+        }
+
+        let cancel_btn = div()
+            .id("composer-editing-cancel")
+            .debug_selector(|| "queued-editing-cancel".to_string())
+            .flex()
+            .items_center()
+            .h(px(22.0))
+            .px(px(8.0))
+            .rounded_full()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_secondary)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                this.cancel_edit_queued_prompt(Some(window), cx);
+            }))
+            .child(tr!(cx, "composer.editing_queued_cancel"));
+
+        Some(
+            div()
+                .debug_selector(|| "queued-editing-banner".to_string())
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
+                .w_full()
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded_t(px(19.0))
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.accent_soft)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.fg_secondary)
-                                .child(tr!(cx, "composer.queued_heading", count = count)),
+                            Icon::new(IconName::Pencil)
+                                .size(px(12.0))
+                                .color(theme.accent),
                         )
-                        .children(paused.then(|| {
-                            Badge::new(tr!(cx, "composer.queue_paused")).tone(UiTone::Warn)
-                        })),
-                );
-
-        if paused {
-            header = header.child(
-                Button::new("composer-resume-queue", tr!(cx, "composer.resume_queue"))
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .icon(IconName::Play)
-                    .on_click(cx.listener(|_this, _event, _window, cx| {
-                        cx.emit(ComposerEvent::ResumeQueue);
-                    })),
-            );
-        }
-
-        let hover_bg = theme.bg_control_hover;
-
-        let mut list = div().flex().flex_col().gap(px(4.0)).w_full();
-
-        for item in &self.session.queued_prompts {
-            let remove_id = item.id.clone();
-
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(8.0))
-                    .bg(theme.bg_control)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_primary)
-                            .child(item.text.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("queued-remove-{}", item.id)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(20.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .on_click(cx.listener(
-                                move |_this, _event: &ClickEvent, _window, cx| {
-                                    cx.emit(ComposerEvent::RemoveQueuedPrompt(remove_id.clone()));
-                                },
-                            ))
-                            .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted)),
-                    ),
-            );
-        }
-
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .w_full()
-                .mb(px(8.0))
-                .px(px(12.0))
-                .py(px(9.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .bg(theme.bg_panel)
-                .child(header)
-                .child(list)
+                        .child(tr!(cx, "composer.editing_queued_banner")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(cancel_btn)
+                        .child(save_btn),
+                )
                 .into_any_element(),
         )
     }
@@ -2162,7 +2892,11 @@ impl Render for ComposerView {
             theme.bg_panel
         };
 
-        let border_color = if is_focused {
+        let is_editing_queued = self.editing_queued_id.is_some();
+
+        let border_color = if is_editing_queued {
+            theme.accent
+        } else if is_focused {
             theme.border_strong
         } else {
             theme.border_subtle
@@ -2244,7 +2978,7 @@ impl Render for ComposerView {
             );
         }
 
-        let action_btn = if running && !has_content {
+        let action_btn = if running && !has_content && !is_editing_queued {
             let stop_hover = theme.bg_control_active;
 
             div()
@@ -2269,10 +3003,12 @@ impl Render for ComposerView {
         } else {
             let accent_hover = theme.accent_hover;
 
-            let tip = if running {
-                tr!(cx, "composer.queue_send")
+            let (tip, action_icon) = if is_editing_queued {
+                (tr!(cx, "composer.editing_queued_save"), IconName::Check)
+            } else if running {
+                (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
             } else {
-                tr!(cx, "composer.send")
+                (tr!(cx, "composer.send"), IconName::ArrowUp)
             };
 
             let mut send_btn = div()
@@ -2284,11 +3020,7 @@ impl Render for ComposerView {
                 .rounded_full()
                 .bg(theme.accent)
                 .tooltip(tooltip_text(tip))
-                .child(
-                    Icon::new(IconName::ArrowUp)
-                        .size(px(15.0))
-                        .color(theme.accent_fg),
-                );
+                .child(Icon::new(action_icon).size(px(15.0)).color(theme.accent_fg));
 
             if has_content {
                 send_btn = send_btn
@@ -2324,6 +3056,10 @@ impl Render for ComposerView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 this.attach_paths(paths.0.to_vec(), cx);
             }));
+
+        if let Some(banner) = self.render_editing_queued_banner(has_content, cx) {
+            card = card.child(banner);
+        }
 
         if let Some(strip) = self.render_attachment_strip(cx) {
             card = card.child(strip);
@@ -2599,9 +3335,15 @@ fn compute_composer_height(
     plan_steps_height_px: f32,
     attachment_count: usize,
     reference_count: usize,
+    show_all_queued: bool,
+    is_editing_queued: bool,
 ) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
     let mut height = 52.0 + f32::from(textarea_height);
+
+    if is_editing_queued {
+        height += 34.0;
+    }
 
     if attachment_count > 0 {
         height += 62.0;
@@ -2627,9 +3369,21 @@ fn compute_composer_height(
     }
 
     if !session.queued_prompts.is_empty() {
-        let rows = session.queued_prompts.len().min(6) as f32;
+        let total = session.queued_prompts.len();
 
-        height += 50.0 + rows * 32.0;
+        let rows = if show_all_queued {
+            total
+        } else {
+            total.min(VISIBLE_QUEUE_ROWS)
+        } as f32;
+
+        let overflow_bar = if total > VISIBLE_QUEUE_ROWS {
+            26.0
+        } else {
+            0.0
+        };
+
+        height += 52.0 + rows * 34.0 + overflow_bar;
     }
 
     px(height.ceil())

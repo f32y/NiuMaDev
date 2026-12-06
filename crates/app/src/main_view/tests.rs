@@ -6408,3 +6408,623 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         "rewound prompt must be restored to composer"
     );
 }
+
+#[gpui::test]
+async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
+    cx: &mut TestAppContext,
+) {
+    use nmt_protocol::chat::{QueuePauseReason, SteeringMode, TranscriptItem, TurnOutcome};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::oneshot;
+
+    struct BlockingQueueClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        cancel_signal: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+        sent_prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClient for BlockingQueueClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("BlockingQueue".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                    capabilities: ClientCapabilities {
+                        supports_images: true,
+                        steering_mode: Some(SteeringMode::CancelRestart),
+                        ..ClientCapabilities::default()
+                    },
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-queue-ui"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let tx = self.events_tx.clone();
+            let cancel_signal = Arc::clone(&self.cancel_signal);
+            let sent_prompts = Arc::clone(&self.sent_prompts);
+
+            Box::pin(async move {
+                sent_prompts.lock().push(submission.text.clone());
+
+                if submission.text == "hold_turn" {
+                    let (cancel_tx, cancel_rx) = oneshot::channel();
+
+                    *cancel_signal.lock() = Some(cancel_tx);
+
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "holding...".to_string(),
+                    });
+
+                    let _ = cancel_rx.await;
+
+                    return Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::Cancelled,
+                        usage: None,
+                    });
+                }
+
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("done:{}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            let cancel_signal = Arc::clone(&self.cancel_signal);
+
+            Box::pin(async move {
+                if let Some(tx) = cancel_signal.lock().take() {
+                    let _ = tx.send(());
+                }
+
+                Ok(())
+            })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct BlockingQueueFactory {
+        sent_prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClientFactory for BlockingQueueFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            let sent_prompts = Arc::clone(&self.sent_prompts);
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(BlockingQueueClient {
+                    events_tx: tx,
+                    cancel_signal: Arc::new(Mutex::new(None)),
+                    sent_prompts,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let sent_prompts = Arc::new(Mutex::new(Vec::new()));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(BlockingQueueFactory {
+        sent_prompts: Arc::clone(&sent_prompts),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let workspace = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("Queue UI WS".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.default_provider().expect("default provider").id.clone()
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(workspace.id.clone()),
+            Some(provider_id),
+            Some("Queue UI Chat".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+    });
+
+    // 1. Start a blocking turn so subsequent submissions enqueue.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("hold_turn", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().phase == ChatPhase::Prompting
+        }) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.slots().phase),
+        ChatPhase::Prompting
+    );
+
+    // 2. Queue 5 prompts to verify collapsible overflow beyond 4 rows.
+    for text in ["q1", "q2", "q3", "q4", "q5"] {
+        composer.update_in(visual_cx, |composer, window, cx| {
+            composer.set_draft_text(text, window, cx);
+            composer.submit_current(window, cx);
+        });
+    }
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("queued-show-more").is_some()
+            && chat_view.read_with(visual_cx, |pane, _| {
+                pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(5)
+            })
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(visual_cx.debug_bounds("queued-row:3").is_some());
+    assert!(
+        visual_cx.debug_bounds("queued-row:4").is_none(),
+        "5th queued row must stay collapsed until expanded"
+    );
+
+    let show_more = visual_cx
+        .debug_bounds("queued-show-more")
+        .expect("show more toggle");
+
+    visual_cx.simulate_click(show_more.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("queued-row:4").is_some(),
+        "5th queued row must appear after expanding"
+    );
+
+    // 3. Manual Pause -> verify QueuePauseReason::Manual and Resume button appears.
+    let pause_btn = visual_cx
+        .debug_bounds("queued-pause")
+        .expect("pause queue button");
+
+    visual_cx.simulate_click(pause_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("queued-resume").is_some()
+            && chat_view.read_with(visual_cx, |pane, _| {
+                pane.slots().queue_paused_reason == Some(QueuePauseReason::Manual)
+            })
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.slots().queue_paused_reason),
+        Some(QueuePauseReason::Manual)
+    );
+
+    // 4. Move item #2 ("q2") up to index 0.
+    let up_btn = visual_cx
+        .debug_bounds("queued-up:1")
+        .expect("move up button on row 1");
+
+    visual_cx.simulate_click(up_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        let first_text = chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots()
+                .queued_prompts
+                .as_ref()
+                .and_then(|q| q.first())
+                .map(|i| i.text.clone())
+        });
+
+        if first_text.as_deref() == Some("q2") {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots()
+                .queued_prompts
+                .as_ref()
+                .and_then(|q| q.first())
+                .map(|i| i.text.clone())
+        }),
+        Some("q2".to_string())
+    );
+
+    // 5. Type an unsent draft, edit queued row 0 ("q2"), save, and verify stashed draft restored.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("unsent draft", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let edit_btn = visual_cx
+        .debug_bounds("queued-edit:0")
+        .expect("edit button on row 0");
+
+    visual_cx.simulate_click(edit_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("queued-editing-banner").is_some()
+            && chat_view.read_with(visual_cx, |pane, _| {
+                pane.slots()
+                    .queued_prompts
+                    .as_ref()
+                    .and_then(|q| q.first())
+                    .and_then(|i| i.editing)
+                    == Some(true)
+            })
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "q2"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("q2 updated", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let save_btn = visual_cx
+        .debug_bounds("queued-editing-save")
+        .expect("editing save button");
+
+    visual_cx.simulate_click(save_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        let first = chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots()
+                .queued_prompts
+                .as_ref()
+                .and_then(|q| q.first())
+                .cloned()
+        });
+
+        if first
+            .as_ref()
+            .is_some_and(|i| i.text == "q2 updated" && i.editing == Some(false))
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(visual_cx.debug_bounds("queued-editing-banner").is_none());
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "unsent draft",
+        "saving a queued edit must restore the stashed composer draft"
+    );
+
+    // 6. Edit row 1 ("q1") then cancel -> stashed draft restored and item unlocked.
+    let edit_row_1 = visual_cx
+        .debug_bounds("queued-edit:1")
+        .expect("edit button on row 1");
+
+    visual_cx.simulate_click(edit_row_1.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "q1"
+    );
+
+    let cancel_edit_btn = visual_cx
+        .debug_bounds("queued-editing-cancel")
+        .expect("editing cancel button");
+
+    visual_cx.simulate_click(cancel_edit_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("queued-editing-banner").is_none()
+            && chat_view.read_with(visual_cx, |pane, _| {
+                pane.slots()
+                    .queued_prompts
+                    .as_ref()
+                    .and_then(|q| q.get(1))
+                    .and_then(|i| i.editing)
+                    == Some(false)
+            })
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "unsent draft"
+    );
+
+    // 7. Steer row 0 ("q2 updated") while Turn 1 is blocking (queue stays manually paused for rest).
+    let steer_btn = visual_cx
+        .debug_bounds("queued-steer:0")
+        .expect("steer button on row 0");
+
+    visual_cx.simulate_click(steer_btn.center(), Modifiers::none());
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let done_turns = chat_view.read_with(visual_cx, |pane, _| {
+            pane.items()
+                .iter()
+                .filter(|item| matches!(item, TranscriptItem::TurnStatus(_)))
+                .count()
+        });
+
+        if done_turns >= 2
+            && chat_view.read_with(visual_cx, |pane, _| pane.slots().phase == ChatPhase::Ready)
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let captured = sent_prompts.lock().clone();
+
+    assert_eq!(captured, vec!["hold_turn", "q2 updated"]);
+
+    let turn1_cancelled = chat_view.read_with(visual_cx, |pane, _| {
+        pane.items().iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::TurnStatus(status)
+                    if status.turn == 1 && status.status == TurnOutcome::Cancelled
+            )
+        })
+    });
+
+    assert!(turn1_cancelled, "steered turn must cancel Turn 1 cleanly");
+
+    // 4 remaining items stay manually paused; clicking Clear removes them all.
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().queued_prompts.as_ref().map(Vec::len)
+        }),
+        Some(4)
+    );
+
+    let clear_btn = visual_cx
+        .debug_bounds("queued-clear")
+        .expect("clear queue button");
+
+    visual_cx.simulate_click(clear_btn.center(), Modifiers::none());
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(0)
+        }) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let _ = chat;
+
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().queued_prompts.as_ref().map(Vec::len)
+        }),
+        Some(0)
+    );
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.slots().queue_paused_reason),
+        None
+    );
+}

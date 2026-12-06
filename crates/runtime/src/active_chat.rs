@@ -9,10 +9,10 @@ use nmt_protocol::chat::{
     ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
     NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
-    RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary, ThoughtItem,
-    ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, TurnStatusItem,
-    UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots, extract_html_render_ref_from_tool_output,
-    is_builtin_html_render_tool_name,
+    QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary,
+    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
+    TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
+    extract_html_render_ref_from_tool_output, is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{
@@ -103,6 +103,7 @@ struct ChatCore {
     capabilities: ClientCapabilities,
     publisher: ViewPublisher,
     queue: PromptQueue,
+    pending_steer: Option<QueuedPromptItem>,
     turn_counter: u32,
     active_turn_started_at_ms: Option<u64>,
     active_assistant: Option<ActiveStreamSlot>,
@@ -216,6 +217,15 @@ impl ChatCore {
 
         self.publisher
             .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
+    }
+
+    fn is_ready_for_turn(&self) -> bool {
+        !self.closed
+            && self.client.is_some()
+            && matches!(
+                self.publisher.slots().phase,
+                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error
+            )
     }
 
     fn finish_streaming_blocks(&mut self) {
@@ -350,6 +360,7 @@ impl ActiveChat {
             capabilities,
             publisher,
             queue: PromptQueue::new(),
+            pending_steer: None,
             turn_counter,
             active_turn_started_at_ms: None,
             active_assistant: None,
@@ -1115,17 +1126,341 @@ impl ActiveChat {
         Ok(())
     }
 
-    pub fn remove_queued_prompt(&self, id: &str) -> bool {
+    pub fn remove_queued_prompt(self: &Arc<Self>, id: &str) -> bool {
+        let (removed, next) = {
+            let mut core = self.core.lock();
+
+            let removed = core.queue.remove(id);
+
+            if !removed {
+                return false;
+            }
+
+            let popped = if core.is_ready_for_turn() {
+                core.queue.pop_next()
+            } else {
+                None
+            };
+
+            core.sync_queue_slots();
+            core.publisher.flush();
+
+            (true, popped)
+        };
+
+        if let Some(item) = next {
+            let _ = self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            );
+        }
+
+        removed
+    }
+
+    pub fn pause_queue(&self) {
         let mut core = self.core.lock();
 
-        let removed = core.queue.remove(id);
+        if core.queue.is_empty() {
+            return;
+        }
 
-        if removed {
+        core.queue.pause(QueuePauseReason::Manual);
+        core.sync_queue_slots();
+        core.publisher.flush();
+    }
+
+    pub fn clear_queue(&self) {
+        let mut core = self.core.lock();
+
+        if core.queue.is_empty() && core.queue.paused_reason().is_none() {
+            return;
+        }
+
+        core.queue.clear();
+        core.sync_queue_slots();
+        core.publisher.flush();
+    }
+
+    pub fn set_queued_prompt_editing(
+        self: &Arc<Self>,
+        id: &str,
+        editing: bool,
+    ) -> Result<bool, RuntimeError> {
+        let (updated, next) = {
+            let mut core = self.core.lock();
+
+            let updated = core.queue.set_editing(id, editing);
+
+            if !updated {
+                return Ok(false);
+            }
+
+            let popped = if !editing && core.is_ready_for_turn() {
+                core.queue.pop_next()
+            } else {
+                None
+            };
+
+            core.sync_queue_slots();
+            core.publisher.flush();
+
+            (true, popped)
+        };
+
+        if let Some(item) = next {
+            self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            )?;
+        }
+
+        Ok(updated)
+    }
+
+    pub fn update_queued_prompt(
+        self: &Arc<Self>,
+        id: &str,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<bool, RuntimeError> {
+        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
+            return Err(RuntimeError::invalid_request("Prompt cannot be empty"));
+        }
+
+        let (updated, next) = {
+            let mut core = self.core.lock();
+
+            let refs_opt = (!references.is_empty()).then_some(references);
+            let updated = core.queue.update_item(id, text, attachments, refs_opt);
+
+            if !updated {
+                return Ok(false);
+            }
+
+            let popped = if core.is_ready_for_turn() {
+                core.queue.pop_next()
+            } else {
+                None
+            };
+
+            core.sync_queue_slots();
+            core.publisher.flush();
+
+            (true, popped)
+        };
+
+        if let Some(item) = next {
+            self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            )?;
+        }
+
+        Ok(updated)
+    }
+
+    pub fn move_queued_prompt(&self, id: &str, delta: isize) -> bool {
+        let mut core = self.core.lock();
+
+        let moved = core.queue.move_item(id, delta);
+
+        if moved {
             core.sync_queue_slots();
             core.publisher.flush();
         }
 
-        removed
+        moved
+    }
+
+    /// Sends a queued prompt immediately, cancelling any active turn before launching it.
+    pub async fn steer_queued_prompt(self: &Arc<Self>, id: &str) -> Result<(), RuntimeError> {
+        enum SteerPlan {
+            StartNow(QueuedPromptItem),
+            CancelThenRun {
+                client: SharedAgentClient,
+                external_chat_id: ExternalChatId,
+            },
+        }
+
+        let plan = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is hibernated"));
+            };
+
+            if core.queue.is_editing(id) {
+                return Err(RuntimeError::busy(
+                    "Finish editing this queued prompt before sending it",
+                ));
+            }
+
+            match core.publisher.slots().phase {
+                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error => {
+                    let Some(item) = core.queue.take(id) else {
+                        return Ok(());
+                    };
+
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    SteerPlan::StartNow(item)
+                }
+                ChatPhase::Prompting | ChatPhase::AwaitingPermission => {
+                    if core.pending_steer.is_some() {
+                        return Err(RuntimeError::busy("Another prompt is already steering"));
+                    }
+
+                    let Some(item) = core.queue.take(id) else {
+                        return Ok(());
+                    };
+
+                    core.pending_steer = Some(item);
+
+                    core.cancel_all_pending_interactions();
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    SteerPlan::CancelThenRun {
+                        client,
+                        external_chat_id: core.external_chat_id.clone(),
+                    }
+                }
+                ChatPhase::Cancelling | ChatPhase::Starting | ChatPhase::Replaying => {
+                    return Err(RuntimeError::busy(
+                        "Wait for the current transition to finish before steering",
+                    ));
+                }
+                ChatPhase::AuthRequired | ChatPhase::Closed => {
+                    return Err(RuntimeError::not_ready("Chat is not ready to send prompts"));
+                }
+            }
+        };
+
+        match plan {
+            SteerPlan::StartNow(item) => self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            ),
+            SteerPlan::CancelThenRun {
+                client,
+                external_chat_id,
+            } => {
+                if let Err(err) = client.cancel_turn(external_chat_id).await {
+                    let mut core = self.core.lock();
+
+                    if let Some(steered) = core.pending_steer.take() {
+                        core.queue.push_front(steered);
+
+                        if core.publisher.slots().phase == ChatPhase::Cancelling
+                            && core.active_turn_started_at_ms.is_some()
+                        {
+                            core.publisher
+                                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                        }
+
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        return Err(err);
+                    }
+                }
+
+                Ok(())
+            }
+        }
+    }
+
+    /// Cancels an active turn and immediately runs a freshly submitted prompt once settled.
+    pub async fn steer_prompt(
+        self: &Arc<Self>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        if text.trim().is_empty() && attachments.is_empty() && references.is_empty() {
+            return Err(RuntimeError::invalid_request("Prompt cannot be empty"));
+        }
+
+        let cancel_target = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return Err(RuntimeError::not_ready("Chat is closed"));
+            }
+
+            let Some(client) = core.client.clone() else {
+                return Err(RuntimeError::not_ready("Chat client is hibernated"));
+            };
+
+            let phase = core.publisher.slots().phase;
+
+            if matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission)
+                && core.pending_steer.is_none()
+            {
+                let item = QueuedPromptItem {
+                    id: Uuid::new_v4().to_string(),
+                    text,
+                    attachments,
+                    references: (!references.is_empty()).then_some(references),
+                    created_at_ms: now_ms(),
+                    editing: None,
+                };
+
+                core.pending_steer = Some(item);
+
+                core.cancel_all_pending_interactions();
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+                core.publisher.flush();
+
+                Some((client, core.external_chat_id.clone()))
+            } else {
+                drop(core);
+
+                return self.submit_prompt(text, attachments, references);
+            }
+        };
+
+        if let Some((client, external_chat_id)) = cancel_target
+            && let Err(err) = client.cancel_turn(external_chat_id).await
+        {
+            let mut core = self.core.lock();
+
+            if let Some(steered) = core.pending_steer.take() {
+                core.queue.push_front(steered);
+
+                if core.publisher.slots().phase == ChatPhase::Cancelling
+                    && core.active_turn_started_at_ms.is_some()
+                {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+                }
+
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                return Err(err);
+            }
+        }
+
+        Ok(())
     }
 
     pub fn resume_queue(self: &Arc<Self>) -> Result<(), RuntimeError> {
@@ -1135,12 +1470,7 @@ impl ActiveChat {
             core.queue.resume();
             core.sync_queue_slots();
 
-            let is_ready = matches!(
-                core.publisher.slots().phase,
-                ChatPhase::Ready | ChatPhase::Idle | ChatPhase::Error
-            );
-
-            let popped = if is_ready {
+            let popped = if core.is_ready_for_turn() {
                 core.queue.pop_next()
             } else {
                 None
@@ -1189,6 +1519,7 @@ impl ActiveChat {
             let mut core = self.core.lock();
 
             core.closed = mark_closed;
+            core.pending_steer = None;
 
             core.cancel_all_pending_interactions();
             core.finish_streaming_blocks();
@@ -1401,7 +1732,21 @@ impl ActiveChat {
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(next_phase));
 
-            let popped = if let Some(reason) = pause_reason {
+            let popped = if let Some(steered) = core.pending_steer.take() {
+                if turn_outcome == TurnOutcome::Error {
+                    core.queue.push_front(steered);
+                    core.queue.pause(QueuePauseReason::Error);
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    None
+                } else {
+                    core.sync_queue_slots();
+                    core.publisher.flush();
+
+                    Some(steered)
+                }
+            } else if let Some(reason) = pause_reason {
                 core.queue.pause(reason);
                 core.sync_queue_slots();
                 core.publisher.flush();

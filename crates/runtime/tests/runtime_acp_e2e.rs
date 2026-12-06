@@ -2439,6 +2439,330 @@ async fn fork_local_chat_skips_native_fork_when_parent_chat_diverges() {
     harness.runtime.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_prompts_pause_reorder_edit_lock_and_steer_e2e() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Queued Controls".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
+        .expect("submit slow_cancel");
+
+    let stream_deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let (snap, _) = chat.attach(None);
+
+        let started = snap.items.iter().any(|item| {
+            matches!(item, TranscriptItem::AssistantMessage(msg) if msg.text.contains("working..."))
+        });
+
+        if started {
+            break;
+        }
+
+        assert!(
+            Instant::now() < stream_deadline,
+            "timed out waiting for slow_cancel stream"
+        );
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    for text in ["first_queued", "second_queued", "third_queued"] {
+        harness
+            .runtime
+            .submit_prompt(&chat_id, text.to_string(), Vec::new(), Vec::new())
+            .expect("enqueue item");
+    }
+
+    let (snap_queued, _) = chat.attach(None);
+    let queued = snap_queued.slots.queued_prompts.expect("queued prompts");
+
+    assert_eq!(queued.len(), 3);
+
+    let id_first = queued[0].id.clone();
+    let id_second = queued[1].id.clone();
+    let id_third = queued[2].id.clone();
+
+    chat.pause_queue();
+
+    let (snap_paused, _) = chat.attach(None);
+
+    assert_eq!(
+        snap_paused.slots.queue_paused_reason,
+        Some(QueuePauseReason::Manual)
+    );
+
+    assert!(chat.move_queued_prompt(&id_third, -1));
+
+    let (snap_reordered, _) = chat.attach(None);
+
+    let texts: Vec<String> = snap_reordered
+        .slots
+        .queued_prompts
+        .expect("reordered queue")
+        .into_iter()
+        .map(|item| item.text)
+        .collect();
+
+    assert_eq!(texts, vec!["first_queued", "third_queued", "second_queued"]);
+
+    assert!(
+        chat.set_queued_prompt_editing(&id_first, true)
+            .expect("lock edit")
+    );
+    assert!(
+        chat.steer_queued_prompt(&id_first).await.is_err(),
+        "steering an item while editing must be rejected"
+    );
+
+    assert!(
+        chat.update_queued_prompt(
+            &id_first,
+            "first_edited".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("save edit")
+    );
+
+    chat.resume_queue().expect("clear manual pause while busy");
+
+    let (snap_unpaused, _) = chat.attach(None);
+
+    assert_eq!(snap_unpaused.slots.queue_paused_reason, None);
+
+    // Steer "second_queued": cancels Turn 1 and immediately runs Turn 2 without pausing.
+    chat.steer_queued_prompt(&id_second)
+        .await
+        .expect("steer queued prompt");
+
+    wait_for_turn_count(&chat, 4).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap_done, _) = chat.attach(None);
+
+    assert_eq!(snap_done.slots.queue_paused_reason, None);
+    assert_eq!(
+        snap_done.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(0)
+    );
+
+    let user_turns: Vec<(u32, String)> = snap_done
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::UserMessage(msg) => Some((msg.turn, msg.text.clone())),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        user_turns,
+        vec![
+            (1, "slow_cancel".to_string()),
+            (2, "second_queued".to_string()),
+            (3, "first_edited".to_string()),
+            (4, "third_queued".to_string()),
+        ]
+    );
+
+    // Verify clear_queue clears both items and paused state.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "slow_cancel".to_string(), Vec::new(), Vec::new())
+        .expect("submit second slow_cancel");
+
+    let clear_deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        let (snap, _) = chat.attach(None);
+
+        let started = snap.items.iter().any(|item| {
+            matches!(
+                item,
+                TranscriptItem::AssistantMessage(msg)
+                    if msg.turn == 5 && msg.text.contains("working...")
+            )
+        });
+
+        if started {
+            break;
+        }
+
+        assert!(Instant::now() < clear_deadline);
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "drop_me".to_string(), Vec::new(), Vec::new())
+        .expect("enqueue drop_me");
+
+    chat.pause_queue();
+    chat.clear_queue();
+
+    let (snap_cleared, _) = chat.attach(None);
+
+    assert_eq!(snap_cleared.slots.queue_paused_reason, None);
+    assert_eq!(
+        snap_cleared.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(0)
+    );
+
+    harness.runtime.cancel_turn(&chat_id).await.expect("cancel");
+
+    wait_for_turn_count(&chat, 5).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: Some("Edit Lock Auto Drain".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat");
+
+    let chat_id = chat.chat_id();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "permission_only".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit permission_only");
+
+    let perm_id = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if let Some(perm) = snap.slots.pending_permissions.first() {
+                break perm.permission_request_id.clone();
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for permission"
+            );
+
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "edit_me".to_string(), Vec::new(), Vec::new())
+        .expect("enqueue edit_me");
+
+    let item_id = {
+        let (snap, _) = chat.attach(None);
+
+        snap.slots
+            .queued_prompts
+            .expect("queued")
+            .into_iter()
+            .next()
+            .expect("first queued item")
+            .id
+    };
+
+    assert!(
+        chat.set_queued_prompt_editing(&item_id, true)
+            .expect("lock edit")
+    );
+
+    harness
+        .runtime
+        .respond_permission(
+            &chat_id,
+            &perm_id,
+            PermissionDecision::Selected {
+                option_id: "allow_once".to_string(),
+            },
+        )
+        .expect("allow permission");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    // Front item is being edited, so Turn 1 completing must leave it queued in Ready phase.
+    let (snap_held, _) = chat.attach(None);
+    let held_items = snap_held.slots.queued_prompts.expect("held queue");
+
+    assert_eq!(held_items.len(), 1);
+    assert_eq!(held_items[0].text, "edit_me");
+    assert_eq!(held_items[0].editing, Some(true));
+    assert_eq!(snap_held.slots.queue_paused_reason, None);
+
+    // Saving the edit unlocks and immediately auto-drains Turn 2.
+    assert!(
+        chat.update_queued_prompt(
+            &item_id,
+            "edited_and_sent".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("save and auto-drain")
+    );
+
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap_after, _) = chat.attach(None);
+
+    assert_eq!(
+        snap_after.slots.queued_prompts.as_ref().map(Vec::len),
+        Some(0)
+    );
+
+    let reply = snap_after
+        .items
+        .iter()
+        .find_map(|item| match item {
+            TranscriptItem::AssistantMessage(msg) if msg.turn == 2 => Some(msg.text.as_str()),
+            _ => None,
+        })
+        .expect("turn 2 reply");
+
+    assert!(reply.contains("echo:edited_and_sent"));
+
+    harness.runtime.shutdown().await;
+}
+
 async fn send_raw_http(port: u16, request: &str) -> u16 {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .await

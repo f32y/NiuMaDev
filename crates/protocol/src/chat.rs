@@ -847,6 +847,7 @@ pub struct QueuedPromptItem {
 pub enum QueuePauseReason {
     Cancelled,
     Error,
+    Manual,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

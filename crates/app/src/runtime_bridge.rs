@@ -9,6 +9,7 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
+use gpui_tokio::Tokio;
 use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
@@ -1163,7 +1164,10 @@ impl RuntimeBridge {
                     ChatPhase::Prompting | ChatPhase::AwaitingPermission
                 )
             {
-                let _ = active.cancel_turn().await;
+                return active
+                    .steer_prompt(text, attachments, references)
+                    .await
+                    .map_err(|err| err.to_string());
             }
 
             active
@@ -1321,19 +1325,123 @@ impl RuntimeBridge {
         .detach();
     }
 
-    pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str) -> bool {
-        self.runtime()
+    pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) -> bool {
+        let Some(active) = self
+            .runtime()
             .and_then(|runtime| runtime.get_active_chat(chat_id))
-            .is_some_and(|active| active.remove_queued_prompt(item_id))
+        else {
+            return false;
+        };
+
+        let _guard = Tokio::handle(cx).enter();
+
+        active.remove_queued_prompt(item_id)
     }
 
-    pub fn resume_queue(&self, chat_id: &ChatId) -> Result<()> {
+    pub fn pause_queue(&self, chat_id: &ChatId) {
+        if let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        {
+            active.pause_queue();
+        }
+    }
+
+    pub fn clear_queue(&self, chat_id: &ChatId) {
+        if let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        {
+            active.clear_queue();
+        }
+    }
+
+    pub fn set_queued_prompt_editing(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+        editing: bool,
+        cx: &App,
+    ) -> Result<bool> {
+        let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        else {
+            return Ok(false);
+        };
+
+        let _guard = Tokio::handle(cx).enter();
+
+        Ok(active.set_queued_prompt_editing(item_id, editing)?)
+    }
+
+    pub fn update_queued_prompt(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        cx: &App,
+    ) -> Result<bool> {
+        let Some(active) = self
+            .runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+        else {
+            return Ok(false);
+        };
+
+        let _guard = Tokio::handle(cx).enter();
+
+        Ok(active.update_queued_prompt(item_id, text, attachments, references)?)
+    }
+
+    pub fn move_queued_prompt(&self, chat_id: &ChatId, item_id: &str, delta: isize) -> bool {
+        self.runtime()
+            .and_then(|runtime| runtime.get_active_chat(chat_id))
+            .is_some_and(|active| active.move_queued_prompt(item_id, delta))
+    }
+
+    pub fn steer_queued_prompt(
+        &self,
+        chat_id: ChatId,
+        item_id: String,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            let Some(active) = runtime.and_then(|rt| rt.get_active_chat(&chat_id)) else {
+                return Err("Chat is not running".to_string());
+            };
+
+            active
+                .steer_queued_prompt(&item_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Steer queued prompt task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn resume_queue(&self, chat_id: &ChatId, cx: &App) -> Result<()> {
         let Some(active) = self
             .runtime()
             .and_then(|runtime| runtime.get_active_chat(chat_id))
         else {
             return Ok(());
         };
+
+        let _guard = Tokio::handle(cx).enter();
 
         active.resume_queue()?;
 
