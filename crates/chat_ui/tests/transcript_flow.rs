@@ -2925,3 +2925,115 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
         ]
     );
 }
+
+#[gpui::test]
+fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext) {
+    use nmt_ui::init as init_ui;
+
+    cx.update(|cx| {
+        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-diff-pagination");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "Workspace",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let diffs: Vec<ToolDiff> = (0..25)
+        .map(|idx| ToolDiff {
+            path: format!("src/mod_{idx:02}.rs"),
+            old_text: Some(format!("pub fn f_{idx}() {{}}\n")),
+            new_text: format!("pub fn f_{idx}() -> usize {{ {idx} }}\n"),
+            change_kind: Some(ToolDiffChangeKind::Edited),
+            truncated: None,
+        })
+        .collect();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                items: vec![
+                    user_item("u1", 1, "Refactor 25 modules", 1_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Edit 25 files",
+                        Some(diffs),
+                        2_000,
+                    ),
+                    assistant_item("a1", 1, "Updated all 25 modules.", false, 3_000),
+                    turn_status_item("s1", 1, TurnOutcome::Completed, 4_000),
+                ],
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_diff_footer(SharedString::from("turn-footer-1"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-row:turn-footer-1-file-0")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-row:turn-footer-1-file-19")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-row:turn-footer-1-file-20")
+            .is_none()
+    );
+
+    let show_more_bounds = visual_cx
+        .debug_bounds("diff-show-more:turn-footer-1")
+        .expect("show more files button");
+
+    visual_cx.simulate_click(show_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("diff-show-more:turn-footer-1")
+            .is_none()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-row:turn-footer-1-file-24")
+            .is_some()
+    );
+}

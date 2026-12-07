@@ -18,6 +18,9 @@ use crate::diff_card::{DiffCardRenderContext, render_diff_card};
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
 
+/// Maximum number of file rows shown inside an expanded turn diff card before pagination.
+pub const INITIAL_VISIBLE_DIFF_FILES: usize = 20;
+
 /// Critically damped spring curve shared by message action bar fade-in and fade-out transitions.
 pub(crate) const ACTION_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
 
@@ -31,10 +34,12 @@ pub struct TurnFooterRenderContext<'a> {
     pub now_ms: u64,
     pub show_actions: bool,
     pub expanded_diff_footers: &'a AnimatedDisclosureSet,
+    pub expanded_diff_file_lists: &'a HashSet<SharedString>,
     pub expanded_diff_files: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub on_toggle_footer: Option<KeyToggleHandler>,
     pub on_review_footer: Option<KeyToggleHandler>,
+    pub on_show_all_files: Option<KeyToggleHandler>,
     pub on_toggle_file: Option<KeyToggleHandler>,
     pub on_toggle_diff_body: Option<KeyToggleHandler>,
     pub on_copy: Option<CopyTextHandler>,
@@ -194,6 +199,16 @@ fn render_diff_summary_card(
         );
 
     if is_mounted {
+        let show_all_files = ctx.expanded_diff_file_lists.contains(&row.key);
+
+        let visible_count = if show_all_files {
+            file_count
+        } else {
+            file_count.min(INITIAL_VISIBLE_DIFF_FILES)
+        };
+
+        let remaining_count = file_count.saturating_sub(visible_count);
+
         let mut file_list = div()
             .flex()
             .flex_col()
@@ -201,16 +216,18 @@ fn render_diff_summary_card(
             .border_t_1()
             .border_color(theme.border_subtle);
 
-        for (file_idx, file) in row.diff_files.iter().enumerate() {
+        for (file_idx, file) in row.diff_files.iter().take(visible_count).enumerate() {
             let file_key = SharedString::from(format!("{}-file-{file_idx}", row.key));
             let file_open = ctx.expanded_diff_files.is_open(&file_key);
             let file_mounted = ctx.expanded_diff_files.is_mounted(&file_key);
             let file_initial_open = ctx.expanded_diff_files.initial_open(&file_key);
 
             let toggle_key = file_key.clone();
+            let row_selector_key = file_key.clone();
 
             let mut file_header = div()
                 .id(SharedString::from(format!("{file_key}-row")))
+                .debug_selector(move || format!("diff-file-row:{row_selector_key}"))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -318,6 +335,40 @@ fn render_diff_summary_card(
                         ),
                 );
             }
+        }
+
+        if remaining_count > 0 {
+            let show_more_key = row.key.clone();
+            let show_more_selector = row.key.clone();
+            let show_more_hover_fg = theme.fg_primary;
+
+            let mut show_more_btn = div()
+                .id(SharedString::from(format!("{}-show-more-files", row.key)))
+                .debug_selector(move || format!("diff-show-more:{show_more_selector}"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .h(px(32.0))
+                .rounded_b(px(11.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .cursor_pointer()
+                .hover(move |s| s.bg(header_hover).text_color(show_more_hover_fg))
+                .child(tr!(cx, "chat.show_more_files", count = remaining_count));
+
+            if let Some(on_show_all) = ctx.on_show_all_files.as_ref().map(Rc::clone) {
+                show_more_btn = show_more_btn.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    on_show_all(show_more_key.clone(), window, cx);
+                });
+            }
+
+            file_list = file_list.child(show_more_btn);
         }
 
         let footer_selector = row.key.clone();

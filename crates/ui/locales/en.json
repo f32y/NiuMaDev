@@ -85,6 +85,7 @@
     "thought_label": "Thinking",
     "no_output": "No output",
     "show_more_lines": "Show %{count} more lines",
+    "show_more_files": "Show %{count} more files",
     "collapse_output": "Show less",
     "copy_patch": "Copy patch",
     "open_file": "Open file",

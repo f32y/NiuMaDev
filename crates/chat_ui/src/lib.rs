@@ -9,7 +9,7 @@ pub use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
     compute_tool_diff_summary, diff_cache_stats, short_display_path,
 };
-pub use crate::diff_summary::format_exact_timestamp;
+pub use crate::diff_summary::{INITIAL_VISIBLE_DIFF_FILES, format_exact_timestamp};
 pub use crate::grouper::{
     AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, ForkBannerInfo, ForkBannerRow,
     ForkBoundaryRow, GrouperUpdate, NoticeRow, PendingStatusInput, PendingStatusRow, PlanCardRow,

@@ -85,6 +85,7 @@
     "thought_label": "思考",
     "no_output": "无输出",
     "show_more_lines": "展开其余 %{count} 行",
+    "show_more_files": "显示其余 %{count} 个文件",
     "collapse_output": "收起",
     "copy_patch": "复制补丁",
     "open_file": "打开文件",

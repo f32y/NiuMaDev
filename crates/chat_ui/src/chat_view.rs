@@ -30,7 +30,9 @@ use nmt_ui::{
     UiLocale, tr,
 };
 
-use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
+use crate::diff_summary::{
+    INITIAL_VISIBLE_DIFF_FILES, TurnFooterRenderContext, render_turn_footer,
+};
 use crate::grouper::{
     BackgroundTaskGroupRow, ForkBannerInfo, GrouperUpdate, NoticeRow, PendingStatusInput,
     PreparedRow, QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
@@ -230,6 +232,7 @@ pub struct ChatView {
     semantic_groups: AnimatedDisclosureSet,
     expanded_tool_steps: AnimatedDisclosureSet,
     expanded_diff_footers: AnimatedDisclosureSet,
+    expanded_diff_file_lists: HashSet<SharedString>,
     expanded_diff_files: AnimatedDisclosureSet,
     expanded_diff_bodies: HashSet<SharedString>,
     expanded_code_blocks: HashSet<SharedString>,
@@ -375,6 +378,7 @@ impl ChatView {
             semantic_groups: AnimatedDisclosureSet::new(),
             expanded_tool_steps: AnimatedDisclosureSet::new(),
             expanded_diff_footers: AnimatedDisclosureSet::new(),
+            expanded_diff_file_lists: HashSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),
             expanded_diff_bodies: HashSet::new(),
             expanded_code_blocks: HashSet::new(),
@@ -2460,7 +2464,13 @@ impl ChatView {
             })
             .unwrap_or(0);
 
-        for file_idx in 0..file_count {
+        let visible_limit = if self.expanded_diff_file_lists.contains(&key) {
+            file_count
+        } else {
+            file_count.min(INITIAL_VISIBLE_DIFF_FILES)
+        };
+
+        for file_idx in 0..visible_limit {
             let file_key = SharedString::from(format!("{key}-file-{file_idx}"));
 
             if footer_was_open {
@@ -2478,6 +2488,18 @@ impl ChatView {
         self.remeasure_row_by_key(&key);
 
         cx.notify();
+    }
+
+    pub fn show_all_diff_files(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        if self.expanded_diff_file_lists.insert(key.clone()) {
+            self.remeasure_row_by_key(&key);
+
+            cx.notify();
+        }
     }
 
     pub fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
@@ -2886,6 +2908,7 @@ impl ChatView {
             PreparedRow::TurnFooter(footer) => {
                 let entity_toggle = entity.clone();
                 let entity_review = entity.clone();
+                let entity_show_all = entity.clone();
                 let entity_file = entity.clone();
                 let entity_diff_body = entity.clone();
                 let entity_copy = entity.clone();
@@ -2900,6 +2923,7 @@ impl ChatView {
                     now_ms: now_ms(),
                     show_actions,
                     expanded_diff_footers: &self.expanded_diff_footers,
+                    expanded_diff_file_lists: &self.expanded_diff_file_lists,
                     expanded_diff_files: &self.expanded_diff_files,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
                     on_toggle_footer: Some(Rc::new(move |key, _window, cx| {
@@ -2910,6 +2934,11 @@ impl ChatView {
                     on_review_footer: Some(Rc::new(move |key, _window, cx| {
                         entity_review.update(cx, |this, cx| {
                             this.review_diff_footer(key, cx);
+                        });
+                    })),
+                    on_show_all_files: Some(Rc::new(move |key, _window, cx| {
+                        entity_show_all.update(cx, |this, cx| {
+                            this.show_all_diff_files(key, cx);
                         });
                     })),
                     on_toggle_file: Some(Rc::new(move |file_key, _window, cx| {
