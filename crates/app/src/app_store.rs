@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, Context, WindowAppearance};
+use gpui::{App, Context, SharedString, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
@@ -30,7 +30,7 @@ use nmt_runtime::workspace::{
 use nmt_storage::records::{ChatRecord, RepoScriptTrustRecord};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale,
-    is_dark_window,
+    is_dark_window, tr,
 };
 use uuid::Uuid;
 
@@ -2362,6 +2362,18 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     }
 
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Resolves a persisted conversation title for UI display, falling back to the localized
+/// default title when legacy or untitled SQLite rows store an empty string.
+pub fn display_chat_title(raw_title: &str, cx: &App) -> SharedString {
+    let trimmed = raw_title.trim();
+
+    if trimmed.is_empty() {
+        tr!(cx, "chat.default_title")
+    } else {
+        SharedString::from(trimmed.to_string())
+    }
 }
 
 /// Formats a compact muted timestamp for sidebar rows (`now`, `5m`, `2h`, `3d`).

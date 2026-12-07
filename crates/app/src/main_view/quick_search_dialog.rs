@@ -12,7 +12,7 @@ use nmt_ui::{
 };
 
 use super::ShellOverlayState;
-use crate::app_store::{AppStore, format_relative_time};
+use crate::app_store::{AppStore, display_chat_title, format_relative_time};
 use crate::runtime_bridge::now_ms;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,8 +213,10 @@ impl QuickSearchDialog {
                 .map(|ws| ws.name.as_str())
                 .unwrap_or("");
 
+            let display_title = display_chat_title(&chat.title, cx);
+
             if !needle.is_empty() {
-                let title_match = chat.title.to_lowercase().contains(&needle);
+                let title_match = display_title.to_lowercase().contains(&needle);
                 let ws_match = workspace_name.to_lowercase().contains(&needle);
                 let cwd_match = chat.cwd.to_lowercase().contains(&needle);
 
@@ -225,7 +227,7 @@ impl QuickSearchDialog {
 
             results.push(SearchResultItem {
                 target: SearchTarget::Chat(chat.chat_id.clone()),
-                title: chat.title.clone(),
+                title: display_title.to_string(),
                 subtitle: workspace_name.to_string(),
                 trailing: Some(format_relative_time(chat.updated_at_ms, current_ms)),
                 provider_logo: ProviderLogo::resolve(Some(chat.provider_kind), None),

@@ -24,7 +24,7 @@ use nmt_ui::{
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
-use crate::app_store::{ActiveSurface, AppStore, TopbarSlice};
+use crate::app_store::{ActiveSurface, AppStore, TopbarSlice, display_chat_title};
 use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
@@ -666,8 +666,10 @@ impl Render for TopbarView {
 
                 let title_for_rename = slice
                     .chat_title
-                    .clone()
-                    .unwrap_or_else(|| "New Chat".to_string());
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
 
                 items.push(
                     ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
@@ -792,12 +794,12 @@ impl TopbarView {
             div()
                 .id("breadcrumb-workspace")
                 .cursor_pointer()
-                .text_color(if slice.chat_title.is_some() {
+                .text_color(if slice.chat_id.is_some() {
                     theme.fg_muted
                 } else {
                     theme.fg_primary
                 })
-                .font_weight(if slice.chat_title.is_some() {
+                .font_weight(if slice.chat_id.is_some() {
                     FontWeight::NORMAL
                 } else {
                     FontWeight::MEDIUM
@@ -818,10 +820,8 @@ impl TopbarView {
             return container;
         };
 
-        let chat_title = slice
-            .chat_title
-            .clone()
-            .unwrap_or_else(|| "New Chat".to_string());
+        let raw_chat_title = slice.chat_title.as_deref().unwrap_or("");
+        let chat_title = display_chat_title(raw_chat_title, cx);
 
         container = container.child(div().text_color(theme.fg_muted).child("/"));
 
@@ -843,12 +843,13 @@ impl TopbarView {
             );
         }
 
-        let title_for_rename = chat_title.clone();
+        let title_for_rename = raw_chat_title.trim().to_string();
         let chat_id_for_rename = chat_id.clone();
 
         container.child(
             div()
                 .id("breadcrumb-chat-title")
+                .debug_selector(|| "breadcrumb-chat-title".to_string())
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()

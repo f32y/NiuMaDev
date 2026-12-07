@@ -22,6 +22,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, ToolCallId, TranscriptItemId,
+    WorkspaceId,
 };
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
@@ -35,6 +36,7 @@ use nmt_protocol::state::{
 };
 use nmt_protocol::theme::DiffPalettePreference;
 use nmt_protocol::trust::WorkspaceTrustPolicy;
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
@@ -44,18 +46,20 @@ use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::records::ChatRecord;
 use nmt_ui::{
     ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, set_system_font_catalog,
 };
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tempfile::TempDir;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 
 use crate::app_store::{
     ActiveSurface, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH,
+    SIDEBAR_MIN_WIDTH, display_chat_title,
 };
 use crate::main_view::MainView;
 use crate::main_view::completion_popup::{
@@ -9412,6 +9416,126 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         .expect("diagnostics snapshot after prune");
 
     assert_eq!(diag_after.blobs.count, 0);
+}
+
+#[gpui::test]
+async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let ws_dir = TempDir::new().expect("workspace dir");
+    let ws_path = ws_dir.path().to_string_lossy().to_string();
+
+    {
+        let db =
+            SqliteDatabase::open(temp_dir.path().join("niumaterm.sqlite")).expect("open sqlite");
+
+        let now = now_ms();
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-legacy"),
+            name: "LegacyRepo".to_string(),
+            root_path: ws_path.clone(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            default_model: None,
+            default_thought_level: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+
+        db.upsert_workspace(&ws, None).expect("seed workspace");
+
+        let untitled_chat = ChatRecord {
+            chat_id: ChatId::from("chat-legacy-untitled"),
+            workspace_id: ws.id.clone(),
+            provider_id: ProviderId::from("antigravity"),
+            provider_kind: ProviderKind::Antigravity,
+            backend_id: "antigravity".to_string(),
+            external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
+            cwd: ws_path,
+            title: String::new(),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            archived_at_ms: None,
+        };
+
+        db.upsert_chat(&untitled_chat).expect("seed untitled chat");
+    }
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (en_empty, en_blank, en_trimmed) = visual_cx.update(|_window, cx| {
+        (
+            display_chat_title("", cx).to_string(),
+            display_chat_title("   ", cx).to_string(),
+            display_chat_title("  Release Fix  ", cx).to_string(),
+        )
+    });
+
+    assert_eq!(en_empty, "New Chat");
+    assert_eq!(en_blank, "New Chat");
+    assert_eq!(en_trimmed, "Release Fix");
+
+    let sidebar_title_bounds = visual_cx
+        .debug_bounds("chat-row-title:chat-legacy-untitled")
+        .expect("sidebar chat title bounds");
+
+    assert!(
+        sidebar_title_bounds.size.width > px(0.0) && sidebar_title_bounds.size.height > px(0.0),
+        "untitled sidebar chat row must render fallback label instead of collapsing to zero height"
+    );
+
+    let topbar_title_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-title")
+        .expect("topbar breadcrumb chat title bounds");
+
+    assert!(
+        topbar_title_bounds.size.width > px(20.0) && topbar_title_bounds.size.height > px(0.0),
+        "topbar breadcrumb must render fallback title for empty chat title"
+    );
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let forked = store.update(visual_cx, |store, cx| {
+        store
+            .fork_chat(&ChatId::from("chat-legacy-untitled"), cx)
+            .expect("fork untitled chat")
+    });
+
+    assert_eq!(forked.title, "New Chat (Fork)");
+
+    store.update(visual_cx, |store, cx| {
+        store.toggle_locale(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let zh_empty = visual_cx.update(|_window, cx| display_chat_title("", cx).to_string());
+
+    assert_eq!(zh_empty, "新建对话");
 }
 
 #[cfg(target_os = "windows")]

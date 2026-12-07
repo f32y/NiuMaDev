@@ -41,7 +41,7 @@ use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
 use super::prompt_cards::{PendingTrustApproval, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
 use super::{INSET_MARGIN, ShellOverlayState};
-use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary};
+use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, display_chat_title};
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
@@ -2319,7 +2319,7 @@ impl WorkspaceView {
                                         div()
                                             .text_size(px(13.0))
                                             .text_color(theme.fg_secondary)
-                                            .child(chat.title.clone()),
+                                            .child(display_chat_title(&chat.title, cx)),
                                     )
                                     .child(
                                         div()

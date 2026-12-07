@@ -2378,14 +2378,20 @@ fn fork_local_chat_in_db_with_options(
     let now = now_ms();
     let chat_id = ChatId::from(Uuid::new_v4().to_string());
 
+    let base_title = if source.title.trim().is_empty() {
+        "New Chat"
+    } else {
+        source.title.trim()
+    };
+
     let resolved_title = title
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| match up_to_turn {
-            Some(turn) if is_truncated => format!("{} (Fork #{turn})", source.title),
-            _ => format!("{} (Fork)", source.title),
+            Some(turn) if is_truncated => format!("{base_title} (Fork #{turn})"),
+            _ => format!("{base_title} (Fork)"),
         });
 
     let record = ChatRecord {

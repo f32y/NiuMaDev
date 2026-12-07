@@ -18,14 +18,17 @@ use nmt_ui::{
 };
 
 use super::ShellOverlayState;
-use crate::app_store::{ActiveSurface, AppStore, ChatSummary, SidebarSlice, format_relative_time};
+use crate::app_store::{
+    ActiveSurface, AppStore, ChatSummary, SidebarSlice, display_chat_title, format_relative_time,
+};
 use crate::runtime_bridge::now_ms;
 
 #[derive(Clone, Debug)]
 enum SidebarContextMenu {
     Chat {
         chat_id: ChatId,
-        title: String,
+        raw_title: String,
+        display_title: String,
         hibernated: bool,
         position: Point<Pixels>,
     },
@@ -383,9 +386,11 @@ impl SidebarView {
         let hover_bg = theme.bg_control_hover;
         let chat_id_select = chat.chat_id.clone();
         let chat_id_rename = chat.chat_id.clone();
-        let title_for_rename = chat.title.clone();
+        let display_title = display_chat_title(&chat.title, cx);
+        let title_for_rename = chat.title.trim().to_string();
         let chat_id_menu = chat.chat_id.clone();
-        let title_for_menu = chat.title.clone();
+        let raw_title_for_menu = title_for_rename.clone();
+        let display_title_for_menu = display_title.to_string();
         let hibernated_for_menu = chat.hibernated;
         let store_select = self.store.clone();
         let relative = format_relative_time(chat.updated_at_ms, current_ms);
@@ -432,7 +437,8 @@ impl SidebarView {
                     this.context_menu.open(
                         SidebarContextMenu::Chat {
                             chat_id: chat_id_menu.clone(),
-                            title: title_for_menu.clone(),
+                            raw_title: raw_title_for_menu.clone(),
+                            display_title: display_title_for_menu.clone(),
                             hibernated: hibernated_for_menu,
                             position: event.position,
                         },
@@ -450,6 +456,11 @@ impl SidebarView {
                     .child(leading)
                     .child(
                         div()
+                            .debug_selector({
+                                let chat_id = chat.chat_id.clone();
+
+                                move || format!("chat-row-title:{}", chat_id.as_str())
+                            })
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -462,7 +473,7 @@ impl SidebarView {
                                 FontWeight::NORMAL
                             })
                             .text_color(fg)
-                            .child(chat.title.clone()),
+                            .child(display_title),
                     ),
             )
             .child(
@@ -481,7 +492,8 @@ impl SidebarView {
         match menu {
             SidebarContextMenu::Chat {
                 chat_id,
-                title,
+                raw_title,
+                display_title,
                 hibernated,
                 position,
             } => {
@@ -491,11 +503,11 @@ impl SidebarView {
                 let this_del = cx.entity().clone();
 
                 let chat_id_rename = chat_id.clone();
-                let title_rename = title.clone();
+                let title_rename = raw_title.clone();
                 let chat_id_fork = chat_id.clone();
                 let chat_id_hib = chat_id.clone();
                 let chat_id_del = chat_id.clone();
-                let title_del = title.clone();
+                let title_del = display_title.clone();
                 let is_hibernated = *hibernated;
 
                 let hib_label = if is_hibernated {
