@@ -5323,7 +5323,9 @@ pub(crate) fn compute_composer_height(
         attachment_count,
         reference_count,
         show_all_queued,
+        expanded_queued_ids,
         is_editing_queued,
+        cache_expired_banner,
     )
 }
 
@@ -5338,7 +5340,9 @@ pub(crate) fn compute_composer_height_with_prompt_state(
     attachment_count: usize,
     reference_count: usize,
     show_all_queued: bool,
+    expanded_queued_ids: &HashSet<String>,
     is_editing_queued: bool,
+    cache_expired_banner: bool,
 ) -> Pixels {
     // 6px top padding + 2px card borders + 44px bottom toolbar (36px min-h + 8px bottom pad).
     let mut height = 52.0 + f32::from(textarea_height);
