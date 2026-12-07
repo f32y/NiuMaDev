@@ -259,7 +259,13 @@
     "trust_continue_without": "Continue without pre-trust",
     "trust_status_new": "New",
     "trust_status_modified": "Modified",
-    "trust_status_unchanged": "Approved"
+    "trust_status_unchanged": "Approved",
+    "trust_copy_file": "Copy script",
+    "trust_copied_toast": "Script content copied",
+    "trust_sha256_label": "SHA-256 %{hash}",
+    "trust_bundle_hash_label": "Bundle SHA-256: %{hash} (%{count} file(s))",
+    "trust_truncated_notice": "Preview truncated to 16 KB (file size: %{size})",
+    "trust_empty_file": "(empty file)"
   },
   "status_bar": {
     "configure": "Configure status bar",

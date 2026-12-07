@@ -14888,3 +14888,118 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         "turn 2 must complete after background harness finishes starting, got {final_items}"
     );
 }
+
+#[gpui::test]
+async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_digests(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("trust tabs data dir");
+    let project_dir = TempDir::new().expect("trust tabs project dir");
+
+    let long_hook_body = format!(
+        "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      \"{}\"\n    ]\n  }}\n}}",
+        "echo-verify-full-16kb-preview-".repeat(20)
+    );
+
+    assert!(long_hook_body.len() > 500);
+
+    fs::write(
+        project_dir.path().join(".mcp.json"),
+        r#"{"mcpServers":{"demo":{"command":"echo","args":["hi"]}}}"#,
+    )
+    .expect("write .mcp.json");
+
+    fs::create_dir_all(project_dir.path().join(".claude")).expect("mkdir .claude");
+
+    fs::write(
+        project_dir.path().join(".claude/settings.json"),
+        &long_hook_body,
+    )
+    .expect("write .claude/settings.json");
+
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            project_dir.path().to_string_lossy().to_string(),
+            Some("MultiScriptRepo".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    store.update(visual_cx, |s, cx| {
+        s.create_chat(Some(ws.id), None, Some("Trust Tabs".to_string()), cx)
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Inspect scripts", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let tab_0 = visual_cx
+        .debug_bounds("trust-file-tab:0")
+        .expect("first script file tab");
+
+    let tab_1 = visual_cx
+        .debug_bounds("trust-file-tab:1")
+        .expect("second script file tab");
+
+    assert!(tab_0.origin.x < tab_1.origin.x);
+    assert!(visual_cx.debug_bounds("trust-file-sha256").is_some());
+    assert!(visual_cx.debug_bounds("trust-bundle-hash").is_some());
+    assert!(visual_cx.debug_bounds("trust-file-preview").is_some());
+
+    // Copy both tabs and confirm neither file is truncated to 320 chars.
+    let copy_btn = visual_cx
+        .debug_bounds("trust-copy-file-btn")
+        .expect("copy script button");
+
+    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let copied_first = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+
+    visual_cx.simulate_click(tab_1.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let copy_btn_2 = visual_cx
+        .debug_bounds("trust-copy-file-btn")
+        .expect("copy script button on second tab");
+
+    visual_cx.simulate_click(copy_btn_2.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let copied_second = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+
+    assert!(
+        copied_first == long_hook_body || copied_second == long_hook_body,
+        "full script content over 320 chars must be preserved and copyable"
+    );
+    assert_ne!(copied_first, copied_second);
+}

@@ -259,7 +259,13 @@
     "trust_continue_without": "不预信任并继续",
     "trust_status_new": "新增",
     "trust_status_modified": "已变更",
-    "trust_status_unchanged": "已批准"
+    "trust_status_unchanged": "已批准",
+    "trust_copy_file": "复制脚本",
+    "trust_copied_toast": "已复制脚本内容",
+    "trust_sha256_label": "SHA-256 %{hash}",
+    "trust_bundle_hash_label": "整体摘要 SHA-256：%{hash}（共 %{count} 个文件）",
+    "trust_truncated_notice": "预览已截断至 16 KB（文件大小：%{size}）",
+    "trust_empty_file": "（空文件）"
   },
   "status_bar": {
     "configure": "配置状态栏指标",

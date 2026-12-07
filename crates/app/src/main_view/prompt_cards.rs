@@ -27,7 +27,8 @@ use nmt_runtime::agent_client::{PermissionDecision, UrlDecision};
 use nmt_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, TextAreaView,
-    TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla, render_rotating_chevron, tr,
+    TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla, render_rotating_chevron,
+    tooltip_text, tr,
 };
 use serde_json::{Number, Value};
 
@@ -53,9 +54,19 @@ pub(crate) type CopyCodeFn = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub(crate) type TrustApproveFn = Rc<dyn Fn(RepoScriptApprovalMode, &mut Window, &mut App)>;
 
+pub(crate) type TrustSelectFileFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 pub(crate) type WindowActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) type CopyCommandFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+pub(crate) struct TrustModalHandlers {
+    pub on_select_file: TrustSelectFileFn,
+    pub on_copy_file: CopyCommandFn,
+    pub on_approve: TrustApproveFn,
+    pub on_continue_without: WindowActionFn,
+    pub on_cancel: WindowActionFn,
+}
 
 /// Provider-specific authentication guidance rendered inside the `AuthRequired` recovery card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2761,10 +2772,9 @@ pub(crate) struct PendingTrustApproval {
 /// Renders the `WorkspaceTrust` modal dialog when a workspace contains unapproved repo scripts.
 pub(crate) fn render_workspace_trust_modal(
     pending: &PendingTrustApproval,
+    selected_file_index: usize,
     open: bool,
-    on_approve: TrustApproveFn,
-    on_continue_without: WindowActionFn,
-    on_cancel: WindowActionFn,
+    handlers: TrustModalHandlers,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -2784,15 +2794,103 @@ pub(crate) fn render_workspace_trust_modal(
         )
     };
 
-    let mut file_list = div()
-        .id("workspace-trust-files")
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .max_h(px(280.0))
-        .overflow_y_scroll();
+    let active_index = if pending.files.is_empty() {
+        0
+    } else {
+        selected_file_index.min(pending.files.len() - 1)
+    };
 
-    for file in &pending.files {
+    let mut tab_strip = div()
+        .id("workspace-trust-tabs")
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .pb(px(4.0))
+        .overflow_x_scroll();
+
+    for (idx, file) in pending.files.iter().enumerate() {
+        let is_selected = idx == active_index;
+        let on_select = Rc::clone(&handlers.on_select_file);
+
+        let tab_bg = if is_selected {
+            theme.accent_soft
+        } else {
+            theme.bg_control
+        };
+
+        let tab_border = if is_selected {
+            theme.accent_border
+        } else {
+            theme.border_subtle
+        };
+
+        let tab_fg = if is_selected {
+            theme.fg_primary
+        } else {
+            theme.fg_secondary
+        };
+
+        let hover_bg = theme.bg_control_hover;
+
+        let dot_color = match file.status {
+            RepoScriptFileStatus::New => theme.warn,
+            RepoScriptFileStatus::Modified => theme.danger,
+            RepoScriptFileStatus::Unchanged => theme.fg_muted,
+        };
+
+        let short_name = file
+            .display_path
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(file.display_path.as_str())
+            .to_string();
+
+        tab_strip = tab_strip.child(
+            div()
+                .id(SharedString::from(format!("trust-file-tab-{idx}")))
+                .debug_selector(move || format!("trust-file-tab:{idx}"))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_shrink_0()
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(tab_border)
+                .bg(tab_bg)
+                .text_size(px(12.0))
+                .font_weight(if is_selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(tab_fg)
+                .cursor_pointer()
+                .hover(move |style| {
+                    if is_selected {
+                        style
+                    } else {
+                        style.bg(hover_bg)
+                    }
+                })
+                .tooltip(tooltip_text(file.display_path.clone()))
+                .on_click(move |_event, window, cx| {
+                    on_select(idx, window, cx);
+                })
+                .child(div().size(px(6.0)).rounded_full().bg(dot_color))
+                .child(short_name),
+        );
+    }
+
+    let mut body = div().flex().flex_col().gap(px(10.0));
+
+    if !pending.files.is_empty() {
+        body = body.child(tab_strip);
+    }
+
+    if let Some(file) = pending.files.get(active_index) {
         let (status_label, tone) = match file.status {
             RepoScriptFileStatus::New => (tr!(cx, "prompt.trust_status_new"), UiTone::Warn),
             RepoScriptFileStatus::Modified => {
@@ -2803,27 +2901,27 @@ pub(crate) fn render_workspace_trust_modal(
             }
         };
 
-        let preview = truncate_preview(file.content.trim(), 320);
+        let short_sha = short_digest(&file.sha256);
+        let full_sha = file.sha256.clone();
+        let copy_content = file.content.clone();
+        let on_copy = Rc::clone(&handlers.on_copy_file);
 
-        let mut card = div()
+        let meta_row = div()
             .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .p(px(10.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_control)
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap(px(8.0))
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
+                            .debug_selector(|| "trust-file-path".to_string())
                             .min_w_0()
-                            .flex_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -2834,31 +2932,130 @@ pub(crate) fn render_workspace_trust_modal(
                             .child(file.display_path.clone()),
                     )
                     .child(Badge::new(status_label).tone(tone)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("trust-file-sha256")
+                            .debug_selector(|| "trust-file-sha256".to_string())
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(theme.bg_control)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .tooltip(tooltip_text(full_sha))
+                            .child(tr!(cx, "prompt.trust_sha256_label", hash = short_sha)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "trust-copy-file-btn".to_string())
+                            .child(
+                                Button::new("trust-copy-file", tr!(cx, "common.copy"))
+                                    .size(UiSize::Xs)
+                                    .ghost()
+                                    .icon(IconName::Copy)
+                                    .tooltip(tooltip_text(tr!(cx, "prompt.trust_copy_file")))
+                                    .on_click(move |_event, window, cx| {
+                                        on_copy(copy_content.clone(), window, cx);
+                                    }),
+                            ),
+                    ),
             );
 
-        if !preview.is_empty() {
-            card = card.child(
+        let preview_text: SharedString = if file.content.is_empty() {
+            tr!(cx, "prompt.trust_empty_file")
+        } else {
+            SharedString::from(file.content.clone())
+        };
+
+        let mut preview_box = div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .overflow_hidden()
+            .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(theme.bg_code)
+                    .id("workspace-trust-preview")
+                    .debug_selector(|| "trust-file-preview".to_string())
+                    .w_full()
+                    .max_h(px(280.0))
+                    .overflow_y_scroll()
+                    .px(px(12.0))
+                    .py(px(10.0))
                     .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .line_height(px(16.5))
+                    .text_color(if file.content.is_empty() {
+                        theme.fg_muted
+                    } else {
+                        theme.fg_secondary
+                    })
+                    .child(preview_text),
+            );
+
+        if file.truncated {
+            let size_label = format_byte_size(file.byte_size);
+
+            preview_box = preview_box.child(
+                div()
+                    .debug_selector(|| "trust-file-truncated".to_string())
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .border_t_1()
+                    .border_color(theme.border_subtle)
+                    .bg(theme.bg_control)
                     .text_size(px(11.0))
-                    .line_height(px(15.0))
-                    .text_color(theme.fg_secondary)
-                    .child(preview),
+                    .text_color(theme.fg_muted)
+                    .child(tr!(
+                        cx,
+                        "prompt.trust_truncated_notice",
+                        size = size_label.as_str()
+                    )),
             );
         }
 
-        file_list = file_list.child(card);
+        body = body.child(meta_row).child(preview_box);
     }
 
-    let cancel_close = Rc::clone(&on_cancel);
-    let cancel_btn = Rc::clone(&on_cancel);
-    let continue_btn = Rc::clone(&on_continue_without);
-    let approve_hash = Rc::clone(&on_approve);
-    let approve_always = Rc::clone(&on_approve);
+    if !pending.bundle_hash.is_empty() {
+        let short_bundle = short_digest(&pending.bundle_hash);
+        let full_bundle = pending.bundle_hash.clone();
+
+        body = body.child(
+            div()
+                .id("trust-bundle-hash")
+                .debug_selector(|| "trust-bundle-hash".to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .tooltip(tooltip_text(full_bundle))
+                .child(tr!(
+                    cx,
+                    "prompt.trust_bundle_hash_label",
+                    hash = short_bundle,
+                    count = pending.files.len()
+                )),
+        );
+    }
+
+    let cancel_close = Rc::clone(&handlers.on_cancel);
+    let cancel_btn = Rc::clone(&handlers.on_cancel);
+    let continue_btn = Rc::clone(&handlers.on_continue_without);
+    let approve_hash = Rc::clone(&handlers.on_approve);
+    let approve_always = Rc::clone(&handlers.on_approve);
 
     let footer = div()
         .flex()
@@ -2918,15 +3115,31 @@ pub(crate) fn render_workspace_trust_modal(
     ModalDialog::new("workspace-trust-modal")
         .title(tr!(cx, "prompt.trust_title"))
         .subtitle(subtitle)
-        .width(px(560.0))
+        .width(px(640.0))
         .priority(OVERLAY_PRIORITY_DIALOG)
         .open(open)
-        .body(file_list)
+        .body(body)
         .footer(footer)
         .on_close(move |window, cx| {
             cancel_close(window, cx);
         })
         .into_any_element()
+}
+
+fn short_digest(hex: &str) -> &str {
+    let end = hex.len().min(12);
+
+    &hex[..end]
+}
+
+fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 /// Estimates additional height needed above the composer card for active prompt cards and `PlanBar`.

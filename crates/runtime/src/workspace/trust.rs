@@ -786,7 +786,8 @@ pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: 
     };
 
     let trust_line = "trust_level = \"trusted\"";
-    let lookup_key = normalize_comparison_key(project_path);
+    let clean_project_path = strip_windows_verbatim_prefix(project_path);
+    let lookup_key = normalize_comparison_key(&clean_project_path);
 
     let updated =
         if let Some(header_line_end) = find_codex_project_header_end(existing, &lookup_key) {
@@ -818,7 +819,7 @@ pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: 
                 )
             }
         } else {
-            let escaped = escape_toml_basic_string(project_path);
+            let escaped = escape_toml_basic_string(&clean_project_path);
             let block = format!("[projects.\"{escaped}\"]{eol}{trust_line}");
 
             if existing.is_empty() {
@@ -1076,7 +1077,13 @@ fn collect_path_forms(folder_path: &str) -> Vec<String> {
         let canon_str = strip_windows_verbatim_prefix(&canon.to_string_lossy());
 
         if seen.insert(canon_str.clone()) {
-            forms.push(canon_str);
+            forms.push(canon_str.clone());
+        }
+
+        let canon_posix = canon_str.replace('\\', "/");
+
+        if seen.insert(canon_posix.clone()) {
+            forms.push(canon_posix);
         }
     }
 
@@ -1580,4 +1587,53 @@ fn unescape_toml_basic_string(raw: &str) -> Option<String> {
     }
 
     Some(out)
+}
+
+#[cfg(test)]
+mod path_normalization_tests {
+    use super::{
+        collect_path_forms, is_unc_path, normalize_comparison_key, strip_windows_verbatim_prefix,
+        upsert_codex_project_trust_content,
+    };
+
+    #[test]
+    fn strips_windows_verbatim_and_unc_prefixes_cleanly() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Workspace\NiumaTerm"),
+            r"C:\Workspace\NiumaTerm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("//?/C:/Workspace/NiumaTerm"),
+            "C:/Workspace/NiumaTerm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
+            r"\\fileserver\share\repo"
+        );
+        assert!(is_unc_path(r"\\fileserver\share\repo"));
+        assert!(is_unc_path("//fileserver/share/repo"));
+        assert!(!is_unc_path(r"C:\Workspace\NiumaTerm"));
+
+        assert_eq!(
+            normalize_comparison_key(r"\\?\C:\Workspace\NiumaTerm"),
+            normalize_comparison_key(r"C:\Workspace\NiumaTerm")
+        );
+        assert_eq!(
+            normalize_comparison_key(r"\\?\UNC\fileserver\share\repo"),
+            normalize_comparison_key(r"\\fileserver\share\repo")
+        );
+
+        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Workspace\NiumaTerm");
+
+        assert!(initial.contains(r#"[projects."C:\\Workspace\\NiumaTerm"]"#));
+        assert!(!initial.contains(r"\\?\"));
+        assert_eq!(
+            upsert_codex_project_trust_content(&initial, r"C:\Workspace\NiumaTerm"),
+            initial
+        );
+
+        let forms = collect_path_forms(r"\\?\C:\Workspace\NonExistentRepo");
+
+        assert!(forms.iter().all(|path| !path.contains("?")));
+    }
 }

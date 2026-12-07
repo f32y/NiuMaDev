@@ -41,7 +41,7 @@ use tracing::warn;
 
 use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
-use super::prompt_cards::{PendingTrustApproval, render_workspace_trust_modal};
+use super::prompt_cards::{PendingTrustApproval, TrustModalHandlers, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
 use super::{INSET_MARGIN, ShellOverlayState};
 use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, display_chat_title};
@@ -91,6 +91,7 @@ pub(crate) struct WorkspaceView {
     window_active: bool,
     display_refresh_interval: Option<Duration>,
     pending_trust: AnimatedPresence<PendingTrustApproval>,
+    trust_selected_file_index: usize,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -176,6 +177,7 @@ impl WorkspaceView {
             window_active,
             display_refresh_interval,
             pending_trust: AnimatedPresence::closed(),
+            trust_selected_file_index: 0,
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, minimap_sub, composer_sub, theme_sub, locale_sub],
         };
@@ -2255,6 +2257,8 @@ impl WorkspaceView {
                 ..
             } = bridge.prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
             {
+                self.trust_selected_file_index = 0;
+
                 self.pending_trust.open(
                     PendingTrustApproval {
                         workspace,
@@ -3050,28 +3054,54 @@ impl Render for WorkspaceView {
             .child(InsetCanvas::new().child(body));
 
         if let Some((pending, open)) = self.pending_trust.current() {
+            let entity_select = cx.entity().clone();
+            let entity_copy = cx.entity().clone();
             let entity_approve = cx.entity().clone();
             let entity_without = cx.entity().clone();
             let entity_cancel = cx.entity().clone();
 
             root = root.child(render_workspace_trust_modal(
                 pending,
+                self.trust_selected_file_index,
                 open,
-                Rc::new(move |mode, _window, cx| {
-                    entity_approve.update(cx, |this, cx| {
-                        this.resolve_workspace_trust(Some(mode), true, cx);
-                    });
-                }),
-                Rc::new(move |_window, cx| {
-                    entity_without.update(cx, |this, cx| {
-                        this.resolve_workspace_trust(None, true, cx);
-                    });
-                }),
-                Rc::new(move |_window, cx| {
-                    entity_cancel.update(cx, |this, cx| {
-                        this.resolve_workspace_trust(None, false, cx);
-                    });
-                }),
+                TrustModalHandlers {
+                    on_select_file: Rc::new(move |idx, _window, cx| {
+                        entity_select.update(cx, |this, cx| {
+                            this.trust_selected_file_index = idx;
+
+                            cx.notify();
+                        });
+                    }),
+                    on_copy_file: Rc::new(move |content, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(content));
+
+                        entity_copy.update(cx, |this, cx| {
+                            this.overlays.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Success,
+                                    tr!(cx, "prompt.trust_copied_toast"),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        });
+                    }),
+                    on_approve: Rc::new(move |mode, _window, cx| {
+                        entity_approve.update(cx, |this, cx| {
+                            this.resolve_workspace_trust(Some(mode), true, cx);
+                        });
+                    }),
+                    on_continue_without: Rc::new(move |_window, cx| {
+                        entity_without.update(cx, |this, cx| {
+                            this.resolve_workspace_trust(None, true, cx);
+                        });
+                    }),
+                    on_cancel: Rc::new(move |_window, cx| {
+                        entity_cancel.update(cx, |this, cx| {
+                            this.resolve_workspace_trust(None, false, cx);
+                        });
+                    }),
+                },
                 cx,
             ));
         }
