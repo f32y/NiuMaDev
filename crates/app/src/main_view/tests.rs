@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,9 +17,9 @@ use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
     PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt, UserMessageItem, ViewCursor,
-    ViewOp, ViewSlotPatch, ViewSlots,
+    QuestionPrompt, QuestionPromptSource, QueuedPromptItem, SlashCommand, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt,
+    UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, ToolCallId, TranscriptItemId,
@@ -32,8 +32,9 @@ use nmt_protocol::provider::{
     PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{
-    ChatWidthPreference, FontAntialiasing, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS,
-    LocalePreference, ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
+    HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, ResolvedLocale, StatusBarItemConfig,
+    StatusBarItemId, ThemePreference,
 };
 use nmt_protocol::theme::DiffPalettePreference;
 use nmt_protocol::trust::WorkspaceTrustPolicy;
@@ -70,6 +71,7 @@ use crate::main_view::completion_popup::{
 };
 use crate::main_view::composer_view::{
     ComposerEvent, ComposerSessionState, compute_composer_height, filter_model_options,
+    is_queued_item_expandable,
 };
 use crate::main_view::prompt_cards::resolve_auth_required_guidance;
 use crate::main_view::settings_dialog::SettingsSection;
@@ -7705,6 +7707,8 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         ..error_session.clone()
     };
 
+    let empty_expanded = HashSet::new();
+
     let error_height = compute_composer_height(
         px(56.0),
         &error_session,
@@ -7713,6 +7717,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         0,
         0,
         false,
+        &empty_expanded,
         false,
         false,
     );
@@ -7725,6 +7730,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         0,
         0,
         false,
+        &empty_expanded,
         false,
         false,
     );
@@ -7737,6 +7743,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         0,
         0,
         false,
+        &empty_expanded,
         false,
         false,
     );
@@ -12556,4 +12563,271 @@ async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut Tes
         ]
     );
     assert!(!composer.read_with(visual_cx, |c, _| c.is_model_dropdown_open_for_test()));
+}
+
+#[gpui::test]
+async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("QueueInteractions".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Queue Test".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let captured_moves: Arc<Mutex<Vec<(String, isize)>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_submits: Arc<Mutex<Vec<(String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_steers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let moves_clone = Arc::clone(&captured_moves);
+    let submits_clone = Arc::clone(&captured_submits);
+    let steers_clone = Arc::clone(&captured_steers);
+
+    let _sub = visual_cx.update(|_window, cx| {
+        cx.subscribe(&composer, move |_composer, event, _cx| match event {
+            ComposerEvent::MoveQueuedPrompt { item_id, delta } => {
+                moves_clone.lock().push((item_id.clone(), *delta));
+            }
+            ComposerEvent::SubmitPrompt { text, steer, .. } => {
+                submits_clone.lock().push((text.clone(), *steer));
+            }
+            ComposerEvent::SteerQueuedPrompt(item_id) => {
+                steers_clone.lock().push(item_id.clone());
+            }
+            _ => {}
+        })
+    });
+
+    let long_multiline = "Line 1: review the parser edge cases carefully\nLine 2: also inspect the error recovery table and add regression tests for empty blocks";
+
+    assert!(is_queued_item_expandable(long_multiline));
+    assert!(!is_queued_item_expandable("short queued prompt"));
+
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.providers().first().expect("provider").id.clone()
+    });
+
+    let slots = ViewSlots {
+        phase: ChatPhase::Prompting,
+        queued_prompts: Some(vec![
+            QueuedPromptItem {
+                id: "q1".to_string(),
+                text: long_multiline.to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1,
+                editing: Some(false),
+            },
+            QueuedPromptItem {
+                id: "q2".to_string(),
+                text: "short queued prompt".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 2,
+                editing: Some(false),
+            },
+            QueuedPromptItem {
+                id: "q3".to_string(),
+                text: "last queued prompt".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 3,
+                editing: Some(false),
+            },
+        ]),
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &slots,
+                false,
+            )
+            .with_chat_id(chat.chat_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Drag handles appear when queue has >1 items; expand toggle only appears on long/multiline row.
+    assert!(visual_cx.debug_bounds("queued-drag-handle:0").is_some());
+    assert!(visual_cx.debug_bounds("queued-expand:0").is_some());
+    assert!(visual_cx.debug_bounds("queued-expand:1").is_none());
+    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
+
+    let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    let expand_bounds = visual_cx
+        .debug_bounds("queued-expand:0")
+        .expect("expand toggle button");
+
+    visual_cx.simulate_click(expand_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
+    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_some());
+
+    let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    assert!(
+        expanded_height > collapsed_height,
+        "expanding a multiline queued row must grow composer height"
+    );
+
+    let collapse_bounds = visual_cx
+        .debug_bounds("queued-expand:0")
+        .expect("collapse toggle button");
+
+    visual_cx.simulate_click(collapse_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(!composer.read_with(visual_cx, |c, _| c.is_queued_expanded_for_test("q1")));
+    assert!(visual_cx.debug_bounds("queued-expanded-body:0").is_none());
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.desired_height(cx)),
+        collapsed_height
+    );
+
+    // 2. Drag-and-drop reorder emits exact delta from source to target index.
+    composer.update(visual_cx, |composer, cx| {
+        composer.handle_drop_queued_prompt_for_test("q1", 2, cx);
+        composer.handle_drop_queued_prompt_for_test("q3", 0, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        captured_moves.lock().as_slice(),
+        &[("q1".to_string(), 2), ("q3".to_string(), -2)]
+    );
+
+    // 3. Pressing Up on empty composer edits the last queued prompt.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("", window, cx);
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c
+            .editing_queued_id_for_test()
+            .map(str::to_string)),
+        Some("q3".to_string())
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "last queued prompt"
+    );
+
+    // Escape cancels queued edit and restores empty draft.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(composer.read_with(visual_cx, |c, _| c.editing_queued_id_for_test().is_none()));
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+
+    // 4. Mod+Shift+Enter toggles opposite busy submit behavior (Queue <-> Steer) and steers #1 when empty.
+    let alt_submit_keystroke = if cfg!(target_os = "macos") {
+        "cmd-shift-enter"
+    } else {
+        "ctrl-shift-enter"
+    };
+
+    store.update(visual_cx, |store, cx| {
+        store.set_busy_submit_behavior(BusySubmitBehavior::Queue, cx);
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("urgent interrupt", window, cx);
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store.set_busy_submit_behavior(BusySubmitBehavior::Steer, cx);
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("queue instead of steer", window, cx);
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        captured_submits.lock().as_slice(),
+        &[
+            ("urgent interrupt".to_string(), true),
+            ("queue instead of steer".to_string(), false),
+        ]
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id,
+                ProviderKind::Claude,
+                true,
+                &slots,
+                false,
+            )
+            .with_chat_id(chat.chat_id.clone()),
+            cx,
+        );
+
+        composer.set_draft_text("", window, cx);
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes(alt_submit_keystroke);
+    visual_cx.run_until_parked();
+
+    assert_eq!(captured_steers.lock().as_slice(), &["q1".to_string()]);
 }

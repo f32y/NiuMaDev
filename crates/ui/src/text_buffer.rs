@@ -32,6 +32,7 @@ actions!(
         EnterKey,
         ShiftEnterKey,
         CmdEnterKey,
+        CmdShiftEnterKey,
         TabKey,
         EscapeKey,
         ShowCharacterPalette,
@@ -514,6 +515,7 @@ pub fn bind_input_keys(cx: &mut App) {
         ("secondary-z", Box::new(Undo)),
         ("secondary-shift-z", Box::new(Redo)),
         ("secondary-enter", Box::new(CmdEnterKey)),
+        ("secondary-shift-enter", Box::new(CmdShiftEnterKey)),
     ];
 
     if os == OperatingSystem::Mac {

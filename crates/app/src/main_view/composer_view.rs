@@ -215,7 +215,58 @@ struct StashedComposerDraft {
 
 const VISIBLE_QUEUE_ROWS: usize = 4;
 
+const EXPANDABLE_QUEUE_TEXT_CHARS: usize = 96;
+
 const MODEL_SEARCH_THRESHOLD: usize = 5;
+
+#[derive(Clone)]
+struct DraggedQueuedPrompt {
+    item_id: String,
+    preview: SharedString,
+    index: usize,
+}
+
+struct DraggedQueuedPreview {
+    preview: SharedString,
+    index: usize,
+}
+
+impl Render for DraggedQueuedPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .max_w(px(320.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.accent)
+            .bg(theme.bg_popover)
+            .shadow(theme.shadow_popover.clone())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .child(format!("#{}", self.index + 1)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.0))
+                    .text_color(theme.fg_primary)
+                    .child(self.preview.clone()),
+            )
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveDropdown {
@@ -244,6 +295,7 @@ pub(crate) struct ComposerView {
     editing_queued_id: Option<String>,
     stashed_draft: Option<StashedComposerDraft>,
     show_all_queued: bool,
+    expanded_queued_ids: HashSet<String>,
     completion: Option<CompletionPopupState>,
     mention_search_gen: u64,
     suppress_next_completion_refresh: bool,
@@ -366,6 +418,12 @@ impl ComposerView {
                 TextAreaEvent::PasteClipboard(item) => {
                     this.handle_clipboard_media(item, cx);
                 }
+                TextAreaEvent::AlternateSubmit(text) => {
+                    this.handle_alternate_submit(text.as_ref(), window, cx);
+                }
+                TextAreaEvent::UpAtStart => {
+                    this.edit_last_queued_prompt_if_empty(window, cx);
+                }
             },
         );
 
@@ -414,6 +472,8 @@ impl ComposerView {
             cx.notify();
         });
 
+        let empty_expanded = HashSet::new();
+
         let initial_height = compute_composer_height(
             input.read(cx).desired_height(),
             &ComposerSessionState::default(),
@@ -422,6 +482,7 @@ impl ComposerView {
             0,
             0,
             false,
+            &empty_expanded,
             false,
             false,
         );
@@ -436,6 +497,7 @@ impl ComposerView {
             editing_queued_id: None,
             stashed_draft: None,
             show_all_queued: false,
+            expanded_queued_ids: HashSet::new(),
             completion: None,
             mention_search_gen: 0,
             suppress_next_completion_refresh: false,
@@ -607,6 +669,7 @@ impl ComposerView {
             self.attachments.len(),
             self.references.len(),
             self.show_all_queued,
+            &self.expanded_queued_ids,
             self.editing_queued_id.is_some(),
             self.is_cache_expired_banner_visible(),
         )
@@ -1017,6 +1080,26 @@ impl ComposerView {
     }
 
     #[cfg(test)]
+    pub(crate) fn handle_drop_queued_prompt_for_test(
+        &mut self,
+        dragged_id: &str,
+        target_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_drop_queued_prompt(dragged_id, target_idx, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_queued_expanded_for_test(&self, item_id: &str) -> bool {
+        self.expanded_queued_ids.contains(item_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn editing_queued_id_for_test(&self) -> Option<&str> {
+        self.editing_queued_id.as_deref()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_cache_expired_banner_visible_for_test(&self) -> bool {
         self.is_cache_expired_banner_visible()
     }
@@ -1036,6 +1119,8 @@ impl ComposerView {
 
             if chat_changed {
                 self.show_all_queued = false;
+
+                self.expanded_queued_ids.clear();
 
                 if let Some(item_id) = self.editing_queued_id.take() {
                     self.restore_stashed_draft(None, cx);
@@ -1057,6 +1142,13 @@ impl ComposerView {
 
                 self.restore_stashed_draft(None, cx);
             }
+
+            self.expanded_queued_ids.retain(|id| {
+                self.session
+                    .queued_prompts
+                    .iter()
+                    .any(|item| item.id == *id)
+            });
 
             if self.session.queued_prompts.len() <= VISIBLE_QUEUE_ROWS {
                 self.show_all_queued = false;
@@ -2476,6 +2568,16 @@ impl ComposerView {
         window: Option<&Window>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.handle_submit_text_with_steer(raw, window, None, cx)
+    }
+
+    fn handle_submit_text_with_steer(
+        &mut self,
+        raw: &str,
+        window: Option<&Window>,
+        steer_override: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.editing_queued_id.is_some() {
             self.save_edit_queued_prompt(raw, window, cx);
 
@@ -2488,8 +2590,9 @@ impl ComposerView {
             return false;
         }
 
-        let steer =
-            self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer;
+        let steer = steer_override.unwrap_or_else(|| {
+            self.is_running() && self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer
+        });
 
         let attachments: Vec<BlobRef> = self
             .attachments
@@ -2535,6 +2638,99 @@ impl ComposerView {
         });
 
         true
+    }
+
+    fn handle_alternate_submit(&mut self, raw: &str, window: &Window, cx: &mut Context<Self>) {
+        if self.editing_queued_id.is_some() {
+            self.save_edit_queued_prompt(raw, Some(window), cx);
+
+            return;
+        }
+
+        let has_content =
+            !raw.trim().is_empty() || !self.attachments.is_empty() || !self.references.is_empty();
+
+        if self.is_running() {
+            if has_content {
+                let opposite_steer = self.prefs.busy_submit_behavior != BusySubmitBehavior::Steer;
+
+                self.handle_submit_text_with_steer(raw, Some(window), Some(opposite_steer), cx);
+            } else if self.session.phase != ChatPhase::Cancelling
+                && let Some(first) = self
+                    .session
+                    .queued_prompts
+                    .first()
+                    .filter(|item| item.editing != Some(true))
+            {
+                cx.emit(ComposerEvent::SteerQueuedPrompt(first.id.clone()));
+            }
+
+            return;
+        }
+
+        if has_content {
+            self.handle_submit_text_with_steer(raw, Some(window), None, cx);
+        }
+    }
+
+    fn edit_last_queued_prompt_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_queued_id.is_some()
+            || !self.attachments.is_empty()
+            || !self.references.is_empty()
+            || !self.input.read(cx).text().is_empty()
+        {
+            return;
+        }
+
+        let Some(last_id) = self
+            .session
+            .queued_prompts
+            .iter()
+            .rev()
+            .find(|item| item.editing != Some(true))
+            .map(|item| item.id.clone())
+        else {
+            return;
+        };
+
+        self.begin_edit_queued_prompt(last_id, window, cx);
+    }
+
+    fn toggle_queued_expanded(&mut self, item_id: String, cx: &mut Context<Self>) {
+        if !self.expanded_queued_ids.remove(&item_id) {
+            self.expanded_queued_ids.insert(item_id);
+        }
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+    }
+
+    fn handle_drop_queued_prompt(
+        &mut self,
+        dragged_id: &str,
+        target_idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current_from) = self
+            .session
+            .queued_prompts
+            .iter()
+            .position(|entry| entry.id == dragged_id)
+        else {
+            return;
+        };
+
+        if current_from == target_idx || target_idx >= self.session.queued_prompts.len() {
+            return;
+        }
+
+        let delta = target_idx as isize - current_from as isize;
+
+        cx.emit(ComposerEvent::MoveQueuedPrompt {
+            item_id: dragged_id.to_string(),
+            delta,
+        });
     }
 
     fn is_running(&self) -> bool {
@@ -2886,11 +3082,25 @@ impl ComposerView {
         let move_down_tip = tr!(cx, "composer.move_queued_down");
         let edit_tip = tr!(cx, "composer.edit_queued");
         let remove_tip = tr!(cx, "composer.remove_queued");
+        let drag_tip = tr!(cx, "composer.drag_to_reorder");
+        let expand_tip = tr!(cx, "composer.expand_queued");
+        let collapse_tip = tr!(cx, "composer.collapse_queued");
+        let drop_accent = theme.accent;
 
         let steer_tip = if running {
             tr!(cx, "composer.steer_queued_interrupt")
         } else {
             tr!(cx, "composer.steer_queued")
+        };
+
+        let first_steer_tip = if running {
+            tr!(
+                cx,
+                "composer.steer_queued_interrupt_shortcut",
+                shortcut = alternate_submit_chord_label()
+            )
+        } else {
+            steer_tip.clone()
         };
 
         for (idx, item) in self
@@ -2902,6 +3112,9 @@ impl ComposerView {
         {
             let is_editing = self.editing_queued_id.as_deref() == Some(item.id.as_str())
                 || item.editing == Some(true);
+
+            let expandable = is_queued_item_expandable(&item.text);
+            let is_expanded = expandable && self.expanded_queued_ids.contains(&item.id);
 
             let att_count = item.attachments.len();
             let ref_count = item.references.as_ref().map_or(0, Vec::len);
@@ -2922,12 +3135,29 @@ impl ComposerView {
                 }
             };
 
-            let mut row_left = div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .min_w_0()
-                .flex_1()
+            let mut row_left = div().flex().items_center().gap(px(6.0)).min_w_0().flex_1();
+
+            if count > 1 {
+                let mut grip = div()
+                    .id(SharedString::from(format!("queued-grip-{}", item.id)))
+                    .debug_selector(move || format!("queued-drag-handle:{idx}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .size(px(14.0))
+                    .child(render_drag_grip(theme.fg_muted));
+
+                if is_editing {
+                    grip = grip.opacity(0.3);
+                } else {
+                    grip = grip.opacity(0.65).tooltip(tooltip_text(drag_tip.clone()));
+                }
+
+                row_left = row_left.child(grip);
+            }
+
+            row_left = row_left
                 .child(
                     div()
                         .flex_shrink_0()
@@ -2945,7 +3175,7 @@ impl ComposerView {
                         .text_ellipsis()
                         .text_size(px(12.5))
                         .text_color(theme.fg_primary)
-                        .child(preview_text),
+                        .child(preview_text.clone()),
                 );
 
             if is_editing {
@@ -2997,7 +3227,46 @@ impl ComposerView {
                 );
             }
 
-            let mut actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+            let mut actions = div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                });
+
+            if expandable {
+                let expand_id = item.id.clone();
+
+                let (expand_icon, tip) = if is_expanded {
+                    (IconName::ChevronUp, collapse_tip.clone())
+                } else {
+                    (IconName::ChevronDown, expand_tip.clone())
+                };
+
+                actions = actions.child(
+                    div()
+                        .id(SharedString::from(format!("queued-expand-{}", item.id)))
+                        .debug_selector(move || format!("queued-expand:{idx}"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.0))
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .tooltip(tooltip_text(tip))
+                        .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                            this.toggle_queued_expanded(expand_id.clone(), cx);
+                        }))
+                        .child(Icon::new(expand_icon).size(px(12.0)).color(if is_expanded {
+                            theme.accent
+                        } else {
+                            theme.fg_muted
+                        })),
+                );
+            }
 
             if count > 1 {
                 let can_move_up = idx > 0 && !is_editing;
@@ -3098,6 +3367,12 @@ impl ComposerView {
             let can_steer = !is_editing && !cancelling;
             let steer_id = item.id.clone();
 
+            let row_steer_tip = if idx == 0 {
+                first_steer_tip.clone()
+            } else {
+                steer_tip.clone()
+            };
+
             let mut steer_btn = div()
                 .id(SharedString::from(format!("queued-steer-{}", item.id)))
                 .debug_selector(move || format!("queued-steer:{idx}"))
@@ -3106,7 +3381,7 @@ impl ComposerView {
                 .justify_center()
                 .size(px(20.0))
                 .rounded(px(5.0))
-                .tooltip(tooltip_text(steer_tip.clone()))
+                .tooltip(tooltip_text(row_steer_tip))
                 .child(
                     Icon::new(IconName::ArrowUp)
                         .size(px(12.0))
@@ -3160,22 +3435,90 @@ impl ComposerView {
                 theme.border_subtle.opacity(0.6)
             };
 
-            list = list.child(
-                div()
-                    .debug_selector(move || format!("queued-row:{idx}"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(row_border)
-                    .bg(row_bg)
-                    .child(row_left)
-                    .child(actions),
-            );
+            let top_line = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .w_full()
+                .child(row_left)
+                .child(actions);
+
+            let mut row = div()
+                .id(SharedString::from(format!("queued-row-{}", item.id)))
+                .debug_selector(move || format!("queued-row:{idx}"))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .px(px(8.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(row_border)
+                .bg(row_bg)
+                .child(top_line);
+
+            if is_expanded {
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("queued-expanded-{}", item.id)))
+                        .debug_selector(move || format!("queued-expanded-body:{idx}"))
+                        .w_full()
+                        .max_h(px(140.0))
+                        .overflow_y_scroll()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .bg(theme.bg_panel)
+                        .text_size(px(12.0))
+                        .line_height(px(17.0))
+                        .text_color(theme.fg_primary)
+                        .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(item.text.clone()),
+                );
+            }
+
+            if count > 1 {
+                if !is_editing {
+                    let drag_payload = DraggedQueuedPrompt {
+                        item_id: item.id.clone(),
+                        preview: SharedString::from(preview_text),
+                        index: idx,
+                    };
+
+                    row = row
+                        .cursor_grab()
+                        .on_drag(drag_payload, |dragged, _pos, _window, cx| {
+                            cx.new(|_| DraggedQueuedPreview {
+                                preview: dragged.preview.clone(),
+                                index: dragged.index,
+                            })
+                        });
+                }
+
+                row = row
+                    .can_drop(|value, _window, _cx| value.is::<DraggedQueuedPrompt>())
+                    .drag_over::<DraggedQueuedPrompt>(move |style, dragged, _window, _cx| {
+                        if dragged.index > idx {
+                            style.border_t_2().border_color(drop_accent)
+                        } else if dragged.index < idx {
+                            style.border_b_2().border_color(drop_accent)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(
+                        move |this, dragged: &DraggedQueuedPrompt, _window, cx| {
+                            this.handle_drop_queued_prompt(&dragged.item_id, idx, cx);
+                        },
+                    ));
+            }
+
+            list = list.child(row);
         }
 
         let mut panel = div()
@@ -4325,7 +4668,11 @@ impl Render for ComposerView {
             let (tip, action_icon) = if is_editing_queued {
                 (tr!(cx, "composer.editing_queued_save"), IconName::Check)
             } else if running {
-                (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
+                if self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
+                    (tr!(cx, "composer.steer_send"), IconName::ArrowUp)
+                } else {
+                    (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
+                }
             } else {
                 (tr!(cx, "composer.send"), IconName::ArrowUp)
             };
@@ -4671,6 +5018,26 @@ fn summarize_extra_option(opt: &ChatConfigOption) -> Option<String> {
     }
 }
 
+fn alternate_submit_chord_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘⇧Enter"
+    } else {
+        "Ctrl+Shift+Enter"
+    }
+}
+
+pub(crate) fn is_queued_item_expandable(text: &str) -> bool {
+    text.contains('\n') || text.chars().count() > EXPANDABLE_QUEUE_TEXT_CHARS
+}
+
+fn estimate_expanded_queued_row_height(text: &str) -> f32 {
+    let explicit_lines = text.lines().count().max(1);
+    let wrapped_lines = text.chars().count().div_ceil(68).max(1);
+    let estimated_lines = explicit_lines.max(wrapped_lines).min(8) as f32;
+
+    (estimated_lines * 17.0 + 18.0).min(152.0)
+}
+
 pub(crate) fn filter_model_options<'a>(
     options: &'a [ConfigSelectOption],
     query: &str,
@@ -4703,6 +5070,33 @@ pub(crate) fn filter_model_options<'a>(
         .collect()
 }
 
+fn render_drag_grip(color: Hsla) -> AnyElement {
+    let dot = || div().size(px(2.0)).rounded_full().bg(color);
+
+    div()
+        .flex()
+        .gap(px(2.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(dot())
+                .child(dot())
+                .child(dot()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(dot())
+                .child(dot())
+                .child(dot()),
+        )
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_composer_height(
     textarea_height: Pixels,
@@ -4712,6 +5106,7 @@ pub(crate) fn compute_composer_height(
     attachment_count: usize,
     reference_count: usize,
     show_all_queued: bool,
+    expanded_queued_ids: &HashSet<String>,
     is_editing_queued: bool,
     cache_expired_banner: bool,
 ) -> Pixels {
@@ -4783,11 +5178,21 @@ pub(crate) fn compute_composer_height_with_prompt_state(
     if !session.queued_prompts.is_empty() {
         let total = session.queued_prompts.len();
 
-        let rows = if show_all_queued {
+        let visible_count = if show_all_queued {
             total
         } else {
             total.min(VISIBLE_QUEUE_ROWS)
-        } as f32;
+        };
+
+        let expanded_extra: f32 = session
+            .queued_prompts
+            .iter()
+            .take(visible_count)
+            .filter(|item| {
+                is_queued_item_expandable(&item.text) && expanded_queued_ids.contains(&item.id)
+            })
+            .map(|item| estimate_expanded_queued_row_height(&item.text))
+            .sum();
 
         let overflow_bar = if total > VISIBLE_QUEUE_ROWS {
             26.0
@@ -4795,7 +5200,7 @@ pub(crate) fn compute_composer_height_with_prompt_state(
             0.0
         };
 
-        height += 52.0 + rows * 34.0 + overflow_bar;
+        height += 52.0 + visible_count as f32 * 34.0 + expanded_extra + overflow_bar;
     }
 
     px(height.ceil())

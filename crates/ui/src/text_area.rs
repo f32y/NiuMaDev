@@ -13,9 +13,10 @@ use gpui::{
 
 use crate::scrollbar::Scrollbar;
 use crate::text_buffer::{
-    Backspace, CmdEnterKey, Copy, Cut, Delete, Down, End, EnterKey, EscapeKey, Home, Left, Paste,
-    Redo, Right, SelectAll, SelectLeft, SelectRight, ShiftEnterKey, ShowCharacterPalette,
-    SubmitShortcut, TabKey, TextBuffer, TextInputEvent, Undo, Up, build_text_runs,
+    Backspace, CmdEnterKey, CmdShiftEnterKey, Copy, Cut, Delete, Down, End, EnterKey, EscapeKey,
+    Home, Left, Paste, Redo, Right, SelectAll, SelectLeft, SelectRight, ShiftEnterKey,
+    ShowCharacterPalette, SubmitShortcut, TabKey, TextBuffer, TextInputEvent, Undo, Up,
+    build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -39,6 +40,8 @@ pub enum TextAreaEvent {
     CompletionConfirm,
     CursorMoved(usize),
     PasteClipboard(ClipboardItem),
+    AlternateSubmit(SharedString),
+    UpAtStart,
 }
 
 /// Multi-line auto-growing wrapped text input with full IME composition,
@@ -297,6 +300,19 @@ impl TextAreaView {
         cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
     }
 
+    fn cmd_shift_enter_key(
+        &mut self,
+        _: &CmdShiftEnterKey,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled {
+            return;
+        }
+
+        cx.emit(TextAreaEvent::AlternateSubmit(self.buffer.shared_text()));
+    }
+
     fn escape_key(&mut self, _: &EscapeKey, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextInputEvent::Escape);
     }
@@ -336,6 +352,12 @@ impl TextAreaView {
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
         if self.completion_active {
             cx.emit(TextAreaEvent::CompletionUp);
+
+            return;
+        }
+
+        if !self.disabled && self.buffer.is_empty() {
+            cx.emit(TextAreaEvent::UpAtStart);
 
             return;
         }
@@ -1020,6 +1042,7 @@ impl Render for TextAreaView {
             .on_action(cx.listener(Self::enter_key))
             .on_action(cx.listener(Self::shift_enter_key))
             .on_action(cx.listener(Self::cmd_enter_key))
+            .on_action(cx.listener(Self::cmd_shift_enter_key))
             .on_action(cx.listener(Self::tab_key))
             .on_action(cx.listener(Self::escape_key))
             .on_action(cx.listener(Self::show_character_palette))
