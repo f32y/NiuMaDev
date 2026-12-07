@@ -41,7 +41,7 @@ use crate::grouper::{
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::image_cache::{
     ImageByteLoader, ImageDecodeRequest, ImageGalleryItem, ImageLightboxRequest, ImageOpenHandler,
-    dispatch_image_requests, render_inline_image_gallery,
+    dispatch_image_requests, render_inline_image_gallery, resolve_local_image_gallery_item,
 };
 use crate::markdown::{MarkdownPendingRequests, MarkdownRenderContext, render_markdown_blocks};
 use crate::mermaid::{MermaidLightboxRequest, MermaidRenderRequest, dispatch_mermaid_requests};
@@ -3583,6 +3583,41 @@ impl Render for ChatView {
                 DetectedTarget::ExternalUrl { url, .. } => url.clone(),
             };
 
+            let on_preview_image = match &link_state.target {
+                DetectedTarget::LocalFile { raw, file_path, .. } => {
+                    let gallery_item = resolve_local_image_gallery_item(
+                        raw.as_ref(),
+                        self.workspace_root.as_deref(),
+                        None,
+                    )
+                    .or_else(|| {
+                        resolve_local_image_gallery_item(
+                            file_path.as_ref(),
+                            self.workspace_root.as_deref(),
+                            None,
+                        )
+                    });
+
+                    gallery_item.map(|item| {
+                        let entity_preview = cx.entity().clone();
+
+                        Rc::new(move |_window: &mut Window, cx: &mut App| {
+                            let request = ImageLightboxRequest {
+                                images: vec![item.clone()],
+                                initial_index: 0,
+                            };
+
+                            entity_preview.update(cx, |this, cx| {
+                                this.dismiss_floating_menus(cx);
+
+                                cx.emit(ChatViewEvent::OpenImageLightbox(request));
+                            });
+                        }) as Rc<dyn Fn(&mut Window, &mut App)>
+                    })
+                }
+                DetectedTarget::ExternalUrl { .. } => None,
+            };
+
             let on_reveal = match &link_state.target {
                 DetectedTarget::LocalFile { file_path, .. } => {
                     let entity_rev = cx.entity().clone();
@@ -3643,6 +3678,7 @@ impl Render for ChatView {
                         this.open_detected_target(&target, cx);
                     });
                 }),
+                on_preview_image,
                 on_reveal,
                 on_add_reference,
                 on_copy_primary: Rc::new(move |_window, cx| {

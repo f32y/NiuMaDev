@@ -40,6 +40,7 @@ pub struct SelectionMenuCallbacks {
 /// Handlers invoked by the floating `LinkMenu` popover.
 pub struct LinkMenuCallbacks {
     pub on_open_default: SelectionMenuAction,
+    pub on_preview_image: Option<SelectionMenuAction>,
     pub on_reveal: Option<SelectionMenuAction>,
     pub on_add_reference: Option<SelectionMenuAction>,
     pub on_copy_primary: SelectionMenuAction,
@@ -326,6 +327,17 @@ pub fn render_link_menu(
             callbacks.on_open_default,
             cx,
         ));
+
+        if let Some(on_preview_image) = callbacks.on_preview_image {
+            body = body.child(link_menu_item(
+                "link-menu-preview-image",
+                IconName::Image,
+                tr!(cx, "chat.preview_image"),
+                None,
+                on_preview_image,
+                cx,
+            ));
+        }
 
         if let Some(on_reveal) = callbacks.on_reveal {
             body = body.child(link_menu_item(

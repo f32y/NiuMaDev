@@ -3660,3 +3660,130 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
         other => panic!("expected local file source, got {other:?}"),
     }
 }
+
+#[gpui::test]
+async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut TestAppContext) {
+    use nmt_chat_ui::{ImageLightboxRequest, ImageSourceRef};
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-link-preview-image");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenImageLightbox(req) = event {
+                lightbox_sink.lock().push(req.clone());
+            }
+        })
+        .detach();
+    });
+
+    let markdown = "Check [Diagram](./docs/arch.png), [Source](src/main.rs), and [Remote](https://example.com/pic.png).";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Show links", 1_000),
+                    assistant_item("a1", 1, markdown, false, 1_500),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let img_link_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.link_bounds("./docs/arch.png"))
+        .expect("local image link bounds");
+
+    visual_cx.simulate_click(img_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+
+    let preview_btn = visual_cx
+        .debug_bounds("link-menu-preview-image")
+        .expect("local image link must expose Preview image item");
+
+    visual_cx.simulate_click(preview_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("transcript-link-menu").is_none(),
+        "clicking Preview image must dismiss link menu"
+    );
+
+    let requests = lightbox_requests.lock().clone();
+
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].images[0].source,
+        ImageSourceRef::LocalFile {
+            path: SharedString::from("/repo/docs/arch.png"),
+        }
+    );
+
+    // Non-image local file links must not expose Preview image.
+    let code_link_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.link_bounds("src/main.rs"))
+        .expect("code file link bounds");
+
+    visual_cx.simulate_click(code_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(
+        visual_cx.debug_bounds("link-menu-preview-image").is_none(),
+        "non-image file link must hide Preview image item"
+    );
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
+
+    // External URL links ending with an image extension must not expose local Preview image.
+    let ext_link_bounds = pane
+        .read_with(visual_cx, |pane, _| {
+            pane.link_bounds("https://example.com/pic.png")
+        })
+        .expect("external image URL link bounds");
+
+    visual_cx.simulate_click(ext_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(
+        visual_cx.debug_bounds("link-menu-preview-image").is_none(),
+        "external URL link must hide local Preview image item"
+    );
+}

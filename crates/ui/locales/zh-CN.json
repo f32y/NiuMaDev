@@ -89,6 +89,7 @@
     "collapse_output": "收起",
     "copy_patch": "复制补丁",
     "open_file": "打开文件",
+    "preview_image": "预览图片",
     "reveal_file": "在访达中显示",
     "unchanged_lines": "省略 %{count} 行未改动",
     "diff_truncated": "差异内容过长，已截断显示",

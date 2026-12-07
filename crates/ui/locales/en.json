@@ -89,6 +89,7 @@
     "collapse_output": "Show less",
     "copy_patch": "Copy patch",
     "open_file": "Open file",
+    "preview_image": "Preview image",
     "reveal_file": "Reveal in Finder",
     "unchanged_lines": "%{count} unchanged lines",
     "diff_truncated": "Diff truncated for performance",
