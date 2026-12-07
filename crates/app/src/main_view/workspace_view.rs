@@ -2110,7 +2110,7 @@ impl WorkspaceView {
                 previously_approved,
                 files,
                 ..
-            } = bridge.prepare_workspace_trust(&workspace, provider.kind(), auto_pre_trust)
+            } = bridge.prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
             {
                 self.pending_trust.open(
                     PendingTrustApproval {
@@ -2484,12 +2484,16 @@ impl WorkspaceView {
 
             let _ = bridge.approve_workspace_trust(
                 &pending.workspace,
-                pending.provider.kind(),
+                &pending.provider,
                 auto_pre_trust,
                 pending.bundle_hash,
                 digests,
                 mode,
             );
+
+            self.store.update(cx, |store, cx| {
+                store.refresh_repo_script_trusts(cx);
+            });
         }
 
         self.dispatch_prompt_submission(

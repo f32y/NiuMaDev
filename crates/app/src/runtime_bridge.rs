@@ -21,7 +21,7 @@ use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmt_protocol::provider::{
-    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
+    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
     ProviderStatusState,
 };
 use nmt_protocol::state::{
@@ -44,8 +44,8 @@ use nmt_runtime::error::RuntimeError;
 use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::provider_ops::{
-    PendingChatOptions, is_provider_runtime_equal,
-    verify_provider_draft as run_verify_provider_draft,
+    PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
+    resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
 };
 use nmt_runtime::view_publisher::DEFAULT_COALESCE_MS;
 use nmt_runtime::workspace::{
@@ -1975,7 +1975,7 @@ impl RuntimeBridge {
     pub fn prepare_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
-        provider_kind: ProviderKind,
+        provider: &ProviderConfig,
         global_auto_pre_trust: bool,
     ) -> WorkspaceTrustPrepareResult {
         let stored_trust = self
@@ -1986,11 +1986,11 @@ impl RuntimeBridge {
             .ok()
             .flatten();
 
-        let env_opts = self.trust_env_options();
+        let env_opts = self.trust_env_options_for_provider(provider);
 
         prepare_workspace_pre_trust(
             workspace,
-            provider_kind,
+            provider.kind(),
             global_auto_pre_trust,
             stored_trust.as_ref(),
             &env_opts,
@@ -2000,7 +2000,7 @@ impl RuntimeBridge {
     pub fn approve_workspace_trust(
         &self,
         workspace: &WorkspaceConfig,
-        provider_kind: ProviderKind,
+        provider: &ProviderConfig,
         global_auto_pre_trust: bool,
         bundle_hash: String,
         files: Vec<RepoScriptFileDigest>,
@@ -2014,12 +2014,12 @@ impl RuntimeBridge {
             .ok()
             .flatten();
 
-        let env_opts = self.trust_env_options();
+        let env_opts = self.trust_env_options_for_provider(provider);
         let db = Arc::clone(&self.inner.db);
 
         approve_workspace_scripts_and_pre_trust(
             workspace,
-            Some(provider_kind),
+            Some(provider.kind()),
             global_auto_pre_trust,
             existing.as_ref(),
             bundle_hash,
@@ -2033,21 +2033,58 @@ impl RuntimeBridge {
         )
     }
 
-    fn trust_env_options(&self) -> WorkspaceTrustEnvOptions {
-        if let Some(agent_home) = &self.inner.trust_agent_home {
-            let mut env_map = BTreeMap::new();
+    fn trust_env_options_for_provider(
+        &self,
+        provider: &ProviderConfig,
+    ) -> WorkspaceTrustEnvOptions {
+        let (agent_home, mut env_map) = if let Some(agent_home) = &self.inner.trust_agent_home {
+            let home_str = agent_home.to_string_lossy().to_string();
 
-            env_map.insert("HOME".to_string(), agent_home.to_string_lossy().to_string());
+            let mut map = BTreeMap::new();
 
-            WorkspaceTrustEnvOptions {
-                agent_home: Some(agent_home.clone()),
-                env: env_map,
-            }
+            map.insert("HOME".to_string(), home_str.clone());
+            map.insert("USERPROFILE".to_string(), home_str);
+
+            (Some(agent_home.clone()), map)
         } else {
-            WorkspaceTrustEnvOptions {
-                agent_home: None,
-                env: env::vars().collect(),
-            }
+            (None, env::vars().collect())
+        };
+
+        let effective = {
+            let db = self.inner.db.lock();
+
+            let provider_secrets = db
+                .list_provider_secrets(provider.id.as_str())
+                .unwrap_or_default();
+
+            let global_env = db.get_global_env().unwrap_or_default();
+
+            let global_secrets = db
+                .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
+                .unwrap_or_default();
+
+            resolve_effective_provider_env(
+                provider,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &self.inner.cipher,
+            )
+        };
+
+        for key in &effective.unset_env {
+            env_map.remove(key);
+        }
+
+        for (key, value) in effective.overrides {
+            env_map.insert(key, value);
+        }
+
+        apply_driver_dir_env(&mut env_map, &provider.options);
+
+        WorkspaceTrustEnvOptions {
+            agent_home,
+            env: env_map,
         }
     }
 

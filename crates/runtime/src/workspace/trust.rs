@@ -207,6 +207,11 @@ pub fn scan_workspace_repo_scripts(
     let mut files = Vec::new();
 
     for (root_dir, prefix) in roots {
+        // Avoid triggering synchronous SMB network I/O on Windows UNC paths during script scans.
+        if is_unc_path(&root_dir.to_string_lossy()) {
+            continue;
+        }
+
         for rel_path in REPO_SENSITIVE_RELATIVE_PATHS {
             let mut abs_path = root_dir.clone();
 
@@ -918,7 +923,13 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
         return home.clone();
     }
 
-    for key in ["HOME", "USERPROFILE"] {
+    let keys = if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    };
+
+    for key in keys {
         if let Some(val) = options
             .env
             .get(key)
@@ -930,7 +941,7 @@ fn resolve_agent_home(options: &WorkspaceTrustEnvOptions) -> PathBuf {
         }
     }
 
-    for key in ["HOME", "USERPROFILE"] {
+    for key in keys {
         if let Ok(val) = env::var(key)
             && !val.trim().is_empty()
         {
@@ -978,22 +989,91 @@ fn collect_local_home_paths(options: &WorkspaceTrustEnvOptions) -> Vec<PathBuf> 
     homes
 }
 
+/// Removes Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`)
+/// emitted by `fs::canonicalize` so CLI trust config keys match regular user-facing paths.
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && rest.as_bytes()[3] == b'\\' {
+            return format!(r"\\{}", &rest[4..]);
+        }
+
+        return rest.to_string();
+    }
+
+    if let Some(rest) = raw.strip_prefix("//?/") {
+        if rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && rest.as_bytes()[3] == b'/' {
+            return format!("//{}", &rest[4..]);
+        }
+
+        return rest.to_string();
+    }
+
+    raw.to_string()
+}
+
+/// Returns whether `raw` denotes a Windows UNC network share path (`\\server\share` or `//server/share`).
+pub fn is_unc_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        return rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("UNC")
+            && rest.as_bytes()[3] == b'\\';
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("//?/") {
+        return rest.len() >= 4
+            && rest[..3].eq_ignore_ascii_case("UNC")
+            && rest.as_bytes()[3] == b'/';
+    }
+
+    if let Some(rest) = trimmed.strip_prefix(r"\\") {
+        return !rest.is_empty()
+            && !rest.starts_with('?')
+            && !rest.starts_with('.')
+            && !rest.starts_with('\\');
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        return !rest.is_empty()
+            && !rest.starts_with('?')
+            && !rest.starts_with('.')
+            && !rest.starts_with('/');
+    }
+
+    false
+}
+
+fn should_probe_filesystem_path(raw_path: &str) -> bool {
+    if is_unc_path(raw_path) {
+        return false;
+    }
+
+    let key = normalize_comparison_key(raw_path);
+
+    !key.is_empty() && !key.starts_with("//") && !is_filesystem_root(&key)
+}
+
 fn collect_path_forms(folder_path: &str) -> Vec<String> {
     let mut forms = Vec::new();
     let mut seen = HashSet::new();
 
-    if seen.insert(folder_path.to_string()) {
-        forms.push(folder_path.to_string());
+    let stripped = strip_windows_verbatim_prefix(folder_path);
+
+    if seen.insert(stripped.clone()) {
+        forms.push(stripped.clone());
     }
 
-    let cleaned = clean_posix_path(Path::new(folder_path));
+    let cleaned = clean_posix_path(Path::new(&stripped));
 
     if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
         forms.push(cleaned);
     }
 
-    if let Ok(canon) = fs::canonicalize(folder_path) {
-        let canon_str = canon.to_string_lossy().to_string();
+    if should_probe_filesystem_path(&stripped)
+        && let Ok(canon) = fs::canonicalize(&stripped)
+    {
+        let canon_str = strip_windows_verbatim_prefix(&canon.to_string_lossy());
 
         if seen.insert(canon_str.clone()) {
             forms.push(canon_str);
@@ -1004,18 +1084,51 @@ fn collect_path_forms(folder_path: &str) -> Vec<String> {
 }
 
 fn canonicalize_trust_path(folder_path: &str) -> String {
-    fs::canonicalize(folder_path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| clean_posix_path(Path::new(folder_path)))
+    let stripped = strip_windows_verbatim_prefix(folder_path);
+
+    if !should_probe_filesystem_path(&stripped) {
+        return stripped;
+    }
+
+    fs::canonicalize(&stripped)
+        .map(|p| strip_windows_verbatim_prefix(&p.to_string_lossy()))
+        .unwrap_or_else(|_| clean_posix_path(Path::new(&stripped)))
 }
 
 fn clean_posix_path(path: &Path) -> String {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
+    let raw = strip_windows_verbatim_prefix(&path.to_string_lossy());
+
+    if is_unc_path(&raw) {
+        let normalized = raw.replace('\\', "/");
+        let rest = normalized.trim_start_matches('/');
+
+        let mut segments: Vec<&str> = Vec::new();
+
+        for seg in rest.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+
+            if seg == ".." {
+                if segments.len() > 2 {
+                    segments.pop();
+                }
+            } else {
+                segments.push(seg);
+            }
+        }
+
+        return format!("//{}", segments.join("/"));
+    }
+
+    let stripped_path = PathBuf::from(&raw);
+
+    let abs = if stripped_path.is_absolute() {
+        stripped_path
     } else {
         env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+            .map(|cwd| cwd.join(&stripped_path))
+            .unwrap_or(stripped_path)
     };
 
     let mut out = PathBuf::new();
@@ -1030,11 +1143,12 @@ fn clean_posix_path(path: &Path) -> String {
         }
     }
 
-    out.to_string_lossy().replace('\\', "/")
+    strip_windows_verbatim_prefix(&out.to_string_lossy()).replace('\\', "/")
 }
 
 fn normalize_comparison_key(raw: &str) -> String {
-    let replaced = raw.trim().replace('\\', "/");
+    let stripped = strip_windows_verbatim_prefix(raw.trim());
+    let replaced = stripped.replace('\\', "/");
 
     if replaced == "/" {
         return "/".to_string();

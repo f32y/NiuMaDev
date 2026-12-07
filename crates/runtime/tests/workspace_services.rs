@@ -18,8 +18,9 @@ use nmt_runtime::workspace::{
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
     discover_external_mcp_configs, grant_antigravity_workspace_trust, grant_claude_workspace_trust,
     grant_codex_workspace_trust, import_mcp_servers_into_db, is_too_broad_to_pre_trust,
-    parse_codex_mcp_toml, parse_git_head_content, parse_mcp_config_json,
-    prepare_workspace_pre_trust, resolve_effective_mcp_servers, upsert_codex_project_trust_content,
+    is_unc_path, parse_codex_mcp_toml, parse_git_head_content, parse_mcp_config_json,
+    prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
+    strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 use nmt_storage::database::SqliteDatabase;
 use serde_json::Value;
@@ -695,4 +696,100 @@ enabled = true
         &github.transport,
         McpTransportConfig::Stdio { command, .. } if command == "override-cmd"
     ));
+}
+
+#[test]
+fn workspace_trust_strips_windows_verbatim_prefix_and_guards_unc_paths() {
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\C:\Workspace\repo"),
+        r"C:\Workspace\repo"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
+        r"\\fileserver\share\repo"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix("//?/C:/Workspace/repo"),
+        "C:/Workspace/repo"
+    );
+    assert_eq!(
+        strip_windows_verbatim_prefix("//?/UNC/fileserver/share/repo"),
+        "//fileserver/share/repo"
+    );
+
+    assert!(is_unc_path(r"\\fileserver\share\repo"));
+    assert!(is_unc_path("//fileserver/share/repo"));
+    assert!(is_unc_path(r"\\?\UNC\fileserver\share\repo"));
+    assert!(!is_unc_path(r"\\?\C:\Workspace\repo"));
+    assert!(!is_unc_path(r"C:\Workspace\repo"));
+    assert!(!is_unc_path("/Users/dev/repo"));
+
+    let home = PathBuf::from(r"C:\Users\dev");
+
+    assert!(is_too_broad_to_pre_trust(
+        r"\\?\C:\",
+        slice::from_ref(&home)
+    ));
+    assert!(is_too_broad_to_pre_trust(
+        r"\\fileserver\share",
+        slice::from_ref(&home)
+    ));
+    assert!(is_too_broad_to_pre_trust(
+        r"\\?\UNC\fileserver\share",
+        slice::from_ref(&home)
+    ));
+
+    // UNC roots are skipped during repo script scanning to avoid synchronous SMB stalls.
+    let scanned_unc =
+        scan_workspace_repo_scripts(r"\\nonexistent-smb-host\share\project", &[], None);
+
+    assert!(scanned_unc.files.is_empty());
+    assert!(scanned_unc.bundle_hash.is_none());
+
+    // Trust writers never emit `\\?\` or `//?/` prefixes into native CLI config files.
+    let dir = TempDir::new().expect("temp dir");
+    let fake_home = dir.path().join("home");
+    let project = dir.path().join("repo-win");
+
+    fs::create_dir_all(&fake_home).expect("create fake home");
+    fs::create_dir_all(&project).expect("create project");
+
+    let claude_json = fake_home.join(".claude.json");
+
+    fs::write(&claude_json, "{}\n").expect("seed claude json");
+
+    let env_map = BTreeMap::from([(
+        "CODEX_HOME".to_string(),
+        fake_home.join(".codex").to_string_lossy().to_string(),
+    )]);
+
+    let targets = vec![project.to_string_lossy().to_string()];
+
+    assert_eq!(
+        grant_antigravity_workspace_trust(&targets, &fake_home),
+        TrustWriteOutcome::Granted
+    );
+    assert_eq!(
+        grant_codex_workspace_trust(&targets, &fake_home, &env_map),
+        TrustWriteOutcome::Granted
+    );
+    assert_eq!(
+        grant_claude_workspace_trust(&targets, &fake_home, &env_map),
+        TrustWriteOutcome::Granted
+    );
+
+    let agy_raw = fs::read_to_string(fake_home.join(".gemini/antigravity-cli/settings.json"))
+        .expect("read antigravity settings");
+
+    let codex_raw =
+        fs::read_to_string(fake_home.join(".codex/config.toml")).expect("read codex config");
+
+    let claude_raw = fs::read_to_string(&claude_json).expect("read claude json");
+
+    assert!(!agy_raw.contains(r"\\?\"));
+    assert!(!agy_raw.contains("//?/"));
+    assert!(!codex_raw.contains(r"\\?\"));
+    assert!(!codex_raw.contains("//?/"));
+    assert!(!claude_raw.contains(r"\\?\"));
+    assert!(!claude_raw.contains("//?/"));
 }

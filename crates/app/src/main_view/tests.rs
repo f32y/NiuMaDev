@@ -37,7 +37,7 @@ use nmt_protocol::state::{
     StatusBarItemId, ThemePreference,
 };
 use nmt_protocol::theme::DiffPalettePreference;
-use nmt_protocol::trust::WorkspaceTrustPolicy;
+use nmt_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
@@ -2508,6 +2508,47 @@ async fn workspace_trust_modal_prompts_for_repo_scripts_and_persists_approval(
         completed,
         "approving WorkspaceTrust modal must dispatch the deferred prompt and complete the turn"
     );
+
+    let cached_trust = store.read_with(visual_cx, |store, _| {
+        store.repo_script_trust_for(&ws.id).cloned()
+    });
+
+    assert!(
+        cached_trust.is_some(),
+        "approving WorkspaceTrust modal must refresh in-memory repo script trust cache"
+    );
+
+    // Provider-level CODEX_HOME override must be honored when writing native Codex trust config.
+    let custom_codex_home = data_dir.path().join("custom-codex-home");
+
+    let mut codex_provider = store
+        .read_with(visual_cx, |store, _| store.providers().to_vec())
+        .into_iter()
+        .find(|p| p.kind() == ProviderKind::Codex)
+        .expect("builtin codex provider");
+
+    if let ProviderOptions::Codex(ref mut opts) = codex_provider.options {
+        opts.home_path = custom_codex_home.to_string_lossy().to_string();
+    }
+
+    let prepared = bridge.prepare_workspace_trust(&ws, &codex_provider, true);
+
+    assert!(matches!(
+        prepared,
+        WorkspaceTrustPrepareResult::Trusted { .. }
+    ));
+
+    let written_codex_cfg = custom_codex_home.join("config.toml");
+
+    assert!(
+        written_codex_cfg.is_file(),
+        "Codex trust config must be written inside custom provider CODEX_HOME"
+    );
+
+    let codex_cfg_raw = fs::read_to_string(&written_codex_cfg).expect("read custom codex config");
+
+    assert!(!codex_cfg_raw.contains(r"\\?\"));
+    assert!(codex_cfg_raw.contains("trust_level = \"trusted\""));
 }
 
 #[test]

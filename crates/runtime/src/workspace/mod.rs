@@ -20,10 +20,11 @@ pub use trust::{
     approve_workspace_scripts_and_pre_trust, build_approved_repo_script_trust_record,
     compute_bundle_hash, grant_antigravity_workspace_trust, grant_claude_workspace_trust,
     grant_codex_workspace_trust, grant_workspace_trust_for_preset, is_too_broad_to_pre_trust,
-    is_workspace_bundle_approved, list_approved_bundle_hashes, normalize_script_content,
-    parse_codex_project_header_path, partition_workspace_trust_dirs, prepare_workspace_pre_trust,
-    resolve_agent_trust_preset, scan_workspace_repo_scripts, should_pre_trust_workspace,
-    to_workspace_trust_record_summary, upsert_codex_project_trust_content,
+    is_unc_path, is_workspace_bundle_approved, list_approved_bundle_hashes,
+    normalize_script_content, parse_codex_project_header_path, partition_workspace_trust_dirs,
+    prepare_workspace_pre_trust, resolve_agent_trust_preset, scan_workspace_repo_scripts,
+    should_pre_trust_workspace, strip_windows_verbatim_prefix, to_workspace_trust_record_summary,
+    upsert_codex_project_trust_content,
 };
 
 pub mod external_mcp;
