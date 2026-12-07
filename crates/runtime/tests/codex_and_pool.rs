@@ -9,7 +9,8 @@ use nmt_protocol::chat::{
     TranscriptItem, TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
+use nmt_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
+use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
     CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
 };
@@ -63,6 +64,7 @@ struct FakeCodexState {
     rollback_requests: Mutex<Vec<(String, usize)>>,
     skills_response: Mutex<Option<Value>>,
     turn_inputs: Mutex<Vec<Value>>,
+    thread_start_params: Mutex<Vec<Value>>,
 }
 
 impl FakeCodexState {
@@ -86,6 +88,7 @@ impl FakeCodexState {
             rollback_requests: Mutex::new(Vec::new()),
             skills_response: Mutex::new(None),
             turn_inputs: Mutex::new(Vec::new()),
+            thread_start_params: Mutex::new(Vec::new()),
         })
     }
 
@@ -308,6 +311,8 @@ fn spawn_fake_codex_server<R, W>(
                     }
                 }
                 "thread/start" => {
+                    state.thread_start_params.lock().push(params.clone());
+
                     let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
                     let thread_id = format!("thread-{num}");
 
@@ -1396,6 +1401,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),
+        debug_log: false,
     };
 
     let shared = pool.acquire(key);
@@ -1484,6 +1490,7 @@ async fn codex_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),
+        debug_log: false,
     };
 
     let shared_server = pool.acquire(key);
@@ -2037,6 +2044,7 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),
+        debug_log: false,
     };
 
     let server = pool.acquire(key);
@@ -2528,6 +2536,7 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),
+        debug_log: false,
     };
 
     // 1. Unauthenticated initialize must fail fast with AuthRequired instead of hanging on turn/start.
@@ -2628,6 +2637,7 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
         extra_args: Vec::new(),
         env_overrides: BTreeMap::new(),
         unset_env: Vec::new(),
+        debug_log: false,
     };
 
     let server = pool.acquire(key);
@@ -2675,6 +2685,65 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     assert_eq!(items[1]["type"], "skill");
     assert_eq!(items[1]["name"], "review-pr");
     assert_eq!(items[1]["path"], "/repo/.codex/skills/review-pr/SKILL.md");
+
+    client.close().await;
+    pool.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_thread_start_nests_mcp_servers_inside_config() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let connector = Arc::new(FakeCodexConnector {
+        state: Arc::clone(&state),
+    });
+
+    let pool = CodexProcessPool::new(connector);
+
+    let key = CodexPoolKey {
+        provider_id: ProviderId::from("codex-mcp"),
+        binary_path: String::new(),
+        home_path: String::new(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+        debug_log: false,
+    };
+
+    let server = pool.acquire(key);
+    let (client, _events) = CodexClient::new(server);
+
+    client.initialize().await.expect("initialize codex");
+
+    let mcp_servers = vec![McpServerConfig {
+        id: McpServerId::from("mcp-docs"),
+        name: "docs_mcp".to_string(),
+        scope: McpServerScope::Global,
+        workspace_id: None,
+        enabled: true,
+        transport: McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec!["docs.js".to_string()],
+            env: Vec::new(),
+        },
+        updated_at_ms: 1,
+    }];
+
+    client
+        .start_chat("/repo".to_string(), mcp_servers)
+        .await
+        .expect("start codex chat with MCP");
+
+    let recorded = state.thread_start_params.lock().clone();
+
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].get("mcpServers").is_none());
+    assert_eq!(recorded[0]["config"]["thread_unload_delay_secs"], json!(0));
+    assert_eq!(
+        recorded[0]["config"]["mcp_servers"]["docs_mcp"]["command"],
+        json!("node")
+    );
 
     client.close().await;
     pool.shutdown().await;

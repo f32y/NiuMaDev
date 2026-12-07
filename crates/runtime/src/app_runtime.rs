@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -85,6 +85,7 @@ pub struct ClientSpawnRequest {
     pub unset_env: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub mcp_bridge_binary: Option<String>,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 /// Factory creating provider-specific `AgentClient` instances. Tests can supply an in-memory
@@ -212,6 +213,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
                         transport_config: StdioTransportConfig::default(),
+                        debug_log_path: request.debug_log_path,
                     });
 
                     Ok((client as SharedAgentClient, events_rx))
@@ -225,9 +227,13 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
+                        debug_log: opts.debug_log,
                     };
 
-                    let server = self.codex_pool.acquire(key);
+                    let server = self
+                        .codex_pool
+                        .acquire_with_debug_log(key, request.debug_log_path);
+
                     let (client, events_rx) = CodexClient::new(server);
 
                     Ok((client as SharedAgentClient, events_rx))
@@ -244,9 +250,15 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
                         mcp_fingerprint,
+                        debug_log: opts.debug_log,
                     };
 
-                    let server = self.dsh_pool.acquire(key, request.mcp_servers);
+                    let server = self.dsh_pool.acquire_with_debug_log(
+                        key,
+                        request.mcp_servers,
+                        request.debug_log_path,
+                    );
+
                     let (client, events_rx) = DshClient::new(server);
 
                     Ok((client as SharedAgentClient, events_rx))
@@ -276,9 +288,12 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
+                        debug_log: opts.debug_log,
                     };
 
-                    let server = self.codex_pool.acquire(key);
+                    let server = self
+                        .codex_pool
+                        .acquire_with_debug_log(key, request.debug_log_path);
 
                     let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
                         .await
@@ -306,9 +321,14 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
                         mcp_fingerprint,
+                        debug_log: opts.debug_log,
                     };
 
-                    let server = self.dsh_pool.acquire(key, request.mcp_servers);
+                    let server = self.dsh_pool.acquire_with_debug_log(
+                        key,
+                        request.mcp_servers,
+                        request.debug_log_path,
+                    );
 
                     let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
                         .await
@@ -377,6 +397,7 @@ pub struct AppRuntimeConfig {
     pub cipher: Arc<SecretCipher>,
     pub coalesce_ms: u64,
     pub mcp_bridge_binary: Option<String>,
+    pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
 }
 
@@ -393,6 +414,7 @@ impl AppRuntimeConfig {
             cipher: Arc::new(SecretCipher::ephemeral()),
             coalesce_ms: DEFAULT_COALESCE_MS,
             mcp_bridge_binary: None,
+            debug_log_dir: None,
             client_factory: None,
         }
     }
@@ -448,6 +470,7 @@ pub struct AppRuntime {
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
     mcp_bridge_binary: Option<String>,
+    debug_log_dir: Option<PathBuf>,
 }
 
 impl AppRuntime {
@@ -469,6 +492,7 @@ impl AppRuntime {
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
             mcp_bridge_binary: config.mcp_bridge_binary,
+            debug_log_dir: config.debug_log_dir,
         }))
     }
 
@@ -885,6 +909,8 @@ impl AppRuntime {
 
         let cwd = env::temp_dir();
 
+        let debug_log_path = self.resolve_debug_log_path(&provider);
+
         let models = self
             .client_factory
             .discover_provider_models(ClientSpawnRequest {
@@ -894,6 +920,7 @@ impl AppRuntime {
                 unset_env: effective_env.unset_env,
                 mcp_servers: Vec::new(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                debug_log_path,
             })
             .await?;
 
@@ -1134,6 +1161,10 @@ impl AppRuntime {
             .get_transcript_page(chat_id, before_index, page_size)?)
     }
 
+    fn resolve_debug_log_path(&self, provider: &ProviderConfig) -> Option<PathBuf> {
+        resolve_provider_debug_log_path(self.debug_log_dir.as_deref(), provider, now_ms())
+    }
+
     fn prepare_chat_mcp_servers(
         &self,
         provider: &ProviderConfig,
@@ -1191,6 +1222,8 @@ impl AppRuntime {
             request.mcp_servers,
         )?;
 
+        let debug_log_path = self.resolve_debug_log_path(&request.provider);
+
         let spawned = self
             .client_factory
             .spawn_client(ClientSpawnRequest {
@@ -1200,6 +1233,7 @@ impl AppRuntime {
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                debug_log_path,
             })
             .await;
 
@@ -1344,6 +1378,8 @@ impl AppRuntime {
             request.mcp_servers,
         )?;
 
+        let debug_log_path = self.resolve_debug_log_path(&request.provider);
+
         let (client, events_rx) = match self
             .client_factory
             .spawn_client(ClientSpawnRequest {
@@ -1353,6 +1389,7 @@ impl AppRuntime {
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                debug_log_path,
             })
             .await
         {
@@ -1669,6 +1706,8 @@ impl AppRuntime {
             request.mcp_servers,
         )?;
 
+        let debug_log_path = self.resolve_debug_log_path(&request.provider);
+
         let (client, events_rx) = match self
             .client_factory
             .spawn_client(ClientSpawnRequest {
@@ -1678,6 +1717,7 @@ impl AppRuntime {
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                debug_log_path,
             })
             .await
         {
@@ -2165,6 +2205,51 @@ impl AppRuntime {
     }
 }
 
+fn provider_debug_log_enabled(options: &ProviderOptions) -> bool {
+    match options {
+        ProviderOptions::Antigravity(opts) => opts.debug_log,
+        ProviderOptions::Claude(opts) => opts.debug_log,
+        ProviderOptions::Codex(opts) => opts.debug_log,
+        ProviderOptions::Dsh(opts) => opts.debug_log,
+        ProviderOptions::Acp(opts) => opts.debug_log,
+    }
+}
+
+fn resolve_provider_debug_log_path(
+    debug_log_dir: Option<&Path>,
+    provider: &ProviderConfig,
+    timestamp_ms: u64,
+) -> Option<PathBuf> {
+    if !provider_debug_log_enabled(&provider.options) {
+        return None;
+    }
+
+    let logs_dir = debug_log_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::temp_dir().join("niumaterm-logs"));
+
+    let sanitized: String = provider
+        .id
+        .as_str()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+
+    let prefix = if sanitized.is_empty() {
+        "provider"
+    } else {
+        sanitized.as_str()
+    };
+
+    Some(logs_dir.join(format!("{prefix}-{timestamp_ms}.log")))
+}
+
 fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConfig, RuntimeError> {
     match &request.provider.options {
         ProviderOptions::Antigravity(opts) => {
@@ -2178,13 +2263,24 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
 
             args.extend(opts.extra_args.clone());
 
+            if let Some(log_path) = &request.debug_log_path
+                && !args
+                    .iter()
+                    .any(|arg| arg == "--log-file" || arg.starts_with("--log-file="))
+            {
+                args.push("--log-file".to_string());
+                args.push(log_path.to_string_lossy().into_owned());
+            }
+
             Ok(AcpLaunchConfig {
                 command,
                 args,
                 cwd: request.cwd.clone(),
                 env_overrides: request.env_overrides.clone(),
+                unset_env: request.unset_env.clone(),
                 dialect: AcpDialect::Antigravity,
                 mcp_bridge_binary: request.mcp_bridge_binary.clone(),
+                debug_log_path: request.debug_log_path.clone(),
             })
         }
         ProviderOptions::Acp(opts) => {
@@ -2231,8 +2327,10 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
                 args,
                 cwd: request.cwd.clone(),
                 env_overrides: request.env_overrides.clone(),
+                unset_env: request.unset_env.clone(),
                 dialect,
                 mcp_bridge_binary: request.mcp_bridge_binary.clone(),
+                debug_log_path: request.debug_log_path.clone(),
             })
         }
         ProviderOptions::Claude(_) | ProviderOptions::Codex(_) | ProviderOptions::Dsh(_) => {
@@ -2488,4 +2586,88 @@ fn fork_local_chat_in_db_with_options(
     db.fork_chat_record(&record, source_chat_id, slice.max_seq)?;
 
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::provider::AcpProviderOptions;
+
+    use super::*;
+
+    #[test]
+    fn acp_launch_config_forwards_unset_env_and_debug_log_file() {
+        let mut antigravity = default_builtin_providers()
+            .into_iter()
+            .find(|p| matches!(p.options, ProviderOptions::Antigravity(_)))
+            .expect("antigravity builtin");
+
+        if let ProviderOptions::Antigravity(ref mut opts) = antigravity.options {
+            opts.debug_log = true;
+        }
+
+        let log_dir = PathBuf::from("/tmp/nmt-logs");
+
+        let log_path = resolve_provider_debug_log_path(Some(&log_dir), &antigravity, 12345)
+            .expect("debug log path");
+
+        assert_eq!(log_path, log_dir.join("antigravity-12345.log"));
+
+        let launch = build_acp_launch_config(&ClientSpawnRequest {
+            provider: antigravity,
+            cwd: PathBuf::from("/tmp/repo"),
+            env_overrides: BTreeMap::new(),
+            unset_env: vec!["HTTP_PROXY".to_string(), "NODE_OPTIONS".to_string()],
+            mcp_servers: Vec::new(),
+            mcp_bridge_binary: None,
+            debug_log_path: Some(log_path.clone()),
+        })
+        .expect("build antigravity launch config");
+
+        assert_eq!(launch.unset_env, vec!["HTTP_PROXY", "NODE_OPTIONS"]);
+        assert_eq!(launch.debug_log_path, Some(log_path.clone()));
+        assert!(
+            launch
+                .args
+                .windows(2)
+                .any(|w| w[0] == "--log-file" && w[1] == log_path.to_string_lossy())
+        );
+
+        let generic_acp = ProviderConfig {
+            id: ProviderId::from("custom-acp"),
+            name: "Custom ACP".to_string(),
+            icon: "acp".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Acp(AcpProviderOptions {
+                preset: None,
+                command: "my-acp".to_string(),
+                args: vec!["--stdio".to_string()],
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 9,
+        };
+
+        assert_eq!(
+            resolve_provider_debug_log_path(Some(&log_dir), &generic_acp, 999),
+            None
+        );
+
+        let generic_launch = build_acp_launch_config(&ClientSpawnRequest {
+            provider: generic_acp,
+            cwd: PathBuf::from("/tmp/repo"),
+            env_overrides: BTreeMap::new(),
+            unset_env: vec!["SECRET_KEY".to_string()],
+            mcp_servers: Vec::new(),
+            mcp_bridge_binary: None,
+            debug_log_path: None,
+        })
+        .expect("build generic acp launch config");
+
+        assert_eq!(generic_launch.unset_env, vec!["SECRET_KEY"]);
+        assert_eq!(generic_launch.debug_log_path, None);
+    }
 }

@@ -1504,6 +1504,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         cwd: None,
         env,
         unset_env: Vec::new(),
+        debug_log_path: None,
     })
     .expect("spawn nmt-mcp-bridge");
 

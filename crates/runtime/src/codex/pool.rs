@@ -41,6 +41,7 @@ pub struct CodexPoolKey {
     pub extra_args: Vec<String>,
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
+    pub debug_log: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +49,7 @@ pub struct CodexServerConfig {
     pub key: CodexPoolKey,
     pub transport_config: StdioTransportConfig,
     pub idle_shutdown: Duration,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +157,7 @@ impl CodexServerConnector for ProcessCodexConnector {
                 cwd: None,
                 env,
                 unset_env: cfg.key.unset_env,
+                debug_log_path: cfg.debug_log_path,
             })?;
 
             let (transport, incoming_rx) =
@@ -595,6 +598,14 @@ impl CodexProcessPool {
     }
 
     pub fn acquire(&self, key: CodexPoolKey) -> Arc<CodexSharedServer> {
+        self.acquire_with_debug_log(key, None)
+    }
+
+    pub fn acquire_with_debug_log(
+        &self,
+        key: CodexPoolKey,
+        debug_log_path: Option<PathBuf>,
+    ) -> Arc<CodexSharedServer> {
         let mut guard = self.servers.lock();
 
         if let Some(existing) = guard.get(&key) {
@@ -606,6 +617,7 @@ impl CodexProcessPool {
                 key: key.clone(),
                 transport_config: self.transport_config,
                 idle_shutdown: self.idle_shutdown,
+                debug_log_path,
             },
             Arc::clone(&self.connector),
         );

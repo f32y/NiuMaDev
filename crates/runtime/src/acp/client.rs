@@ -51,8 +51,10 @@ pub struct AcpLaunchConfig {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env_overrides: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
     pub dialect: AcpDialect,
     pub mcp_bridge_binary: Option<String>,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -81,6 +83,10 @@ impl AcpClient {
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError> {
         let mut env = LoginShellEnv::resolve();
 
+        for key in &config.unset_env {
+            env.remove(key);
+        }
+
         for (key, value) in &config.env_overrides {
             env.insert(key.clone(), value.clone());
         }
@@ -93,7 +99,8 @@ impl AcpClient {
             args: config.args,
             cwd: Some(config.cwd),
             env,
-            unset_env: Vec::new(),
+            unset_env: config.unset_env,
+            debug_log_path: config.debug_log_path,
         };
 
         let (process, stdin, stdout) = ManagedProcess::spawn(&spec)?;
@@ -745,7 +752,7 @@ fn handle_untyped_notification(
                 let _ = events_tx.send(event);
             }
         }
-        "session/complete_elicitation" => {
+        "elicitation/complete" => {
             if let Some(elicitation_id) = params
                 .get("elicitationId")
                 .and_then(Value::as_str)
@@ -783,4 +790,37 @@ fn map_acp_error(error: AcpError) -> RuntimeError {
     }
 
     RuntimeError::internal(format!("ACP error ({}): {}", error.code, error.message))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn untyped_notification_handles_elicitation_complete() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        handle_untyped_notification(
+            "elicitation/complete",
+            &json!({ "elicitationId": "elicit-42" }),
+            &tx,
+        );
+
+        let received = rx.try_recv().expect("UrlCompleted event");
+
+        assert!(matches!(
+            received,
+            ClientEvent::UrlCompleted { elicitation_id } if elicitation_id == "elicit-42"
+        ));
+
+        handle_untyped_notification(
+            "session/complete_elicitation",
+            &json!({ "elicitationId": "legacy-ignored" }),
+            &tx,
+        );
+
+        assert!(rx.try_recv().is_err());
+    }
 }

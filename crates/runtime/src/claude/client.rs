@@ -59,6 +59,7 @@ pub struct ClaudeLaunchConfig {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub transport_config: StdioTransportConfig,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 impl Default for ClaudeLaunchConfig {
@@ -72,6 +73,7 @@ impl Default for ClaudeLaunchConfig {
             env_overrides: BTreeMap::new(),
             unset_env: Vec::new(),
             transport_config: StdioTransportConfig::default(),
+            debug_log_path: None,
         }
     }
 }
@@ -131,16 +133,27 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
             let resolved = LoginShellEnv::resolve_executable(command_name, &env)
                 .unwrap_or_else(|| PathBuf::from(command_name));
 
+            let mut cli_args = args;
+
+            if let Some(debug_path) = &launch.debug_log_path
+                && !cli_args
+                    .iter()
+                    .any(|arg| arg == "--debug-file" || arg.starts_with("--debug-file="))
+            {
+                cli_args.push("--debug-file".to_string());
+                cli_args.push(debug_path.to_string_lossy().into_owned());
+            }
+
             let (program, final_args) = if let Some((node_bin, script_path)) =
                 LoginShellEnv::unwrap_windows_npm_shim(&resolved)
             {
                 let mut wrapped = vec![script_path.to_string_lossy().to_string()];
 
-                wrapped.extend(args);
+                wrapped.extend(cli_args);
 
                 (node_bin, wrapped)
             } else {
-                (resolved, args)
+                (resolved, cli_args)
             };
 
             let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
@@ -149,6 +162,7 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
                 cwd: Some(cwd),
                 env,
                 unset_env: launch.unset_env,
+                debug_log_path: launch.debug_log_path,
             })?;
 
             let (transport, incoming_rx) =

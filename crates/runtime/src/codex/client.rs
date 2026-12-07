@@ -240,9 +240,16 @@ impl CodexClient {
             Value::String(preset.sandbox_mode.to_string()),
         );
 
+        let mut config = Map::new();
+
+        // Unload threads immediately on unsubscribe so closed tabs do not retain MCP subprocesses.
+        config.insert("thread_unload_delay_secs".to_string(), json!(0));
+
         if let Some(mcp_map) = map_mcp_servers_to_codex_config(mcp_servers) {
-            params.insert("mcpServers".to_string(), mcp_map);
+            config.insert("mcp_servers".to_string(), mcp_map);
         }
+
+        params.insert("config".to_string(), Value::Object(config));
 
         params
     }

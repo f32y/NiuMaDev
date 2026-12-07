@@ -45,6 +45,7 @@ pub struct DshPoolKey {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub mcp_fingerprint: String,
+    pub debug_log: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +54,7 @@ pub struct DshServerConfig {
     pub mcp_servers: Vec<McpServerConfig>,
     pub idle_shutdown: Duration,
     pub startup_timeout: Duration,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -230,6 +232,7 @@ impl DshServerConnector for ProcessDshConnector {
                 cwd: None,
                 env,
                 unset_env: cfg.key.unset_env,
+                debug_log_path: cfg.debug_log_path,
             });
 
             let (process, _stdin, stdout) = match spawned {
@@ -853,6 +856,15 @@ impl DshProcessPool {
         key: DshPoolKey,
         mcp_servers: Vec<McpServerConfig>,
     ) -> Arc<DshSharedServer> {
+        self.acquire_with_debug_log(key, mcp_servers, None)
+    }
+
+    pub fn acquire_with_debug_log(
+        &self,
+        key: DshPoolKey,
+        mcp_servers: Vec<McpServerConfig>,
+        debug_log_path: Option<PathBuf>,
+    ) -> Arc<DshSharedServer> {
         let mut guard = self.servers.lock();
 
         if let Some(existing) = guard.get(&key) {
@@ -865,6 +877,7 @@ impl DshProcessPool {
                 mcp_servers,
                 idle_shutdown: self.idle_shutdown,
                 startup_timeout: self.startup_timeout,
+                debug_log_path,
             },
             Arc::clone(&self.connector),
         );

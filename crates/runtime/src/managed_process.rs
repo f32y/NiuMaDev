@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,6 +82,7 @@ pub struct ProcessLaunchSpec {
     pub cwd: Option<PathBuf>,
     pub env: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
+    pub debug_log_path: Option<PathBuf>,
 }
 
 /// Child process wrapper with process-group isolation, bounded stderr capture, and graceful tree shutdown.
@@ -137,9 +140,10 @@ impl ManagedProcess {
 
         let stderr = child.stderr.take();
         let stderr_buffer = Arc::new(Mutex::new(StderrRingBuffer::default()));
+        let debug_log_file = spec.debug_log_path.as_deref().and_then(open_debug_log_file);
 
-        let stderr_task =
-            stderr.map(|stream| spawn_stderr_reader(stream, Arc::clone(&stderr_buffer)));
+        let stderr_task = stderr
+            .map(|stream| spawn_stderr_reader(stream, Arc::clone(&stderr_buffer), debug_log_file));
 
         Ok((
             Self {
@@ -217,9 +221,18 @@ impl Drop for ManagedProcess {
     }
 }
 
+fn open_debug_log_file(path: &Path) -> Option<File> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+
+    OpenOptions::new().create(true).append(true).open(path).ok()
+}
+
 fn spawn_stderr_reader(
     stderr: ChildStderr,
     buffer: Arc<Mutex<StderrRingBuffer>>,
+    mut debug_log: Option<File>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut reader = BufReader::new(stderr);
@@ -232,6 +245,11 @@ fn spawn_stderr_reader(
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+
+                    if let Some(file) = debug_log.as_mut() {
+                        let _ = writeln!(file, "{trimmed}");
+                        let _ = file.flush();
+                    }
 
                     buffer.lock().push_line(trimmed);
                 }

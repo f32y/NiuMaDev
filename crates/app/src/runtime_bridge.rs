@@ -420,6 +420,7 @@ impl RuntimeBridge {
         config.client_factory = self.inner.client_factory.clone();
         config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
         config.mcp_bridge_binary = discover_mcp_bridge_binary();
+        config.debug_log_dir = self.inner.data_dir.as_ref().map(|dir| dir.join("logs"));
 
         let tokio_task =
             gpui_tokio::Tokio::spawn(cx, async move { AppRuntime::start(config).await });
