@@ -15,8 +15,8 @@ use gpui::{
     CursorStyle, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     FontWeight, Hsla, Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, anchored, deferred, div,
-    img, point, px,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, anchored,
+    deferred, div, img, point, px,
 };
 use nmt_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
 use nmt_protocol::chat::{
@@ -25,7 +25,7 @@ use nmt_protocol::chat::{
     QueuedPromptItem, SlashCommand, UrlPrompt, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ProviderId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind};
+use nmt_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
     SendShortcut,
@@ -46,6 +46,10 @@ use nmt_ui::{
     overlay_surface_transition, tooltip_text, tr,
 };
 
+use super::cache_expiry::{
+    CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
+    format_elapsed_cache_duration, next_cache_timer_delay_ms,
+};
 use super::completion_popup::{
     CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
     detect_completion_trigger, filter_slash_commands, render_completion_popup,
@@ -58,7 +62,7 @@ use super::prompt_cards::{
     resolve_auth_required_guidance,
 };
 use crate::app_store::{AppStore, ComposerPrefsSlice};
-use crate::runtime_bridge::RuntimeBridge;
+use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::send_shortcut_label;
 
 #[derive(Clone, Debug)]
@@ -68,6 +72,14 @@ pub enum ComposerEvent {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
         steer: bool,
+    },
+    ConfirmCacheExpiredSubmit {
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        elapsed_ms: u64,
+        ttl_minutes: u32,
     },
     AttachmentError {
         title: SharedString,
@@ -140,6 +152,7 @@ pub struct ComposerSessionState {
     pub plan: Vec<PlanStep>,
     pub plan_docked: bool,
     pub last_error: Option<String>,
+    pub last_model_activity_at_ms: Option<u64>,
     pub auth_reconnecting: bool,
     pub has_auth_retry_prompt: bool,
 }
@@ -172,6 +185,7 @@ impl ComposerSessionState {
             plan: slots.plan.clone(),
             plan_docked,
             last_error: slots.last_error.clone(),
+            last_model_activity_at_ms: slots.last_model_activity_at_ms,
             auth_reconnecting: false,
             has_auth_retry_prompt: false,
         }
@@ -238,6 +252,9 @@ pub(crate) struct ComposerView {
     submitting_urls: HashSet<String>,
     plan_disclosure: AnimatedDisclosureSet,
     plan_steps_height_px: f32,
+    cache_clock_ms: u64,
+    cache_expiry_task: Option<Task<()>>,
+    window_visible: bool,
     last_reported_height: Pixels,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
@@ -317,6 +334,7 @@ impl ComposerView {
 
             if this.prefs != next {
                 let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
+                let providers_changed = this.prefs.providers != next.providers;
 
                 this.prefs = next;
 
@@ -328,6 +346,11 @@ impl ComposerView {
                         input.set_submit_shortcut(mapped, cx);
                         input.set_placeholder(ph, cx);
                     });
+                }
+
+                if providers_changed {
+                    this.sync_cache_expiry_timer(cx);
+                    this.report_height_if_changed(cx);
                 }
 
                 cx.notify();
@@ -355,6 +378,7 @@ impl ComposerView {
             0,
             false,
             false,
+            false,
         );
 
         Self {
@@ -378,6 +402,9 @@ impl ComposerView {
             submitting_urls: HashSet::new(),
             plan_disclosure: AnimatedDisclosureSet::new(),
             plan_steps_height_px: 0.0,
+            cache_clock_ms: now_ms(),
+            cache_expiry_task: None,
+            window_visible: window.is_visible(),
             last_reported_height: initial_height,
             render_count: Cell::new(0),
             _subscriptions: vec![input_sub, area_sub, store_sub, theme_sub, locale_sub],
@@ -391,6 +418,120 @@ impl ComposerView {
             .providers
             .iter()
             .find(|provider| &provider.id == provider_id)
+    }
+
+    fn active_cache_ttl_minutes(&self) -> Option<u32> {
+        self.active_provider()?
+            .prompt_cache_ttl
+            .and_then(PromptCacheTtl::minutes)
+    }
+
+    fn is_cache_expiry_watch_active(&self) -> bool {
+        self.session.phase != ChatPhase::Closed
+            && !self.is_running()
+            && self.session.phase != ChatPhase::Cancelling
+            && self.active_cache_ttl_minutes().is_some()
+            && self.session.last_model_activity_at_ms.is_some()
+    }
+
+    fn evaluate_cache_expiry_at(&self, clock_ms: u64) -> Option<CacheExpiryEvaluation> {
+        if !self.is_cache_expiry_watch_active() {
+            return None;
+        }
+
+        evaluate_cache_expiry(
+            self.session.last_model_activity_at_ms,
+            self.active_cache_ttl_minutes(),
+            clock_ms,
+        )
+    }
+
+    fn active_cache_expiry(&self) -> Option<CacheExpiryEvaluation> {
+        self.evaluate_cache_expiry_at(self.cache_clock_ms)
+    }
+
+    fn is_cache_expired_banner_visible(&self) -> bool {
+        self.editing_queued_id.is_none()
+            && self.active_cache_expiry().is_some_and(|eval| eval.expired)
+    }
+
+    pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
+        }
+
+        self.window_visible = visible;
+
+        if visible {
+            let prev_banner = self.is_cache_expired_banner_visible();
+
+            self.sync_cache_expiry_timer(cx);
+
+            let next_banner = self.is_cache_expired_banner_visible();
+
+            if prev_banner != next_banner || next_banner {
+                self.report_height_if_changed(cx);
+
+                cx.notify();
+            }
+        } else {
+            self.cache_expiry_task = None;
+        }
+    }
+
+    fn sync_cache_expiry_timer(&mut self, cx: &mut Context<Self>) {
+        self.cache_expiry_task = None;
+
+        if !self.window_visible || !self.is_cache_expiry_watch_active() {
+            return;
+        }
+
+        let now = now_ms();
+        let prev_expired = self.active_cache_expiry().is_some_and(|eval| eval.expired);
+
+        self.cache_clock_ms = now;
+
+        let Some(eval) = self.evaluate_cache_expiry_at(now) else {
+            return;
+        };
+
+        if prev_expired != eval.expired {
+            self.report_height_if_changed(cx);
+        }
+
+        let delay_ms = next_cache_timer_delay_ms(eval);
+
+        self.cache_expiry_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.on_cache_expiry_tick(cx);
+            });
+        }));
+    }
+
+    fn on_cache_expiry_tick(&mut self, cx: &mut Context<Self>) {
+        self.cache_expiry_task = None;
+
+        if !self.window_visible || !self.is_cache_expiry_watch_active() {
+            return;
+        }
+
+        let prev_banner = self.is_cache_expired_banner_visible();
+
+        self.cache_clock_ms = now_ms();
+
+        let next_banner = self.is_cache_expired_banner_visible();
+
+        if prev_banner != next_banner {
+            self.report_height_if_changed(cx);
+        }
+
+        self.sync_cache_expiry_timer(cx);
+
+        cx.notify();
     }
 
     pub fn desired_height(&self, cx: &App) -> Pixels {
@@ -410,6 +551,7 @@ impl ComposerView {
             self.references.len(),
             self.show_all_queued,
             self.editing_queued_id.is_some(),
+            self.is_cache_expired_banner_visible(),
         )
     }
 
@@ -791,6 +933,11 @@ impl ComposerView {
         matches!(self.dropdown.current(), Some((ActiveDropdown::Mode, true)))
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_cache_expired_banner_visible_for_test(&self) -> bool {
+        self.is_cache_expired_banner_visible()
+    }
+
     pub fn is_live_session(&self) -> bool {
         self.session.is_live
     }
@@ -860,6 +1007,7 @@ impl ComposerView {
                 self.refresh_completion_trigger(cx);
             }
 
+            self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
 
             cx.notify();
@@ -876,6 +1024,7 @@ impl ComposerView {
                 self.plan_steps_height_px = 0.0;
             }
 
+            self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
 
             cx.notify();
@@ -1080,6 +1229,7 @@ impl ComposerView {
     fn remove_file_reference(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.references.len() {
             self.references.remove(index);
+            self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
 
             cx.notify();
@@ -1089,6 +1239,7 @@ impl ComposerView {
     fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.attachments.len() {
             self.attachments.remove(index);
+            self.sync_cache_expiry_timer(cx);
             self.report_height_if_changed(cx);
 
             cx.notify();
@@ -2223,6 +2374,32 @@ impl ComposerView {
 
         self.dismiss_completion(cx);
 
+        let check_now = now_ms();
+
+        if !self.is_running()
+            && self.session.phase != ChatPhase::Cancelling
+            && let Some(live_check) = self.evaluate_cache_expiry_at(check_now)
+            && live_check.expired
+        {
+            self.cache_clock_ms = check_now;
+
+            self.report_height_if_changed(cx);
+            self.sync_cache_expiry_timer(cx);
+
+            cx.emit(ComposerEvent::ConfirmCacheExpiredSubmit {
+                text: trimmed.to_string(),
+                attachments,
+                references,
+                steer,
+                elapsed_ms: live_check.elapsed_ms,
+                ttl_minutes: live_check.ttl_minutes,
+            });
+
+            cx.notify();
+
+            return false;
+        }
+
         cx.emit(ComposerEvent::SubmitPrompt {
             text: trimmed.to_string(),
             attachments,
@@ -2746,6 +2923,64 @@ impl ComposerView {
         }
 
         Some(panel.into_any_element())
+    }
+
+    fn render_cache_expired_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.editing_queued_id.is_some() {
+            return None;
+        }
+
+        let expiry = self.active_cache_expiry().filter(|eval| eval.expired)?;
+        let theme = cx.theme();
+        let elapsed = format_elapsed_cache_duration(expiry.elapsed_ms, cx);
+        let ttl = format_cache_minutes_label(expiry.ttl_minutes, cx);
+
+        Some(
+            div()
+                .debug_selector(|| "composer-cache-expired-banner".to_string())
+                .flex()
+                .items_start()
+                .gap(px(7.0))
+                .w_full()
+                .px(px(12.0))
+                .py(px(7.0))
+                .rounded_t(px(19.0))
+                .border_b_1()
+                .border_color(theme.warn.opacity(0.25))
+                .bg(theme.warn_soft)
+                .child(
+                    div().mt(px(1.5)).flex_shrink_0().child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(13.0))
+                            .color(theme.warn),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(px(6.0))
+                        .gap_y(px(2.0))
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(12.0))
+                        .line_height(px(16.0))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.warn)
+                                .child(tr!(cx, "composer.cache_expired_title")),
+                        )
+                        .child(div().text_color(theme.fg_secondary).child(tr!(
+                            cx,
+                            "composer.cache_expired_detail",
+                            elapsed = elapsed,
+                            ttl = ttl
+                        ))),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_editing_queued_banner(
@@ -3555,9 +3790,12 @@ impl Render for ComposerView {
         };
 
         let is_editing_queued = self.editing_queued_id.is_some();
+        let cache_expired_banner = self.is_cache_expired_banner_visible();
 
         let border_color = if is_editing_queued {
             theme.accent
+        } else if cache_expired_banner {
+            theme.warn.opacity(if is_focused { 0.70 } else { 0.45 })
         } else if is_focused {
             theme.border_strong
         } else {
@@ -3720,6 +3958,8 @@ impl Render for ComposerView {
             }));
 
         if let Some(banner) = self.render_editing_queued_banner(has_content, cx) {
+            card = card.child(banner);
+        } else if let Some(banner) = self.render_cache_expired_banner(cx) {
             card = card.child(banner);
         }
 
@@ -4022,6 +4262,7 @@ pub(crate) fn compute_composer_height(
     reference_count: usize,
     show_all_queued: bool,
     is_editing_queued: bool,
+    cache_expired_banner: bool,
 ) -> Pixels {
     compute_composer_height_with_prompt_state(
         textarea_height,
@@ -4055,6 +4296,8 @@ pub(crate) fn compute_composer_height_with_prompt_state(
 
     if is_editing_queued {
         height += 34.0;
+    } else if cache_expired_banner {
+        height += 36.0;
     }
 
     if attachment_count > 0 {

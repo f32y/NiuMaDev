@@ -20,6 +20,7 @@ pub enum ButtonVariant {
     Soft,
     Outline,
     Ghost,
+    Warning,
     Danger,
 }
 
@@ -90,6 +91,12 @@ impl Button {
 
     pub fn ghost(mut self) -> Self {
         self.variant = ButtonVariant::Ghost;
+
+        self
+    }
+
+    pub fn warning(mut self) -> Self {
+        self.variant = ButtonVariant::Warning;
 
         self
     }
@@ -459,6 +466,14 @@ fn resolve_button_colors(
                 theme.fg_muted
             },
             hover_fg: theme.fg_primary,
+            border: None,
+            use_shadow: false,
+        },
+        ButtonVariant::Warning => ResolvedButtonColors {
+            bg: theme.warn_soft,
+            hover_bg: theme.warn.opacity(0.22),
+            fg: theme.warn,
+            hover_fg: theme.warn,
             border: None,
             use_shadow: false,
         },

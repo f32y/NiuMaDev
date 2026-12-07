@@ -187,6 +187,10 @@ impl WorkspaceView {
 
         self.window_visible = visible;
 
+        self.composer.update(cx, |composer, cx| {
+            composer.set_window_visible(visible, cx);
+        });
+
         let panes: Vec<Entity<ChatView>> = self
             .cached_views
             .values()
@@ -327,6 +331,10 @@ impl WorkspaceView {
             self.last_git_cwd = None;
             self.minimap_jump_task = None;
 
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.dismiss_cache_expired_confirm_if_chat_mismatch(None, cx);
+            });
+
             self.minimap.update(cx, |minimap, cx| {
                 minimap.clear(cx);
             });
@@ -343,6 +351,10 @@ impl WorkspaceView {
             self.active_chat_id = None;
             self.minimap_jump_task = None;
 
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.dismiss_cache_expired_confirm_if_chat_mismatch(None, cx);
+            });
+
             self.minimap.update(cx, |minimap, cx| {
                 minimap.clear(cx);
             });
@@ -351,6 +363,11 @@ impl WorkspaceView {
         }
 
         let chat_id = chat.chat_id.clone();
+
+        self.overlays.update(cx, |overlays, cx| {
+            overlays.dismiss_cache_expired_confirm_if_chat_mismatch(Some(&chat_id), cx);
+        });
+
         let runtime_ready = self.last_slice.runtime_ready;
         let chat_width = self.last_slice.chat_width;
 
@@ -1251,165 +1268,44 @@ impl WorkspaceView {
                 references,
                 steer,
             } => {
-                let Some(chat) = self.last_slice.active_chat.clone() else {
-                    return;
-                };
-
-                let (bridge, provider) = {
-                    let store = self.store.read(cx);
-
-                    let provider = store
-                        .provider_by_id(&chat.provider_id)
-                        .or_else(|| store.default_provider())
-                        .cloned();
-
-                    (store.bridge().clone(), provider)
-                };
-
-                let Some(provider) = provider else {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
-                    });
-
-                    return;
-                };
-
-                // Ensure the chat has an active patch subscription before starting the turn.
-                if self
-                    .cached_views
-                    .get(&chat.chat_id)
-                    .is_none_or(|entry| !entry.attached_live)
-                    && bridge.runtime().is_some()
-                {
-                    self.attach_chat_entry(&chat, cx);
-                }
-
-                self.auth_overrides.remove(&chat.chat_id);
-
-                let is_live = bridge.is_chat_live(&chat.chat_id);
-                let effective_phase = self.active_chat_effective_phase(&chat, cx);
-
-                let needs_start_or_reconnect =
-                    !is_live || effective_phase == ChatPhase::AuthRequired;
-
-                let is_running = matches!(
-                    chat.phase,
-                    ChatPhase::Prompting
-                        | ChatPhase::AwaitingPermission
-                        | ChatPhase::Cancelling
-                        | ChatPhase::Starting
-                        | ChatPhase::Replaying
-                );
-
-                let status_label = needs_start_or_reconnect.then(|| {
-                    tr!(
-                        cx,
-                        "chat.starting_provider",
-                        provider = provider.name.as_str()
-                    )
-                });
-
-                let optimistic_entry = if !is_running {
-                    self.cached_views.get(&chat.chat_id).map(|entry| {
-                        let pane = entry.pane.clone();
-
-                        let optimistic_id = pane.update(cx, |pane, cx| {
-                            pane.push_optimistic_user_message_with_extras(
-                                text.clone(),
-                                attachments.clone(),
-                                references.clone(),
-                                status_label,
-                                cx,
-                            )
-                        });
-
-                        (pane.downgrade(), optimistic_id)
-                    })
-                } else {
-                    None
-                };
-
-                if needs_start_or_reconnect {
-                    let chat_id = chat.chat_id.clone();
-
-                    self.store.update(cx, |store, cx| {
-                        store.update_chat_phase(&chat_id, ChatPhase::Starting, cx);
-                    });
-
-                    if let Some(entry) = self.cached_views.get(&chat.chat_id) {
-                        let (mut slots, plan_docked) = {
-                            let pane_ref = entry.pane.read(cx);
-
-                            (pane_ref.slots().clone(), pane_ref.is_plan_docked())
-                        };
-
-                        slots.phase = ChatPhase::Starting;
-
-                        let next_state = self.build_composer_session_state(
-                            &chat,
-                            is_live,
-                            &slots,
-                            plan_docked,
-                            cx,
-                        );
-
-                        self.composer.update(cx, |composer, cx| {
-                            composer.sync_session(next_state, cx);
-                        });
-                    }
-                }
-
-                self.composer.update(cx, |composer, cx| {
-                    composer.clear_draft(window, cx);
-                });
-
-                if !is_live && let Some(workspace) = self.last_slice.active_workspace.clone() {
-                    let auto_pre_trust =
-                        self.store.read(cx).preferences().auto_pre_trust_workspaces;
-
-                    if let WorkspaceTrustPrepareResult::NeedsApproval {
-                        bundle_hash,
-                        previously_approved,
-                        files,
-                        ..
-                    } =
-                        bridge.prepare_workspace_trust(&workspace, provider.kind(), auto_pre_trust)
-                    {
-                        self.pending_trust.open(
-                            PendingTrustApproval {
-                                workspace,
-                                chat_id: chat.chat_id,
-                                workspace_id: chat.workspace_id,
-                                provider,
-                                text: text.clone(),
-                                attachments: attachments.clone(),
-                                references: references.clone(),
-                                steer: *steer,
-                                optimistic_entry,
-                                bundle_hash,
-                                previously_approved,
-                                files,
-                            },
-                            cx,
-                        );
-
-                        cx.notify();
-
-                        return;
-                    }
-                }
-
-                self.dispatch_prompt_submission(
-                    chat.chat_id,
-                    chat.workspace_id,
-                    provider,
+                self.submit_prompt_for_active_chat(
+                    None,
                     text.clone(),
                     attachments.clone(),
                     references.clone(),
                     *steer,
-                    optimistic_entry,
+                    window,
                     cx,
                 );
+            }
+            ComposerEvent::ConfirmCacheExpiredSubmit {
+                text,
+                attachments,
+                references,
+                steer,
+                elapsed_ms,
+                ttl_minutes,
+            } => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                if self.overlays.read(cx).is_confirm_open() {
+                    return;
+                }
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.confirm_cache_expired_send(
+                        chat_id,
+                        text.clone(),
+                        attachments.clone(),
+                        references.clone(),
+                        *steer,
+                        *elapsed_ms,
+                        *ttl_minutes,
+                        cx,
+                    );
+                });
             }
             ComposerEvent::AttachmentError { title, detail } => {
                 self.overlays.update(cx, |overlays, cx| {
@@ -1814,6 +1710,198 @@ impl WorkspaceView {
                 });
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_confirmed_prompt(
+        &mut self,
+        chat_id: &ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit_prompt_for_active_chat(
+            Some(chat_id),
+            text,
+            attachments,
+            references,
+            steer,
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_prompt_for_active_chat(
+        &mut self,
+        expected_chat_id: Option<&ChatId>,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.last_slice.active_chat.clone() else {
+            return;
+        };
+
+        if let Some(expected) = expected_chat_id
+            && &chat.chat_id != expected
+        {
+            return;
+        }
+
+        let (bridge, provider) = {
+            let store = self.store.read(cx);
+
+            let provider = store
+                .provider_by_id(&chat.provider_id)
+                .or_else(|| store.default_provider())
+                .cloned();
+
+            (store.bridge().clone(), provider)
+        };
+
+        let Some(provider) = provider else {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(ToastTone::Error, "No provider configured", None, cx);
+            });
+
+            return;
+        };
+
+        // Ensure the chat has an active patch subscription before starting the turn.
+        if self
+            .cached_views
+            .get(&chat.chat_id)
+            .is_none_or(|entry| !entry.attached_live)
+            && bridge.runtime().is_some()
+        {
+            self.attach_chat_entry(&chat, cx);
+        }
+
+        self.auth_overrides.remove(&chat.chat_id);
+
+        let is_live = bridge.is_chat_live(&chat.chat_id);
+        let effective_phase = self.active_chat_effective_phase(&chat, cx);
+
+        let needs_start_or_reconnect = !is_live || effective_phase == ChatPhase::AuthRequired;
+
+        let is_running = matches!(
+            chat.phase,
+            ChatPhase::Prompting
+                | ChatPhase::AwaitingPermission
+                | ChatPhase::Cancelling
+                | ChatPhase::Starting
+                | ChatPhase::Replaying
+        );
+
+        let status_label = needs_start_or_reconnect.then(|| {
+            tr!(
+                cx,
+                "chat.starting_provider",
+                provider = provider.name.as_str()
+            )
+        });
+
+        let optimistic_entry = if !is_running {
+            self.cached_views.get(&chat.chat_id).map(|entry| {
+                let pane = entry.pane.clone();
+
+                let optimistic_id = pane.update(cx, |pane, cx| {
+                    pane.push_optimistic_user_message_with_extras(
+                        text.clone(),
+                        attachments.clone(),
+                        references.clone(),
+                        status_label,
+                        cx,
+                    )
+                });
+
+                (pane.downgrade(), optimistic_id)
+            })
+        } else {
+            None
+        };
+
+        if needs_start_or_reconnect {
+            let chat_id = chat.chat_id.clone();
+
+            self.store.update(cx, |store, cx| {
+                store.update_chat_phase(&chat_id, ChatPhase::Starting, cx);
+            });
+
+            if let Some(entry) = self.cached_views.get(&chat.chat_id) {
+                let (mut slots, plan_docked) = {
+                    let pane_ref = entry.pane.read(cx);
+
+                    (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                };
+
+                slots.phase = ChatPhase::Starting;
+
+                let next_state =
+                    self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
+
+                self.composer.update(cx, |composer, cx| {
+                    composer.sync_session(next_state, cx);
+                });
+            }
+        }
+
+        self.composer.update(cx, |composer, cx| {
+            composer.clear_draft(window, cx);
+        });
+
+        if !is_live && let Some(workspace) = self.last_slice.active_workspace.clone() {
+            let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;
+
+            if let WorkspaceTrustPrepareResult::NeedsApproval {
+                bundle_hash,
+                previously_approved,
+                files,
+                ..
+            } = bridge.prepare_workspace_trust(&workspace, provider.kind(), auto_pre_trust)
+            {
+                self.pending_trust.open(
+                    PendingTrustApproval {
+                        workspace,
+                        chat_id: chat.chat_id,
+                        workspace_id: chat.workspace_id,
+                        provider,
+                        text,
+                        attachments,
+                        references,
+                        steer,
+                        optimistic_entry,
+                        bundle_hash,
+                        previously_approved,
+                        files,
+                    },
+                    cx,
+                );
+
+                cx.notify();
+
+                return;
+            }
+        }
+
+        self.dispatch_prompt_submission(
+            chat.chat_id,
+            chat.workspace_id,
+            provider,
+            text,
+            attachments,
+            references,
+            steer,
+            optimistic_entry,
+            cx,
+        );
     }
 
     fn reconnect_active_chat_after_auth(&mut self, cx: &mut Context<Self>) {

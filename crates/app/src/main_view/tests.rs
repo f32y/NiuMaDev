@@ -29,7 +29,7 @@ use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
-    ProviderConfig, ProviderKind, ProviderOptions,
+    PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{
     ChatWidthPreference, FontAntialiasing, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS,
@@ -7706,6 +7706,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         0,
         false,
         false,
+        false,
     );
 
     let auth_claude_height = compute_composer_height(
@@ -7717,10 +7718,20 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         0,
         false,
         false,
+        false,
     );
 
-    let auth_acp_height =
-        compute_composer_height(px(56.0), &auth_session, Some(&acp), 0.0, 0, 0, false, false);
+    let auth_acp_height = compute_composer_height(
+        px(56.0),
+        &auth_session,
+        Some(&acp),
+        0.0,
+        0,
+        0,
+        false,
+        false,
+        false,
+    );
 
     assert!(
         auth_claude_height > error_height,
@@ -11309,5 +11320,425 @@ async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mu
             ("url-stack-1".to_string(), UrlDecision::Cancelled),
             ("url-stack-2".to_string(), UrlDecision::Declined),
         ]
+    );
+}
+
+#[gpui::test]
+async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut TestAppContext) {
+    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    struct CacheConfirmClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        sent_prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClient for CacheConfirmClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities::default(),
+                    agent_name: Some("Claude Cache Test".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-cache-confirm-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+            let sent_prompts = Arc::clone(&self.sent_prompts);
+
+            Box::pin(async move {
+                sent_prompts.lock().push(submission.text.clone());
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Echo: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct CacheConfirmFactory {
+        sent_prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClientFactory for CacheConfirmFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            let sent_prompts = Arc::clone(&self.sent_prompts);
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(CacheConfirmClient {
+                    events_tx: tx,
+                    sent_prompts,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_dir = TempDir::new().expect("ws dir");
+    let sent_prompts = Arc::new(Mutex::new(Vec::new()));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(CacheConfirmFactory {
+        sent_prompts: Arc::clone(&sent_prompts),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("Cache Lab".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let claude_id = ProviderId::from("claude");
+
+    // Configure 5-minute prompt cache TTL on Claude provider.
+    store.update(visual_cx, |s, cx| {
+        let mut provider = s
+            .provider_by_id(&claude_id)
+            .expect("claude provider")
+            .clone();
+
+        provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
+
+        s.save_provider(provider, cx)
+            .expect("save claude prompt cache ttl");
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(claude_id.clone()),
+            Some("Cache Chat".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    // 1. Fresh chat with no prior model activity does not show the expired banner.
+    assert!(
+        !composer.read_with(visual_cx, |c, _| c
+            .is_cache_expired_banner_visible_for_test()),
+        "brand new chat must not show cache expired banner"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-cache-expired-banner")
+            .is_none()
+    );
+
+    // 2. Recent activity (1 minute ago < 5m TTL) stays non-expired.
+    let recent_ts = now_ms().saturating_sub(60_000);
+
+    chat_view.update(visual_cx, |pane, cx| {
+        let mut slots = pane.slots().clone();
+
+        slots.last_model_activity_at_ms = Some(recent_ts);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor::default(),
+                items: Vec::new(),
+                slots,
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !composer.read_with(visual_cx, |c, _| c
+            .is_cache_expired_banner_visible_for_test()),
+        "activity within TTL must not show cache expired banner"
+    );
+
+    let baseline_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    // 3. Stale activity (10 minutes ago > 5m TTL) surfaces the warning banner and grows height.
+    let stale_ts = now_ms().saturating_sub(10 * 60_000);
+
+    chat_view.update(visual_cx, |pane, cx| {
+        let mut slots = pane.slots().clone();
+
+        slots.last_model_activity_at_ms = Some(stale_ts);
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat.chat_id.clone(),
+                cursor: ViewCursor::default(),
+                items: Vec::new(),
+                slots,
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        composer.read_with(visual_cx, |c, _| c
+            .is_cache_expired_banner_visible_for_test()),
+        "activity older than TTL must display cache expired banner"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-cache-expired-banner")
+            .is_some(),
+        "cache expired banner element must be rendered"
+    );
+
+    let expired_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    assert!(
+        expired_height > baseline_height,
+        "expired banner must reserve additional vertical composer height"
+    );
+
+    // 4. Submitting while expired intercepts send, preserves draft, and opens warning confirmation.
+    composer.update_in(visual_cx, |c, window, cx| {
+        c.set_draft_text("Continue refactor", window, cx);
+        c.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_confirm_open()),
+        "expired cache submit must open confirmation modal"
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Continue refactor",
+        "draft must stay intact while awaiting confirmation"
+    );
+    assert!(
+        sent_prompts.lock().is_empty(),
+        "prompt must not be dispatched before confirmation"
+    );
+
+    // 5. Cancelling confirmation dismisses dialog while preserving the draft.
+    let cancel_bounds = visual_cx
+        .debug_bounds("confirm-cancel:confirm-cache-expired-send")
+        .expect("cache expired cancel button bounds");
+
+    visual_cx.simulate_click(cancel_bounds.center(), Modifiers::none());
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    visual_cx.run_until_parked();
+
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Continue refactor"
+    );
+    assert!(sent_prompts.lock().is_empty());
+
+    // 6. Confirming sends the prompt, clears the draft, and refreshes model activity on completion.
+    composer.update_in(visual_cx, |c, window, cx| {
+        c.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let confirm_bounds = visual_cx
+        .debug_bounds("confirm-ok:confirm-cache-expired-send")
+        .expect("cache expired confirm button bounds");
+
+    visual_cx.simulate_click(confirm_bounds.center(), Modifiers::none());
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let turn_completed = chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().phase == ChatPhase::Ready
+                && pane
+                    .slots()
+                    .last_model_activity_at_ms
+                    .is_some_and(|ts| ts > stale_ts)
+        });
+
+        if !sent_prompts.lock().is_empty() && turn_completed {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(
+        sent_prompts.lock().as_slice(),
+        &["Continue refactor".to_string()]
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "",
+        "draft must clear once confirmed send proceeds"
+    );
+    assert_eq!(
+        chat_view.read_with(visual_cx, |pane, _| pane.slots().phase),
+        ChatPhase::Ready,
+        "confirmed turn must settle back to Ready"
+    );
+    assert!(
+        chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots()
+                .last_model_activity_at_ms
+                .is_some_and(|ts| ts > stale_ts)
+        }),
+        "completing a fresh turn must advance last_model_activity_at_ms"
+    );
+    assert!(
+        !composer.read_with(visual_cx, |c, _| c
+            .is_cache_expired_banner_visible_for_test()),
+        "completing a fresh turn must update last_model_activity_at_ms and clear expired banner"
     );
 }

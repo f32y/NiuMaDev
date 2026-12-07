@@ -7,6 +7,7 @@ use gpui::{
 
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
+use crate::icon::Icon;
 use crate::overlay_host::{OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_DIALOG};
 use crate::overlay_transition::{
     OverlayMotion, overlay_backdrop_transition, overlay_surface_transition,
@@ -282,6 +283,7 @@ pub struct ConfirmDialog {
     detail: Option<SharedString>,
     confirm_label: SharedString,
     cancel_label: SharedString,
+    warning: bool,
     destructive: bool,
     open: bool,
     on_confirm: Option<CloseHandler>,
@@ -301,6 +303,7 @@ impl ConfirmDialog {
             detail: None,
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
+            warning: false,
             destructive: false,
             open: true,
             on_confirm: None,
@@ -326,6 +329,12 @@ impl ConfirmDialog {
 
     pub fn cancel_label(mut self, label: impl Into<SharedString>) -> Self {
         self.cancel_label = label.into();
+
+        self
+    }
+
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
 
         self
     }
@@ -375,6 +384,8 @@ impl RenderOnce for ConfirmDialog {
 
         confirm_btn = if self.destructive {
             confirm_btn.danger()
+        } else if self.warning {
+            confirm_btn.warning()
         } else {
             confirm_btn.primary()
         };
@@ -392,20 +403,38 @@ impl RenderOnce for ConfirmDialog {
         );
 
         if let Some(detail) = self.detail {
-            body = body.child(
-                div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_control)
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_primary)
-                    .child(detail),
-            );
+            let (detail_border, detail_bg) = if self.warning && !self.destructive {
+                (theme.warn.opacity(0.30), theme.warn_soft)
+            } else {
+                (theme.border_subtle, theme.bg_control)
+            };
+
+            let mut detail_box = div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(detail_border)
+                .bg(detail_bg)
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(theme.fg_primary);
+
+            if self.warning && !self.destructive {
+                detail_box = detail_box.child(
+                    div().mt(px(1.5)).flex_shrink_0().child(
+                        Icon::new(IconName::TriangleAlert)
+                            .size(px(13.5))
+                            .color(theme.warn),
+                    ),
+                );
+            }
+
+            body = body.child(detail_box.child(div().flex_1().min_w_0().child(detail)));
         }
 
         let mut modal = ModalDialog::new(self.id)

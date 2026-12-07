@@ -1,6 +1,7 @@
 //! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
 //! and a centralized root `OverlayHost`.
 
+mod cache_expiry;
 mod completion_popup;
 mod composer_view;
 mod content_view;
@@ -34,7 +35,7 @@ use nmt_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
 };
-use nmt_protocol::chat::{RewindCapabilities, RewindScope};
+use nmt_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
 use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_runtime::active_chat::RewindRuntimeOutcome;
@@ -44,6 +45,7 @@ use nmt_ui::{
     TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize, tr,
 };
 
+use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
 use self::quick_search_dialog::QuickSearchDialog;
 use self::settings_dialog::SettingsDialog;
@@ -85,6 +87,15 @@ enum ConfirmTarget {
         turn: u32,
         preview: Option<SharedString>,
         capabilities: RewindCapabilities,
+    },
+    CacheExpiredSend {
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        elapsed_ms: u64,
+        ttl_minutes: u32,
     },
 }
 
@@ -134,6 +145,10 @@ impl ShellOverlayState {
         self.settings_provider_request
             .as_ref()
             .map(|(seq, id)| (*seq, id))
+    }
+
+    pub fn is_confirm_open(&self) -> bool {
+        self.confirm_delete.is_open()
     }
 
     pub fn is_image_lightbox_open(&self) -> bool {
@@ -305,6 +320,53 @@ impl ShellOverlayState {
             },
             cx,
         );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn confirm_cache_expired_send(
+        &mut self,
+        chat_id: ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+        steer: bool,
+        elapsed_ms: u64,
+        ttl_minutes: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+
+        self.confirm_delete.open(
+            ConfirmTarget::CacheExpiredSend {
+                chat_id,
+                text,
+                attachments,
+                references,
+                steer,
+                elapsed_ms,
+                ttl_minutes,
+            },
+            cx,
+        );
+    }
+
+    pub fn dismiss_cache_expired_confirm_if_chat_mismatch(
+        &mut self,
+        active_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        let should_dismiss = matches!(
+            self.confirm_delete.current(),
+            Some((ConfirmTarget::CacheExpiredSend { chat_id, .. }, _))
+                if active_chat_id != Some(chat_id)
+        );
+
+        if should_dismiss {
+            self.dismiss_confirm(cx);
+        }
     }
 
     pub fn set_rewind_scope(&mut self, scope: RewindScope, cx: &mut Context<Self>) {
@@ -1311,6 +1373,67 @@ impl MainView {
 
                         host = host.mount(OverlayLayer::Confirm, confirm);
                     }
+                }
+                ConfirmTarget::CacheExpiredSend {
+                    chat_id,
+                    text,
+                    attachments,
+                    references,
+                    steer,
+                    elapsed_ms,
+                    ttl_minutes,
+                } => {
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let workspace_send = self.workspace_view.clone();
+                    let workspace_cancel = self.workspace_view.clone();
+
+                    let elapsed = format_elapsed_cache_duration(elapsed_ms, cx);
+                    let ttl = format_cache_minutes_label(ttl_minutes, cx);
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-cache-expired-send",
+                        tr!(cx, "composer.cache_expired_confirm_title"),
+                        tr!(cx, "composer.cache_expired_confirm_message"),
+                    )
+                    .open(is_open)
+                    .detail(tr!(
+                        cx,
+                        "composer.cache_expired_confirm_detail",
+                        elapsed = elapsed,
+                        ttl = ttl
+                    ))
+                    .confirm_label(tr!(cx, "composer.cache_expired_confirm_send"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .warning(true)
+                    .on_confirm(move |window, cx| {
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+
+                        workspace_send.update(cx, |workspace, cx| {
+                            workspace.submit_confirmed_prompt(
+                                &chat_id,
+                                text.clone(),
+                                attachments.clone(),
+                                references.clone(),
+                                steer,
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .on_cancel(move |window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+
+                        let handle = workspace_cancel.read(cx).composer_focus_handle(cx);
+
+                        window.focus(&handle, cx);
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
                 }
             }
         }

@@ -161,7 +161,17 @@
     "all_models_group": "All models",
     "custom_badge": "custom",
     "mode_locked_working": "Permissions cannot be changed while the agent is working",
-    "model_loading_hint": "Models will appear after starting this provider or refreshing models in Settings"
+    "model_loading_hint": "Models will appear after starting this provider or refreshing models in Settings",
+    "cache_expired_title": "Prompt cache likely expired",
+    "cache_expired_detail": "Idle for %{elapsed} (TTL %{ttl}). Next message may rebuild the cache.",
+    "cache_expired_confirm_title": "Prompt cache likely expired",
+    "cache_expired_confirm_message": "Sending now may miss the prompt cache and reprocess the conversation context.",
+    "cache_expired_confirm_detail": "Idle for %{elapsed} since last model activity (TTL %{ttl}).",
+    "cache_expired_confirm_send": "Send anyway",
+    "cache_minutes_short": "%{minutes}m",
+    "cache_hours_short": "%{hours}h",
+    "cache_hours_minutes_short": "%{hours}h %{minutes}m",
+    "cache_days_short": "%{days}d"
   },
   "prompt": {
     "permission_title": "Approval required",

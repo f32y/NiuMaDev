@@ -2374,7 +2374,10 @@ impl ChatView {
                 }
             }
             ViewSlotPatch::LastModelActivityAtMs(ts) => {
-                self.slots.last_model_activity_at_ms = *ts;
+                if self.slots.last_model_activity_at_ms != *ts {
+                    self.slots.last_model_activity_at_ms = *ts;
+                    summary.composer_slots_changed = true;
+                }
             }
             ViewSlotPatch::Subagents(subagents) => {
                 self.slots.subagents = Some(subagents.clone());

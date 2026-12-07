@@ -15,6 +15,7 @@ use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
     FileReference, RewindCapabilities, RewindScope, TranscriptItem, ViewCursor, ViewSlots,
+    derive_last_model_activity_at_ms,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
@@ -1267,6 +1268,8 @@ impl RuntimeBridge {
         let page = db.get_transcript_tail(chat_id, page_size)?;
         let end_index = page.start_index + page.items.len();
 
+        let last_model_activity_at_ms = derive_last_model_activity_at_ms(&page.items);
+
         let snapshot = ChatSnapshot {
             chat_id: record.chat_id,
             cursor: ViewCursor {
@@ -1281,6 +1284,7 @@ impl RuntimeBridge {
                 title: record.title,
                 plan: record.plan,
                 usage: record.usage,
+                last_model_activity_at_ms,
                 rewind_capabilities: Some(RewindCapabilities::for_provider_kind(
                     record.provider_kind,
                 )),

@@ -17,7 +17,8 @@ use nmt_protocol::chat::{
     QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary,
     ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
     TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
-    extract_html_render_ref_from_tool_output, is_builtin_html_render_tool_name,
+    derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
+    is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{
@@ -349,6 +350,11 @@ impl ActiveChat {
             } else {
                 RewindCapabilities::for_provider_kind(record.provider_kind)
             });
+        }
+
+        if initial_slots.last_model_activity_at_ms.is_none() {
+            initial_slots.last_model_activity_at_ms =
+                derive_last_model_activity_at_ms(&initial_items);
         }
 
         let turn_checkpoints = parse_turn_checkpoints(&record.backend_meta);
@@ -909,6 +915,11 @@ impl ActiveChat {
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                let derived_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
@@ -1708,9 +1719,6 @@ impl ActiveChat {
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
-            core.publisher
-                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(Some(ended_at_ms)));
-
             let turn = core.turn_counter;
             let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
 
@@ -1805,6 +1813,11 @@ impl ActiveChat {
                     duration_ms,
                     created_at_ms: ended_at_ms,
                 })));
+
+            let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
 
             core.publisher
                 .replace_slot(ViewSlotPatch::Phase(next_phase));
@@ -3545,6 +3558,231 @@ mod tests {
             TranscriptItem::AssistantMessage(msg)
                 if msg.images.as_ref().is_some_and(|imgs| imgs.len() == 1)
         )));
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn active_chat_open_hydrates_last_model_activity_and_error_turn_preserves_it() {
+        struct ImmediateErrorClient;
+
+        impl AgentClient for ImmediateErrorClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: None,
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-err"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id: source_external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::internal("network unreachable")) })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+        let (_events_tx, events_rx) = mpsc::unbounded_channel();
+        let client: SharedAgentClient = Arc::new(ImmediateErrorClient);
+        let prior_ended_at_ms = 1_700_000_123_456u64;
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-activity"),
+            workspace_id: WorkspaceId::from("ws-activity"),
+            provider_id: ProviderId::from("claude"),
+            provider_kind: ProviderKind::Claude,
+            backend_id: "mock".to_string(),
+            external_chat_id: ExternalChatId::from("ext-activity"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Activity test".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        let initial_items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("item-u1"),
+                turn: 1,
+                text: "Hello".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: prior_ended_at_ms - 5_000,
+            })),
+            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                id: TranscriptItemId::from("item-s1"),
+                turn: 1,
+                status: TurnOutcome::Completed,
+                started_at_ms: prior_ended_at_ms - 5_000,
+                ended_at_ms: prior_ended_at_ms,
+                duration_ms: 5_000,
+                created_at_ms: prior_ended_at_ms,
+            })),
+        ];
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items,
+            initial_slots,
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+        });
+
+        let (initial_snap, mut patches) = active.attach(None);
+
+        assert_eq!(
+            initial_snap.slots.last_model_activity_at_ms,
+            Some(prior_ended_at_ms),
+            "ActiveChat::open must derive last_model_activity_at_ms from hydrated items"
+        );
+
+        active
+            .submit_prompt("Will fail".to_string(), Vec::new(), Vec::new())
+            .expect("submit prompt");
+
+        loop {
+            let patch = patches.recv().await.expect("receive chat patch");
+
+            if patch.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Error),
+                    }
+                )
+            }) {
+                break;
+            }
+        }
+
+        let (after_err_snap, _) = active.attach(None);
+
+        assert_eq!(
+            after_err_snap.slots.last_model_activity_at_ms,
+            Some(prior_ended_at_ms),
+            "an error turn with no model output must not reset last_model_activity_at_ms"
+        );
 
         active.close().await;
     }

@@ -161,7 +161,17 @@
     "all_models_group": "全部模型",
     "custom_badge": "自定义",
     "mode_locked_working": "工作中不能修改权限",
-    "model_loading_hint": "启动该提供方或在设置中刷新模型后将显示可选模型"
+    "model_loading_hint": "启动该提供方或在设置中刷新模型后将显示可选模型",
+    "cache_expired_title": "提示词缓存可能已过期",
+    "cache_expired_detail": "已静默 %{elapsed}（有效期 %{ttl}），下条消息可能会重新构建缓存。",
+    "cache_expired_confirm_title": "提示词缓存可能已过期",
+    "cache_expired_confirm_message": "现在发送可能会未命中提示词缓存，需要重新处理上下文。",
+    "cache_expired_confirm_detail": "距离上次模型活动已静默 %{elapsed}（配置的缓存有效期 %{ttl}）。",
+    "cache_expired_confirm_send": "仍要发送",
+    "cache_minutes_short": "%{minutes} 分钟",
+    "cache_hours_short": "%{hours} 小时",
+    "cache_hours_minutes_short": "%{hours} 小时 %{minutes} 分钟",
+    "cache_days_short": "%{days} 天"
   },
   "prompt": {
     "permission_title": "需要权限审批",
