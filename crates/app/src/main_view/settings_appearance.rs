@@ -12,19 +12,19 @@ use nmt_chat_ui::CURATED_CODE_THEMES;
 use nmt_protocol::id::ThemeId;
 use nmt_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
-    ChatWidthPreference, ResolvedLocale, StatusBarItemId, ThemePreference, clamp_chat_font_size,
-    normalize_status_bar_items,
+    ChatWidthPreference, FontAntialiasing, ResolvedLocale, StatusBarItemId, ThemePreference,
+    clamp_chat_font_size, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
 use nmt_ui::i18n::translate_in_app;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, Button, Disableable, FontSelect, FontSelectEvent, Icon, IconButton,
-    IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputEvent, TextInputView, Theme,
-    ThemeContrast, ToastTone, ToggleSwitch, UiLocale, UiSize, ensure_system_fonts_loaded,
-    parse_css_color, tr,
+    ActiveLocale, ActiveTheme, Button, Disableable, FontSelect, FontSelectEvent, FontSelectPreset,
+    Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputEvent,
+    TextInputView, Theme, ThemeContrast, ToastTone, ToggleSwitch, UiLocale, UiSize,
+    ensure_system_fonts_loaded, parse_css_color, tr, ui_font_display_name,
 };
 
 use super::ShellOverlayState;
@@ -88,7 +88,11 @@ pub(crate) struct AppearanceSettingsPanel {
     font_size_input: Entity<TextInputView>,
     font_size_blur_sub: Option<Subscription>,
     pending_restore_focus: bool,
+    ui_font_select: Entity<FontSelect>,
+    mono_font_select: Entity<FontSelect>,
     font_select: Entity<FontSelect>,
+    ui_font_preview_override: Option<Option<SharedString>>,
+    mono_font_preview_override: Option<Option<SharedString>>,
     font_preview_override: Option<Option<SharedString>>,
     theme_json_open: bool,
     theme_json_input: Entity<TextAreaView>,
@@ -104,13 +108,26 @@ impl AppearanceSettingsPanel {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (initial_accent, initial_font, initial_font_size) = {
-            let prefs = store.read(cx).preferences();
+        let (
+            initial_accent,
+            initial_ui_font,
+            initial_mono_font,
+            initial_font,
+            initial_font_size,
+            default_ui_label,
+            default_mono_label,
+        ) = {
+            let store_ref = store.read(cx);
+            let prefs = store_ref.preferences();
 
             (
                 prefs.accent_color.clone(),
+                prefs.ui_font_family.clone(),
+                prefs.mono_font_family.clone(),
                 prefs.chat_font_family.clone(),
                 prefs.font_size,
+                ui_font_display_name(store_ref.default_ui_font_family().as_ref()),
+                store_ref.default_mono_font_family().clone(),
             )
         };
 
@@ -128,6 +145,34 @@ impl AppearanceSettingsPanel {
                 .suffix("px")
                 .placeholder(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT))
                 .value(format_chat_font_size(initial_font_size))
+        });
+
+        let ui_font_select = cx.new(|cx| {
+            FontSelect::new(
+                "settings-ui-font-family-select",
+                initial_ui_font.map(SharedString::from),
+                cx,
+            )
+            .preset(FontSelectPreset::Ui)
+            .default_font_name(default_ui_label)
+            .align(SelectAlign::Right)
+            .min_width(px(176.0))
+            .menu_width(px(284.0))
+            .priority(APPEARANCE_SELECT_PRIORITY)
+        });
+
+        let mono_font_select = cx.new(|cx| {
+            FontSelect::new(
+                "settings-mono-font-family-select",
+                initial_mono_font.map(SharedString::from),
+                cx,
+            )
+            .preset(FontSelectPreset::Monospace)
+            .default_font_name(default_mono_label)
+            .align(SelectAlign::Right)
+            .min_width(px(176.0))
+            .menu_width(px(284.0))
+            .priority(APPEARANCE_SELECT_PRIORITY)
         });
 
         let font_select = cx.new(|cx| {
@@ -150,11 +195,13 @@ impl AppearanceSettingsPanel {
         });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (accent, font, font_size) = {
+            let (accent, ui_font, mono_font, font, font_size) = {
                 let prefs = store.read(cx).preferences();
 
                 (
                     prefs.accent_color.clone(),
+                    prefs.ui_font_family.clone(),
+                    prefs.mono_font_family.clone(),
                     prefs.chat_font_family.clone(),
                     prefs.font_size,
                 )
@@ -179,6 +226,18 @@ impl AppearanceSettingsPanel {
                     });
                 }
             }
+
+            let target_ui_font = ui_font.map(SharedString::from);
+
+            this.ui_font_select.update(cx, |picker, cx| {
+                picker.set_selected(target_ui_font, cx);
+            });
+
+            let target_mono_font = mono_font.map(SharedString::from);
+
+            this.mono_font_select.update(cx, |picker, cx| {
+                picker.set_selected(target_mono_font, cx);
+            });
 
             let target_font = font.map(SharedString::from);
 
@@ -223,6 +282,70 @@ impl AppearanceSettingsPanel {
             }
         });
 
+        let ui_font_sub = cx.subscribe(
+            &ui_font_select,
+            |this, _picker, event: &FontSelectEvent, cx| match event {
+                FontSelectEvent::Select(family) => {
+                    this.ui_font_preview_override = None;
+
+                    this.store.update(cx, |store, cx| {
+                        store.set_ui_font_family(family.as_deref(), cx);
+                    });
+                }
+                FontSelectEvent::PreviewChanged(preview) => {
+                    if this.ui_font_preview_override != *preview {
+                        this.ui_font_preview_override = preview.clone();
+
+                        cx.notify();
+                    }
+                }
+                FontSelectEvent::OpenChanged(open) => {
+                    if *open {
+                        this.open_select = None;
+
+                        this.mono_font_select
+                            .update(cx, |picker, cx| picker.close(cx));
+
+                        this.font_select.update(cx, |picker, cx| picker.close(cx));
+
+                        cx.notify();
+                    }
+                }
+            },
+        );
+
+        let mono_font_sub = cx.subscribe(
+            &mono_font_select,
+            |this, _picker, event: &FontSelectEvent, cx| match event {
+                FontSelectEvent::Select(family) => {
+                    this.mono_font_preview_override = None;
+
+                    this.store.update(cx, |store, cx| {
+                        store.set_mono_font_family(family.as_deref(), cx);
+                    });
+                }
+                FontSelectEvent::PreviewChanged(preview) => {
+                    if this.mono_font_preview_override != *preview {
+                        this.mono_font_preview_override = preview.clone();
+
+                        cx.notify();
+                    }
+                }
+                FontSelectEvent::OpenChanged(open) => {
+                    if *open {
+                        this.open_select = None;
+
+                        this.ui_font_select
+                            .update(cx, |picker, cx| picker.close(cx));
+
+                        this.font_select.update(cx, |picker, cx| picker.close(cx));
+
+                        cx.notify();
+                    }
+                }
+            },
+        );
+
         let font_sub = cx.subscribe(
             &font_select,
             |this, _picker, event: &FontSelectEvent, cx| match event {
@@ -244,6 +367,12 @@ impl AppearanceSettingsPanel {
                     if *open {
                         this.open_select = None;
 
+                        this.ui_font_select
+                            .update(cx, |picker, cx| picker.close(cx));
+
+                        this.mono_font_select
+                            .update(cx, |picker, cx| picker.close(cx));
+
                         cx.notify();
                     }
                 }
@@ -263,7 +392,11 @@ impl AppearanceSettingsPanel {
             font_size_input,
             font_size_blur_sub: None,
             pending_restore_focus: false,
+            ui_font_select,
+            mono_font_select,
             font_select,
+            ui_font_preview_override: None,
+            mono_font_preview_override: None,
             font_preview_override: None,
             theme_json_open: false,
             theme_json_input,
@@ -274,6 +407,8 @@ impl AppearanceSettingsPanel {
                 store_sub,
                 accent_sub,
                 font_size_sub,
+                ui_font_sub,
+                mono_font_sub,
                 font_sub,
                 theme_sub,
                 locale_sub,
@@ -283,6 +418,16 @@ impl AppearanceSettingsPanel {
 
     pub fn on_activated(&mut self, cx: &mut Context<Self>) {
         ensure_system_fonts_loaded(cx, false);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ui_font_select_for_test(&self) -> &Entity<FontSelect> {
+        &self.ui_font_select
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mono_font_select_for_test(&self) -> &Entity<FontSelect> {
+        &self.mono_font_select
     }
 
     #[cfg(test)]
@@ -298,10 +443,18 @@ impl AppearanceSettingsPanel {
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         self.commit_font_size_input(cx);
 
+        self.ui_font_select
+            .update(cx, |picker, cx| picker.close_immediately(cx));
+
+        self.mono_font_select
+            .update(cx, |picker, cx| picker.close_immediately(cx));
+
         self.font_select
             .update(cx, |picker, cx| picker.close_immediately(cx));
 
-        let had_preview = self.font_preview_override.take().is_some();
+        let had_preview = self.ui_font_preview_override.take().is_some()
+            || self.mono_font_preview_override.take().is_some()
+            || self.font_preview_override.take().is_some();
 
         if self.open_select.is_some()
             || self.custom_accent_open
@@ -319,12 +472,36 @@ impl AppearanceSettingsPanel {
 
     pub fn has_active_submodal(&self, cx: &Context<Self>) -> bool {
         self.open_select.is_some()
+            || self.ui_font_select.read(cx).is_open()
+            || self.mono_font_select.read(cx).is_open()
             || self.font_select.read(cx).is_open()
             || self.custom_accent_open
             || self.theme_json_open
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ui_font_select.read(cx).is_open() {
+            self.ui_font_select
+                .update(cx, |picker, cx| picker.close(cx));
+
+            self.ui_font_preview_override = None;
+
+            cx.notify();
+
+            return true;
+        }
+
+        if self.mono_font_select.read(cx).is_open() {
+            self.mono_font_select
+                .update(cx, |picker, cx| picker.close(cx));
+
+            self.mono_font_preview_override = None;
+
+            cx.notify();
+
+            return true;
+        }
+
         if self.font_select.read(cx).is_open() {
             self.font_select.update(cx, |picker, cx| picker.close(cx));
 
@@ -363,6 +540,12 @@ impl AppearanceSettingsPanel {
 
     fn set_open_select(&mut self, target: Option<OpenAppearanceSelect>, cx: &mut Context<Self>) {
         if target.is_some() {
+            self.ui_font_select
+                .update(cx, |picker, cx| picker.close(cx));
+
+            self.mono_font_select
+                .update(cx, |picker, cx| picker.close(cx));
+
             self.font_select.update(cx, |picker, cx| picker.close(cx));
         }
 
@@ -1364,7 +1547,16 @@ impl AppearanceSettingsPanel {
             ChatWidthPreference::Full => 2,
         };
 
+        let antialiasing_index = match prefs.font_antialiasing {
+            FontAntialiasing::Subpixel => 0,
+            FontAntialiasing::Grayscale => 1,
+            FontAntialiasing::Off => 2,
+        };
+
+        let store_antialiasing = self.store.clone();
         let store_width = self.store.clone();
+        let default_ui_font = self.store.read(cx).default_ui_font_family().clone();
+        let default_mono_font = self.store.read(cx).default_mono_font_family().clone();
 
         let mut font_size_ctrl = div()
             .flex()
@@ -1429,16 +1621,56 @@ impl AppearanceSettingsPanel {
             );
         }
 
-        let is_live_preview = self.font_preview_override.is_some();
+        let is_live_preview = self.font_preview_override.is_some()
+            || self.ui_font_preview_override.is_some()
+            || self.mono_font_preview_override.is_some();
 
-        let effective_preview_font: Option<SharedString> = match &self.font_preview_override {
-            Some(override_choice) => override_choice.clone(),
-            None => theme.chat_font_family.clone(),
+        let effective_preview_font: SharedString = match &self.font_preview_override {
+            Some(Some(family)) => family.clone(),
+            Some(None) => theme.ui_font_family.clone(),
+            None => match &self.ui_font_preview_override {
+                Some(Some(family)) => family.clone(),
+                Some(None) => default_ui_font.clone(),
+                None => theme
+                    .chat_font_family
+                    .clone()
+                    .unwrap_or_else(|| theme.ui_font_family.clone()),
+            },
         };
 
-        let preview_font_label = effective_preview_font
-            .clone()
-            .unwrap_or_else(|| tr!(cx, "settings.font_system_default"));
+        let effective_mono_preview_font: SharedString = match &self.mono_font_preview_override {
+            Some(Some(family)) => family.clone(),
+            Some(None) => default_mono_font.clone(),
+            None => theme.mono_font_family.clone(),
+        };
+
+        let preview_font_label: SharedString =
+            if let Some(override_choice) = &self.mono_font_preview_override {
+                override_choice.clone().unwrap_or_else(|| {
+                    cx.t_args(
+                        "settings.font_default_with_name",
+                        &[("name", default_mono_font.as_ref())],
+                    )
+                })
+            } else if let Some(override_choice) = &self.ui_font_preview_override {
+                override_choice.clone().unwrap_or_else(|| {
+                    let display = ui_font_display_name(default_ui_font.as_ref());
+
+                    cx.t_args(
+                        "settings.font_default_with_name",
+                        &[("name", display.as_ref())],
+                    )
+                })
+            } else if let Some(override_choice) = &self.font_preview_override {
+                override_choice
+                    .clone()
+                    .unwrap_or_else(|| tr!(cx, "settings.font_system_default"))
+            } else {
+                theme
+                    .chat_font_family
+                    .clone()
+                    .unwrap_or_else(|| ui_font_display_name(theme.ui_font_family.as_ref()))
+            };
 
         let mut preview_caption_left = div().flex().items_center().gap(px(6.0)).min_w_0();
 
@@ -1469,8 +1701,9 @@ impl AppearanceSettingsPanel {
                 .child(preview_font_label),
         );
 
-        let mut preview_sample = div()
+        let preview_sample = div()
             .w_full()
+            .font_family(effective_preview_font)
             .text_size(px(theme.typography.chat_font_size))
             .line_height(px(
                 theme.typography.chat_font_size * theme.typography.chat_line_height
@@ -1478,9 +1711,17 @@ impl AppearanceSettingsPanel {
             .text_color(theme.fg_primary)
             .child(tr!(cx, "settings.typography_preview_sample"));
 
-        if let Some(family) = effective_preview_font {
-            preview_sample = preview_sample.font_family(family);
-        }
+        let mono_preview_sample = div()
+            .w_full()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(theme.bg_code)
+            .font_family(effective_mono_preview_font)
+            .text_size(px(theme.typography.code_font_size))
+            .line_height(px(theme.typography.code_font_size * 1.45))
+            .text_color(theme.fg_secondary)
+            .child(tr!(cx, "settings.typography_mono_preview_sample"));
 
         let preview_box = div()
             .w_full()
@@ -1512,7 +1753,8 @@ impl AppearanceSettingsPanel {
                             .child(format!("{} px", format_chat_font_size(font_size))),
                     ),
             )
-            .child(preview_sample);
+            .child(preview_sample)
+            .child(mono_preview_sample);
 
         let font_family_block = div()
             .flex()
@@ -1527,6 +1769,45 @@ impl AppearanceSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "settings.typography_group"))
+            .row(
+                SettingRow::new(tr!(cx, "settings.ui_font_family"))
+                    .description(tr!(cx, "settings.ui_font_family_desc"))
+                    .control(self.ui_font_select.clone()),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.mono_font_family"))
+                    .description(tr!(cx, "settings.mono_font_family_desc"))
+                    .control(self.mono_font_select.clone()),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.font_antialiasing"))
+                    .description(tr!(cx, "settings.font_antialiasing_desc"))
+                    .control(
+                        SegmentedControl::new(
+                            "settings-font-antialiasing",
+                            vec![
+                                SegmentOption::text(tr!(cx, "settings.font_antialiasing_subpixel")),
+                                SegmentOption::text(tr!(
+                                    cx,
+                                    "settings.font_antialiasing_grayscale"
+                                )),
+                                SegmentOption::text(tr!(cx, "settings.font_antialiasing_off")),
+                            ],
+                            antialiasing_index,
+                        )
+                        .on_select(move |&index, _window, cx| {
+                            store_antialiasing.update(cx, |store, cx| {
+                                let next = match index {
+                                    1 => FontAntialiasing::Grayscale,
+                                    2 => FontAntialiasing::Off,
+                                    _ => FontAntialiasing::Subpixel,
+                                };
+
+                                store.set_font_antialiasing(next, cx);
+                            });
+                        }),
+                    ),
+            )
             .row(
                 SettingRow::new(tr!(cx, "settings.chat_font_size"))
                     .description(tr!(cx, "settings.chat_font_size_desc"))

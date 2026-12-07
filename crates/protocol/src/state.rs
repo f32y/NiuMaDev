@@ -94,6 +94,15 @@ pub enum BusySubmitBehavior {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FontAntialiasing {
+    #[default]
+    Subpixel,
+    Grayscale,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameRateLimit {
     #[default]
     #[serde(rename = "vsync")]
@@ -451,6 +460,12 @@ pub struct AppPreferences {
     pub default_provider_id: ProviderId,
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
+    #[serde(default)]
+    pub ui_font_family: Option<String>,
+    #[serde(default)]
+    pub mono_font_family: Option<String>,
+    #[serde(default)]
+    pub font_antialiasing: FontAntialiasing,
     pub chat_font_family: Option<String>,
     pub font_size: f32,
     pub chat_width: ChatWidthPreference,
@@ -501,6 +516,9 @@ pub fn create_default_preferences() -> AppPreferences {
         default_provider_id: ProviderId::from(DEFAULT_PROVIDER_ID),
         send_shortcut: SendShortcut::Enter,
         busy_submit_behavior: BusySubmitBehavior::Queue,
+        ui_font_family: None,
+        mono_font_family: None,
+        font_antialiasing: FontAntialiasing::Subpixel,
         chat_font_family: None,
         font_size: CHAT_FONT_SIZE_DEFAULT,
         chat_width: ChatWidthPreference::Comfortable,
@@ -570,6 +588,20 @@ pub struct AppPreferencesPatch {
     pub send_shortcut: Option<SendShortcut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_submit_behavior: Option<BusySubmitBehavior>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ui_font_family: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mono_font_family: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_antialiasing: Option<FontAntialiasing>,
     #[serde(
         default,
         deserialize_with = "deserialize_double_option",
@@ -694,6 +726,18 @@ impl AppPreferences {
 
         if let Some(busy_submit_behavior) = patch.busy_submit_behavior {
             self.busy_submit_behavior = busy_submit_behavior;
+        }
+
+        if let Some(ui_font_family) = patch.ui_font_family {
+            self.ui_font_family = normalize_font_family_preference(ui_font_family.as_deref());
+        }
+
+        if let Some(mono_font_family) = patch.mono_font_family {
+            self.mono_font_family = normalize_font_family_preference(mono_font_family.as_deref());
+        }
+
+        if let Some(font_antialiasing) = patch.font_antialiasing {
+            self.font_antialiasing = font_antialiasing;
         }
 
         if let Some(chat_font_family) = patch.chat_font_family {

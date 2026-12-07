@@ -395,7 +395,7 @@ fn render_command_row(cmd: &SlashCommand, selected: bool, cx: &App) -> AnyElemen
         .child(
             div()
                 .flex_shrink_0()
-                .font_family("Menlo")
+                .font_family(theme.mono_font_family.clone())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if selected {

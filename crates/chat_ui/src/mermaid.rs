@@ -39,7 +39,7 @@ pub const MAX_MERMAID_CACHE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_QUEUED_MERMAID_JOBS: usize = 32;
 pub const MAX_CONCURRENT_MERMAID_JOBS: usize = 2;
 
-const MERMAID_FONT_STACK: &str = r#"Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif"#;
+const MERMAID_FONT_STACK: &str = r#""Segoe UI Variable Text", Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif"#;
 
 /// Returns true when a Markdown fenced code block language identifies a Mermaid diagram.
 pub fn is_mermaid_language(language: Option<&SharedString>) -> bool {
@@ -71,6 +71,7 @@ pub struct MermaidThemeSnapshot {
     pub accent_color: String,
     pub warn_color: String,
     pub danger_color: String,
+    pub font_family: String,
 }
 
 impl MermaidThemeSnapshot {
@@ -129,6 +130,7 @@ impl MermaidThemeSnapshot {
         let accent_color = rgba_hex(accent_rgba);
         let warn_color = rgba_hex(composite_rgba(Rgba::from(theme.warn), canvas_base));
         let danger_color = rgba_hex(composite_rgba(Rgba::from(theme.danger_soft), canvas_base));
+        let font_family = mermaid_font_stack_for_ui_font(theme.ui_font_family.as_ref());
 
         let mut hasher = DefaultHasher::new();
 
@@ -140,6 +142,7 @@ impl MermaidThemeSnapshot {
         secondary_color.hash(&mut hasher);
         line_color.hash(&mut hasher);
         accent_color.hash(&mut hasher);
+        font_family.hash(&mut hasher);
 
         Self {
             dark_mode,
@@ -160,6 +163,7 @@ impl MermaidThemeSnapshot {
             accent_color,
             warn_color,
             danger_color,
+            font_family,
         }
     }
 
@@ -170,7 +174,7 @@ impl MermaidThemeSnapshot {
 
         vars.insert(
             "fontFamily".to_string(),
-            Value::String(MERMAID_FONT_STACK.to_string()),
+            Value::String(self.font_family.clone()),
         );
 
         vars.insert("fontSize".to_string(), Value::String("13px".to_string()));
@@ -223,13 +227,25 @@ impl MermaidThemeSnapshot {
 
         root.insert(
             "fontFamily".to_string(),
-            Value::String(MERMAID_FONT_STACK.to_string()),
+            Value::String(self.font_family.clone()),
         );
 
         root.insert("themeVariables".to_string(), Value::Object(vars));
 
         MermaidConfig::from_value(Value::Object(root))
     }
+}
+
+fn mermaid_font_stack_for_ui_font(ui_font: &str) -> String {
+    let trimmed = ui_font.trim();
+
+    if trimmed.is_empty() || trimmed.starts_with('.') {
+        return MERMAID_FONT_STACK.to_string();
+    }
+
+    let escaped = trimmed.replace('"', "");
+
+    format!(r#""{escaped}", {MERMAID_FONT_STACK}"#)
 }
 
 fn opaque_base(color: Hsla, dark_mode: bool) -> Rgba {

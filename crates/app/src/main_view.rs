@@ -1416,6 +1416,7 @@ impl Render for MainView {
             .flex_col()
             .size_full()
             .bg(theme.bg_frame)
+            .font(theme.ui_font())
             .text_color(theme.fg_primary)
             .track_focus(&self.focus_handle)
             .key_context("Workspace")

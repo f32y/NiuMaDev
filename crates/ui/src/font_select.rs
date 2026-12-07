@@ -34,12 +34,45 @@ const CURATED_FONT_FAMILIES: &[&str] = &[
     "Hiragino Sans GB",
     "Inter",
     "Helvetica Neue",
+    "Segoe UI Variable Text",
     "Segoe UI",
     "Microsoft YaHei",
     "Noto Sans SC",
     "Georgia",
+    "Cascadia Mono",
+    "Consolas",
+    "SF Mono",
     "Menlo",
     "JetBrains Mono",
+];
+
+/// Curated recommendations for the UI font picker.
+const CURATED_UI_FONT_FAMILIES: &[&str] = &[
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "SF Pro Text",
+    "SF Pro Display",
+    "Inter",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Noto Sans SC",
+    "Helvetica Neue",
+    "Arial",
+];
+
+/// Curated recommendations for the monospace font picker.
+const CURATED_MONO_FONT_FAMILIES: &[&str] = &[
+    "Cascadia Mono",
+    "Cascadia Code",
+    "Consolas",
+    "SF Mono",
+    "Menlo",
+    "JetBrains Mono",
+    "Fira Code",
+    "IBM Plex Mono",
+    "Source Code Pro",
+    "Courier New",
 ];
 
 /// Fallback curated subset shown immediately while background font discovery is still running
@@ -51,6 +84,49 @@ const FALLBACK_FONT_FAMILIES: &[&str] = &[
     "Georgia",
     "Menlo",
 ];
+
+const FALLBACK_UI_FONT_FAMILIES: &[&str] = &[
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    "SF Pro Text",
+    "PingFang SC",
+    "Inter",
+];
+
+const FALLBACK_MONO_FONT_FAMILIES: &[&str] = &[
+    "Cascadia Mono",
+    "Consolas",
+    "SF Mono",
+    "Menlo",
+    "JetBrains Mono",
+];
+
+/// Controls which curated recommendations appear in a [`FontSelect`] dropdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontSelectPreset {
+    #[default]
+    Chat,
+    Ui,
+    Monospace,
+}
+
+impl FontSelectPreset {
+    fn curated_families(self) -> &'static [&'static str] {
+        match self {
+            Self::Chat => CURATED_FONT_FAMILIES,
+            Self::Ui => CURATED_UI_FONT_FAMILIES,
+            Self::Monospace => CURATED_MONO_FONT_FAMILIES,
+        }
+    }
+
+    fn fallback_families(self) -> &'static [&'static str] {
+        match self {
+            Self::Chat => FALLBACK_FONT_FAMILIES,
+            Self::Ui => FALLBACK_UI_FONT_FAMILIES,
+            Self::Monospace => FALLBACK_MONO_FONT_FAMILIES,
+        }
+    }
+}
 
 /// Single normalized system font entry with a precomputed lowercase key for fast search.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +335,8 @@ pub struct FontSelect {
     search_input: Entity<TextInputView>,
     scroll_handle: UniformListScrollHandle,
     selected: Option<SharedString>,
+    preset: FontSelectPreset,
+    default_font_name: Option<SharedString>,
     open_presence: AnimatedPresence<()>,
     query: String,
     rows: Vec<FontPickerRow>,
@@ -376,6 +454,8 @@ impl FontSelect {
             search_input,
             scroll_handle: UniformListScrollHandle::new(),
             selected,
+            preset: FontSelectPreset::Chat,
+            default_font_name: None,
             open_presence: AnimatedPresence::closed(),
             query: String::new(),
             rows: Vec::new(),
@@ -400,6 +480,32 @@ impl FontSelect {
         self.align = align;
 
         self
+    }
+
+    pub fn preset(mut self, preset: FontSelectPreset) -> Self {
+        self.preset = preset;
+
+        self
+    }
+
+    pub fn default_font_name(mut self, name: impl Into<SharedString>) -> Self {
+        self.default_font_name = Some(name.into());
+
+        self
+    }
+
+    pub fn set_default_font_name(&mut self, name: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.default_font_name == name {
+            return;
+        }
+
+        self.default_font_name = name;
+
+        if self.open_presence.is_mounted() {
+            self.rebuild_rows(cx);
+        }
+
+        cx.notify();
     }
 
     pub fn min_width(mut self, width: Pixels) -> Self {
@@ -648,14 +754,27 @@ impl FontSelect {
 
     fn rebuild_rows(&mut self, cx: &App) {
         let (catalog, loading) = system_font_catalog_snapshot(cx);
+        let default_label = self.default_option_label(cx);
 
         self.rows = build_font_picker_rows(
             catalog.as_deref(),
             loading,
             self.selected.as_ref(),
             &self.query,
+            self.preset,
+            default_label,
             cx,
         );
+    }
+
+    fn default_option_label(&self, cx: &App) -> SharedString {
+        match &self.default_font_name {
+            Some(name) => cx.t_args(
+                "settings.font_default_with_name",
+                &[("name", name.as_ref())],
+            ),
+            None => cx.t("settings.font_system_default"),
+        }
     }
 }
 
@@ -683,7 +802,7 @@ impl Render for FontSelect {
         let selected_label = self
             .selected
             .clone()
-            .unwrap_or_else(|| cx.t("settings.font_system_default"));
+            .unwrap_or_else(|| self.default_option_label(cx));
 
         let trigger_bg = if is_open {
             theme.bg_control_hover
@@ -1066,11 +1185,36 @@ fn font_option_matches(selected: &Option<SharedString>, candidate: &Option<Share
     }
 }
 
-fn fallback_entries() -> Vec<SystemFontEntry> {
-    FALLBACK_FONT_FAMILIES
+fn fallback_entries(preset: FontSelectPreset) -> Vec<SystemFontEntry> {
+    preset
+        .fallback_families()
         .iter()
         .map(|&name| SystemFontEntry::new(SharedString::new_static(name)))
         .collect()
+}
+
+fn recommended_entries(
+    catalog: &SystemFontCatalog,
+    preset: FontSelectPreset,
+) -> Vec<SystemFontEntry> {
+    if preset == FontSelectPreset::Chat {
+        return catalog.recommended.clone();
+    }
+
+    let mut recommended = Vec::new();
+
+    for &candidate in preset.curated_families() {
+        let key = candidate.to_lowercase();
+
+        if let Ok(idx) = catalog
+            .all
+            .binary_search_by(|entry| entry.search_key.as_str().cmp(key.as_str()))
+        {
+            recommended.push(catalog.all[idx].clone());
+        }
+    }
+
+    recommended
 }
 
 fn build_font_picker_rows(
@@ -1078,10 +1222,11 @@ fn build_font_picker_rows(
     loading: bool,
     selected: Option<&SharedString>,
     query: &str,
+    preset: FontSelectPreset,
+    system_default_label: SharedString,
     cx: &App,
 ) -> Vec<FontPickerRow> {
     let needle = query.trim().to_lowercase();
-    let system_default_label = cx.t("settings.font_system_default");
 
     let missing_selected = selected.filter(|current| {
         catalog.is_some_and(|cat| !cat.all.is_empty() && !cat.contains_case_insensitive(current))
@@ -1106,15 +1251,19 @@ fn build_font_picker_rows(
 
         let has_installed_all = catalog.is_some_and(|cat| !cat.all.is_empty());
 
-        if let Some(cat) = catalog.filter(|cat| !cat.recommended.is_empty()) {
+        let recommended = catalog
+            .map(|cat| recommended_entries(cat, preset))
+            .unwrap_or_default();
+
+        if !recommended.is_empty() {
             rows.push(FontPickerRow::SectionHeader(
                 cx.t("settings.font_group_recommended"),
             ));
 
-            for entry in &cat.recommended {
+            for entry in recommended {
                 rows.push(FontPickerRow::Option {
                     family: Some(entry.name.clone()),
-                    label: entry.name.clone(),
+                    label: entry.name,
                     badge: None,
                 });
             }
@@ -1123,7 +1272,7 @@ fn build_font_picker_rows(
                 cx.t("settings.font_group_recommended"),
             ));
 
-            for entry in fallback_entries() {
+            for entry in fallback_entries(preset) {
                 rows.push(FontPickerRow::Option {
                     label: entry.name.clone(),
                     family: Some(entry.name),
@@ -1179,7 +1328,7 @@ fn build_font_picker_rows(
     let pool: &[SystemFontEntry] = match catalog {
         Some(cat) if !cat.all.is_empty() => &cat.all,
         _ => {
-            fallback = fallback_entries();
+            fallback = fallback_entries(preset);
 
             &fallback
         }
@@ -1412,5 +1561,42 @@ mod tests {
         visual_cx.run_until_parked();
 
         assert!(!picker.read_with(visual_cx, |picker, _| picker.is_open()));
+    }
+
+    #[gpui::test]
+    fn ui_and_mono_presets_recommend_matching_families(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+
+            set_system_font_catalog(
+                vec![
+                    "Segoe UI Variable Text".to_string(),
+                    "Cascadia Mono".to_string(),
+                    "Consolas".to_string(),
+                    "Georgia".to_string(),
+                ],
+                cx,
+            );
+        });
+
+        let (mono_picker, visual_cx) = cx.add_window_view(|_window, cx| {
+            FontSelect::new("test-mono-font-select", None, cx)
+                .preset(FontSelectPreset::Monospace)
+                .default_font_name("Cascadia Mono")
+        });
+
+        mono_picker.update_in(visual_cx, |picker, window, cx| {
+            picker.open(window, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let mono_rows = mono_picker.read_with(visual_cx, |picker, _| {
+            picker.visible_option_names_for_test()
+        });
+
+        assert_eq!(mono_rows[0], None);
+        assert_eq!(mono_rows[1].as_deref(), Some("Cascadia Mono"));
+        assert_eq!(mono_rows[2].as_deref(), Some("Consolas"));
     }
 }

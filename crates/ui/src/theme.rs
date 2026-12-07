@@ -1,6 +1,9 @@
 use std::f64::consts::PI;
 
-use gpui::{App, BoxShadow, Global, Hsla, Rgba, SharedString, WindowAppearance, hsla, px};
+use gpui::{
+    App, BoxShadow, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, WindowAppearance, font,
+    hsla, px,
+};
 use nmt_protocol::id::ThemeId;
 use nmt_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
@@ -11,6 +14,118 @@ use nmt_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
     builtin_themes,
 };
+
+/// Ordered platform default UI font candidates.
+/// Windows prefers `Segoe UI Variable Text` (Win11) and falls back to `Segoe UI` (Win10).
+/// macOS uses GPUI's `.SystemUIFont` alias for San Francisco dynamic optical sizing.
+#[cfg(target_os = "windows")]
+pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &["Segoe UI Variable Text", "Segoe UI"];
+
+#[cfg(target_os = "macos")]
+pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &[".SystemUIFont"];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub const DEFAULT_UI_FONT_CANDIDATES: &[&str] = &[".SystemUIFont"];
+
+/// Ordered platform default monospace font candidates.
+#[cfg(target_os = "windows")]
+pub const DEFAULT_MONO_FONT_CANDIDATES: &[&str] = &["Cascadia Mono", "Consolas"];
+
+#[cfg(target_os = "macos")]
+pub const DEFAULT_MONO_FONT_CANDIDATES: &[&str] = &["SF Mono", "Menlo"];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub const DEFAULT_MONO_FONT_CANDIDATES: &[&str] =
+    &["JetBrains Mono", "DejaVu Sans Mono", "Monospace"];
+
+/// Ordered platform default CJK fallback fonts placed ahead of OS fallback tables.
+/// On Windows with an `en-US` UI locale, DirectWrite defaults to Japanese `Yu Gothic UI`
+/// and Traditional Chinese `Microsoft JhengHei UI` unless Simplified Chinese fonts lead.
+#[cfg(target_os = "windows")]
+pub const DEFAULT_FONT_FALLBACKS: &[&str] = &["Microsoft YaHei", "Microsoft YaHei UI"];
+
+#[cfg(target_os = "macos")]
+pub const DEFAULT_FONT_FALLBACKS: &[&str] = &["PingFang SC", "Hiragino Sans GB"];
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub const DEFAULT_FONT_FALLBACKS: &[&str] = &["Noto Sans CJK SC", "Noto Sans SC"];
+
+/// Builds the platform default [`FontFallbacks`] chain.
+pub fn default_font_fallbacks() -> FontFallbacks {
+    FontFallbacks::from_fonts(
+        DEFAULT_FONT_FALLBACKS
+            .iter()
+            .map(|&name| name.to_string())
+            .collect(),
+    )
+}
+
+/// Primary default UI font family for the current target OS.
+pub const fn default_ui_font_family() -> &'static str {
+    DEFAULT_UI_FONT_CANDIDATES[0]
+}
+
+/// Human-readable label for the platform default UI font shown in settings.
+pub const fn default_ui_font_display_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Segoe UI Variable Text"
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        "SF Pro"
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "System UI"
+    }
+}
+
+/// Primary default monospace font family for the current target OS.
+pub const fn default_mono_font_family() -> &'static str {
+    DEFAULT_MONO_FONT_CANDIDATES[0]
+}
+
+/// Resolves the best available default UI font from installed system fonts.
+pub fn resolve_default_ui_font_family(installed: &[String]) -> SharedString {
+    resolve_candidate_font_family(DEFAULT_UI_FONT_CANDIDATES, installed)
+}
+
+/// Resolves the best available default monospace font from installed system fonts.
+pub fn resolve_default_mono_font_family(installed: &[String]) -> SharedString {
+    resolve_candidate_font_family(DEFAULT_MONO_FONT_CANDIDATES, installed)
+}
+
+/// Returns the user-facing display name for a resolved default UI font family.
+pub fn ui_font_display_name(resolved: &str) -> SharedString {
+    if resolved == ".SystemUIFont" {
+        SharedString::new_static(default_ui_font_display_name())
+    } else {
+        SharedString::from(resolved.to_string())
+    }
+}
+
+fn resolve_candidate_font_family(
+    candidates: &[&'static str],
+    installed: &[String],
+) -> SharedString {
+    for &candidate in candidates {
+        if candidate.starts_with('.') {
+            return SharedString::new_static(candidate);
+        }
+
+        if installed
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(candidate))
+        {
+            return SharedString::new_static(candidate);
+        }
+    }
+
+    SharedString::new_static(candidates[0])
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ThemeContrast {
@@ -159,6 +274,9 @@ pub struct Theme {
     pub diff: DiffThemeColors,
     pub motion: MotionConfig,
     pub typography: TypographyScale,
+    pub ui_font_family: SharedString,
+    pub mono_font_family: SharedString,
+    pub font_fallbacks: FontFallbacks,
     pub chat_font_family: Option<SharedString>,
     pub code_theme: Option<SharedString>,
 }
@@ -534,6 +652,9 @@ impl Theme {
             diff,
             motion,
             typography,
+            ui_font_family: SharedString::new_static(default_ui_font_family()),
+            mono_font_family: SharedString::new_static(default_mono_font_family()),
+            font_fallbacks: default_font_fallbacks(),
             chat_font_family: None,
             code_theme: variant
                 .code
@@ -543,6 +664,33 @@ impl Theme {
                 .filter(|value| !value.is_empty() && *value != "follow-theme")
                 .map(|value| SharedString::from(value.to_string())),
         }
+    }
+
+    pub fn with_default_font_families(
+        mut self,
+        ui_default: SharedString,
+        mono_default: SharedString,
+    ) -> Self {
+        self.ui_font_family = ui_default;
+        self.mono_font_family = mono_default;
+
+        self
+    }
+
+    pub fn with_ui_font_family(mut self, family: Option<&str>) -> Self {
+        if let Some(trimmed) = family.map(str::trim).filter(|value| !value.is_empty()) {
+            self.ui_font_family = SharedString::from(trimmed.to_string());
+        }
+
+        self
+    }
+
+    pub fn with_mono_font_family(mut self, family: Option<&str>) -> Self {
+        if let Some(trimmed) = family.map(str::trim).filter(|value| !value.is_empty()) {
+            self.mono_font_family = SharedString::from(trimmed.to_string());
+        }
+
+        self
     }
 
     pub fn with_chat_font_family(mut self, family: Option<&str>) -> Self {
@@ -563,6 +711,14 @@ impl Theme {
         }
 
         self
+    }
+
+    pub fn ui_font(&self) -> Font {
+        let mut resolved = font(self.ui_font_family.clone());
+
+        resolved.fallbacks = Some(self.font_fallbacks.clone());
+
+        resolved
     }
 
     pub fn is_dark(&self) -> bool {
@@ -945,4 +1101,71 @@ fn parse_oklch_hsla(args: &str) -> Option<Hsla> {
     let b = encode(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
 
     Some(Rgba { r, g, b, a: alpha }.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_default_fonts_and_fallbacks_resolve_cleanly() {
+        let theme = Theme::default_light();
+
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(default_ui_font_family(), "Segoe UI Variable Text");
+            assert_eq!(default_mono_font_family(), "Cascadia Mono");
+            assert_eq!(theme.ui_font_family.as_ref(), "Segoe UI Variable Text");
+            assert_eq!(theme.mono_font_family.as_ref(), "Cascadia Mono");
+
+            let win10_installed = vec!["Segoe UI".to_string(), "Consolas".to_string()];
+
+            assert_eq!(
+                resolve_default_ui_font_family(&win10_installed).as_ref(),
+                "Segoe UI"
+            );
+            assert_eq!(
+                resolve_default_mono_font_family(&win10_installed).as_ref(),
+                "Consolas"
+            );
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(default_ui_font_family(), ".SystemUIFont");
+            assert_eq!(default_mono_font_family(), "SF Mono");
+            assert_eq!(ui_font_display_name(".SystemUIFont").as_ref(), "SF Pro");
+        }
+
+        let overridden = theme
+            .with_ui_font_family(Some("  Inter  "))
+            .with_mono_font_family(Some("  JetBrains Mono  "));
+
+        assert_eq!(overridden.ui_font_family.as_ref(), "Inter");
+        assert_eq!(overridden.mono_font_family.as_ref(), "JetBrains Mono");
+
+        let blank_reset = overridden
+            .with_ui_font_family(Some("   "))
+            .with_mono_font_family(None);
+
+        assert_eq!(blank_reset.ui_font_family.as_ref(), "Inter");
+        assert_eq!(blank_reset.mono_font_family.as_ref(), "JetBrains Mono");
+
+        let ui_font = blank_reset.ui_font();
+
+        assert_eq!(ui_font.family.as_ref(), "Inter");
+        assert_eq!(
+            ui_font
+                .fallbacks
+                .as_ref()
+                .map(|fallbacks| fallbacks.fallback_list()),
+            Some(
+                DEFAULT_FONT_FALLBACKS
+                    .iter()
+                    .map(|&name| name.to_string())
+                    .collect::<Vec<_>>()
+                    .as_slice()
+            )
+        );
+    }
 }

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use gpui::{App, Context, SharedString, WindowAppearance};
+use gpui::{App, Context, SharedString, TextRenderingMode, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
@@ -15,9 +15,10 @@ use nmt_protocol::provider::{
 };
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
-    DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FrameRateLimit, LocalePreference,
-    ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId, ThemePreference,
-    clamp_chat_font_size, normalize_font_family_preference, normalize_status_bar_items,
+    DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
+    LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId,
+    ThemePreference, clamp_chat_font_size, normalize_font_family_preference,
+    normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
     CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
@@ -30,7 +31,7 @@ use nmt_runtime::workspace::{
 use nmt_storage::records::{ChatRecord, RepoScriptTrustRecord};
 use nmt_ui::{
     ActiveLocale, ActiveTheme, MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale,
-    is_dark_window, tr,
+    is_dark_window, resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
 };
 use uuid::Uuid;
 
@@ -341,6 +342,8 @@ pub struct AppStore {
     repo_script_trusts: Vec<RepoScriptTrustRecord>,
     system_appearance: WindowAppearance,
     contrast: ThemeContrast,
+    default_ui_font_family: SharedString,
+    default_mono_font_family: SharedString,
     runtime_ready: bool,
     runtime_error: Option<String>,
     window_visible: bool,
@@ -404,6 +407,10 @@ impl AppStore {
             background_views.touch(chat_id.clone());
         }
 
+        let installed_fonts = cx.text_system().all_font_names();
+        let default_ui_font_family = resolve_default_ui_font_family(&installed_fonts);
+        let default_mono_font_family = resolve_default_mono_font_family(&installed_fonts);
+
         let store = Self {
             bridge,
             workspaces,
@@ -429,6 +436,8 @@ impl AppStore {
             repo_script_trusts,
             system_appearance,
             contrast: ThemeContrast::Default,
+            default_ui_font_family,
+            default_mono_font_family,
             runtime_ready: false,
             runtime_error: None,
             window_visible: true,
@@ -810,10 +819,28 @@ impl AppStore {
             motion,
             typography,
         )
+        .with_default_font_families(
+            self.default_ui_font_family.clone(),
+            self.default_mono_font_family.clone(),
+        )
+        .with_ui_font_family(self.preferences.ui_font_family.as_deref())
+        .with_mono_font_family(self.preferences.mono_font_family.as_deref())
         .with_chat_font_family(self.preferences.chat_font_family.as_deref())
         .with_code_theme(Some(self.preferences.code_theme.as_str()));
 
+        cx.set_text_rendering_mode(text_rendering_mode_for_antialiasing(
+            self.preferences.font_antialiasing,
+        ));
+
         cx.set_global(resolved);
+    }
+
+    pub fn default_ui_font_family(&self) -> &SharedString {
+        &self.default_ui_font_family
+    }
+
+    pub fn default_mono_font_family(&self) -> &SharedString {
+        &self.default_mono_font_family
     }
 
     pub fn apply_locale(&self, cx: &mut App) {
@@ -1615,6 +1642,59 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn set_ui_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        let normalized = normalize_font_family_preference(family);
+
+        if self.preferences.ui_font_family == normalized {
+            return;
+        }
+
+        self.preferences.ui_font_family = normalized.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            ui_font_family: Some(normalized),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_mono_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        let normalized = normalize_font_family_preference(family);
+
+        if self.preferences.mono_font_family == normalized {
+            return;
+        }
+
+        self.preferences.mono_font_family = normalized.clone();
+
+        self.persist_preferences(AppPreferencesPatch {
+            mono_font_family: Some(normalized),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_font_antialiasing(&mut self, mode: FontAntialiasing, cx: &mut Context<Self>) {
+        if self.preferences.font_antialiasing == mode {
+            return;
+        }
+
+        self.preferences.font_antialiasing = mode;
+
+        self.persist_preferences(AppPreferencesPatch {
+            font_antialiasing: Some(mode),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        cx.refresh_windows();
+        self.notify_if_visible(cx);
+    }
+
     pub fn set_chat_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
         let normalized = normalize_font_family_preference(family);
 
@@ -2388,5 +2468,13 @@ pub fn format_relative_time(updated_at_ms: u64, current_ms: u64) -> String {
         format!("{}h", elapsed_secs / 3600)
     } else {
         format!("{}d", elapsed_secs / 86_400)
+    }
+}
+
+pub fn text_rendering_mode_for_antialiasing(mode: FontAntialiasing) -> TextRenderingMode {
+    match mode {
+        FontAntialiasing::Subpixel => TextRenderingMode::Subpixel,
+        FontAntialiasing::Grayscale => TextRenderingMode::Grayscale,
+        FontAntialiasing::Off => TextRenderingMode::Aliased,
     }
 }

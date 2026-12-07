@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
-    WindowVisibility, point, px,
+    MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode, VisualTestContext,
+    WindowAppearance, WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{
@@ -32,8 +32,8 @@ use nmt_protocol::provider::{
     ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{
-    ChatWidthPreference, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference,
-    ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    ChatWidthPreference, FontAntialiasing, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS,
+    LocalePreference, ResolvedLocale, StatusBarItemConfig, StatusBarItemId, ThemePreference,
 };
 use nmt_protocol::theme::DiffPalettePreference;
 use nmt_protocol::trust::WorkspaceTrustPolicy;
@@ -8875,6 +8875,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         set_system_font_catalog(
             vec![
                 ".AppleSystemUIFont".to_string(),
+                "Segoe UI Variable Text".to_string(),
+                "Inter".to_string(),
+                "Cascadia Mono".to_string(),
                 "JetBrains Mono".to_string(),
                 "PingFang SC".to_string(),
                 "Georgia".to_string(),
@@ -8884,12 +8887,42 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         );
     });
 
-    let font_select = settings_dialog.read_with(visual_cx, |dialog, cx| {
-        dialog
-            .appearance_panel_for_test()
-            .read(cx)
-            .font_select_for_test()
-            .clone()
+    let (ui_font_select, mono_font_select, font_select) =
+        settings_dialog.read_with(visual_cx, |dialog, cx| {
+            let panel = dialog.appearance_panel_for_test().read(cx);
+
+            (
+                panel.ui_font_select_for_test().clone(),
+                panel.mono_font_select_for_test().clone(),
+                panel.font_select_for_test().clone(),
+            )
+        });
+
+    // Pick a custom UI font and monospace font through the new FontSelect controls.
+    ui_font_select.update_in(visual_cx, |picker, window, cx| {
+        picker.open(window, cx);
+        picker.set_search_query_for_test("inter", cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(cx.theme().ui_font_family.as_ref(), "Inter");
+    });
+
+    mono_font_select.update_in(visual_cx, |picker, window, cx| {
+        picker.open(window, cx);
+        picker.set_search_query_for_test("cascadia", cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(cx.theme().mono_font_family.as_ref(), "Cascadia Mono");
     });
 
     font_select.update_in(visual_cx, |picker, window, cx| {
@@ -8972,6 +9005,9 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         store.set_theme_preference(ThemePreference::Light, cx);
         store.set_light_theme_id(ThemeId::from("amber-lab"), cx);
         store.set_dark_theme_id(ThemeId::from("ocean"), cx);
+        store.set_ui_font_family(Some("Inter"), cx);
+        store.set_mono_font_family(Some("Cascadia Mono"), cx);
+        store.set_font_antialiasing(FontAntialiasing::Off, cx);
         store.set_chat_font_size(18.5, cx);
         store.set_chat_font_family(Some("Georgia"), cx);
         store.set_code_theme("dracula", cx);
@@ -8986,8 +9022,21 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
         assert_eq!(theme.id, ThemeId::from("amber-lab"));
         assert!((theme.typography.chat_font_size - 18.5).abs() < 0.01);
+        assert_eq!(theme.ui_font_family.as_ref(), "Inter");
+        assert_eq!(theme.mono_font_family.as_ref(), "Cascadia Mono");
         assert_eq!(theme.chat_font_family.as_deref(), Some("Georgia"));
         assert_eq!(theme.code_theme.as_deref(), Some("dracula"));
+        assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Aliased);
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.set_font_antialiasing(FontAntialiasing::Grayscale, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Grayscale);
     });
 
     // Switch to Dark mode and verify independent dark theme ("ocean") activates.
@@ -9023,6 +9072,26 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         ThemeId::from("ocean")
     );
     assert_eq!(rehydrated.persisted_app_state.preferences.font_size, 18.5);
+    assert_eq!(
+        rehydrated
+            .persisted_app_state
+            .preferences
+            .ui_font_family
+            .as_deref(),
+        Some("Inter")
+    );
+    assert_eq!(
+        rehydrated
+            .persisted_app_state
+            .preferences
+            .mono_font_family
+            .as_deref(),
+        Some("Cascadia Mono")
+    );
+    assert_eq!(
+        rehydrated.persisted_app_state.preferences.font_antialiasing,
+        FontAntialiasing::Grayscale
+    );
     assert_eq!(
         rehydrated
             .persisted_app_state

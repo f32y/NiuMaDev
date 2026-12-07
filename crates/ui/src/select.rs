@@ -518,7 +518,7 @@ impl RenderOnce for Select {
                 if let Some(mono) = option.trailing_mono {
                     trailing = trailing.child(
                         div()
-                            .font_family("SF Mono")
+                            .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.0))
                             .text_color(theme.fg_muted)
                             .child(mono),

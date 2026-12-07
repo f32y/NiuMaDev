@@ -902,7 +902,7 @@ fn render_command_output_box(
                 .w_full()
                 .px(px(10.0))
                 .py(px(8.0))
-                .font_family("Menlo")
+                .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
                 .line_height(px(17.0))
                 .text_color(theme.fg_secondary)

@@ -219,7 +219,7 @@ impl Render for DraggedModelPreview {
         if show_slug {
             pill = pill.child(
                 div()
-                    .font_family("SF Mono")
+                    .font_family(theme.mono_font_family.clone())
                     .text_size(px(10.5))
                     .text_color(theme.fg_muted)
                     .child(self.slug.clone()),
@@ -3107,7 +3107,7 @@ impl ProvidersSettingsPanel {
                         .bg(theme.bg_inline_code)
                         .border_1()
                         .border_color(theme.border_subtle)
-                        .font_family("SF Mono")
+                        .font_family(theme.mono_font_family.clone())
                         .text_size(px(11.5))
                         .line_height(px(17.0))
                         .text_color(theme.fg_primary)
@@ -3512,7 +3512,7 @@ impl ProvidersSettingsPanel {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .font_family("SF Mono")
+                        .font_family(theme.mono_font_family.clone())
                         .text_size(px(10.5))
                         .text_color(theme.fg_muted)
                         .child(row.slug.clone()),
@@ -3904,7 +3904,7 @@ impl ProvidersSettingsPanel {
                     .border_1()
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_panel)
-                    .font_family("SF Mono")
+                    .font_family(theme.mono_font_family.clone())
                     .text_size(px(10.5))
                     .text_color(if already_added {
                         theme.fg_muted
@@ -4303,7 +4303,7 @@ impl ProvidersSettingsPanel {
                                     .when(!preset.default_command.is_empty(), |el| {
                                         el.child(
                                             div()
-                                                .font_family("SF Mono")
+                                                .font_family(theme.mono_font_family.clone())
                                                 .text_size(px(10.5))
                                                 .text_color(theme.fg_muted)
                                                 .child(preset.default_command),

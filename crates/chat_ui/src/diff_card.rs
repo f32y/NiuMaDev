@@ -133,7 +133,7 @@ pub fn render_diff_card(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family("Menlo")
+                            .font_family(theme.mono_font_family.clone())
                             .text_size(px(11.5))
                             .text_color(theme.fg_secondary)
                             .child(file.path.clone()),
@@ -165,7 +165,7 @@ pub fn render_diff_card(
         .flex_col()
         .w_full()
         .py(px(4.0))
-        .font_family("Menlo")
+        .font_family(theme.mono_font_family.clone())
         .text_size(px(code_size))
         .line_height(px(18.0));
 

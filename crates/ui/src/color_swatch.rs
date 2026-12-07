@@ -97,7 +97,7 @@ impl RenderOnce for ColorSwatchPill {
             )
             .child(
                 div()
-                    .font_family("SF Mono")
+                    .font_family(theme.mono_font_family.clone())
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_primary)

@@ -15,8 +15,8 @@ use nmt_protocol::remote::{
     RemotePushKind, RemotePushPayload,
 };
 use nmt_protocol::state::{
-    AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, ThemePreference,
-    create_default_desktop_ui_state, create_default_preferences,
+    AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, FontAntialiasing,
+    ThemePreference, create_default_desktop_ui_state, create_default_preferences,
 };
 use nmt_protocol::theme::{
     builtin_themes, css_color_to_hex, is_safe_css_color, parse_theme_import_json,
@@ -334,6 +334,9 @@ fn preferences_desktop_ui_and_remote_json_round_trip() {
     let patch: AppPreferencesPatch = serde_json::from_value(json!({
         "theme": "dark",
         "accentColor": "#2563eb",
+        "uiFontFamily": "Inter",
+        "monoFontFamily": "Cascadia Mono",
+        "fontAntialiasing": "grayscale",
         "fontSize": 16
     }))
     .unwrap();
@@ -342,16 +345,25 @@ fn preferences_desktop_ui_and_remote_json_round_trip() {
 
     assert_eq!(prefs.theme, ThemePreference::Dark);
     assert_eq!(prefs.accent_color.as_deref(), Some("#2563eb"));
+    assert_eq!(prefs.ui_font_family.as_deref(), Some("Inter"));
+    assert_eq!(prefs.mono_font_family.as_deref(), Some("Cascadia Mono"));
+    assert_eq!(prefs.font_antialiasing, FontAntialiasing::Grayscale);
     assert_eq!(prefs.font_size, 16.0);
 
     let clear_patch: AppPreferencesPatch = serde_json::from_value(json!({
-        "accentColor": null
+        "accentColor": null,
+        "uiFontFamily": null,
+        "monoFontFamily": null,
+        "fontAntialiasing": "off"
     }))
     .unwrap();
 
     prefs.apply_patch(clear_patch);
 
     assert_eq!(prefs.accent_color, None);
+    assert_eq!(prefs.ui_font_family, None);
+    assert_eq!(prefs.mono_font_family, None);
+    assert_eq!(prefs.font_antialiasing, FontAntialiasing::Off);
 
     let mut ui: DesktopUiState = create_default_desktop_ui_state();
 

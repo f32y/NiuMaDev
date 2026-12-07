@@ -45,6 +45,7 @@ impl Render for TooltipView {
             .rounded(px(8.0))
             .bg(bg)
             .shadow(theme.shadow_popover.clone())
+            .font(theme.ui_font())
             .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)

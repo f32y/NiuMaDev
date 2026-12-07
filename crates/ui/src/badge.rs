@@ -121,7 +121,7 @@ impl RenderOnce for Chip {
             .flex_shrink_0();
 
         if self.monospace {
-            chip = chip.font_family("SF Mono");
+            chip = chip.font_family(theme.mono_font_family.clone());
         }
 
         if let Some(icon) = self.icon {

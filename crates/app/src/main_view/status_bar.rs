@@ -283,7 +283,7 @@ impl Render for StatusBar {
             .gap(px(6.0))
             .min_w_0()
             .flex_1()
-            .font_family("Menlo")
+            .font_family(theme.mono_font_family.clone())
             .text_size(px(11.0))
             .text_color(theme.fg_muted);
 
