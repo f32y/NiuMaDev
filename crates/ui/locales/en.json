@@ -363,7 +363,8 @@
     "close_all_title": "Close all tabs in \"%{name}\"?",
     "close_all_message": "Close %{count} open tab(s)? You can reopen them anytime from Project History.",
     "close_all_busy_message": "Close %{count} open tab(s) (%{busy} currently active)? Running turns will be interrupted; conversations remain in Project History.",
-    "close_all_confirm": "Close All"
+    "close_all_confirm": "Close All",
+    "dont_ask_again": "Don't ask again"
   },
   "history": {
     "title": "Project History",

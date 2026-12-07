@@ -20,7 +20,7 @@ pub use crate::i18n::{
     translate_shared_args, translate_shared_args_for, translate_shared_for,
 };
 pub use crate::icon::{Icon, ProviderIcon, Spinner};
-pub use crate::modal::{ConfirmDialog, ModalDialog};
+pub use crate::modal::{ConfirmDialog, ConfirmTone, ModalDialog};
 pub use crate::overlay_host::{
     OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_CONTEXT_MENU, OVERLAY_PRIORITY_DIALOG,
     OVERLAY_PRIORITY_LIGHTBOX, OVERLAY_PRIORITY_POPOVER, OVERLAY_PRIORITY_SELECT,

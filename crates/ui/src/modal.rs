@@ -1,12 +1,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, deferred, div, px,
+    AnyElement, App, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, OperatingSystem, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
+    deferred, div, px,
 };
 
 use crate::assets::IconName;
 use crate::button::{Button, IconButton};
+use crate::checkbox::Checkbox;
 use crate::icon::Icon;
 use crate::overlay_host::{OVERLAY_PRIORITY_CONFIRM, OVERLAY_PRIORITY_DIALOG};
 use crate::overlay_transition::{
@@ -17,21 +19,35 @@ use crate::theme::ActiveTheme;
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+type CheckboxHandler = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+/// Semantic emphasis for [`ConfirmDialog`] headers, icons, and keyboard default actions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ConfirmTone {
+    #[default]
+    Neutral,
+    Warning,
+    Danger,
+}
+
 /// Centered Antigravity-style modal dialog rendered in a deferred full-window overlay layer.
 #[derive(IntoElement)]
 pub struct ModalDialog {
     id: SharedString,
     title: Option<SharedString>,
     subtitle: Option<SharedString>,
+    header_icon: Option<AnyElement>,
     width: Pixels,
     max_height: Option<Pixels>,
     show_close_button: bool,
     dismiss_on_backdrop: bool,
     open: bool,
     priority: usize,
+    focus_handle: Option<FocusHandle>,
     body: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_close: Option<CloseHandler>,
+    on_enter: Option<CloseHandler>,
 }
 
 impl ModalDialog {
@@ -40,15 +56,18 @@ impl ModalDialog {
             id: id.into(),
             title: None,
             subtitle: None,
+            header_icon: None,
             width: px(520.0),
             max_height: None,
             show_close_button: true,
             dismiss_on_backdrop: true,
             open: true,
             priority: OVERLAY_PRIORITY_DIALOG,
+            focus_handle: None,
             body: None,
             footer: None,
             on_close: None,
+            on_enter: None,
         }
     }
 
@@ -60,6 +79,12 @@ impl ModalDialog {
 
     pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
         self.subtitle = Some(subtitle.into());
+
+        self
+    }
+
+    pub fn header_icon(mut self, icon: impl IntoElement) -> Self {
+        self.header_icon = Some(icon.into_any_element());
 
         self
     }
@@ -100,6 +125,12 @@ impl ModalDialog {
         self
     }
 
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+
+        self
+    }
+
     pub fn body(mut self, body: impl IntoElement) -> Self {
         self.body = Some(body.into_any_element());
 
@@ -117,6 +148,12 @@ impl ModalDialog {
 
         self
     }
+
+    pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_enter = Some(Rc::new(handler));
+
+        self
+    }
 }
 
 impl RenderOnce for ModalDialog {
@@ -125,6 +162,7 @@ impl RenderOnce for ModalDialog {
         let on_close_backdrop = self.on_close.as_ref().map(Rc::clone);
         let on_close_btn = self.on_close.as_ref().map(Rc::clone);
         let on_close_key = self.on_close.as_ref().map(Rc::clone);
+        let on_enter_key = self.on_enter.as_ref().map(Rc::clone);
 
         let debug_card_id = self.id.clone();
 
@@ -150,7 +188,11 @@ impl RenderOnce for ModalDialog {
             card = card.max_h(max_h);
         }
 
-        if self.title.is_some() || self.subtitle.is_some() || self.show_close_button {
+        if self.title.is_some()
+            || self.subtitle.is_some()
+            || self.header_icon.is_some()
+            || self.show_close_button
+        {
             let mut title_col = div().flex().flex_col().gap(px(4.0)).flex_1().min_w_0();
 
             if let Some(title) = self.title {
@@ -172,6 +214,14 @@ impl RenderOnce for ModalDialog {
                 );
             }
 
+            let mut title_cluster = div().flex().items_start().gap(px(12.0)).flex_1().min_w_0();
+
+            if let Some(icon) = self.header_icon {
+                title_cluster = title_cluster.child(icon);
+            }
+
+            title_cluster = title_cluster.child(title_col);
+
             let mut header = div()
                 .flex()
                 .items_start()
@@ -180,7 +230,7 @@ impl RenderOnce for ModalDialog {
                 .px(px(24.0))
                 .pt(px(22.0))
                 .pb(px(12.0))
-                .child(title_col);
+                .child(title_cluster);
 
             if self.show_close_button {
                 let mut close_btn = IconButton::new((self.id.clone(), 2usize), IconName::X)
@@ -240,6 +290,10 @@ impl RenderOnce for ModalDialog {
             .p(px(24.0))
             .child(animated_card);
 
+        if let Some(handle) = self.focus_handle {
+            backdrop = backdrop.track_focus(&handle);
+        }
+
         if self.open {
             backdrop = backdrop
                 .occlude()
@@ -250,6 +304,16 @@ impl RenderOnce for ModalDialog {
                         cx.stop_propagation();
 
                         close(window, cx);
+                    } else if event.keystroke.key == "enter"
+                        && !event.keystroke.modifiers.shift
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                        && !event.keystroke.modifiers.platform
+                        && let Some(enter) = &on_enter_key
+                    {
+                        cx.stop_propagation();
+
+                        enter(window, cx);
                     }
                 });
 
@@ -274,7 +338,14 @@ impl RenderOnce for ModalDialog {
     }
 }
 
-/// Opinionated confirmation modal with Cancel and Confirm capsule actions.
+struct ConfirmCheckbox {
+    label: SharedString,
+    checked: bool,
+    on_toggle: CheckboxHandler,
+}
+
+/// Opinionated confirmation modal with semantic tones, optional checkbox, platform-native
+/// action button ordering, and safe keyboard defaults.
 #[derive(IntoElement)]
 pub struct ConfirmDialog {
     id: SharedString,
@@ -283,8 +354,10 @@ pub struct ConfirmDialog {
     detail: Option<SharedString>,
     confirm_label: SharedString,
     cancel_label: SharedString,
-    warning: bool,
-    destructive: bool,
+    tone: ConfirmTone,
+    icon: Option<IconName>,
+    checkbox: Option<ConfirmCheckbox>,
+    focus_handle: Option<FocusHandle>,
     open: bool,
     on_confirm: Option<CloseHandler>,
     on_cancel: Option<CloseHandler>,
@@ -303,8 +376,10 @@ impl ConfirmDialog {
             detail: None,
             confirm_label: SharedString::new_static("Confirm"),
             cancel_label: SharedString::new_static("Cancel"),
-            warning: false,
-            destructive: false,
+            tone: ConfirmTone::Neutral,
+            icon: None,
+            checkbox: None,
+            focus_handle: None,
             open: true,
             on_confirm: None,
             on_cancel: None,
@@ -333,14 +408,55 @@ impl ConfirmDialog {
         self
     }
 
+    pub fn tone(mut self, tone: ConfirmTone) -> Self {
+        self.tone = tone;
+
+        self
+    }
+
     pub fn warning(mut self, warning: bool) -> Self {
-        self.warning = warning;
+        self.tone = if warning {
+            ConfirmTone::Warning
+        } else {
+            ConfirmTone::Neutral
+        };
 
         self
     }
 
     pub fn destructive(mut self, destructive: bool) -> Self {
-        self.destructive = destructive;
+        self.tone = if destructive {
+            ConfirmTone::Danger
+        } else {
+            ConfirmTone::Neutral
+        };
+
+        self
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+
+        self
+    }
+
+    pub fn checkbox(
+        mut self,
+        label: impl Into<SharedString>,
+        checked: bool,
+        on_toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.checkbox = Some(ConfirmCheckbox {
+            label: label.into(),
+            checked,
+            on_toggle: Rc::new(on_toggle),
+        });
+
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
 
         self
     }
@@ -367,12 +483,21 @@ impl ConfirmDialog {
 impl RenderOnce for ConfirmDialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let is_windows = cx.platform_info().os == OperatingSystem::Windows;
         let on_cancel_btn = self.on_cancel.as_ref().map(Rc::clone);
         let on_cancel_modal = self.on_cancel.as_ref().map(Rc::clone);
-        let on_confirm = self.on_confirm.as_ref().map(Rc::clone);
+        let on_confirm_btn = self.on_confirm.as_ref().map(Rc::clone);
+
+        // Destructive dialogs default Enter to Cancel so pressing Enter cannot delete data by mistake.
+        let on_enter_handler = match self.tone {
+            ConfirmTone::Danger => self.on_cancel.as_ref().map(Rc::clone),
+            ConfirmTone::Neutral | ConfirmTone::Warning => self.on_confirm.as_ref().map(Rc::clone),
+        };
 
         let cancel_debug_id = self.id.clone();
         let confirm_debug_id = self.id.clone();
+        let checkbox_debug_id = self.id.clone();
+        let checkbox_el_id = (self.id.clone(), 12usize);
 
         let mut cancel_btn = Button::new((self.id.clone(), 10usize), self.cancel_label).secondary();
 
@@ -382,17 +507,31 @@ impl RenderOnce for ConfirmDialog {
 
         let mut confirm_btn = Button::new((self.id.clone(), 11usize), self.confirm_label);
 
-        confirm_btn = if self.destructive {
-            confirm_btn.danger()
-        } else if self.warning {
-            confirm_btn.warning()
-        } else {
-            confirm_btn.primary()
+        confirm_btn = match self.tone {
+            ConfirmTone::Danger => confirm_btn.danger(),
+            ConfirmTone::Warning => confirm_btn.warning(),
+            ConfirmTone::Neutral => confirm_btn.primary(),
         };
 
-        if let Some(confirm) = on_confirm {
+        if let Some(confirm) = on_confirm_btn {
             confirm_btn = confirm_btn.on_click(move |_event, window, cx| confirm(window, cx));
         }
+
+        let mut cancel_slot = div()
+            .debug_selector(move || format!("confirm-cancel:{cancel_debug_id}"))
+            .rounded_full()
+            .child(cancel_btn);
+
+        if self.tone == ConfirmTone::Danger {
+            cancel_slot = cancel_slot
+                .p(px(1.5))
+                .border_1()
+                .border_color(theme.accent_border);
+        }
+
+        let confirm_slot = div()
+            .debug_selector(move || format!("confirm-ok:{confirm_debug_id}"))
+            .child(confirm_btn);
 
         let mut body = div().flex().flex_col().gap(px(10.0)).child(
             div()
@@ -403,7 +542,7 @@ impl RenderOnce for ConfirmDialog {
         );
 
         if let Some(detail) = self.detail {
-            let (detail_border, detail_bg) = if self.warning && !self.destructive {
+            let (detail_border, detail_bg) = if self.tone == ConfirmTone::Warning {
                 (theme.warn.opacity(0.30), theme.warn_soft)
             } else {
                 (theme.border_subtle, theme.bg_control)
@@ -424,7 +563,7 @@ impl RenderOnce for ConfirmDialog {
                 .line_height(px(17.0))
                 .text_color(theme.fg_primary);
 
-            if self.warning && !self.destructive {
+            if self.tone == ConfirmTone::Warning {
                 detail_box = detail_box.child(
                     div().mt(px(1.5)).flex_shrink_0().child(
                         Icon::new(IconName::TriangleAlert)
@@ -437,31 +576,87 @@ impl RenderOnce for ConfirmDialog {
             body = body.child(detail_box.child(div().flex_1().min_w_0().child(detail)));
         }
 
+        if let Some(checkbox) = self.checkbox {
+            let on_toggle = checkbox.on_toggle;
+
+            body = body.child(
+                div()
+                    .debug_selector(move || format!("confirm-checkbox:{checkbox_debug_id}"))
+                    .pt(px(2.0))
+                    .child(
+                        Checkbox::new(checkbox_el_id, checkbox.checked)
+                            .label(checkbox.label)
+                            .on_toggle(move |checked, window, cx| on_toggle(checked, window, cx)),
+                    ),
+            );
+        }
+
+        let header_badge = match (self.tone, self.icon) {
+            (ConfirmTone::Danger, icon) => Some((
+                icon.unwrap_or(IconName::CircleAlert),
+                theme.danger_soft,
+                theme.danger,
+            )),
+            (ConfirmTone::Warning, icon) => Some((
+                icon.unwrap_or(IconName::TriangleAlert),
+                theme.warn_soft,
+                theme.warn,
+            )),
+            (ConfirmTone::Neutral, Some(icon)) => Some((icon, theme.accent_soft, theme.accent)),
+            (ConfirmTone::Neutral, None) => None,
+        };
+
+        let footer = if is_windows {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(confirm_slot)
+                .child(cancel_slot)
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(cancel_slot)
+                .child(confirm_slot)
+        };
+
+        let tone_debug_id = self.id.clone();
+
         let mut modal = ModalDialog::new(self.id)
             .width(px(440.0))
             .open(self.open)
             .priority(OVERLAY_PRIORITY_CONFIRM)
             .title(self.title)
             .body(body)
-            .footer(
+            .footer(footer);
+
+        if let Some((icon_name, bg, fg)) = header_badge {
+            modal = modal.header_icon(
                 div()
+                    .debug_selector(move || format!("confirm-tone-icon:{tone_debug_id}"))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("confirm-cancel:{cancel_debug_id}"))
-                            .child(cancel_btn),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(move || format!("confirm-ok:{confirm_debug_id}"))
-                            .child(confirm_btn),
-                    ),
+                    .justify_center()
+                    .flex_shrink_0()
+                    .size(px(32.0))
+                    .rounded(px(9.0))
+                    .bg(bg)
+                    .child(Icon::new(icon_name).size(px(16.0)).color(fg)),
             );
+        }
+
+        if let Some(handle) = self.focus_handle {
+            modal = modal.focus_handle(handle);
+        }
 
         if let Some(cancel) = on_cancel_modal {
             modal = modal.on_close(move |window, cx| cancel(window, cx));
+        }
+
+        if let Some(enter) = on_enter_handler {
+            modal = modal.on_enter(move |window, cx| enter(window, cx));
         }
 
         modal

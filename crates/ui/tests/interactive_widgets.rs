@@ -3,16 +3,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, ParentElement, Render, SharedString, Styled, TestAppContext, VisualTestContext,
-    Window, WindowAppearance, div, point, px, size,
+    AppContext, Context, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
+    Modifiers, MouseButton, OperatingSystem, ParentElement, Render, SharedString, Styled,
+    TestAppContext, VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal, MAX_TOASTS,
-    ModalDialog, OverlayHost, OverlayLayer, OverlayMotion, Radio, SegmentOption, SegmentedControl,
-    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone,
-    ToastViewport, ToggleSwitch, render_rotating_chevron,
+    ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
+    ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
+    Radio, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView, TextInputEvent,
+    TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -1481,4 +1481,138 @@ fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
         "long inline input must clamp to parent width, got {:?}",
         long_bounds.size.width
     );
+}
+
+struct ConfirmDialogTestView {
+    focus_handle: FocusHandle,
+    tone: ConfirmTone,
+    checked: bool,
+    confirmed: Rc<Cell<usize>>,
+    cancelled: Rc<Cell<usize>>,
+}
+
+impl Render for ConfirmDialogTestView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let confirmed = Rc::clone(&self.confirmed);
+        let cancelled = Rc::clone(&self.cancelled);
+        let entity = cx.entity().clone();
+
+        let dialog = ConfirmDialog::new("test-confirm", "Confirm Action", "Proceed with change?")
+            .tone(self.tone)
+            .focus_handle(self.focus_handle.clone())
+            .checkbox(
+                "Don't ask again",
+                self.checked,
+                move |&next, _window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.checked = next;
+
+                        cx.notify();
+                    });
+                },
+            )
+            .on_confirm(move |_window, _cx| {
+                confirmed.set(confirmed.get() + 1);
+            })
+            .on_cancel(move |_window, _cx| {
+                cancelled.set(cancelled.get() + 1);
+            });
+
+        div().size_full().child(dialog)
+    }
+}
+
+#[gpui::test]
+fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let confirmed = Rc::new(Cell::new(0usize));
+    let cancelled = Rc::new(Cell::new(0usize));
+    let confirmed_ref = Rc::clone(&confirmed);
+    let cancelled_ref = Rc::clone(&cancelled);
+
+    let (view, visual_cx) = cx.add_window_view(move |window, cx| {
+        let focus_handle = cx.focus_handle();
+
+        window.focus(&focus_handle, cx);
+
+        ConfirmDialogTestView {
+            focus_handle,
+            tone: ConfirmTone::Danger,
+            checked: false,
+            confirmed: confirmed_ref,
+            cancelled: cancelled_ref,
+        }
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-tone-icon:test-confirm")
+            .is_some(),
+        "Danger confirm dialog must render a semantic header icon"
+    );
+
+    let checkbox_bounds = visual_cx
+        .debug_bounds("confirm-checkbox:test-confirm")
+        .expect("checkbox bounds");
+
+    visual_cx.simulate_click(checkbox_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(view.read_with(visual_cx, |v, _| v.checked));
+
+    let ok_bounds = visual_cx
+        .debug_bounds("confirm-ok:test-confirm")
+        .expect("confirm button bounds");
+
+    let cancel_bounds = visual_cx
+        .debug_bounds("confirm-cancel:test-confirm")
+        .expect("cancel button bounds");
+
+    let os = visual_cx.update(|_window, cx| cx.platform_info().os);
+
+    if os == OperatingSystem::Windows {
+        assert!(
+            ok_bounds.origin.x < cancel_bounds.origin.x,
+            "Windows confirm dialogs place Confirm left of Cancel"
+        );
+    } else {
+        assert!(
+            cancel_bounds.origin.x < ok_bounds.origin.x,
+            "macOS and Linux confirm dialogs place Cancel left of Confirm"
+        );
+    }
+
+    // Danger dialogs default Enter to Cancel to avoid accidental deletion.
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(confirmed.get(), 0);
+    assert_eq!(cancelled.get(), 1);
+
+    // Warning and Neutral dialogs confirm on Enter.
+    view.update(visual_cx, |this, cx| {
+        this.tone = ConfirmTone::Warning;
+
+        cx.notify();
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-tone-icon:test-confirm")
+            .is_some(),
+        "Warning confirm dialog must render a semantic header icon"
+    );
+
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(confirmed.get(), 1);
+    assert_eq!(cancelled.get(), 1);
 }

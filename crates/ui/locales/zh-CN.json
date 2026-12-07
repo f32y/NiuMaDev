@@ -363,7 +363,8 @@
     "close_all_title": "关闭“%{name}”中的全部标签？",
     "close_all_message": "确定关闭 %{count} 个打开中的标签页？你可以随时在项目历史中重新打开它们。",
     "close_all_busy_message": "确定关闭 %{count} 个打开中的标签页（其中 %{busy} 个正在运行）？运行中的轮次将被中断，对话仍保留在项目历史中。",
-    "close_all_confirm": "全部关闭"
+    "close_all_confirm": "全部关闭",
+    "dont_ask_again": "不再询问"
   },
   "history": {
     "title": "项目历史",
