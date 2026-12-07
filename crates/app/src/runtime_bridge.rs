@@ -14,8 +14,8 @@ use gpui_tokio::Tokio;
 use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, RewindCapabilities, RewindScope, TranscriptItem, ViewCursor, ViewSlots,
-    derive_last_model_activity_at_ms,
+    FileReference, RewindCapabilities, RewindScope, SlashCommand, TranscriptItem, ViewCursor,
+    ViewSlots, derive_last_model_activity_at_ms,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
@@ -139,6 +139,8 @@ pub struct McpVerifyOutcome {
     pub latency_ms: u64,
 }
 
+type WorkspaceCommandsCache = HashMap<(ProviderId, WorkspaceId), Vec<SlashCommand>>;
+
 struct RuntimeBridgeInner {
     data_dir: Option<PathBuf>,
     trust_agent_home: Option<PathBuf>,
@@ -154,6 +156,7 @@ struct RuntimeBridgeInner {
     runtime_error: Mutex<Option<String>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
+    workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
     desired_coalesce_ms: AtomicU64,
 }
 
@@ -266,6 +269,7 @@ impl RuntimeBridge {
                 runtime_error: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
+                workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
             }),
         })
@@ -1435,6 +1439,32 @@ impl RuntimeBridge {
             .provider_option_templates
             .lock()
             .get(provider_id)
+            .cloned()
+    }
+
+    pub fn cache_workspace_commands(
+        &self,
+        provider_id: &ProviderId,
+        workspace_id: &WorkspaceId,
+        commands: Vec<SlashCommand>,
+    ) {
+        if !commands.is_empty() {
+            self.inner
+                .workspace_commands_cache
+                .lock()
+                .insert((provider_id.clone(), workspace_id.clone()), commands);
+        }
+    }
+
+    pub fn cached_workspace_commands(
+        &self,
+        provider_id: &ProviderId,
+        workspace_id: &WorkspaceId,
+    ) -> Option<Vec<SlashCommand>> {
+        self.inner
+            .workspace_commands_cache
+            .lock()
+            .get(&(provider_id.clone(), workspace_id.clone()))
             .cloned()
     }
 

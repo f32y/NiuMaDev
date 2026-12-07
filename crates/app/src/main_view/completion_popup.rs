@@ -1,4 +1,4 @@
-//! Upward floating `@` file reference and `/` slash command completion popup for `ComposerView`.
+//! Upward floating `@` file reference, `/` slash command, and `$` skill completion popup for `ComposerView`.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
     div, point, px,
 };
-use nmt_protocol::chat::{FileReference, FileReferenceKind, SlashCommand};
+use nmt_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
 use nmt_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, tr};
 
 use super::client_commands::MergedSlashCommand;
@@ -26,17 +26,28 @@ pub(crate) type CompletionDismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) enum CompletionTrigger {
     Mention { range: Range<usize>, query: String },
     Slash { range: Range<usize>, query: String },
+    Skill { range: Range<usize>, query: String },
 }
 
 impl CompletionTrigger {
     pub fn range(&self) -> Range<usize> {
         match self {
-            Self::Mention { range, .. } | Self::Slash { range, .. } => range.clone(),
+            Self::Mention { range, .. } | Self::Slash { range, .. } | Self::Skill { range, .. } => {
+                range.clone()
+            }
         }
     }
 
     pub fn is_mention(&self) -> bool {
         matches!(self, Self::Mention { .. })
+    }
+
+    pub fn is_slash(&self) -> bool {
+        matches!(self, Self::Slash { .. })
+    }
+
+    pub fn is_skill(&self) -> bool {
+        matches!(self, Self::Skill { .. })
     }
 }
 
@@ -102,7 +113,7 @@ impl CompletionPopupState {
     }
 }
 
-/// Detects an active `/` slash command or `@` file mention trigger ending at `cursor_byte`.
+/// Detects an active `/` slash command, `@` file mention, or `$` skill trigger ending at `cursor_byte`.
 pub(crate) fn detect_completion_trigger(
     text: &str,
     cursor_byte: usize,
@@ -125,29 +136,129 @@ pub(crate) fn detect_completion_trigger(
         }
     }
 
-    // File mentions trigger after `@` preceded by line start, whitespace, or opening punctuation.
     let line_start = before.rfind('\n').map_or(0, |idx| idx + 1);
-    let line_prefix = &before[line_start..];
-    let at_rel = line_prefix.rfind('@')?;
-    let at_abs = line_start + at_rel;
-    let after_at = &before[at_abs + 1..];
+    let mention = find_inline_sigil_trigger(before, line_start, '@');
 
-    if after_at.chars().any(char::is_whitespace) {
+    let skill = find_inline_sigil_trigger(before, line_start, '$').filter(|(_, query)| {
+        // Ignore currency values like `$100` so numeric prose never opens the skill popup.
+        !query.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+    });
+
+    match (mention, skill) {
+        (Some((m_range, m_query)), Some((s_range, s_query))) => {
+            if s_range.start >= m_range.start {
+                Some(CompletionTrigger::Skill {
+                    range: s_range,
+                    query: s_query,
+                })
+            } else {
+                Some(CompletionTrigger::Mention {
+                    range: m_range,
+                    query: m_query,
+                })
+            }
+        }
+        (Some((range, query)), None) => Some(CompletionTrigger::Mention { range, query }),
+        (None, Some((range, query))) => Some(CompletionTrigger::Skill { range, query }),
+        (None, None) => None,
+    }
+}
+
+fn find_inline_sigil_trigger(
+    before: &str,
+    line_start: usize,
+    sigil: char,
+) -> Option<(Range<usize>, String)> {
+    let line_prefix = &before[line_start..];
+    let rel = line_prefix.rfind(sigil)?;
+    let abs = line_start + rel;
+    let after = &before[abs + sigil.len_utf8()..];
+
+    if after.chars().any(char::is_whitespace) {
         return None;
     }
 
-    if at_rel > 0 {
-        let prev_char = line_prefix[..at_rel].chars().next_back()?;
+    if rel > 0 {
+        let prev_char = line_prefix[..rel].chars().next_back()?;
 
         if !is_valid_mention_boundary(prev_char) {
             return None;
         }
     }
 
-    Some(CompletionTrigger::Mention {
-        range: at_abs..cursor,
-        query: after_at.to_string(),
-    })
+    Some((abs..before.len(), after.to_string()))
+}
+
+/// Computes the byte range and replacement string for confirming a `$skill` trigger.
+///
+/// Inserts `$skill-name ` while avoiding a duplicate space when followed by `' '`.
+pub(crate) fn format_skill_replacement(
+    text: &str,
+    range: Range<usize>,
+    skill_name: &str,
+) -> (Range<usize>, String) {
+    let start = clamp_char_boundary(text, range.start);
+    let end = clamp_char_boundary(text, range.end).max(start);
+    let clean_name = skill_name.trim().trim_start_matches(['/', '$']).trim();
+    let token = format!("${clean_name}");
+    let trailing = &text[end..];
+
+    if trailing.starts_with(' ') {
+        (start..(end + 1), format!("{token} "))
+    } else if trailing.is_empty() || !trailing.starts_with(char::is_whitespace) {
+        (start..end, format!("{token} "))
+    } else {
+        (start..end, token)
+    }
+}
+
+/// Filters and ranks skills by exact name, prefix, name substring, and description substring.
+pub(crate) fn filter_skill_commands(
+    skills: &[SlashCommand],
+    query: &str,
+    limit: usize,
+) -> Vec<SlashCommand> {
+    let needle = query
+        .trim()
+        .trim_start_matches(['/', '$'])
+        .to_ascii_lowercase();
+
+    if needle.is_empty() {
+        return skills.iter().take(limit).cloned().collect();
+    }
+
+    let mut ranked: Vec<(u8, usize, &SlashCommand)> = Vec::new();
+
+    for (idx, skill) in skills.iter().enumerate() {
+        let name = skill
+            .name
+            .trim_start_matches(['/', '$'])
+            .to_ascii_lowercase();
+
+        let desc = skill.description.to_ascii_lowercase();
+
+        let tier = if name == needle {
+            0
+        } else if name.starts_with(&needle) {
+            1
+        } else if name.contains(&needle) {
+            2
+        } else if desc.contains(&needle) {
+            3
+        } else {
+            continue;
+        };
+
+        ranked.push((tier, idx, skill));
+    }
+
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, skill)| skill.clone())
+        .collect()
 }
 
 /// Formats a workspace-relative path as an inline `@mention` token, quoting paths with whitespace.
@@ -275,9 +386,14 @@ pub(crate) fn render_completion_popup(
 ) -> AnyElement {
     let theme = cx.theme();
     let is_mention = state.trigger.is_mention();
+    let is_skill = state.trigger.is_skill();
+
+    let command_prefix = if is_skill { '$' } else { '/' };
 
     let heading = if is_mention {
         tr!(cx, "composer.mention_heading")
+    } else if is_skill {
+        tr!(cx, "composer.skill_heading")
     } else {
         tr!(cx, "composer.slash_heading")
     };
@@ -319,6 +435,8 @@ pub(crate) fn render_completion_popup(
             tr!(cx, "composer.mention_searching")
         } else if is_mention {
             tr!(cx, "composer.mention_empty")
+        } else if is_skill {
+            tr!(cx, "composer.skill_empty")
         } else {
             tr!(cx, "composer.slash_empty")
         };
@@ -345,7 +463,7 @@ pub(crate) fn render_completion_popup(
                 CompletionItem::Command {
                     command,
                     is_builtin,
-                } => render_command_row(command, *is_builtin, selected, cx),
+                } => render_command_row(command, command_prefix, *is_builtin, selected, cx),
             };
 
             let mut row = div()
@@ -472,23 +590,30 @@ fn render_file_row(file_ref: &FileReference, selected: bool, cx: &App) -> AnyEle
 
 fn render_command_row(
     cmd: &SlashCommand,
+    prefix: char,
     is_builtin: bool,
     selected: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let trimmed_name = cmd.name.trim_start_matches('/');
-    let command_label = format!("/{trimmed_name}");
+    let trimmed_name = cmd.name.trim_start_matches(['/', '$']);
+    let command_label = format!("{prefix}{trimmed_name}");
+    let is_skill = !is_builtin && cmd.kind == SlashCommandKind::Skill;
+    let has_badge = is_builtin || is_skill;
 
-    let mut row = div()
+    let argument_hint = cmd
+        .argument_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    let mut name_group = div()
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .flex_1()
-        .min_w_0()
+        .gap(px(6.0))
+        .flex_shrink_0()
         .child(
             div()
-                .flex_shrink_0()
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(12.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -499,6 +624,27 @@ fn render_command_row(
                 })
                 .child(command_label),
         );
+
+    if let Some(hint) = argument_hint {
+        let hint_name = trimmed_name.to_ascii_lowercase();
+
+        name_group = name_group.child(
+            div()
+                .debug_selector(move || format!("completion-arg-hint:{hint_name}"))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(hint.to_string()),
+        );
+    }
+
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .flex_1()
+        .min_w_0()
+        .child(name_group);
 
     if !cmd.description.trim().is_empty() {
         row = row.child(
@@ -512,7 +658,7 @@ fn render_command_row(
                 .text_color(theme.fg_muted)
                 .child(cmd.description.clone()),
         );
-    } else if is_builtin {
+    } else if has_badge {
         row = row.child(div().flex_1());
     }
 
@@ -531,6 +677,24 @@ fn render_command_row(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.accent)
                 .child(tr!(cx, "composer.builtin_badge")),
+        );
+    } else if is_skill {
+        let badge_name = trimmed_name.to_ascii_lowercase();
+
+        row = row.child(
+            div()
+                .debug_selector(move || format!("completion-skill-badge:{badge_name}"))
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_control)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_secondary)
+                .child(tr!(cx, "composer.skill_badge")),
         );
     }
 
@@ -596,7 +760,10 @@ fn clamp_char_boundary(text: &str, offset: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_completion_trigger, format_mention_replacement, format_mention_token};
+    use super::{
+        CompletionTrigger, detect_completion_trigger, format_mention_replacement,
+        format_mention_token, format_skill_replacement,
+    };
 
     #[test]
     fn format_mention_token_quotes_paths_with_whitespace() {
@@ -650,5 +817,60 @@ mod tests {
         updated_newline.replace_range(range, &replacement);
 
         assert_eq!(updated_newline, "Check @src/alpha.rs\nnext");
+    }
+
+    #[test]
+    fn detect_completion_trigger_supports_inline_skill_and_ignores_numeric_currency() {
+        assert_eq!(
+            detect_completion_trigger("$rev", 4),
+            Some(CompletionTrigger::Skill {
+                range: 0..4,
+                query: "rev".to_string(),
+            })
+        );
+
+        assert_eq!(
+            detect_completion_trigger("Check @Cargo.toml with $rev", 27),
+            Some(CompletionTrigger::Skill {
+                range: 23..27,
+                query: "rev".to_string(),
+            })
+        );
+
+        assert_eq!(
+            detect_completion_trigger("Use $review-pr on @src/m", 24),
+            Some(CompletionTrigger::Mention {
+                range: 18..24,
+                query: "src/m".to_string(),
+            })
+        );
+
+        assert_eq!(detect_completion_trigger("Budget is $100", 14), None);
+        assert_eq!(detect_completion_trigger("foo$rev", 7), None);
+        assert_eq!(detect_completion_trigger("$rev ", 5), None);
+    }
+
+    #[test]
+    fn format_skill_replacement_inserts_dollar_token_and_avoids_double_space() {
+        let inline = "Run $rev";
+        let (range, replacement) = format_skill_replacement(inline, 4..8, "review-pr");
+
+        let mut updated = inline.to_string();
+
+        updated.replace_range(range, &replacement);
+
+        assert_eq!(updated, "Run $review-pr ");
+        assert!(detect_completion_trigger(&updated, updated.len()).is_none());
+
+        let merged_slash = "/rev on auth";
+        let (range, replacement) = format_skill_replacement(merged_slash, 0..4, "/review-pr");
+        let cursor_after = range.start + replacement.len();
+
+        let mut updated_slash = merged_slash.to_string();
+
+        updated_slash.replace_range(range, &replacement);
+
+        assert_eq!(updated_slash, "$review-pr on auth");
+        assert!(detect_completion_trigger(&updated_slash, cursor_after).is_none());
     }
 }

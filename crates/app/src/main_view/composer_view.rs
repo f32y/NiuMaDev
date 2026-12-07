@@ -22,7 +22,7 @@ use nmt_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
     FileReference, FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, SlashCommand, UrlPrompt, ViewSlots,
+    QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots,
 };
 use nmt_protocol::id::{ChatId, ProviderId};
 use nmt_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
@@ -56,8 +56,8 @@ use super::client_commands::{
 };
 use super::completion_popup::{
     CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
-    detect_completion_trigger, filter_merged_slash_commands, format_mention_replacement,
-    render_completion_popup,
+    detect_completion_trigger, filter_merged_slash_commands, filter_skill_commands,
+    format_mention_replacement, format_skill_replacement, render_completion_popup,
 };
 use super::prompt_cards::{
     AuthRequiredCardHandlers, QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState,
@@ -442,6 +442,9 @@ impl ComposerView {
                 let shortcut_changed = this.prefs.send_shortcut != next.send_shortcut;
                 let providers_changed = this.prefs.providers != next.providers;
 
+                let merge_skills_changed =
+                    this.prefs.codex_merge_skills_in_slash != next.codex_merge_skills_in_slash;
+
                 this.prefs = next;
 
                 if shortcut_changed {
@@ -457,6 +460,15 @@ impl ComposerView {
                 if providers_changed {
                     this.sync_cache_expiry_timer(cx);
                     this.report_height_if_changed(cx);
+                }
+
+                if merge_skills_changed
+                    && this
+                        .completion
+                        .as_ref()
+                        .is_some_and(|popup| popup.trigger.is_slash())
+                {
+                    this.refresh_completion_trigger(cx);
                 }
 
                 cx.notify();
@@ -1256,7 +1268,31 @@ impl ComposerView {
         let caps = self.client_command_capabilities();
         let descriptions = ClientCommandDescriptions::localized(cx);
 
-        merge_slash_commands(&self.session.commands, caps, &descriptions)
+        let hide_codex_skills = self.session.provider_kind == Some(ProviderKind::Codex)
+            && !self.prefs.codex_merge_skills_in_slash;
+
+        if hide_codex_skills {
+            let filtered: Vec<SlashCommand> = self
+                .session
+                .commands
+                .iter()
+                .filter(|cmd| cmd.kind != SlashCommandKind::Skill)
+                .cloned()
+                .collect();
+
+            merge_slash_commands(&filtered, caps, &descriptions)
+        } else {
+            merge_slash_commands(&self.session.commands, caps, &descriptions)
+        }
+    }
+
+    fn available_skill_commands(&self) -> Vec<SlashCommand> {
+        self.session
+            .commands
+            .iter()
+            .filter(|cmd| cmd.kind == SlashCommandKind::Skill)
+            .cloned()
+            .collect()
     }
 
     fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
@@ -1300,7 +1336,49 @@ impl ComposerView {
                 let prev_selected = self
                     .completion
                     .as_ref()
-                    .filter(|c| !c.trigger.is_mention())
+                    .filter(|c| c.trigger.is_slash())
+                    .map_or(0, |c| c.selected_index);
+
+                let mut popup = CompletionPopupState::new(trigger, matches, false);
+
+                popup.selected_index = prev_selected;
+
+                popup.clamp_selection();
+
+                self.completion = Some(popup);
+
+                self.set_input_completion_active(true, cx);
+
+                cx.notify();
+            }
+            CompletionTrigger::Skill { ref query, .. } => {
+                let skills = self.available_skill_commands();
+
+                if skills.is_empty() {
+                    self.dismiss_completion(cx);
+
+                    return;
+                }
+
+                let matches: Vec<CompletionItem> =
+                    filter_skill_commands(&skills, query, MAX_COMPLETION_ITEMS)
+                        .into_iter()
+                        .map(|command| CompletionItem::Command {
+                            command,
+                            is_builtin: false,
+                        })
+                        .collect();
+
+                if matches.is_empty() && !query.is_empty() {
+                    self.dismiss_completion(cx);
+
+                    return;
+                }
+
+                let prev_selected = self
+                    .completion
+                    .as_ref()
+                    .filter(|c| c.trigger.is_skill())
                     .map_or(0, |c| c.selected_index);
 
                 let mut popup = CompletionPopupState::new(trigger, matches, false);
@@ -1442,9 +1520,25 @@ impl ComposerView {
                 command,
                 is_builtin,
             } => {
-                let trimmed_name = command.name.trim_start_matches('/');
+                let trimmed_name = command.name.trim_start_matches(['/', '$']);
 
-                if is_builtin && is_immediate_builtin_command(trimmed_name) {
+                let use_dollar_skill = popup.trigger.is_skill()
+                    || (!is_builtin
+                        && command.kind == SlashCommandKind::Skill
+                        && self.session.provider_kind == Some(ProviderKind::Codex));
+
+                if use_dollar_skill {
+                    let current_text = self.input.read(cx).text().to_string();
+
+                    let (replace_range, replacement) =
+                        format_skill_replacement(&current_text, range, trimmed_name);
+
+                    self.suppress_next_completion_refresh = true;
+
+                    self.input.update(cx, |input, cx| {
+                        input.replace_byte_range(replace_range, &replacement, window, cx);
+                    });
+                } else if is_builtin && is_immediate_builtin_command(trimmed_name) {
                     if execute {
                         let candidate = format!("/{trimmed_name}");
 

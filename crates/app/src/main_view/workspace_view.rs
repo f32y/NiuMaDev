@@ -582,6 +582,19 @@ impl WorkspaceView {
         let store = self.store.read(cx);
         let bridge = store.bridge();
 
+        if !slots.commands.is_empty() {
+            bridge.cache_workspace_commands(
+                &chat.provider_id,
+                &chat.workspace_id,
+                slots.commands.clone(),
+            );
+        } else if !is_live
+            && let Some(cached_commands) =
+                bridge.cached_workspace_commands(&chat.provider_id, &chat.workspace_id)
+        {
+            state.commands = cached_commands;
+        }
+
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
             let discovered_models = store.provider_models(&provider.id);
 

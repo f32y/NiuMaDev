@@ -13207,3 +13207,226 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         count_before_fork + 1
     );
 }
+
+#[gpui::test]
+async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("temp data dir");
+    let project_dir = TempDir::new().expect("temp project dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("CodexSkillsWorkspace".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                Some(ProviderId::from("codex")),
+                Some("Codex Session".to_string()),
+                cx,
+            )
+            .expect("create codex chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("chat view"),
+            ws_view.composer_view().clone(),
+        )
+    });
+
+    // Inject a command with argument_hint and a Codex skill into the active chat slots.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 0,
+                to_revision: 1,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Commands(vec![
+                        SlashCommand::command("review", "Review current diff")
+                            .with_argument_hint(Some("[branch]".to_string())),
+                        SlashCommand::skill(
+                            "review-pr",
+                            "Review pull request",
+                            Some("/skills/review-pr/SKILL.md".to_string()),
+                        ),
+                    ]),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Default (`codex_merge_skills_in_slash == false`): `/` hides Codex skills and shows hints.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("completion-arg-hint:review")
+            .is_some(),
+        "argument_hint should render next to /review"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-skill-badge:review-pr")
+            .is_none(),
+        "Codex skills must stay hidden from / menu by default"
+    );
+
+    // 2. Native `$` trigger inline shows Codex skills and replaces `$rev` with `$review-pr `.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Please run $rev", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("completion-skill-badge:review-pr")
+            .is_some(),
+        "inline $ trigger should show Codex skill row with Skill badge"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.confirm_completion_for_test(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Please run $review-pr "
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_none()
+    );
+
+    // Numeric currency and unmatched env-var names must not trap Enter with a skill popup.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Budget is $100", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_none()
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Check $UNKNOWN_VAR", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_none()
+    );
+
+    // 3. Toggling `codex_merge_skills_in_slash` live updates open `/` popup and inserts `$skill `.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("completion-skill-badge:review-pr")
+            .is_none()
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.set_codex_merge_skills_in_slash(true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("completion-skill-badge:review-pr")
+            .is_some(),
+        "enabling merge toggle must immediately expose Codex skills in open / popup"
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/review-p", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()),
+        1
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.confirm_completion_for_test(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "$review-pr ",
+        "selecting a Codex skill from / menu must insert native $skill-name syntax"
+    );
+
+    // 4. Fresh prestart Codex tab in the same workspace inherits cached commands and skills.
+    let _fresh_chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                Some(ProviderId::from("codex")),
+                Some("Fresh Prestart Codex".to_string()),
+                cx,
+            )
+            .expect("create fresh codex chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("$", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("completion-skill-badge:review-pr")
+            .is_some(),
+        "fresh prestart tab must expose cached workspace skills before starting agent"
+    );
+}
