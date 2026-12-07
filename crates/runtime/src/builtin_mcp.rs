@@ -99,6 +99,7 @@ impl BuiltinMcpEndpoint {
 struct GrantStore {
     grants_by_token: HashMap<String, BuiltinMcpGrant>,
     tokens_by_chat: HashMap<ChatId, HashSet<String>>,
+    shared_tokens_by_scope: HashMap<String, String>,
     disposed: bool,
 }
 
@@ -107,6 +108,7 @@ impl GrantStore {
         Self {
             grants_by_token: HashMap::new(),
             tokens_by_chat: HashMap::new(),
+            shared_tokens_by_scope: HashMap::new(),
             disposed: false,
         }
     }
@@ -128,6 +130,33 @@ impl GrantStore {
             .insert(token);
 
         Ok(())
+    }
+
+    fn issue_shared(
+        &mut self,
+        scope_key: &str,
+        grant: BuiltinMcpGrant,
+    ) -> Result<String, RuntimeError> {
+        if self.disposed {
+            return Err(RuntimeError::internal(
+                "Built-in MCP server has been shut down",
+            ));
+        }
+
+        if let Some(existing) = self.shared_tokens_by_scope.get(scope_key).cloned() {
+            self.grants_by_token.insert(existing.clone(), grant);
+
+            return Ok(existing);
+        }
+
+        let token = generate_bearer_token()?;
+
+        self.grants_by_token.insert(token.clone(), grant);
+
+        self.shared_tokens_by_scope
+            .insert(scope_key.to_string(), token.clone());
+
+        Ok(token)
     }
 
     fn revoke_chat(&mut self, chat_id: &ChatId) {
@@ -155,6 +184,7 @@ impl GrantStore {
 
         self.grants_by_token.clear();
         self.tokens_by_chat.clear();
+        self.shared_tokens_by_scope.clear();
     }
 }
 
@@ -224,6 +254,22 @@ impl BuiltinMcpServer {
         let token = generate_bearer_token()?;
 
         self.grants.lock().issue(grant, token.clone())?;
+
+        Ok(BuiltinMcpEndpoint {
+            url: self.url.clone(),
+            port: self.port,
+            token,
+        })
+    }
+
+    /// Reuses a single grant per scope so process-pooled backends can share one MCP server patch
+    /// across concurrent chats without revoking sibling tokens when one chat closes.
+    pub fn issue_shared_grant(
+        &self,
+        scope_key: &str,
+        grant: BuiltinMcpGrant,
+    ) -> Result<BuiltinMcpEndpoint, RuntimeError> {
+        let token = self.grants.lock().issue_shared(scope_key, grant)?;
 
         Ok(BuiltinMcpEndpoint {
             url: self.url.clone(),

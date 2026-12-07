@@ -878,6 +878,15 @@ impl DshProcessPool {
         self.servers.lock().len()
     }
 
+    pub fn servers_for_provider(&self, provider_id: &ProviderId) -> Vec<Arc<DshSharedServer>> {
+        self.servers
+            .lock()
+            .iter()
+            .filter(|(key, _)| &key.provider_id == provider_id)
+            .map(|(_, srv)| Arc::clone(srv))
+            .collect()
+    }
+
     /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
     pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
         let removed: Vec<Arc<DshSharedServer>> = {

@@ -19,12 +19,13 @@ use nmt_runtime::app_runtime::{
     AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
     ResumeChatRequest,
 };
+use nmt_runtime::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
 use nmt_runtime::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
 };
 use nmt_runtime::dsh::{
-    DshBackendHandle, DshClient, DshPoolKey, DshProcessPool, DshServerConfig, DshServerConnector,
+    DshBackendHandle, DshClient, DshProcessPool, DshServerConfig, DshServerConnector,
     compute_ws_accept, parse_http_url,
 };
 use nmt_runtime::error::RuntimeError;
@@ -132,6 +133,7 @@ struct FakeDshState {
     turn_cancel_waiters: Mutex<HashMap<String, oneshot::Sender<()>>>,
     sessions: Mutex<Vec<Value>>,
     instances: Mutex<Vec<Arc<FakeDshServerInstance>>>,
+    captured_configs: Mutex<Vec<DshServerConfig>>,
 }
 
 impl FakeDshState {
@@ -153,6 +155,7 @@ impl FakeDshState {
             turn_cancel_waiters: Mutex::new(HashMap::new()),
             sessions: Mutex::new(Vec::new()),
             instances: Mutex::new(Vec::new()),
+            captured_configs: Mutex::new(Vec::new()),
         })
     }
 
@@ -170,11 +173,14 @@ struct FakeDshConnector {
 impl DshServerConnector for FakeDshConnector {
     fn connect(
         &self,
-        _config: &DshServerConfig,
+        config: &DshServerConfig,
     ) -> BoxFuture<'_, Result<DshBackendHandle, RuntimeError>> {
         let state = Arc::clone(&self.state);
+        let captured = config.clone();
 
         Box::pin(async move {
+            state.captured_configs.lock().push(captured);
+
             if !state.connect_delay.is_zero() {
                 sleep(state.connect_delay).await;
             }
@@ -1821,18 +1827,12 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
     assert!(!assistant_b.contains("Session A"));
 
     // Verify list_chats filters out subagents, plus fork and hibernate/resume.
-    let key = DshPoolKey {
-        provider_id: provider.id.clone(),
-        binary_path: "dsh".to_string(),
-        home_path: "/tmp/dsh-home".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        mcp_fingerprint: String::new(),
-    };
+    let shared = pool
+        .servers_for_provider(&provider.id)
+        .into_iter()
+        .next()
+        .expect("pooled dsh server");
 
-    let shared = pool.acquire(key, Vec::new());
     let (probe, _probe_rx) = DshClient::new(shared);
 
     probe.initialize().await.expect("probe init");
@@ -1915,18 +1915,11 @@ async fn dsh_single_chat_close_isolation_idle_teardown_and_crash_reconnect() {
         .await
         .expect("create B");
 
-    let key = DshPoolKey {
-        provider_id: provider.id.clone(),
-        binary_path: "dsh".to_string(),
-        home_path: "/tmp/dsh-idle".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        mcp_fingerprint: String::new(),
-    };
-
-    let shared_server = pool.acquire(key, Vec::new());
+    let shared_server = pool
+        .servers_for_provider(&provider.id)
+        .into_iter()
+        .next()
+        .expect("pooled dsh server");
 
     assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
     assert_eq!(shared_server.active_subscriber_count(), 2);
@@ -2320,18 +2313,12 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     );
 
     // Resuming a non-existent session returns NotFound without harming the shared server.
-    let key_a = DshPoolKey {
-        provider_id: provider_a.id.clone(),
-        binary_path: "dsh".to_string(),
-        home_path: "/tmp/dsh-home-a".to_string(),
-        allow_bypass_permissions: true,
-        extra_args: Vec::new(),
-        env_overrides: BTreeMap::new(),
-        unset_env: Vec::new(),
-        mcp_fingerprint: String::new(),
-    };
+    let shared_a = pool
+        .servers_for_provider(&provider_a.id)
+        .into_iter()
+        .next()
+        .expect("pooled dsh server A");
 
-    let shared_a = pool.acquire(key_a, Vec::new());
     let (probe, _rx) = DshClient::new(Arc::clone(&shared_a));
 
     probe.initialize().await.expect("probe init");
@@ -2351,6 +2338,174 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     runtime.shutdown().await;
 
     assert_eq!(pool.pool_size(), 0);
+}
+
+#[tokio::test]
+async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
+    let state = FakeDshState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, pool, runtime) =
+        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_dsh_provider("dsh", "/tmp/dsh-mcp", true, Vec::new());
+
+    let user_stdio = McpServerConfig {
+        id: McpServerId::from("mcp-stdio"),
+        name: "docs_stdio".to_string(),
+        scope: McpServerScope::Global,
+        workspace_id: None,
+        enabled: true,
+        transport: McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec!["server.js".to_string()],
+            env: vec![McpKeyValueEntry {
+                name: "DOCS_KEY".to_string(),
+                value: "secret-docs-token".to_string(),
+            }],
+        },
+        updated_at_ms: 1,
+    };
+
+    let chat_a = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("MCP A".to_string()),
+            mcp_servers: vec![user_stdio.clone()],
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create A");
+
+    let chat_b = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: Some("MCP B".to_string()),
+            mcp_servers: vec![user_stdio.clone()],
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create B");
+
+    assert_eq!(pool.pool_size(), 1);
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 1);
+
+    let first_cfg = state
+        .captured_configs
+        .lock()
+        .first()
+        .cloned()
+        .expect("captured first DSH server config");
+
+    assert!(!first_cfg.key.mcp_fingerprint.is_empty());
+    assert_eq!(
+        first_cfg.key.mcp_fingerprint,
+        compute_dsh_mcp_fingerprint(&first_cfg.mcp_servers)
+    );
+    assert!(
+        first_cfg
+            .mcp_servers
+            .iter()
+            .any(|srv| srv.name == HTML_RENDER_MCP_SERVER_NAME)
+    );
+    assert!(
+        first_cfg
+            .mcp_servers
+            .iter()
+            .any(|srv| srv.name == "docs_stdio")
+    );
+
+    let patch = build_dsh_patch_spec(&first_cfg.mcp_servers);
+
+    assert!(patch.yaml.contains(HTML_RENDER_MCP_SERVER_NAME));
+    assert!(patch.yaml.contains("docs_stdio"));
+    assert!(!patch.yaml.contains("secret-docs-token"));
+
+    // Closing one sibling chat keeps the shared built-in MCP token valid for remaining chats.
+    let (builtin_url, builtin_token) = first_cfg
+        .mcp_servers
+        .iter()
+        .find_map(|srv| {
+            if srv.name != HTML_RENDER_MCP_SERVER_NAME {
+                return None;
+            }
+
+            let McpTransportConfig::Http { url, headers } = &srv.transport else {
+                return None;
+            };
+
+            let token = headers
+                .iter()
+                .find(|h| h.name.eq_ignore_ascii_case("authorization"))?
+                .value
+                .strip_prefix("Bearer ")?
+                .to_string();
+
+            Some((url.clone(), token))
+        })
+        .expect("built-in HTTP MCP config");
+
+    runtime.close_chat(&chat_a.chat_id()).await;
+
+    let ping = post_mcp_loopback_request(
+        &builtin_url,
+        &builtin_token,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {} }),
+    )
+    .await
+    .expect("shared built-in MCP grant remains authorized after closing sibling chat");
+
+    assert!(ping.get("result").is_some());
+
+    // Changing user MCP servers spawns a distinct pooled DSH server with a new fingerprint.
+    let extra_http = McpServerConfig {
+        id: McpServerId::from("mcp-http"),
+        name: "metrics_http".to_string(),
+        scope: McpServerScope::Workspace,
+        workspace_id: Some(workspace_id.clone()),
+        enabled: true,
+        transport: McpTransportConfig::Http {
+            url: "http://127.0.0.1:19999/mcp".to_string(),
+            headers: Vec::new(),
+        },
+        updated_at_ms: 2,
+    };
+
+    let _chat_c = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider,
+            cwd,
+            title: Some("MCP C".to_string()),
+            mcp_servers: vec![user_stdio, extra_http],
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create C");
+
+    assert_eq!(pool.pool_size(), 2);
+    assert_eq!(state.spawn_count.load(Ordering::SeqCst), 2);
+
+    let configs = state.captured_configs.lock().clone();
+
+    assert_eq!(configs.len(), 2);
+    assert_ne!(
+        configs[0].key.mcp_fingerprint,
+        configs[1].key.mcp_fingerprint
+    );
+    assert!(
+        configs[1]
+            .mcp_servers
+            .iter()
+            .any(|srv| srv.name == "metrics_http")
+    );
+
+    assert!(chat_b.is_live());
+
+    runtime.shutdown().await;
 }
 
 async fn wait_for_permission(chat: &Arc<ActiveChat>) -> String {

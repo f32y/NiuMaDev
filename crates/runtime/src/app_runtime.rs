@@ -46,9 +46,10 @@ use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
     SharedAgentClient, UrlDecision,
 };
-use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer};
+use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
+use crate::dsh::normalize::compute_dsh_mcp_fingerprint;
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
@@ -82,6 +83,7 @@ pub struct ClientSpawnRequest {
     pub cwd: PathBuf,
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
+    pub mcp_servers: Vec<McpServerConfig>,
     pub mcp_bridge_binary: Option<String>,
 }
 
@@ -231,6 +233,8 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     Ok((client as SharedAgentClient, events_rx))
                 }
                 ProviderOptions::Dsh(opts) => {
+                    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
+
                     let key = DshPoolKey {
                         provider_id: request.provider.id.clone(),
                         binary_path: opts.binary_path.clone(),
@@ -239,10 +243,10 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
-                        mcp_fingerprint: String::new(),
+                        mcp_fingerprint,
                     };
 
-                    let server = self.dsh_pool.acquire(key, Vec::new());
+                    let server = self.dsh_pool.acquire(key, request.mcp_servers);
                     let (client, events_rx) = DshClient::new(server);
 
                     Ok((client as SharedAgentClient, events_rx))
@@ -291,6 +295,8 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     Ok(codex_models_to_discovered(&catalog.models))
                 }
                 ProviderOptions::Dsh(opts) => {
+                    let mcp_fingerprint = compute_dsh_mcp_fingerprint(&request.mcp_servers);
+
                     let key = DshPoolKey {
                         provider_id: request.provider.id.clone(),
                         binary_path: opts.binary_path.clone(),
@@ -299,10 +305,10 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                         extra_args: opts.extra_args.clone(),
                         env_overrides: request.env_overrides,
                         unset_env: request.unset_env,
-                        mcp_fingerprint: String::new(),
+                        mcp_fingerprint,
                     };
 
-                    let server = self.dsh_pool.acquire(key, Vec::new());
+                    let server = self.dsh_pool.acquire(key, request.mcp_servers);
 
                     let catalog = timeout(MODEL_DISCOVERY_TIMEOUT, server.ensure_ready())
                         .await
@@ -886,6 +892,7 @@ impl AppRuntime {
                 cwd,
                 env_overrides: effective_env.overrides,
                 unset_env: effective_env.unset_env,
+                mcp_servers: Vec::new(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await?;
@@ -1127,6 +1134,48 @@ impl AppRuntime {
             .get_transcript_page(chat_id, before_index, page_size)?)
     }
 
+    fn prepare_chat_mcp_servers(
+        &self,
+        provider: &ProviderConfig,
+        chat_id: &ChatId,
+        cwd: &str,
+        allow_html_file_read: bool,
+        user_servers: Vec<McpServerConfig>,
+    ) -> Result<Vec<McpServerConfig>, RuntimeError> {
+        let has_builtin_collision = user_servers.iter().any(|srv| {
+            srv.name
+                .trim()
+                .eq_ignore_ascii_case(HTML_RENDER_MCP_SERVER_NAME)
+        });
+
+        if has_builtin_collision {
+            return Ok(user_servers);
+        }
+
+        let grant = BuiltinMcpGrant {
+            chat_id: chat_id.clone(),
+            workspace_roots: vec![PathBuf::from(cwd)],
+            allow_file_read: allow_html_file_read,
+        };
+
+        // DSH mounts MCP servers once when launching its shared web server, so concurrent chats
+        // sharing the same workspace reuse one scoped token to keep process pooling intact.
+        let endpoint = if matches!(provider.options, ProviderOptions::Dsh(_)) {
+            let scope_key = format!("dsh:{cwd}:file_read={allow_html_file_read}");
+
+            self.mcp_server.issue_shared_grant(&scope_key, grant)?
+        } else {
+            self.mcp_server.issue_grant(grant)?
+        };
+
+        let mut merged = Vec::with_capacity(user_servers.len() + 1);
+
+        merged.push(endpoint.to_http_server_config());
+        merged.extend(user_servers);
+
+        Ok(merged)
+    }
+
     pub async fn create_chat(
         &self,
         request: CreateChatRequest,
@@ -1134,16 +1183,13 @@ impl AppRuntime {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
-        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
-            chat_id: chat_id.clone(),
-            workspace_roots: vec![PathBuf::from(&request.cwd)],
-            allow_file_read: request.allow_html_file_read,
-        })?;
-
-        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
-
-        merged_mcp.push(mcp_endpoint.to_http_server_config());
-        merged_mcp.extend(request.mcp_servers);
+        let merged_mcp = self.prepare_chat_mcp_servers(
+            &request.provider,
+            &chat_id,
+            &request.cwd,
+            request.allow_html_file_read,
+            request.mcp_servers,
+        )?;
 
         let spawned = self
             .client_factory
@@ -1152,6 +1198,7 @@ impl AppRuntime {
                 cwd: PathBuf::from(&request.cwd),
                 env_overrides,
                 unset_env,
+                mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await;
@@ -1289,16 +1336,13 @@ impl AppRuntime {
 
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
-        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
-            chat_id: request.chat_id.clone(),
-            workspace_roots: vec![PathBuf::from(&record.cwd)],
-            allow_file_read: request.allow_html_file_read,
-        })?;
-
-        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
-
-        merged_mcp.push(mcp_endpoint.to_http_server_config());
-        merged_mcp.extend(request.mcp_servers);
+        let merged_mcp = self.prepare_chat_mcp_servers(
+            &request.provider,
+            &request.chat_id,
+            &record.cwd,
+            request.allow_html_file_read,
+            request.mcp_servers,
+        )?;
 
         let (client, events_rx) = match self
             .client_factory
@@ -1307,6 +1351,7 @@ impl AppRuntime {
                 cwd: PathBuf::from(&record.cwd),
                 env_overrides,
                 unset_env,
+                mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await
@@ -1616,16 +1661,13 @@ impl AppRuntime {
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
-        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
-            chat_id: new_chat_id.clone(),
-            workspace_roots: vec![PathBuf::from(&source_record.cwd)],
-            allow_file_read: request.allow_html_file_read,
-        })?;
-
-        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
-
-        merged_mcp.push(mcp_endpoint.to_http_server_config());
-        merged_mcp.extend(request.mcp_servers);
+        let merged_mcp = self.prepare_chat_mcp_servers(
+            &request.provider,
+            &new_chat_id,
+            &source_record.cwd,
+            request.allow_html_file_read,
+            request.mcp_servers,
+        )?;
 
         let (client, events_rx) = match self
             .client_factory
@@ -1634,6 +1676,7 @@ impl AppRuntime {
                 cwd: PathBuf::from(&source_record.cwd),
                 env_overrides,
                 unset_env,
+                mcp_servers: merged_mcp.clone(),
                 mcp_bridge_binary: self.mcp_bridge_binary.clone(),
             })
             .await
@@ -1938,16 +1981,13 @@ impl AppRuntime {
             }
         };
 
-        let mcp_endpoint = self.mcp_server.issue_grant(BuiltinMcpGrant {
-            chat_id: request.chat_id.clone(),
-            workspace_roots: vec![PathBuf::from(active.cwd())],
-            allow_file_read: request.allow_html_file_read,
-        })?;
-
-        let mut merged_mcp = Vec::with_capacity(request.mcp_servers.len() + 1);
-
-        merged_mcp.push(mcp_endpoint.to_http_server_config());
-        merged_mcp.extend(request.mcp_servers);
+        let merged_mcp = self.prepare_chat_mcp_servers(
+            &request.provider,
+            &request.chat_id,
+            &active.cwd(),
+            request.allow_html_file_read,
+            request.mcp_servers,
+        )?;
 
         active
             .rewind_to_turn(request.target_turn, request.scope, merged_mcp)
