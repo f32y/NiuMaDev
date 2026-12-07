@@ -1752,15 +1752,46 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
     visual_cx.simulate_click(plus_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
+        Some(ws.id.clone()),
+        "clicking workspace plus button must open NewTabMenu"
+    );
+    assert!(
+        !store.read_with(visual_cx, |store, _| store.is_workspace_collapsed(&ws.id)),
+        "clicking workspace plus button must not collapse the workspace list"
+    );
+
+    let default_provider_id = store.read_with(visual_cx, |store, _| {
+        store
+            .default_provider_for_workspace(&ws)
+            .expect("default provider")
+            .id
+            .clone()
+    });
+
+    let provider_item_sel: &'static str = Box::leak(
+        format!("sidebar-new-tab-provider:{}", default_provider_id.as_str()).into_boxed_str(),
+    );
+
+    let provider_item_bounds = visual_cx
+        .debug_bounds(provider_item_sel)
+        .expect("default provider entry should be rendered inside NewTabMenu");
+
+    visual_cx.simulate_click(provider_item_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
     store.read_with(visual_cx, |store, _| {
         assert_eq!(
             store.chats().len(),
             chats_before + 1,
-            "clicking workspace plus button must create a new chat"
+            "selecting a provider in NewTabMenu must create a new chat"
         );
         assert!(
             !store.is_workspace_collapsed(&ws.id),
-            "clicking workspace plus button must not collapse the workspace list"
+            "creating a chat via NewTabMenu must not collapse the workspace list"
         );
     });
 
@@ -9879,6 +9910,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             cwd: ws_path,
             title: String::new(),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -10404,20 +10436,31 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     assert!(visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_none());
 
-    let chat_more_sel: &'static str =
-        Box::leak(format!("chat-row-more:{}", chat_a.chat_id.as_str()).into_boxed_str());
+    let chat_a_row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
 
-    let chat_more_bounds = visual_cx
-        .debug_bounds(chat_more_sel)
-        .expect("chat more button bounds");
+    let chat_a_row_bounds = visual_cx
+        .debug_bounds(chat_a_row_sel)
+        .expect("chat row bounds");
 
-    visual_cx.simulate_click(chat_more_bounds.center(), Modifiers::none());
+    visual_cx.simulate_mouse_down(
+        chat_a_row_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        chat_a_row_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
     visual_cx.run_until_parked();
 
     assert_eq!(
         store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
         Some(chat_b.chat_id.clone()),
-        "clicking inactive chat more button must not switch active chat"
+        "right-clicking inactive chat row must not switch active chat"
     );
 
     let rename_item = visual_cx
@@ -10589,59 +10632,60 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
     assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
 
-    // 4. Switching directly between two sidebar chat menu buttons advances open_epoch cleanly.
-    let chat_a_more_sel: &'static str =
-        Box::leak(format!("chat-row-more:{}", chat_a.chat_id.as_str()).into_boxed_str());
+    // 4. Switching directly between two sidebar menu trigger buttons advances open_epoch cleanly.
+    let ws_add_sel: &'static str =
+        Box::leak(format!("ws-add-chat:{}", ws.id.as_str()).into_boxed_str());
 
-    let chat_b_more_sel: &'static str =
-        Box::leak(format!("chat-row-more:{}", chat_b.chat_id.as_str()).into_boxed_str());
+    let ws_add_bounds = visual_cx
+        .debug_bounds(ws_add_sel)
+        .expect("workspace add-chat button bounds");
 
-    let chat_a_more = visual_cx
-        .debug_bounds(chat_a_more_sel)
-        .expect("chat A more button bounds");
-
-    let chat_b_more = visual_cx
-        .debug_bounds(chat_b_more_sel)
-        .expect("chat B more button bounds");
-
-    visual_cx.simulate_click(chat_a_more.center(), Modifiers::none());
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
-        Some(chat_a.chat_id.clone())
+        sidebar.read_with(visual_cx, |s, _| s.test_open_workspace_menu_id()),
+        Some(ws.id.clone())
     );
 
     let sidebar_epoch_a = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
 
-    visual_cx.simulate_click(chat_b_more.center(), Modifiers::none());
+    visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     assert_eq!(
-        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
-        Some(chat_b.chat_id.clone())
+        sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
+        Some(ws.id.clone())
     );
 
     let sidebar_epoch_b = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
 
     assert!(
         sidebar_epoch_b > sidebar_epoch_a,
-        "switching between chat menus must advance open_epoch for a fresh enter transition"
+        "switching between sidebar menus must advance open_epoch for a fresh enter transition"
     );
 
-    // Clicking the same chat B more button a 2nd time closes its menu.
-    visual_cx.simulate_click(chat_b_more.center(), Modifiers::none());
+    // Clicking the same workspace add-chat button a 2nd time closes its menu.
+    visual_cx.simulate_click(ws_add_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
 
-    // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel.
+    // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel,
+    //    and right-clicking another chat switches the chat context menu cleanly.
     let chat_a_row_sel: &'static str =
         Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let chat_b_row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
 
     let chat_a_row = visual_cx
         .debug_bounds(chat_a_row_sel)
         .expect("chat A row bounds");
+
+    let chat_b_row = visual_cx
+        .debug_bounds(chat_b_row_sel)
+        .expect("chat B row bounds");
 
     visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
@@ -10663,15 +10707,16 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
     assert!(rc_epoch_2 > rc_epoch_1);
 
-    let shifted = point(chat_a_row.origin.x + px(40.0), chat_a_row.center().y);
-
-    visual_cx.simulate_mouse_down(shifted, MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(shifted, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_down(chat_b_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(chat_b_row.center(), MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
 
     let rc_epoch_3 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
 
-    assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        Some(chat_b.chat_id.clone())
+    );
     assert!(rc_epoch_3 > rc_epoch_2);
 
     // 6. Status bar PopoverMenu toggles open -> closed -> open cleanly above the gear button.
@@ -13724,5 +13769,1122 @@ async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pau
         recorded_quick_search.as_deref(),
         Some("secondary-b"),
         "already-bound global shortcut must be captured as the recorded binding"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, sidebar) =
+        view.read_with(visual_cx, |v, _| (v.store().clone(), v.sidebar().clone()));
+
+    let (ws_a, ws_b, claude_id, codex_id) = store.update(visual_cx, |store, cx| {
+        let claude_id = ProviderId::from("claude");
+        let codex_id = ProviderId::from("codex");
+
+        let mut ws_a = store
+            .add_workspace(
+                "/tmp/niumaterm-ws-a".to_string(),
+                Some("Alpha".to_string()),
+                cx,
+            )
+            .expect("add ws_a");
+
+        ws_a.default_provider_id = Some(claude_id.clone());
+
+        let ws_a = store.update_workspace(ws_a, cx).expect("update ws_a");
+
+        let mut ws_b = store
+            .add_workspace(
+                "/tmp/niumaterm-ws-b".to_string(),
+                Some("Beta".to_string()),
+                cx,
+            )
+            .expect("add ws_b");
+
+        ws_b.default_provider_id = Some(codex_id.clone());
+
+        let ws_b = store.update_workspace(ws_b, cx).expect("update ws_b");
+
+        // Keep ws_b active, then create a chat in non-active ws_a with provider_id = None.
+        // Bug 9.2 regression check: ws_a must inherit ws_a's default provider (claude), not ws_b's.
+        let chat_a = store
+            .create_chat(
+                Some(ws_a.id.clone()),
+                None,
+                Some("Alpha Default".to_string()),
+                cx,
+            )
+            .expect("create chat in non-active ws_a");
+
+        assert_eq!(
+            chat_a.provider_id, claude_id,
+            "creating chat in non-active workspace must use that workspace's default provider"
+        );
+
+        (ws_a, ws_b, claude_id, codex_id)
+    });
+
+    visual_cx.run_until_parked();
+
+    // Open NewTabMenu on ws_b and pick Claude directly (overriding ws_b's Codex default).
+    let plus_b_sel: &'static str =
+        Box::leak(format!("ws-add-chat:{}", ws_b.id.as_str()).into_boxed_str());
+
+    let plus_b_bounds = visual_cx
+        .debug_bounds(plus_b_sel)
+        .expect("ws_b plus button bounds");
+
+    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_new_tab_menu_id()),
+        Some(ws_b.id.clone())
+    );
+
+    let pick_claude = visual_cx
+        .debug_bounds("sidebar-new-tab-provider:claude")
+        .expect("claude item in NewTabMenu");
+
+    visual_cx.simulate_click(pick_claude.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        let active = store.active_chat().expect("newly created chat active");
+
+        assert_eq!(active.workspace_id, ws_b.id);
+        assert_eq!(active.provider_id, claude_id);
+        assert_ne!(active.provider_id, codex_id);
+    });
+
+    assert_eq!(ws_a.default_provider_id, Some(claude_id));
+}
+
+#[gpui::test]
+async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let (ws_1, ws_2, chat_1, chat_2, chat_3) = store.update(visual_cx, |store, cx| {
+        let ws_1 = store
+            .add_workspace(
+                "/tmp/niumaterm-order-1".to_string(),
+                Some("One".to_string()),
+                cx,
+            )
+            .expect("add ws_1");
+
+        let ws_2 = store
+            .add_workspace(
+                "/tmp/niumaterm-order-2".to_string(),
+                Some("Two".to_string()),
+                cx,
+            )
+            .expect("add ws_2");
+
+        let chat_1 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("First".to_string()), cx)
+            .expect("chat_1");
+
+        let chat_2 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("Second".to_string()), cx)
+            .expect("chat_2");
+
+        let chat_3 = store
+            .create_chat(Some(ws_1.id.clone()), None, Some("Third".to_string()), cx)
+            .expect("chat_3");
+
+        // Initial order in ws_1 is newest-first: [chat_3, chat_2, chat_1].
+        store
+            .reorder_workspace(&ws_2.id, &ws_1.id, cx)
+            .expect("reorder workspaces");
+
+        store.reorder_chat_in_workspace(&ws_1.id, &chat_1.chat_id, &chat_3.chat_id, cx);
+
+        (ws_1, ws_2, chat_1, chat_2, chat_3)
+    });
+
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        let ws_ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
+
+        let ws1_chat_ids: Vec<ChatId> = store
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws_1.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(ws_ids, vec![ws_2.id.clone(), ws_1.id.clone()]);
+        assert_eq!(
+            ws1_chat_ids,
+            vec![
+                chat_1.chat_id.clone(),
+                chat_3.chat_id.clone(),
+                chat_2.chat_id.clone(),
+            ]
+        );
+    });
+
+    // Rehydrate a fresh AppStore from the same SQLite bridge and confirm both orders persist.
+    let hydrated = bridge
+        .hydrate_initial_state()
+        .expect("rehydrate shell state");
+
+    let rehydrated_store = visual_cx.update(|window, cx| {
+        use gpui::AppContext as _;
+
+        let appearance = window.appearance();
+
+        cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, appearance, cx))
+    });
+
+    rehydrated_store.read_with(visual_cx, |store, _| {
+        let ws_ids: Vec<WorkspaceId> = store.workspaces().iter().map(|w| w.id.clone()).collect();
+
+        let ws1_chat_ids: Vec<ChatId> = store
+            .chats()
+            .iter()
+            .filter(|c| c.workspace_id == ws_1.id)
+            .map(|c| c.chat_id.clone())
+            .collect();
+
+        assert_eq!(ws_ids, vec![ws_2.id.clone(), ws_1.id.clone()]);
+        assert_eq!(
+            ws1_chat_ids,
+            vec![
+                chat_1.chat_id.clone(),
+                chat_3.chat_id.clone(),
+                chat_2.chat_id.clone(),
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, sidebar, settings_dialog, project_history) =
+        view.read_with(visual_cx, |v, _| {
+            (
+                v.store().clone(),
+                v.overlays().clone(),
+                v.sidebar().clone(),
+                v.settings_dialog().clone(),
+                v.project_history().clone(),
+            )
+        });
+
+    let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumaterm-ws-menu".to_string(),
+                Some("Original Project".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Task One".to_string()), cx)
+            .expect("chat_a");
+
+        let chat_b = store
+            .create_chat(Some(ws.id.clone()), None, Some("Task Two".to_string()), cx)
+            .expect("chat_b");
+
+        (ws, chat_a, chat_b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let ws_more_sel: &'static str =
+        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+
+    // 1. Inline workspace rename via workspace context menu.
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rename_ws_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-rename")
+        .expect("workspace rename menu item");
+
+    visual_cx.simulate_click(rename_ws_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(sidebar.read_with(visual_cx, |s, _| s.is_renaming_workspace()));
+
+    let rename_input = sidebar.read_with(visual_cx, |s, _| s.rename_input().clone());
+
+    visual_cx.update(|window, cx| {
+        rename_input.update(cx, |input, cx| {
+            input.set_text("Renamed Project", window, cx);
+        });
+    });
+
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.workspaces()[0].name.clone()),
+        "Renamed Project"
+    );
+
+    // 2. Project Settings deep-link opens Settings directly on Workspaces section.
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button after rename");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let ws_settings_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-settings")
+        .expect("workspace settings menu item");
+
+    visual_cx.simulate_click(ws_settings_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+    assert!(settings_dialog.read_with(visual_cx, |d, _| d.is_workspaces_section_for_test()));
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(20));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    // 3. Hibernate All Tabs prompts confirmation when a workspace chat is busy.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&chat_a.chat_id, ChatPhase::Prompting, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button for hibernate all");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let hib_all_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-hibernate-all")
+        .expect("hibernate all menu item");
+
+    visual_cx.simulate_click(hib_all_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let confirm_hib_all = visual_cx
+        .debug_bounds("confirm-ok:confirm-hibernate-workspace-chats")
+        .expect("busy hibernate all must prompt confirmation");
+
+    visual_cx.simulate_click(confirm_hib_all.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        assert!(store.chats().iter().all(|c| c.hibernated));
+    });
+
+    // 4. Close All Tabs moves open chats out of the sidebar; Project History can reopen them.
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button for close all");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let close_all_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-close-all")
+        .expect("close all menu item");
+
+    visual_cx.simulate_click(close_all_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
+
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button for history");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let history_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-history")
+        .expect("project history menu item");
+
+    visual_cx.simulate_click(history_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_project_history_open()));
+    assert_eq!(
+        project_history.read_with(visual_cx, |h, cx| h.visible_record_count(cx)),
+        2
+    );
+
+    visual_cx.update(|window, cx| {
+        project_history.update(cx, |dialog, cx| {
+            dialog.set_query_for_test("Task Two", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        project_history.read_with(visual_cx, |h, cx| h.visible_record_count(cx)),
+        1
+    );
+
+    let reopen_sel: &'static str =
+        Box::leak(format!("project-history-open:{}", chat_b.chat_id.as_str()).into_boxed_str());
+
+    let reopen_btn = visual_cx
+        .debug_bounds(reopen_sel)
+        .expect("reopen button for closed chat in history");
+
+    visual_cx.simulate_click(reopen_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        assert_eq!(store.chats().len(), 1);
+        assert_eq!(store.active_chat_id(), Some(&chat_b.chat_id));
+    });
+}
+
+#[gpui::test]
+async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) =
+        view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+
+    let (ws, parent_chat, forked_chat) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumaterm-chat-menus".to_string(),
+                Some("Indicators".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let parent = store
+            .create_chat(Some(ws.id.clone()), None, Some("Parent".to_string()), cx)
+            .expect("parent chat");
+
+        let forked = store.fork_chat(&parent.chat_id, cx).expect("forked chat");
+
+        store.set_chat_external_update(&parent.chat_id, true, cx);
+
+        (ws, parent, forked)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Verify fork icon, external update dot, and hover archive button render,
+    //    while provider icon and three-dot more button are omitted from chat rows.
+    let provider_icon_sel: &'static str = Box::leak(
+        format!("chat-row-provider-icon:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
+    );
+
+    let more_btn_sel: &'static str =
+        Box::leak(format!("chat-row-more:{}", parent_chat.chat_id.as_str()).into_boxed_str());
+
+    let fork_icon_sel: &'static str =
+        Box::leak(format!("chat-row-fork:{}", forked_chat.chat_id.as_str()).into_boxed_str());
+
+    let ext_dot_sel: &'static str = Box::leak(
+        format!("chat-row-external-dot:{}", parent_chat.chat_id.as_str()).into_boxed_str(),
+    );
+
+    let archive_btn_sel: &'static str =
+        Box::leak(format!("chat-row-archive:{}", forked_chat.chat_id.as_str()).into_boxed_str());
+
+    assert!(visual_cx.debug_bounds(provider_icon_sel).is_none());
+    assert!(visual_cx.debug_bounds(more_btn_sel).is_none());
+    assert!(visual_cx.debug_bounds(fork_icon_sel).is_some());
+    assert!(visual_cx.debug_bounds(ext_dot_sel).is_some());
+    assert!(visual_cx.debug_bounds(archive_btn_sel).is_some());
+
+    // 2. Hibernating a busy chat via right-click context menu prompts confirmation.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&parent_chat.chat_id, ChatPhase::Prompting, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let parent_row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", parent_chat.chat_id.as_str()).into_boxed_str());
+
+    let parent_row = visual_cx
+        .debug_bounds(parent_row_sel)
+        .expect("parent chat row");
+
+    visual_cx.simulate_mouse_down(parent_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let hib_item = visual_cx
+        .debug_bounds("sidebar-chat-menu-hibernate")
+        .expect("hibernate chat menu item");
+
+    visual_cx.simulate_click(hib_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let confirm_hib = visual_cx
+        .debug_bounds("confirm-ok:confirm-hibernate-chat")
+        .expect("busy chat hibernate must require confirmation");
+
+    visual_cx.simulate_click(confirm_hib.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == parent_chat.chat_id)
+            .expect("parent exists")
+            .hibernated
+    }));
+
+    // 3. Hover Archive button removes the forked chat from open tabs while keeping it in history.
+    let archive_btn = visual_cx
+        .debug_bounds(archive_btn_sel)
+        .expect("forked chat archive hover button");
+
+    visual_cx.simulate_click(archive_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        assert!(
+            !store
+                .chats()
+                .iter()
+                .any(|c| c.chat_id == forked_chat.chat_id)
+        );
+
+        let history = store
+            .bridge()
+            .list_workspace_history_chats(&ws.id)
+            .expect("history records");
+
+        let archived = history
+            .iter()
+            .find(|r| r.chat_id == forked_chat.chat_id)
+            .expect("archived record still persisted");
+
+        assert_eq!(archived.lifecycle, ChatLifecycle::Archived);
+    });
+
+    // 4. Right-click Close Tab respects confirm_before_close_tab preference when enabled.
+    store.update(visual_cx, |store, cx| {
+        store.set_confirm_before_close_tab(true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let parent_row = visual_cx
+        .debug_bounds(parent_row_sel)
+        .expect("parent chat row for close tab");
+
+    visual_cx.simulate_mouse_down(parent_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(parent_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let close_item = visual_cx
+        .debug_bounds("sidebar-chat-menu-close")
+        .expect("close tab context menu item");
+
+    visual_cx.simulate_click(close_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+
+    let confirm_close = visual_cx
+        .debug_bounds("confirm-ok:confirm-close-chat")
+        .expect("close tab confirm button");
+
+    visual_cx.simulate_click(confirm_close.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.chats().is_empty()));
+}
+
+#[gpui::test]
+async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_background_warmup(
+    cx: &mut TestAppContext,
+) {
+    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::sync::Notify;
+
+    init_test_app(cx);
+
+    // Part 1: Hibernated flag persists in SQLite `sessions.hibernated` across restart,
+    // and the Hibernated card's Close Tab button honors `confirm_before_close_tab`.
+    let persist_dir = TempDir::new().expect("persist data dir");
+
+    let (ws_id, chat_a_id) = {
+        let bridge =
+            RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("open persistent db");
+
+        let (view, visual_cx) = cx.add_window_view(|window, cx| {
+            MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+        });
+
+        visual_cx.run_until_parked();
+
+        let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+        let (ws, chat_a) = store.update(visual_cx, |s, cx| {
+            let ws = s
+                .add_workspace(
+                    "/tmp/niumaterm-hib-persist".to_string(),
+                    Some("PersistWs".to_string()),
+                    cx,
+                )
+                .expect("add workspace");
+
+            let chat_a = s
+                .create_chat(Some(ws.id.clone()), None, Some("Sleeping".to_string()), cx)
+                .expect("create chat a");
+
+            let _chat_b = s
+                .create_chat(Some(ws.id.clone()), None, Some("Awake".to_string()), cx)
+                .expect("create chat b");
+
+            s.select_chat(&chat_a.chat_id, cx);
+            s.hibernate_chat(&chat_a.chat_id, cx);
+
+            (ws, chat_a)
+        });
+
+        visual_cx.run_until_parked();
+
+        assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
+        assert!(visual_cx.debug_bounds("hibernated-resume-btn").is_some());
+        assert!(visual_cx.debug_bounds("hibernated-close-btn").is_some());
+
+        (ws.id, chat_a.chat_id)
+    };
+
+    // Reopen from the same SQLite directory to simulate an app restart.
+    {
+        let reopened =
+            RuntimeBridge::open_at(persist_dir.path().to_path_buf()).expect("reopen persistent db");
+
+        let (view, visual_cx) = cx.add_window_view(|window, cx| {
+            MainView::new_with_bridge(Instant::now(), reopened, window, cx)
+        });
+
+        visual_cx.run_until_parked();
+
+        let (store, overlays) =
+            view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+
+        store.read_with(visual_cx, |s, _| {
+            let active = s.active_chat().expect("restored active chat");
+
+            assert_eq!(active.chat_id, chat_a_id);
+            assert!(
+                active.hibernated,
+                "hibernated flag must survive restart via sessions table"
+            );
+            assert!(!s.background_views().contains(&chat_a_id));
+        });
+
+        assert!(
+            visual_cx.debug_bounds("hibernated-chat-card").is_some(),
+            "reopened hibernated chat must render hibernated card"
+        );
+
+        // Close Tab button respects confirm_before_close_tab.
+        store.update(visual_cx, |s, cx| {
+            s.set_confirm_before_close_tab(true, cx);
+        });
+
+        visual_cx.run_until_parked();
+
+        let close_btn = visual_cx
+            .debug_bounds("hibernated-close-btn")
+            .expect("hibernated close tab button");
+
+        visual_cx.simulate_click(close_btn.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+
+        assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+
+        let confirm_close = visual_cx
+            .debug_bounds("confirm-ok:confirm-close-chat")
+            .expect("confirm close tab button");
+
+        visual_cx.simulate_click(confirm_close.center(), Modifiers::none());
+        visual_cx.run_until_parked();
+
+        store.read_with(visual_cx, |s, _| {
+            assert!(!s.chats().iter().any(|c| c.chat_id == chat_a_id));
+
+            let history = s
+                .bridge()
+                .list_workspace_history_chats(&ws_id)
+                .expect("history records");
+
+            let closed = history
+                .iter()
+                .find(|r| r.chat_id == chat_a_id)
+                .expect("closed chat preserved in history");
+
+            assert_eq!(closed.lifecycle, ChatLifecycle::Closed);
+            assert!(!closed.hibernated);
+        });
+    }
+
+    // Part 2: Resuming immediately loads persisted messages, kicks off background harness startup
+    // without a resuming spinner, and sending while starting shows `Starting` while reusing the
+    // single in-flight harness startup.
+    struct PausedWarmClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        startup_barrier: Option<Arc<Notify>>,
+        paused_in_init: Option<Arc<AtomicBool>>,
+    }
+
+    impl AgentClient for PausedWarmClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            let startup_barrier = self.startup_barrier.clone();
+            let paused_in_init = self.paused_in_init.clone();
+
+            Box::pin(async move {
+                if let Some(entered) = paused_in_init {
+                    entered.store(true, Ordering::SeqCst);
+                }
+
+                if let Some(notify) = startup_barrier {
+                    notify.notified().await;
+                }
+
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities {
+                        supports_resume: true,
+                        ..ClientCapabilities::default()
+                    },
+                    agent_name: Some("Warm Test".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-warm-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Echo: {}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct PausedWarmFactory {
+        spawn_count: Arc<AtomicUsize>,
+        pause_next: Arc<AtomicBool>,
+        startup_barrier: Arc<Notify>,
+        paused_in_init: Arc<AtomicBool>,
+    }
+
+    impl AgentClientFactory for PausedWarmFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+
+            let should_pause = self.pause_next.load(Ordering::SeqCst);
+            let startup_barrier = should_pause.then(|| Arc::clone(&self.startup_barrier));
+            let paused_in_init = should_pause.then(|| Arc::clone(&self.paused_in_init));
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(PausedWarmClient {
+                    events_tx: tx,
+                    startup_barrier,
+                    paused_in_init,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    let data_dir = TempDir::new().expect("warm data dir");
+    let ws_dir = TempDir::new().expect("warm ws dir");
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let pause_next = Arc::new(AtomicBool::new(false));
+    let startup_barrier = Arc::new(Notify::new());
+    let paused_in_init = Arc::new(AtomicBool::new(false));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(PausedWarmFactory {
+        spawn_count: Arc::clone(&spawn_count),
+        pause_next: Arc::clone(&pause_next),
+        startup_barrier: Arc::clone(&startup_barrier),
+        paused_in_init: Arc::clone(&paused_in_init),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("warm bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let runtime = bridge.runtime().expect("runtime started");
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("WarmWs".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(ProviderId::from("codex")),
+            Some("Warm Resume".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    // Complete turn 1 so we have persisted messages to verify upon resume.
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("First turn before sleep", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let has_reply = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|pane| pane.read(cx).items().len() >= 2)
+        });
+
+        if has_reply {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    // Hibernate and verify ActiveChat is evicted from AppRuntime memory.
+    store.update(visual_cx, |s, cx| {
+        s.hibernate_chat(&chat.chat_id, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if runtime.get_active_chat(&chat.chat_id).is_none() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        runtime.get_active_chat(&chat.chat_id).is_none(),
+        "hibernating must evict ActiveChat from AppRuntime"
+    );
+    assert!(visual_cx.debug_bounds("hibernated-chat-card").is_some());
+
+    // Pause the next harness spawn so we can observe immediate message hydration and
+    // concurrent prompt submission while background warm-up is still in flight.
+    pause_next.store(true, Ordering::SeqCst);
+
+    let resume_btn = visual_cx
+        .debug_bounds("hibernated-resume-btn")
+        .expect("hibernated resume button");
+
+    visual_cx.simulate_click(resume_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Immediately after clicking Resume (while harness initialize is still blocked):
+    // 1. Hibernated card is gone (no resuming spinner).
+    // 2. Persisted turn 1 messages are already loaded in ChatView.
+    assert!(visual_cx.debug_bounds("hibernated-chat-card").is_none());
+
+    let loaded_count = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("chat view mounted immediately")
+            .read(cx)
+            .items()
+            .len()
+    });
+
+    assert!(
+        loaded_count >= 2,
+        "resumed chat must immediately load persisted messages, got {loaded_count}"
+    );
+
+    // Wait for background warm-up to enter initialize().
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if paused_in_init.load(Ordering::SeqCst) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        paused_in_init.load(Ordering::SeqCst),
+        "resuming must start the harness in the background"
+    );
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Send a prompt while background warm-up is still blocked -> shows Starting just like a new tab.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Second turn while warming", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let phase_while_starting =
+        store.read_with(visual_cx, |s, _| s.active_chat().map(|entry| entry.phase));
+
+    assert_eq!(
+        phase_while_starting,
+        Some(ChatPhase::Starting),
+        "sending while resumed harness is still starting must enter Starting phase"
+    );
+
+    // Release the background startup barrier -> turn 2 finishes using the SAME warmed harness.
+    startup_barrier.notify_waiters();
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let has_turn_2_reply = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|pane| pane.read(cx).items().len() >= 4)
+        });
+
+        if has_turn_2_reply {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert_eq!(
+        spawn_count.load(Ordering::SeqCst),
+        2,
+        "sending while background warm-up is in flight must reuse the single starting harness"
+    );
+
+    let final_items = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view")
+            .read(cx)
+            .items()
+            .len()
+    });
+
+    assert!(
+        final_items >= 4,
+        "turn 2 must complete after background harness finishes starting, got {final_items}"
     );
 }

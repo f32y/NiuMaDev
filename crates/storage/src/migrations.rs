@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 13;
+pub const CURRENT_SCHEMA_VERSION: i32 = 14;
 
 const REQUIRED_FORK_COLUMNS: &[&str] = &[
     "session_kind",
@@ -39,6 +39,7 @@ struct SchemaInspection {
     has_provider_models_col: bool,
     has_provider_cache_ttl_col: bool,
     has_session_provider_cols: bool,
+    has_session_hibernated_col: bool,
 }
 
 fn has_table(conn: &Connection, table_name: &str) -> Result<bool, StorageError> {
@@ -124,6 +125,8 @@ fn inspect_schema(conn: &Connection) -> Result<SchemaInspection, StorageError> {
         && session_cols.contains("provider_id")
         && session_cols.contains("driver");
 
+    let has_session_hibernated_col = has_sessions_table && session_cols.contains("hibernated");
+
     Ok(SchemaInspection {
         current_version,
         has_workspaces_table,
@@ -149,6 +152,7 @@ fn inspect_schema(conn: &Connection) -> Result<SchemaInspection, StorageError> {
         has_provider_models_col,
         has_provider_cache_ttl_col,
         has_session_provider_cols,
+        has_session_hibernated_col,
     })
 }
 
@@ -168,6 +172,7 @@ fn is_schema_complete(schema: &SchemaInspection) -> bool {
         && schema.has_provider_model_cache_table
         && schema.has_provider_secrets_table
         && schema.has_session_provider_cols
+        && schema.has_session_hibernated_col
         && schema.has_repo_script_trust_table
         && schema.has_remote_host_config_table
         && schema.has_remote_paired_devices_table
@@ -237,6 +242,7 @@ fn migrate_to_v1(conn: &Connection, schema: &mut SchemaInspection) -> Result<(),
           cwd TEXT NOT NULL,
           title TEXT NOT NULL DEFAULT '',
           lifecycle TEXT NOT NULL DEFAULT 'open',
+          hibernated INTEGER NOT NULL DEFAULT 0,
           session_kind TEXT NOT NULL DEFAULT 'main',
           parent_session_id TEXT,
           forked_from_turn INTEGER,
@@ -304,6 +310,7 @@ fn migrate_to_v1(conn: &Connection, schema: &mut SchemaInspection) -> Result<(),
 
     schema.session_cols.insert("provider_id".to_string());
     schema.session_cols.insert("driver".to_string());
+    schema.session_cols.insert("hibernated".to_string());
     schema.workspace_cols.insert("trust_policy".to_string());
 
     schema
@@ -804,6 +811,24 @@ fn migrate_to_v13(conn: &Connection, schema: &mut SchemaInspection) -> Result<()
     Ok(())
 }
 
+fn migrate_to_v14(conn: &Connection, schema: &mut SchemaInspection) -> Result<(), StorageError> {
+    if schema.current_version >= 14 && schema.has_session_hibernated_col {
+        return Ok(());
+    }
+
+    if !schema.session_cols.contains("hibernated") {
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN hibernated INTEGER NOT NULL DEFAULT 0",
+        )?;
+
+        schema.session_cols.insert("hibernated".to_string());
+    }
+
+    schema.has_session_hibernated_col = true;
+
+    Ok(())
+}
+
 fn apply_pending_migrations(
     conn: &Connection,
     schema: &mut SchemaInspection,
@@ -821,6 +846,7 @@ fn apply_pending_migrations(
     migrate_to_v11(conn, schema)?;
     migrate_to_v12(conn, schema)?;
     migrate_to_v13(conn, schema)?;
+    migrate_to_v14(conn, schema)?;
 
     if schema.current_version < CURRENT_SCHEMA_VERSION {
         conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION}"))?;

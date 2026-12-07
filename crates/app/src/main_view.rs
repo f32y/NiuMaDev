@@ -6,6 +6,7 @@ mod client_commands;
 mod completion_popup;
 mod composer_view;
 mod content_view;
+mod project_history_dialog;
 mod prompt_cards;
 mod quick_search_dialog;
 mod resume_session_dialog;
@@ -49,6 +50,7 @@ use nmt_ui::{
 
 use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
+use self::project_history_dialog::ProjectHistoryDialog;
 use self::quick_search_dialog::QuickSearchDialog;
 use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
@@ -79,6 +81,30 @@ enum ConfirmTarget {
         workspace_id: WorkspaceId,
         name: String,
     },
+    HibernateChat {
+        chat_id: ChatId,
+        title: String,
+    },
+    ArchiveChat {
+        chat_id: ChatId,
+        title: String,
+    },
+    CloseChat {
+        chat_id: ChatId,
+        title: String,
+        is_busy: bool,
+    },
+    HibernateWorkspaceChats {
+        workspace_id: WorkspaceId,
+        name: String,
+        busy_count: usize,
+    },
+    CloseWorkspaceTabs {
+        workspace_id: WorkspaceId,
+        name: String,
+        tab_count: usize,
+        busy_count: usize,
+    },
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -107,8 +133,10 @@ pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
     quick_search: AnimatedPresence<()>,
     resume_session: AnimatedPresence<WorkspaceId>,
+    project_history: AnimatedPresence<WorkspaceId>,
     settings: AnimatedPresence<()>,
     settings_provider_request: Option<(u64, ProviderId)>,
+    settings_workspace_request: Option<(u64, WorkspaceId)>,
     settings_request_seq: u64,
     image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<ConfirmTarget>,
@@ -124,8 +152,10 @@ impl ShellOverlayState {
             add_workspace: AnimatedPresence::closed(),
             quick_search: AnimatedPresence::closed(),
             resume_session: AnimatedPresence::closed(),
+            project_history: AnimatedPresence::closed(),
             settings: AnimatedPresence::closed(),
             settings_provider_request: None,
+            settings_workspace_request: None,
             settings_request_seq: 0,
             image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
@@ -150,8 +180,20 @@ impl ShellOverlayState {
         self.resume_session.current().map(|(ws_id, _)| ws_id)
     }
 
+    pub fn is_project_history_open(&self) -> bool {
+        self.project_history.is_open()
+    }
+
+    pub fn project_history_workspace_id(&self) -> Option<&WorkspaceId> {
+        self.project_history.current().map(|(ws_id, _)| ws_id)
+    }
+
     pub fn is_settings_open(&self) -> bool {
         self.settings.is_open()
+    }
+
+    pub fn is_confirm_open(&self) -> bool {
+        self.confirm_delete.is_open()
     }
 
     pub fn settings_provider_request(&self) -> Option<(u64, &ProviderId)> {
@@ -160,8 +202,10 @@ impl ShellOverlayState {
             .map(|(seq, id)| (*seq, id))
     }
 
-    pub fn is_confirm_open(&self) -> bool {
-        self.confirm_delete.is_open()
+    pub fn settings_workspace_request(&self) -> Option<(u64, &WorkspaceId)> {
+        self.settings_workspace_request
+            .as_ref()
+            .map(|(seq, id)| (*seq, id))
     }
 
     pub fn is_image_lightbox_open(&self) -> bool {
@@ -171,6 +215,8 @@ impl ShellOverlayState {
     pub fn has_blocking_modal(&self) -> bool {
         self.add_workspace.is_open()
             || self.quick_search.is_open()
+            || self.resume_session.is_open()
+            || self.project_history.is_open()
             || self.settings.is_open()
             || self.image_lightbox.is_open()
             || self.confirm_delete.is_open()
@@ -197,6 +243,7 @@ impl ShellOverlayState {
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
@@ -206,6 +253,7 @@ impl ShellOverlayState {
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
@@ -215,16 +263,28 @@ impl ShellOverlayState {
     pub fn open_resume_session(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.resume_session.open(workspace_id, cx);
     }
 
+    pub fn open_project_history(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.project_history.open(workspace_id, cx);
+    }
+
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.settings.open((), cx);
@@ -234,6 +294,7 @@ impl ShellOverlayState {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -243,10 +304,25 @@ impl ShellOverlayState {
         self.settings.open((), cx);
     }
 
+    pub fn open_workspace_settings(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+
+        self.settings_request_seq = self.settings_request_seq.saturating_add(1);
+        self.settings_workspace_request = Some((self.settings_request_seq, workspace_id));
+
+        self.settings.open((), cx);
+    }
+
     pub fn open_image_lightbox(&mut self, request: ImageLightboxRequest, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -262,6 +338,7 @@ impl ShellOverlayState {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -296,6 +373,89 @@ impl ShellOverlayState {
 
         self.confirm_delete
             .open(ConfirmTarget::DeleteWorkspace { workspace_id, name }, cx);
+    }
+
+    pub fn confirm_hibernate_chat(
+        &mut self,
+        chat_id: ChatId,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_delete
+            .open(ConfirmTarget::HibernateChat { chat_id, title }, cx);
+    }
+
+    pub fn confirm_archive_chat(&mut self, chat_id: ChatId, title: String, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_delete
+            .open(ConfirmTarget::ArchiveChat { chat_id, title }, cx);
+    }
+
+    pub fn confirm_close_chat(
+        &mut self,
+        chat_id: ChatId,
+        title: String,
+        is_busy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_delete.open(
+            ConfirmTarget::CloseChat {
+                chat_id,
+                title,
+                is_busy,
+            },
+            cx,
+        );
+    }
+
+    pub fn confirm_hibernate_workspace_chats(
+        &mut self,
+        workspace_id: WorkspaceId,
+        name: String,
+        busy_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_delete.open(
+            ConfirmTarget::HibernateWorkspaceChats {
+                workspace_id,
+                name,
+                busy_count,
+            },
+            cx,
+        );
+    }
+
+    pub fn confirm_close_workspace_tabs(
+        &mut self,
+        workspace_id: WorkspaceId,
+        name: String,
+        tab_count: usize,
+        busy_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_delete.open(
+            ConfirmTarget::CloseWorkspaceTabs {
+                workspace_id,
+                name,
+                tab_count,
+                busy_count,
+            },
+            cx,
+        );
     }
 
     pub fn confirm_fork_turn(
@@ -436,6 +596,12 @@ impl ShellOverlayState {
             cx,
         );
 
+        self.project_history.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.project_history,
+            cx,
+        );
+
         self.settings.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.settings,
@@ -480,6 +646,7 @@ pub struct MainView {
     preview_view: Entity<ContentView>,
     quick_search: Entity<QuickSearchDialog>,
     resume_session: Entity<ResumeSessionDialog>,
+    project_history: Entity<ProjectHistoryDialog>,
     settings_dialog: Entity<SettingsDialog>,
     image_lightbox: Entity<ImageLightboxView>,
     ws_path_input: Entity<TextInputView>,
@@ -487,6 +654,7 @@ pub struct MainView {
     add_workspace_was_open: bool,
     quick_search_was_open: bool,
     resume_session_was_open: bool,
+    project_history_was_open: bool,
     settings_was_open: bool,
     image_lightbox_was_open: bool,
     image_lightbox_was_mounted: bool,
@@ -546,6 +714,9 @@ impl MainView {
         let resume_session =
             cx.new(|cx| ResumeSessionDialog::new(store.clone(), overlays.clone(), cx));
 
+        let project_history =
+            cx.new(|cx| ProjectHistoryDialog::new(store.clone(), overlays.clone(), cx));
+
         let settings_dialog =
             cx.new(|cx| SettingsDialog::new(started_at, store.clone(), overlays.clone(), cx));
 
@@ -588,6 +759,8 @@ impl MainView {
                 search_open,
                 resume_open,
                 resume_ws,
+                history_open,
+                history_ws_id,
                 settings_open,
                 lightbox_open,
                 lightbox_mounted,
@@ -600,6 +773,8 @@ impl MainView {
                     state.is_quick_search_open(),
                     state.is_resume_session_open(),
                     state.resume_session_workspace_id().cloned(),
+                    state.is_project_history_open(),
+                    state.project_history_workspace_id().cloned(),
                     state.is_settings_open(),
                     state.is_image_lightbox_open(),
                     state.is_image_lightbox_mounted(),
@@ -625,6 +800,15 @@ impl MainView {
             {
                 this.resume_session.update(cx, |dialog, cx| {
                     dialog.open_and_focus(workspace_id, window, cx);
+                });
+            }
+
+            if history_open
+                && !this.project_history_was_open
+                && let Some(ws_id) = history_ws_id
+            {
+                this.project_history.update(cx, |dialog, cx| {
+                    dialog.reset_and_focus(ws_id, window, cx);
                 });
             }
 
@@ -659,11 +843,16 @@ impl MainView {
             let any_was_open = this.add_workspace_was_open
                 || this.quick_search_was_open
                 || this.resume_session_was_open
+                || this.project_history_was_open
                 || this.settings_was_open
                 || this.image_lightbox_was_open;
 
-            let any_is_open =
-                add_ws_open || search_open || resume_open || settings_open || lightbox_open;
+            let any_is_open = add_ws_open
+                || search_open
+                || resume_open
+                || history_open
+                || settings_open
+                || lightbox_open;
 
             if any_was_open && !any_is_open {
                 window.focus(&this.focus_handle, cx);
@@ -672,6 +861,7 @@ impl MainView {
             this.add_workspace_was_open = add_ws_open;
             this.quick_search_was_open = search_open;
             this.resume_session_was_open = resume_open;
+            this.project_history_was_open = history_open;
             this.settings_was_open = settings_open;
             this.image_lightbox_was_open = lightbox_open;
             this.image_lightbox_was_mounted = lightbox_mounted;
@@ -821,6 +1011,7 @@ impl MainView {
             preview_view,
             quick_search,
             resume_session,
+            project_history,
             settings_dialog,
             image_lightbox,
             ws_path_input,
@@ -828,6 +1019,7 @@ impl MainView {
             add_workspace_was_open: false,
             quick_search_was_open: false,
             resume_session_was_open: false,
+            project_history_was_open: false,
             settings_was_open: false,
             image_lightbox_was_open: false,
             image_lightbox_was_mounted: false,
@@ -915,6 +1107,11 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn resume_session_dialog(&self) -> &Entity<ResumeSessionDialog> {
         &self.resume_session
+    }
+
+    #[cfg(test)]
+    pub(crate) fn project_history(&self) -> &Entity<ProjectHistoryDialog> {
+        &self.project_history
     }
 
     #[cfg(test)]
@@ -1042,6 +1239,7 @@ impl MainView {
         let toasts = overlays_ref.toasts.clone();
         let quick_search_mounted = overlays_ref.quick_search.is_mounted();
         let resume_session_mounted = overlays_ref.resume_session.is_mounted();
+        let project_history_mounted = overlays_ref.project_history.is_mounted();
         let settings_mounted = overlays_ref.settings.is_mounted();
         let lightbox_mounted = overlays_ref.image_lightbox.is_mounted();
         let add_workspace = overlays_ref.add_workspace.current().map(|(_, open)| open);
@@ -1057,6 +1255,8 @@ impl MainView {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
         } else if resume_session_mounted {
             host = host.mount(OverlayLayer::Dialog, self.resume_session.clone());
+        } else if project_history_mounted {
+            host = host.mount(OverlayLayer::Dialog, self.project_history.clone());
         } else if settings_mounted {
             host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
         } else if lightbox_mounted {
@@ -1229,6 +1429,246 @@ impl MainView {
                                     Some(SharedString::from(err.to_string())),
                                     cx,
                                 );
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::HibernateChat { chat_id, title } => {
+                    let store_hib = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-hibernate-chat",
+                        tr!(cx, "confirm.hibernate_chat_title"),
+                        tr!(cx, "confirm.hibernate_chat_message", title = title),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.hibernate_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(true)
+                    .on_confirm(move |_window, cx| {
+                        store_hib.update(cx, |store, cx| {
+                            store.hibernate_chat(&chat_id, cx);
+                        });
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::ArchiveChat { chat_id, title } => {
+                    let store_arch = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-archive-chat",
+                        tr!(cx, "confirm.archive_chat_title"),
+                        tr!(cx, "confirm.archive_chat_message", title = title),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.archive_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(true)
+                    .on_confirm(move |_window, cx| {
+                        let result =
+                            store_arch.update(cx, |store, cx| store.archive_chat(&chat_id, cx));
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+
+                            match result {
+                                Ok(()) => {
+                                    overlays.push_toast(
+                                        ToastTone::Success,
+                                        tr!(cx, "chat.archived_toast"),
+                                        None,
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Archive failed",
+                                        Some(SharedString::from(err.to_string())),
+                                        cx,
+                                    );
+                                }
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::CloseChat {
+                    chat_id,
+                    title,
+                    is_busy,
+                } => {
+                    let store_close = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let message = if is_busy {
+                        tr!(cx, "confirm.close_chat_busy_message", title = title)
+                    } else {
+                        tr!(cx, "confirm.close_chat_message", title = title)
+                    };
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-close-chat",
+                        tr!(cx, "confirm.close_chat_title"),
+                        message,
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.close_tab_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(is_busy)
+                    .on_confirm(move |_window, cx| {
+                        let result =
+                            store_close.update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+
+                            if let Err(err) = result {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Close failed",
+                                    Some(SharedString::from(err.to_string())),
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::HibernateWorkspaceChats {
+                    workspace_id,
+                    name,
+                    busy_count,
+                } => {
+                    let store_hib = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-hibernate-workspace-chats",
+                        tr!(cx, "confirm.hibernate_all_title", name = name),
+                        tr!(cx, "confirm.hibernate_all_busy_message", count = busy_count),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.hibernate_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(true)
+                    .on_confirm(move |_window, cx| {
+                        let count = store_hib.update(cx, |store, cx| {
+                            store.hibernate_workspace_chats(&workspace_id, cx)
+                        });
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+
+                            if count > 0 {
+                                overlays.push_toast(
+                                    ToastTone::Success,
+                                    tr!(cx, "workspace.hibernated_all_toast", count = count),
+                                    None,
+                                    cx,
+                                );
+                            }
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::CloseWorkspaceTabs {
+                    workspace_id,
+                    name,
+                    tab_count,
+                    busy_count,
+                } => {
+                    let store_close = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let message = if busy_count > 0 {
+                        tr!(
+                            cx,
+                            "confirm.close_all_busy_message",
+                            count = tab_count,
+                            busy = busy_count
+                        )
+                    } else {
+                        tr!(cx, "confirm.close_all_message", count = tab_count)
+                    };
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-close-workspace-tabs",
+                        tr!(cx, "confirm.close_all_title", name = name),
+                        message,
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.close_all_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .destructive(busy_count > 0)
+                    .on_confirm(move |_window, cx| {
+                        let result = store_close.update(cx, |store, cx| {
+                            store.close_workspace_tabs(&workspace_id, cx)
+                        });
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+
+                            match result {
+                                Ok(count) if count > 0 => {
+                                    overlays.push_toast(
+                                        ToastTone::Success,
+                                        tr!(cx, "workspace.closed_all_toast", count = count),
+                                        None,
+                                        cx,
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Close failed",
+                                        Some(SharedString::from(err.to_string())),
+                                        cx,
+                                    );
+                                }
                             }
                         });
                     })

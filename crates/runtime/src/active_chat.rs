@@ -1572,13 +1572,6 @@ impl ActiveChat {
         self.core.lock().publisher.items().len()
     }
 
-    pub fn set_title(&self, title: String) {
-        let mut core = self.core.lock();
-
-        core.publisher.replace_slot(ViewSlotPatch::Title(title));
-        core.publisher.flush();
-    }
-
     /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
     pub async fn hibernate(&self) {
         self.teardown_client(ChatPhase::Idle, false, true).await;
@@ -2500,6 +2493,15 @@ impl ActiveChat {
         }
     }
 
+    pub fn set_title(&self, title: String) {
+        let mut core = self.core.lock();
+
+        if core.publisher.slots().title != title {
+            core.publisher.replace_slot(ViewSlotPatch::Title(title));
+            core.publisher.flush();
+        }
+    }
+
     pub fn checkpoint_to_storage(&self) {
         let (chat_id, items, title, usage, plan, turn_checkpoints, last_turn_metrics) = {
             let core = self.core.lock();
@@ -3180,6 +3182,7 @@ mod tests {
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Drain test".to_string(),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -3606,6 +3609,7 @@ mod tests {
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Inline images".to_string(),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -3874,6 +3878,7 @@ mod tests {
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Activity test".to_string(),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,

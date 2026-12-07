@@ -152,6 +152,14 @@ impl WorkspacesSettingsPanel {
         false
     }
 
+    pub(crate) fn select_workspace_by_id(
+        &mut self,
+        workspace_id: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_workspace(workspace_id, cx);
+    }
+
     #[cfg(test)]
     pub(crate) fn select_workspace_for_test(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         self.select_workspace(id, cx);

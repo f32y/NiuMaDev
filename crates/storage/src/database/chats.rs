@@ -12,7 +12,7 @@ use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 
 const CHAT_SELECT_COLUMNS: &str = "session_id, workspace_id, provider_id, driver, harness_id,
-  external_session_id, cwd, title, lifecycle,
+  external_session_id, cwd, title, lifecycle, hibernated,
   session_kind, parent_session_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
   tab_order, last_mode_id, last_model_id, last_thought_level,
   usage_used_tokens, usage_window_tokens, plan_json, harness_meta_json,
@@ -35,22 +35,23 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     let cwd: String = row.get(6)?;
     let title: String = row.get(7)?;
     let lifecycle: String = row.get(8)?;
-    let chat_kind: Option<String> = row.get(9)?;
-    let parent_chat_id: Option<String> = row.get(10)?;
-    let forked_from_turn: Option<i64> = row.get(11)?;
-    let forked_from_item_id: Option<String> = row.get(12)?;
-    let pending_handoff_text: Option<String> = row.get(13)?;
-    let tab_order: i64 = row.get(14)?;
-    let last_mode_id: Option<String> = row.get(15)?;
-    let last_model_id: Option<String> = row.get(16)?;
-    let last_thought_level: Option<String> = row.get(17)?;
-    let usage_used: Option<i64> = row.get(18)?;
-    let usage_window: Option<i64> = row.get(19)?;
-    let plan_json: Option<String> = row.get(20)?;
-    let backend_meta_json: String = row.get(21)?;
-    let created_at_ms: i64 = row.get(22)?;
-    let updated_at_ms: i64 = row.get(23)?;
-    let archived_at_ms: Option<i64> = row.get(24)?;
+    let hibernated: i64 = row.get(9)?;
+    let chat_kind: Option<String> = row.get(10)?;
+    let parent_chat_id: Option<String> = row.get(11)?;
+    let forked_from_turn: Option<i64> = row.get(12)?;
+    let forked_from_item_id: Option<String> = row.get(13)?;
+    let pending_handoff_text: Option<String> = row.get(14)?;
+    let tab_order: i64 = row.get(15)?;
+    let last_mode_id: Option<String> = row.get(16)?;
+    let last_model_id: Option<String> = row.get(17)?;
+    let last_thought_level: Option<String> = row.get(18)?;
+    let usage_used: Option<i64> = row.get(19)?;
+    let usage_window: Option<i64> = row.get(20)?;
+    let plan_json: Option<String> = row.get(21)?;
+    let backend_meta_json: String = row.get(22)?;
+    let created_at_ms: i64 = row.get(23)?;
+    let updated_at_ms: i64 = row.get(24)?;
+    let archived_at_ms: Option<i64> = row.get(25)?;
 
     let usage = match (usage_used, usage_window) {
         (Some(used), Some(window)) if window > 0 => Some(ContextUsage {
@@ -70,6 +71,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         cwd,
         title,
         lifecycle: ChatLifecycle::parse(&lifecycle),
+        hibernated: hibernated != 0,
         chat_kind: ChatKind::parse(chat_kind.as_deref()),
         parent_chat_id: parent_chat_id.map(ChatId::from),
         forked_from_turn: forked_from_turn.map(|value| value.max(0) as u32),
@@ -211,14 +213,14 @@ impl SqliteDatabase {
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO sessions (
                session_id, workspace_id, provider_id, driver, harness_id,
-               external_session_id, cwd, title, lifecycle,
+               external_session_id, cwd, title, lifecycle, hibernated,
                session_kind, parent_session_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
                tab_order, last_mode_id, last_model_id, last_thought_level,
                usage_used_tokens, usage_window_tokens, plan_json, harness_meta_json,
                created_at_ms, updated_at_ms, archived_at_ms
              ) VALUES (
-               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-               ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
              )
              ON CONFLICT(session_id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
@@ -229,6 +231,7 @@ impl SqliteDatabase {
                cwd = excluded.cwd,
                title = excluded.title,
                lifecycle = excluded.lifecycle,
+               hibernated = excluded.hibernated,
                session_kind = excluded.session_kind,
                parent_session_id = excluded.parent_session_id,
                forked_from_turn = excluded.forked_from_turn,
@@ -256,6 +259,7 @@ impl SqliteDatabase {
             record.cwd,
             record.title,
             record.lifecycle.as_str(),
+            i64::from(record.hibernated),
             record.chat_kind.as_str(),
             record.parent_chat_id.as_deref(),
             record.forked_from_turn.map(i64::from),
@@ -312,6 +316,11 @@ impl SqliteDatabase {
         if let Some(lifecycle) = patch.lifecycle {
             sets.push("lifecycle = ?");
             values.push(SqlValue::Text(lifecycle.as_str().to_string()));
+        }
+
+        if let Some(hibernated) = patch.hibernated {
+            sets.push("hibernated = ?");
+            values.push(SqlValue::Integer(i64::from(hibernated)));
         }
 
         if let Some(chat_kind) = patch.chat_kind {
@@ -424,6 +433,7 @@ impl SqliteDatabase {
             chat_id,
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Closed),
+                hibernated: Some(false),
                 archived_at_ms: Some(None),
                 updated_at_ms: Some(closed_at_ms),
                 ..ChatRecordPatch::default()
@@ -456,6 +466,7 @@ impl SqliteDatabase {
             chat_id,
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Archived),
+                hibernated: Some(false),
                 archived_at_ms: Some(Some(archived_at_ms)),
                 updated_at_ms: Some(archived_at_ms),
                 ..ChatRecordPatch::default()
@@ -472,6 +483,7 @@ impl SqliteDatabase {
             chat_id,
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Closed),
+                hibernated: Some(false),
                 archived_at_ms: Some(None),
                 updated_at_ms: Some(updated_at_ms),
                 ..ChatRecordPatch::default()

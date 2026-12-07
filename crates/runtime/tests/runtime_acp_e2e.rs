@@ -946,6 +946,19 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
 
     assert_eq!(chat.phase(), ChatPhase::Idle);
     assert!(!chat.is_live());
+    assert!(
+        harness.runtime.get_active_chat(&chat_id).is_none(),
+        "hibernate_chat must evict ActiveChat from memory"
+    );
+    assert!(
+        harness
+            .runtime
+            .get_chat(&chat_id)
+            .expect("load hibernated record")
+            .expect("record exists")
+            .hibernated,
+        "hibernate_chat must persist hibernated flag in SQLite"
+    );
 
     let revoked_call = post_mcp_loopback_request(
         &old_endpoint.0,
@@ -973,6 +986,15 @@ async fn end_to_end_acp_streaming_mcp_hibernate_resume_and_fork() {
     assert!(resumed.is_live());
     assert_eq!(resumed.phase(), ChatPhase::Ready);
     assert_eq!(resumed.attach(None).0.items.len(), snap2.items.len());
+    assert!(
+        !harness
+            .runtime
+            .get_chat(&chat_id)
+            .expect("load resumed record")
+            .expect("record exists")
+            .hibernated,
+        "resume_chat must clear hibernated flag in SQLite"
+    );
 
     // 5. Fork chat copies transcript prefix into a new persisted chat.
     let forked = harness

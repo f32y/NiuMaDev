@@ -21,6 +21,7 @@ pub struct ChatRecord {
     pub cwd: String,
     pub title: String,
     pub lifecycle: ChatLifecycle,
+    pub hibernated: bool,
     pub chat_kind: ChatKind,
     pub parent_chat_id: Option<ChatId>,
     pub forked_from_turn: Option<u32>,
@@ -42,6 +43,7 @@ pub struct ChatRecord {
 pub struct ChatRecordPatch {
     pub title: Option<String>,
     pub lifecycle: Option<ChatLifecycle>,
+    pub hibernated: Option<bool>,
     pub chat_kind: Option<ChatKind>,
     pub parent_chat_id: Option<Option<ChatId>>,
     pub forked_from_turn: Option<Option<u32>>,

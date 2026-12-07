@@ -1,7 +1,7 @@
 //! Single-process bridge connecting the GPUI foreground thread to SQLite storage and
 //! the Tokio-hosted `AppRuntime`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -156,6 +156,7 @@ struct RuntimeBridgeInner {
     runtime: Mutex<Option<Arc<AppRuntime>>>,
     runtime_error: Mutex<Option<String>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
+    pending_warm_chats: Mutex<HashSet<ChatId>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
     desired_coalesce_ms: AtomicU64,
@@ -269,6 +270,7 @@ impl RuntimeBridge {
                 runtime: Mutex::new(None),
                 runtime_error: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
+                pending_warm_chats: Mutex::new(HashSet::new()),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
@@ -1053,6 +1055,10 @@ impl RuntimeBridge {
         Ok(self.inner.db.lock().delete_workspace(workspace_id)?)
     }
 
+    pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) -> Result<()> {
+        Ok(self.inner.db.lock().reorder_workspaces(workspace_ids)?)
+    }
+
     pub fn create_local_chat(
         &self,
         workspace_id: &WorkspaceId,
@@ -1084,6 +1090,7 @@ impl RuntimeBridge {
             cwd,
             title: resolved_title,
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -1134,7 +1141,7 @@ impl RuntimeBridge {
         }
 
         let patch = ChatRecordPatch {
-            title: Some(trimmed),
+            title: Some(trimmed.clone()),
             updated_at_ms: Some(now_ms()),
             ..ChatRecordPatch::default()
         };
@@ -1178,6 +1185,7 @@ impl RuntimeBridge {
 
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) -> Result<bool> {
         self.clear_pending_chat_options(chat_id);
+        self.inner.pending_warm_chats.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
@@ -1289,6 +1297,7 @@ impl RuntimeBridge {
                 cwd: old_record.cwd,
                 title: "New Chat".to_string(),
                 lifecycle: ChatLifecycle::Open,
+                hibernated: false,
                 chat_kind: ChatKind::Main,
                 parent_chat_id: None,
                 forked_from_turn: None,
@@ -1383,16 +1392,162 @@ impl RuntimeBridge {
         Ok(())
     }
 
-    pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
+    pub fn close_chat_tab(&self, chat_id: &ChatId, cx: &mut App) -> Result<Option<ChatRecord>> {
         self.clear_pending_chat_options(chat_id);
+        self.inner.pending_warm_chats.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
 
             gpui_tokio::Tokio::handle(cx).spawn(async move {
-                runtime.hibernate_chat(&target).await;
+                runtime.close_chat(&target).await;
             });
         }
+
+        Ok(self.inner.db.lock().close_chat_tab(chat_id, now_ms())?)
+    }
+
+    pub fn archive_chat(&self, chat_id: &ChatId, cx: &mut App) -> Result<Option<ChatRecord>> {
+        self.clear_pending_chat_options(chat_id);
+        self.inner.pending_warm_chats.lock().remove(chat_id);
+
+        if let Some(runtime) = self.runtime() {
+            let target = chat_id.clone();
+
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
+                runtime.archive_chat(&target).await;
+            });
+        }
+
+        Ok(self.inner.db.lock().archive_chat(chat_id, now_ms())?)
+    }
+
+    pub fn reopen_chat_tab(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+        let patch = ChatRecordPatch {
+            lifecycle: Some(ChatLifecycle::Open),
+            hibernated: Some(false),
+            archived_at_ms: Some(None),
+            updated_at_ms: Some(now_ms()),
+            ..ChatRecordPatch::default()
+        };
+
+        Ok(self.inner.db.lock().update_chat(chat_id, &patch)?)
+    }
+
+    pub fn list_workspace_history_chats(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<ChatRecord>> {
+        Ok(self.inner.db.lock().list_chats(&ChatListFilter {
+            workspace_id: Some(workspace_id.clone()),
+            include_archived: true,
+            chat_kind: Some(ChatKind::Main),
+            parent_chat_id: None,
+        })?)
+    }
+
+    pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
+        self.clear_pending_chat_options(chat_id);
+        self.inner.pending_warm_chats.lock().remove(chat_id);
+
+        if let Some(runtime) = self.runtime() {
+            let epoch = runtime.begin_hibernate_chat(chat_id);
+            let target = chat_id.clone();
+
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
+                runtime.finish_hibernate_chat(&target, epoch).await;
+            });
+        } else {
+            let _ = self.inner.db.lock().update_chat(
+                chat_id,
+                &ChatRecordPatch {
+                    hibernated: Some(true),
+                    ..ChatRecordPatch::default()
+                },
+            );
+        }
+    }
+
+    /// Synchronously clears the persisted hibernation flag and queues a background harness warm-up
+    /// to run once the conversation view is attached.
+    pub fn mark_chat_resumed(&self, chat_id: &ChatId) {
+        if let Some(runtime) = self.runtime() {
+            runtime.begin_resume_chat(chat_id);
+        } else {
+            let _ = self.inner.db.lock().update_chat(
+                chat_id,
+                &ChatRecordPatch {
+                    hibernated: Some(false),
+                    ..ChatRecordPatch::default()
+                },
+            );
+        }
+
+        self.inner.pending_warm_chats.lock().insert(chat_id.clone());
+    }
+
+    pub fn take_pending_warm_chat(&self, chat_id: &ChatId) -> bool {
+        self.inner.pending_warm_chats.lock().remove(chat_id)
+    }
+
+    /// Quietly warms up a resumed chat's harness in the background without altering its UI phase
+    /// to `Starting`. If the user submits a prompt while warm-up is in flight, `submit_prompt`
+    /// shares the same per-chat lifecycle lock and reuses the started process without spawning a
+    /// duplicate client.
+    pub fn warm_chat(
+        &self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        cwd: String,
+        provider: ProviderConfig,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
+    ) {
+        if self.inner.client_factory.is_none() && !Path::new(&cwd).is_dir() {
+            return;
+        }
+
+        let Some(runtime) = self.runtime() else {
+            return;
+        };
+
+        let db = Arc::clone(&self.inner.db);
+        let pending_options_map = Arc::clone(&self.inner.pending_options);
+        let template_cache = Arc::clone(&self.inner.provider_option_templates);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            if runtime
+                .get_active_chat(&chat_id)
+                .is_some_and(|chat| chat.is_live())
+            {
+                return Ok(());
+            }
+
+            start_or_reconnect_chat(
+                &runtime,
+                &db,
+                &pending_options_map,
+                &template_cache,
+                &chat_id,
+                &workspace_id,
+                &provider,
+                false,
+            )
+            .await
+            .map(|_| ())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(PromptActionError::generic(format!(
+                    "Warm chat task failed: {err}"
+                ))),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
     }
 
     pub fn pending_chat_options(&self, chat_id: &ChatId) -> Option<PendingChatOptions> {

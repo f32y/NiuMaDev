@@ -35,7 +35,7 @@ use nmt_storage::secret_cipher::{
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
@@ -457,6 +457,11 @@ pub struct RewindRuntimeRequest {
     pub allow_html_file_read: bool,
 }
 
+struct ChatLifecycleState {
+    lock: Arc<AsyncMutex<()>>,
+    epoch: u64,
+}
+
 /// Top-level runtime host coordinating active chats, SQLite persistence, built-in MCP server,
 /// and provider client lifecycle.
 pub struct AppRuntime {
@@ -466,6 +471,7 @@ pub struct AppRuntime {
     mcp_server: Arc<BuiltinMcpServer>,
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
+    chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -488,6 +494,7 @@ impl AppRuntime {
             mcp_server,
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
+            chat_lifecycle_states: Mutex::new(HashMap::new()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
@@ -1054,6 +1061,7 @@ impl AppRuntime {
             cwd,
             title: resolved_title,
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -1119,12 +1127,20 @@ impl AppRuntime {
         }
 
         let patch = ChatRecordPatch {
-            title: Some(trimmed),
+            title: Some(trimmed.clone()),
             updated_at_ms: Some(now_ms()),
             ..ChatRecordPatch::default()
         };
 
-        Ok(self.db.lock().update_chat(chat_id, &patch)?)
+        let updated = self.db.lock().update_chat(chat_id, &patch)?;
+
+        if updated.is_some()
+            && let Some(active) = self.get_active_chat(chat_id)
+        {
+            active.set_title(trimmed);
+        }
+
+        Ok(updated)
     }
 
     pub fn set_chat_lifecycle(
@@ -1283,6 +1299,7 @@ impl AppRuntime {
             cwd: request.cwd,
             title: title.clone(),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: None,
             forked_from_turn: None,
@@ -1344,6 +1361,16 @@ impl AppRuntime {
     }
 
     pub async fn resume_chat(
+        &self,
+        request: ResumeChatRequest,
+    ) -> Result<Arc<ActiveChat>, RuntimeError> {
+        let lock = self.chat_lifecycle_lock(&request.chat_id);
+        let _guard = lock.lock().await;
+
+        self.resume_chat_locked(request).await
+    }
+
+    async fn resume_chat_locked(
         &self,
         request: ResumeChatRequest,
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
@@ -1527,6 +1554,11 @@ impl AppRuntime {
                     if session_start.external_chat_id != latest.external_chat_id {
                         latest.external_chat_id = session_start.external_chat_id.clone();
                         latest.lifecycle = ChatLifecycle::Open;
+                        dirty = true;
+                    }
+
+                    if latest.hibernated {
+                        latest.hibernated = false;
                         dirty = true;
                     }
 
@@ -1818,6 +1850,7 @@ impl AppRuntime {
             cwd: source_record.cwd,
             title: format!("{} (Fork)", source_record.title),
             lifecycle: ChatLifecycle::Open,
+            hibernated: false,
             chat_kind: ChatKind::Main,
             parent_chat_id: Some(request.source_chat_id.clone()),
             forked_from_turn: None,
@@ -2084,12 +2117,117 @@ impl AppRuntime {
         active.set_config_option(config_id, value).await
     }
 
-    pub async fn hibernate_chat(&self, chat_id: &ChatId) {
+    fn chat_lifecycle_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {
+        let mut states = self.chat_lifecycle_states.lock();
+
+        Arc::clone(
+            &states
+                .entry(chat_id.clone())
+                .or_insert_with(|| ChatLifecycleState {
+                    lock: Arc::new(AsyncMutex::new(())),
+                    epoch: 0,
+                })
+                .lock,
+        )
+    }
+
+    fn bump_chat_lifecycle_epoch(&self, chat_id: &ChatId) -> u64 {
+        let mut states = self.chat_lifecycle_states.lock();
+
+        let state = states
+            .entry(chat_id.clone())
+            .or_insert_with(|| ChatLifecycleState {
+                lock: Arc::new(AsyncMutex::new(())),
+                epoch: 0,
+            });
+
+        state.epoch = state.epoch.saturating_add(1);
+
+        state.epoch
+    }
+
+    fn current_chat_lifecycle_epoch(&self, chat_id: &ChatId) -> u64 {
+        self.chat_lifecycle_states
+            .lock()
+            .get(chat_id)
+            .map_or(0, |state| state.epoch)
+    }
+
+    fn prune_unused_lifecycle_state(&self, chat_id: &ChatId, held_lock: &Arc<AsyncMutex<()>>) {
+        let mut states = self.chat_lifecycle_states.lock();
+
+        let should_remove = states.get(chat_id).is_some_and(|state| {
+            Arc::ptr_eq(&state.lock, held_lock) && Arc::strong_count(&state.lock) == 2
+        });
+
+        if should_remove {
+            states.remove(chat_id);
+        }
+    }
+
+    /// Synchronously records hibernation intent in SQLite and returns an epoch token for
+    /// [`Self::finish_hibernate_chat`], preventing out-of-order teardown if the user resumes
+    /// before the async hibernation task starts.
+    pub fn begin_hibernate_chat(&self, chat_id: &ChatId) -> u64 {
+        let epoch = self.bump_chat_lifecycle_epoch(chat_id);
+
+        let _ = self.db.lock().update_chat(
+            chat_id,
+            &ChatRecordPatch {
+                hibernated: Some(true),
+                ..ChatRecordPatch::default()
+            },
+        );
+
+        epoch
+    }
+
+    /// Synchronously clears the persisted hibernation flag and advances the lifecycle epoch
+    /// so any queued hibernation teardown for an older epoch becomes a no-op.
+    pub fn begin_resume_chat(&self, chat_id: &ChatId) -> u64 {
+        let epoch = self.bump_chat_lifecycle_epoch(chat_id);
+
+        let _ = self.db.lock().update_chat(
+            chat_id,
+            &ChatRecordPatch {
+                hibernated: Some(false),
+                ..ChatRecordPatch::default()
+            },
+        );
+
+        epoch
+    }
+
+    /// Completes async hibernation teardown for `expected_epoch`: revokes MCP access, stops the
+    /// agent process, checkpoints SQLite state, and evicts the `ActiveChat` from memory.
+    pub async fn finish_hibernate_chat(&self, chat_id: &ChatId, expected_epoch: u64) {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        if self.current_chat_lifecycle_epoch(chat_id) != expected_epoch {
+            return;
+        }
+
         self.mcp_server.revoke_chat(chat_id);
 
         if let Some(active) = self.get_active_chat(chat_id) {
             active.hibernate().await;
+
+            let mut chats = self.active_chats.lock();
+
+            if chats
+                .get(chat_id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &active))
+            {
+                chats.remove(chat_id);
+            }
         }
+    }
+
+    pub async fn hibernate_chat(&self, chat_id: &ChatId) {
+        let epoch = self.begin_hibernate_chat(chat_id);
+
+        self.finish_hibernate_chat(chat_id, epoch).await;
     }
 
     /// Tears down any stale client process and attaches a fresh one with current provider config.
@@ -2099,6 +2237,8 @@ impl AppRuntime {
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
         let chat_id = request.chat_id.clone();
         let provider_id = request.provider.id.clone();
+        let lock = self.chat_lifecycle_lock(&chat_id);
+        let _guard = lock.lock().await;
 
         self.mcp_server.revoke_chat(&chat_id);
 
@@ -2120,7 +2260,7 @@ impl AppRuntime {
                 .await;
         }
 
-        match self.resume_chat(request).await {
+        match self.resume_chat_locked(request).await {
             Ok(active) => Ok(active),
             Err(error) => {
                 if let Some(active) = self.get_active_chat(&chat_id) {
@@ -2145,12 +2285,31 @@ impl AppRuntime {
     }
 
     pub async fn close_chat(&self, chat_id: &ChatId) {
-        self.close_chat_without_db(chat_id, true).await;
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        self.close_chat_locked(chat_id, true).await;
 
         let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
+
+        drop(_guard);
+
+        self.prune_unused_lifecycle_state(chat_id, &lock);
     }
 
     pub async fn close_chat_without_db(&self, chat_id: &ChatId, persist_checkpoint: bool) {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        self.close_chat_locked(chat_id, persist_checkpoint).await;
+
+        drop(_guard);
+
+        self.prune_unused_lifecycle_state(chat_id, &lock);
+    }
+
+    async fn close_chat_locked(&self, chat_id: &ChatId, persist_checkpoint: bool) {
+        self.bump_chat_lifecycle_epoch(chat_id);
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
@@ -2164,7 +2323,11 @@ impl AppRuntime {
         }
     }
 
-    pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {
+    pub async fn archive_chat(&self, chat_id: &ChatId) {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        self.bump_chat_lifecycle_epoch(chat_id);
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
@@ -2173,10 +2336,36 @@ impl AppRuntime {
             active.close().await;
         }
 
-        Ok(self
+        let _ = self.db.lock().archive_chat(chat_id, now_ms());
+
+        drop(_guard);
+
+        self.prune_unused_lifecycle_state(chat_id, &lock);
+    }
+
+    pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        self.bump_chat_lifecycle_epoch(chat_id);
+        self.mcp_server.revoke_chat(chat_id);
+
+        let removed = self.active_chats.lock().remove(chat_id);
+
+        if let Some(active) = removed {
+            active.close().await;
+        }
+
+        let deleted = self
             .db
             .lock()
-            .delete_chat(chat_id, &ChatDeleteOptions::default())?)
+            .delete_chat(chat_id, &ChatDeleteOptions::default())?;
+
+        drop(_guard);
+
+        self.prune_unused_lifecycle_state(chat_id, &lock);
+
+        Ok(deleted)
     }
 
     pub async fn shutdown(&self) {
@@ -2562,6 +2751,7 @@ fn fork_local_chat_in_db_with_options(
         cwd: source.cwd,
         title: resolved_title,
         lifecycle: ChatLifecycle::Open,
+        hibernated: false,
         chat_kind: source.chat_kind,
         parent_chat_id: Some(source_chat_id.clone()),
         forked_from_turn,

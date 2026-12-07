@@ -96,7 +96,7 @@ fn opens_and_reads_genuine_v2_database_without_data_loss() {
     {
         let db = SqliteDatabase::open(&db_path).unwrap();
 
-        assert_eq!(db.schema_version().unwrap(), 13);
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     }
 
     let blob_id = "1".repeat(64);
@@ -458,6 +458,7 @@ fn crud_fork_subagent_background_task_remote_and_cache_operations() {
         cwd: "/tmp/alpha".to_string(),
         title: "Initial".to_string(),
         lifecycle: ChatLifecycle::Open,
+        hibernated: false,
         chat_kind: ChatKind::Main,
         parent_chat_id: None,
         forked_from_turn: None,
@@ -1032,4 +1033,81 @@ fn file_stores_support_atomic_put_get_and_orphan_pruning() {
 
     assert!(deleted.deleted);
     assert!(deleted.themes.is_empty());
+}
+
+#[test]
+fn migrates_v13_sessions_table_and_persists_hibernated_flag() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("legacy-v13.sqlite");
+
+    // Create a fresh DB, then drop `hibernated` and wind user_version back to 13
+    // to simulate upgrading an existing v13 database.
+    {
+        let _db = SqliteDatabase::open(&db_path).unwrap();
+    }
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+
+        conn.execute_batch(
+            "
+            INSERT INTO workspaces (id, name, root_path, created_at_ms, updated_at_ms)
+            VALUES ('ws-h', 'HibWs', '/tmp/hib-ws', 100, 100);
+
+            INSERT INTO sessions (
+              session_id, workspace_id, provider_id, driver, harness_id, external_session_id,
+              cwd, title, lifecycle, session_kind, tab_order, harness_meta_json,
+              created_at_ms, updated_at_ms
+            ) VALUES (
+              'chat-h', 'ws-h', 'claude', 'claude', 'claude', 'ext-h',
+              '/tmp/hib-ws', 'Pre-v14 chat', 'open', 'main', 0, '{}', 100, 100
+            );
+
+            ALTER TABLE sessions DROP COLUMN hibernated;
+            PRAGMA user_version = 13;
+            ",
+        )
+        .unwrap();
+    }
+
+    let db = SqliteDatabase::open(&db_path).unwrap();
+
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+    let chat_id = ChatId::from("chat-h");
+
+    let loaded = db
+        .get_chat(&chat_id)
+        .unwrap()
+        .expect("migrated chat exists");
+
+    assert!(!loaded.hibernated);
+
+    let hibernated = db
+        .update_chat(
+            &chat_id,
+            &ChatRecordPatch {
+                hibernated: Some(true),
+                ..ChatRecordPatch::default()
+            },
+        )
+        .unwrap()
+        .expect("updated chat");
+
+    assert!(hibernated.hibernated);
+
+    drop(db);
+
+    let reopened = SqliteDatabase::open(&db_path).unwrap();
+
+    let persisted = reopened
+        .get_chat(&chat_id)
+        .unwrap()
+        .expect("reloaded hibernated chat");
+
+    assert!(persisted.hibernated);
+
+    let closed = reopened.close_chat_tab(&chat_id, 200).unwrap().unwrap();
+
+    assert!(!closed.hibernated);
 }

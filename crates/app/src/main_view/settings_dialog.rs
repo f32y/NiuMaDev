@@ -104,6 +104,7 @@ pub(crate) struct SettingsDialog {
     section: SettingsSection,
     frame_rate_select_open: bool,
     applied_provider_request_seq: u64,
+    applied_workspace_request_seq: u64,
     was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
@@ -145,13 +146,16 @@ impl SettingsDialog {
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let (is_open, provider_request) = {
+            let (is_open, provider_request, workspace_request) = {
                 let state = overlays.read(cx);
 
                 (
                     state.is_settings_open(),
                     state
                         .settings_provider_request()
+                        .map(|(seq, id)| (seq, id.clone())),
+                    state
+                        .settings_workspace_request()
                         .map(|(seq, id)| (seq, id.clone())),
                 )
             };
@@ -168,6 +172,21 @@ impl SettingsDialog {
 
                 this.providers_panel.update(cx, |panel, cx| {
                     panel.select_provider_by_id(provider_id, cx);
+                });
+
+                applied_target = true;
+            }
+
+            if is_open
+                && let Some((seq, workspace_id)) = workspace_request
+                && seq != this.applied_workspace_request_seq
+            {
+                this.applied_workspace_request_seq = seq;
+
+                this.select_section(SettingsSection::Workspaces, cx);
+
+                this.workspaces_panel.update(cx, |panel, cx| {
+                    panel.select_workspace_by_id(workspace_id, cx);
                 });
 
                 applied_target = true;
@@ -207,6 +226,7 @@ impl SettingsDialog {
             section: SettingsSection::General,
             frame_rate_select_open: false,
             applied_provider_request_seq: 0,
+            applied_workspace_request_seq: 0,
             was_open: false,
             cold_start_duration,
             memory_snapshot,
@@ -313,6 +333,11 @@ impl SettingsDialog {
     #[cfg(test)]
     pub(crate) fn is_providers_section_for_test(&self) -> bool {
         self.section == SettingsSection::Providers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_workspaces_section_for_test(&self) -> bool {
+        self.section == SettingsSection::Workspaces
     }
 
     #[cfg(test)]

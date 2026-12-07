@@ -11,8 +11,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
-    Task, WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
 use nmt_chat_ui::{
     ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
@@ -37,6 +37,7 @@ use nmt_ui::{
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tracing::warn;
 
 use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
@@ -548,6 +549,16 @@ impl WorkspaceView {
             });
         }
 
+        if runtime_ready
+            && self
+                .store
+                .read(cx)
+                .bridge()
+                .take_pending_warm_chat(&chat_id)
+        {
+            self.warm_chat_in_background(&chat, cx);
+        }
+
         if self.last_git_cwd.as_deref() != Some(chat.cwd.as_str()) {
             self.last_git_cwd = Some(chat.cwd.clone());
 
@@ -559,6 +570,138 @@ impl WorkspaceView {
         }
 
         self.sync_git_branch_polling(cx);
+    }
+
+    fn warm_chat_in_background(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
+        let (bridge, provider, auto_pre_trust) = {
+            let store = self.store.read(cx);
+
+            let provider = store
+                .provider_by_id(&chat.provider_id)
+                .or_else(|| store.default_provider())
+                .cloned();
+
+            (
+                store.bridge().clone(),
+                provider,
+                store.preferences().auto_pre_trust_workspaces,
+            )
+        };
+
+        let Some(provider) = provider else {
+            return;
+        };
+
+        if bridge.is_chat_live(&chat.chat_id) {
+            return;
+        }
+
+        if let Some(workspace) = self.last_slice.active_workspace.as_ref()
+            && matches!(
+                bridge.prepare_workspace_trust(workspace, &provider, auto_pre_trust),
+                WorkspaceTrustPrepareResult::NeedsApproval { .. }
+            )
+        {
+            return;
+        }
+
+        let this_weak = cx.weak_entity();
+        let target_chat_id = chat.chat_id.clone();
+
+        bridge.warm_chat(
+            chat.chat_id.clone(),
+            chat.workspace_id.clone(),
+            chat.cwd.clone(),
+            provider,
+            cx,
+            move |result, async_cx| {
+                let _ = this_weak.update(async_cx, |this, cx| {
+                    let still_open_and_awake = this
+                        .store
+                        .read(cx)
+                        .chats()
+                        .iter()
+                        .any(|entry| entry.chat_id == target_chat_id && !entry.hibernated);
+
+                    if !still_open_and_awake {
+                        return;
+                    }
+
+                    match result {
+                        Ok(()) => {
+                            if this.active_chat_id.as_ref() == Some(&target_chat_id) {
+                                this.sync_composer_for_active_chat(cx);
+                            }
+                        }
+                        Err(err) if err.is_auth_required => {
+                            let existing_retry = this
+                                .auth_overrides
+                                .get(&target_chat_id)
+                                .and_then(|entry| entry.retry_prompt.clone());
+
+                            this.auth_overrides.insert(
+                                target_chat_id.clone(),
+                                AuthRequiredOverride {
+                                    error_message: err.message,
+                                    retry_prompt: existing_retry,
+                                },
+                            );
+
+                            this.store.update(cx, |store, cx| {
+                                store.update_chat_phase(
+                                    &target_chat_id,
+                                    ChatPhase::AuthRequired,
+                                    cx,
+                                );
+                            });
+
+                            if this.active_chat_id.as_ref() == Some(&target_chat_id) {
+                                this.sync_composer_for_active_chat(cx);
+                            }
+                        }
+                        Err(err) => {
+                            warn!(
+                                chat_id = target_chat_id.as_str(),
+                                error = err.message.as_str(),
+                                "background harness warm-up after resume failed"
+                            );
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    fn request_close_hibernated_chat(
+        &mut self,
+        chat_id: ChatId,
+        display_title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let confirm_close = self.store.read(cx).preferences().confirm_before_close_tab;
+
+        if confirm_close {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_close_chat(chat_id, display_title, false, cx);
+            });
+
+            return;
+        }
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    "Failed to close tab",
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
+            });
+        }
     }
 
     fn build_composer_session_state(
@@ -2711,8 +2854,12 @@ impl WorkspaceView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let chat_id = chat.chat_id.clone();
+        let chat_id_resume = chat.chat_id.clone();
+        let chat_id_close = chat.chat_id.clone();
+        let display_title = display_chat_title(&chat.title, cx);
+        let title_for_close = display_title.to_string();
         let store_resume = self.store.clone();
+        let this_close = cx.entity().clone();
 
         let provider_label = self
             .last_slice
@@ -2728,75 +2875,120 @@ impl WorkspaceView {
             .size_full()
             .p(px(28.0))
             .child(
-                div().w_full().max_w(px(460.0)).child(
-                    Card::new().padding(24.0).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(44.0))
-                                    .rounded_full()
-                                    .bg(theme.bg_control)
-                                    .child(
-                                        Icon::new(IconName::Moon)
-                                            .size(px(20.0))
-                                            .color(theme.fg_secondary),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.fg_primary)
-                                            .child(tr!(cx, "chat.hibernated_title")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(theme.fg_secondary)
-                                            .child(display_chat_title(&chat.title, cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.fg_muted)
-                                            .child(tr!(cx, "chat.hibernated_subtitle")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(Badge::new(provider_label).tone(UiTone::Neutral))
-                                    .when_some(workspace, |row, ws| {
-                                        row.child(Badge::new(ws.name.clone()).tone(UiTone::Neutral))
-                                    }),
-                            )
-                            .child(
-                                Button::new("hibernated-resume-btn", tr!(cx, "chat.resume"))
-                                    .primary()
-                                    .icon(IconName::Play)
-                                    .on_click(move |_event, _window, cx| {
-                                        store_resume.update(cx, |store, cx| {
-                                            store.resume_chat(&chat_id, cx);
-                                        });
-                                    }),
-                            ),
+                div()
+                    .debug_selector(|| "hibernated-chat-card".to_string())
+                    .w_full()
+                    .max_w(px(460.0))
+                    .child(
+                        Card::new().padding(24.0).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(44.0))
+                                        .rounded_full()
+                                        .bg(theme.bg_control)
+                                        .child(
+                                            Icon::new(IconName::Moon)
+                                                .size(px(20.0))
+                                                .color(theme.fg_secondary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.fg_primary)
+                                                .child(tr!(cx, "chat.hibernated_title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .text_color(theme.fg_secondary)
+                                                .child(display_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(theme.fg_muted)
+                                                .child(tr!(cx, "chat.hibernated_subtitle")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(Badge::new(provider_label).tone(UiTone::Neutral))
+                                        .when_some(workspace, |row, ws| {
+                                            row.child(
+                                                Badge::new(ws.name.clone()).tone(UiTone::Neutral),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "hibernated-resume-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new(
+                                                        "hibernated-resume-btn",
+                                                        tr!(cx, "chat.resume"),
+                                                    )
+                                                    .primary()
+                                                    .icon(IconName::Play)
+                                                    .on_click(move |_event, _window, cx| {
+                                                        store_resume.update(cx, |store, cx| {
+                                                            store.resume_chat(&chat_id_resume, cx);
+                                                        });
+                                                    }),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "hibernated-close-btn".to_string()
+                                                })
+                                                .child(
+                                                    Button::new(
+                                                        "hibernated-close-btn",
+                                                        tr!(cx, "chat.close_tab"),
+                                                    )
+                                                    .outline()
+                                                    .icon(IconName::X)
+                                                    .on_click(move |_event, _window, cx| {
+                                                        let chat_id = chat_id_close.clone();
+                                                        let title = title_for_close.clone();
+
+                                                        this_close.update(cx, |this, cx| {
+                                                            this.request_close_hibernated_chat(
+                                                                chat_id, title, cx,
+                                                            );
+                                                        });
+                                                    }),
+                                                ),
+                                        ),
+                                ),
+                        ),
                     ),
-                ),
             )
     }
 

@@ -5,8 +5,8 @@ use gpui::{
     Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
 };
 
-use crate::assets::IconName;
-use crate::icon::Icon;
+use crate::assets::{IconName, ProviderLogo};
+use crate::icon::{Icon, ProviderIcon};
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
 use crate::popover_menu::popover_motion_params;
@@ -14,10 +14,20 @@ use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Clone, Debug)]
+pub enum ContextMenuIcon {
+    Lucide(IconName),
+    Provider {
+        logo: Option<ProviderLogo>,
+        accent_color: Option<String>,
+    },
+}
+
 pub enum ContextMenuItem {
     Action {
         label: SharedString,
-        icon: Option<IconName>,
+        icon: Option<ContextMenuIcon>,
+        badge: Option<SharedString>,
         shortcut: Option<SharedString>,
         debug_selector: Option<SharedString>,
         danger: bool,
@@ -36,6 +46,7 @@ impl ContextMenuItem {
         Self::Action {
             label: label.into(),
             icon: None,
+            badge: None,
             shortcut: None,
             debug_selector: None,
             danger: false,
@@ -58,7 +69,27 @@ impl ContextMenuItem {
 
     pub fn with_icon(mut self, icon: IconName) -> Self {
         if let Self::Action { icon: slot, .. } = &mut self {
-            *slot = Some(icon);
+            *slot = Some(ContextMenuIcon::Lucide(icon));
+        }
+
+        self
+    }
+
+    pub fn with_provider_icon(
+        mut self,
+        logo: Option<ProviderLogo>,
+        accent_color: Option<String>,
+    ) -> Self {
+        if let Self::Action { icon: slot, .. } = &mut self {
+            *slot = Some(ContextMenuIcon::Provider { logo, accent_color });
+        }
+
+        self
+    }
+
+    pub fn with_badge(mut self, badge: impl Into<SharedString>) -> Self {
+        if let Self::Action { badge: slot, .. } = &mut self {
+            *slot = Some(badge.into());
         }
 
         self
@@ -240,6 +271,7 @@ impl RenderOnce for ContextMenu {
                 ContextMenuItem::Action {
                     label,
                     icon,
+                    badge,
                     shortcut,
                     debug_selector,
                     danger,
@@ -258,8 +290,21 @@ impl RenderOnce for ContextMenu {
 
                     let mut left = div().flex().items_center().gap(px(8.0)).min_w_0();
 
-                    if let Some(icon_name) = icon {
-                        left = left.child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
+                    if let Some(leading) = icon {
+                        match leading {
+                            ContextMenuIcon::Lucide(icon_name) => {
+                                left = left
+                                    .child(Icon::new(icon_name).size(px(14.0)).color(icon_color));
+                            }
+                            ContextMenuIcon::Provider { logo, accent_color } => {
+                                left = left.child(
+                                    ProviderIcon::new(logo)
+                                        .size(px(14.0))
+                                        .color(fg)
+                                        .accent_css(accent_color.as_deref()),
+                                );
+                            }
+                        }
                     }
 
                     left = left.child(div().text_size(px(13.0)).text_color(fg).child(label));
@@ -280,13 +325,33 @@ impl RenderOnce for ContextMenu {
                         row = row.debug_selector(move || selector.to_string());
                     }
 
-                    if let Some(shortcut_text) = shortcut {
-                        row = row.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.fg_muted)
-                                .child(shortcut_text),
-                        );
+                    if badge.is_some() || shortcut.is_some() {
+                        let mut trailing = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+                        if let Some(badge_text) = badge {
+                            trailing = trailing.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.5))
+                                    .rounded_full()
+                                    .bg(theme.bg_control)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.fg_muted)
+                                    .child(badge_text),
+                            );
+                        }
+
+                        if let Some(shortcut_text) = shortcut {
+                            trailing = trailing.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.fg_muted)
+                                    .child(shortcut_text),
+                            );
+                        }
+
+                        row = row.child(trailing);
                     }
 
                     if disabled {

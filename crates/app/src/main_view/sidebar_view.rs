@@ -1,29 +1,142 @@
 //! Workspace-grouped sidebar pane with `+ New Chat`, collapsible `Workspaces`
-//! section header, folder-based workspace rows, indented conversation rows with
-//! hover actions and inline renaming, context menus, and Settings footer.
+//! section header, drag-and-drop workspace & conversation reordering, `NewTabMenu`,
+//! full workspace & conversation context menus, inline renaming, and Settings footer.
 
 use std::cell::Cell;
+use std::path::Path;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, hsla, linear_color_stop, linear_gradient, point, px, svg,
+    Anchor, AnyElement, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, FontWeight,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, hsla, linear_color_stop, linear_gradient, point, px, svg,
 };
 use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{ChatId, WorkspaceId};
+use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
-    MenuTrigger, OverlayMotion, Scrollbar, Spinner, TextInputEvent, TextInputView, Theme,
-    ToastTone, UiLocale, UiSize, blend_hsla, hex_hsla, tooltip_text, tr,
+    MenuTrigger, OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, Spinner, TextInputEvent,
+    TextInputView, Theme, ToastTone, UiLocale, UiSize, blend_hsla, hex_hsla, tooltip_text, tr,
 };
 
 use super::ShellOverlayState;
 use crate::app_store::{
-    ActiveSurface, AppStore, ChatSummary, SidebarSlice, display_chat_title, format_relative_time,
+    ActiveSurface, AppStore, ChatSummary, SidebarProviderSummary, SidebarSlice, display_chat_title,
+    format_relative_time, is_chat_busy,
 };
 use crate::runtime_bridge::now_ms;
+
+#[derive(Clone, Debug)]
+struct DraggedWorkspace {
+    workspace_id: WorkspaceId,
+    name: String,
+    index: usize,
+}
+
+struct DraggedWorkspacePreview {
+    name: String,
+    cursor_offset: Point<Pixels>,
+}
+
+impl Render for DraggedWorkspacePreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+
+        let pill = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.accent_border)
+            .bg(theme.bg_popover)
+            .shadow(theme.shadow_popover.clone())
+            .child(
+                Icon::new(IconName::Folder)
+                    .size(px(14.0))
+                    .color(theme.fg_muted),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_primary)
+                    .child(self.name.clone()),
+            );
+
+        div()
+            .pl(self.cursor_offset.x + px(12.0))
+            .pt(self.cursor_offset.y + px(8.0))
+            .child(pill)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DraggedChatTab {
+    chat_id: ChatId,
+    workspace_id: WorkspaceId,
+    title: String,
+    provider_logo: Option<ProviderLogo>,
+    provider_accent: Option<String>,
+    index: usize,
+}
+
+struct DraggedChatPreview {
+    title: String,
+    provider_logo: Option<ProviderLogo>,
+    provider_accent: Option<String>,
+    cursor_offset: Point<Pixels>,
+}
+
+impl Render for DraggedChatPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+
+        let pill = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .max_w(px(220.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.accent_border)
+            .bg(theme.bg_popover)
+            .shadow(theme.shadow_popover.clone())
+            .child(
+                ProviderIcon::new(self.provider_logo)
+                    .size(px(13.0))
+                    .color(theme.fg_secondary)
+                    .accent_css(self.provider_accent.as_deref()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.fg_primary)
+                    .child(self.title.clone()),
+            );
+
+        div()
+            .pl(self.cursor_offset.x + px(12.0))
+            .pt(self.cursor_offset.y + px(8.0))
+            .child(pill)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SidebarInlineEdit {
+    Chat(ChatId),
+    Workspace(WorkspaceId),
+}
 
 #[derive(Clone, Copy, Debug)]
 enum SidebarMenuAnchor {
@@ -42,6 +155,11 @@ enum SidebarContextMenu {
     Workspace {
         workspace_id: WorkspaceId,
         name: String,
+        root_path: String,
+        anchor: SidebarMenuAnchor,
+    },
+    NewTab {
+        workspace_id: WorkspaceId,
         anchor: SidebarMenuAnchor,
     },
 }
@@ -77,7 +195,7 @@ pub(crate) struct SidebarView {
     last_slice: SidebarSlice,
     scroll_handle: ScrollHandle,
     workspaces_section_collapsed: bool,
-    editing_chat_id: Option<ChatId>,
+    editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
     render_count: Cell<usize>,
@@ -105,10 +223,18 @@ impl SidebarView {
             let next = store.read(cx).sidebar_slice();
 
             if this.last_slice != next {
-                if let Some(editing) = &this.editing_chat_id
-                    && !next.chats.iter().any(|chat| &chat.chat_id == editing)
-                {
-                    this.editing_chat_id = None;
+                match &this.editing_target {
+                    Some(SidebarInlineEdit::Chat(chat_id))
+                        if !next.chats.iter().any(|chat| &chat.chat_id == chat_id) =>
+                    {
+                        this.editing_target = None;
+                    }
+                    Some(SidebarInlineEdit::Workspace(ws_id))
+                        if !next.workspaces.iter().any(|ws| &ws.id == ws_id) =>
+                    {
+                        this.editing_target = None;
+                    }
+                    _ => {}
                 }
 
                 this.last_slice = next;
@@ -146,7 +272,7 @@ impl SidebarView {
             last_slice,
             scroll_handle: ScrollHandle::new(),
             workspaces_section_collapsed: false,
-            editing_chat_id: None,
+            editing_target: None,
             rename_input,
             context_menu: AnimatedPresence::closed(),
             render_count: Cell::new(0),
@@ -171,7 +297,12 @@ impl SidebarView {
     }
 
     pub(crate) fn is_renaming(&self) -> bool {
-        self.editing_chat_id.is_some()
+        self.editing_target.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_renaming_workspace(&self) -> bool {
+        matches!(self.editing_target, Some(SidebarInlineEdit::Workspace(_)))
     }
 
     #[cfg(test)]
@@ -199,6 +330,11 @@ impl SidebarView {
         self.open_workspace_menu_id().cloned()
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_open_new_tab_menu_id(&self) -> Option<WorkspaceId> {
+        self.open_new_tab_menu_id().cloned()
+    }
+
     fn open_workspace_menu_id(&self) -> Option<&WorkspaceId> {
         let (menu, is_open) = self.context_menu.current()?;
 
@@ -208,7 +344,20 @@ impl SidebarView {
 
         match menu {
             SidebarContextMenu::Workspace { workspace_id, .. } => Some(workspace_id),
-            SidebarContextMenu::Chat { .. } => None,
+            SidebarContextMenu::Chat { .. } | SidebarContextMenu::NewTab { .. } => None,
+        }
+    }
+
+    fn open_new_tab_menu_id(&self) -> Option<&WorkspaceId> {
+        let (menu, is_open) = self.context_menu.current()?;
+
+        if !is_open {
+            return None;
+        }
+
+        match menu {
+            SidebarContextMenu::NewTab { workspace_id, .. } => Some(workspace_id),
+            SidebarContextMenu::Chat { .. } | SidebarContextMenu::Workspace { .. } => None,
         }
     }
 
@@ -221,8 +370,29 @@ impl SidebarView {
 
         match menu {
             SidebarContextMenu::Chat { chat_id, .. } => Some(chat_id),
-            SidebarContextMenu::Workspace { .. } => None,
+            SidebarContextMenu::Workspace { .. } | SidebarContextMenu::NewTab { .. } => None,
         }
+    }
+
+    fn provider_meta(&self, provider_id: &ProviderId) -> Option<&SidebarProviderSummary> {
+        self.last_slice
+            .providers
+            .iter()
+            .find(|provider| &provider.id == provider_id)
+    }
+
+    fn resolved_default_provider_id_for(&self, workspace: &WorkspaceConfig) -> Option<ProviderId> {
+        let preferred = workspace
+            .default_provider_id
+            .as_ref()
+            .unwrap_or(&self.last_slice.default_provider_id);
+
+        self.last_slice
+            .providers
+            .iter()
+            .find(|provider| provider.enabled && &provider.id == preferred)
+            .or_else(|| self.last_slice.providers.iter().find(|p| p.enabled))
+            .map(|provider| provider.id.clone())
     }
 
     fn start_rename(
@@ -238,11 +408,13 @@ impl SidebarView {
             cx,
         );
 
-        self.editing_chat_id = Some(chat_id);
+        self.editing_target = Some(SidebarInlineEdit::Chat(chat_id));
 
         let title = current_title.to_string();
+        let placeholder = tr!(cx, "chat.title_placeholder");
 
         self.rename_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, cx);
             input.set_text(title, window, cx);
             input.select_all_text(window, cx);
 
@@ -254,8 +426,39 @@ impl SidebarView {
         cx.notify();
     }
 
+    fn start_workspace_rename(
+        &mut self,
+        workspace_id: WorkspaceId,
+        current_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu.close(
+            OverlayMotion::POPOVER_EXIT_DURATION,
+            |this| &mut this.context_menu,
+            cx,
+        );
+
+        self.editing_target = Some(SidebarInlineEdit::Workspace(workspace_id));
+
+        let name = current_name.to_string();
+        let placeholder = tr!(cx, "workspace.name_placeholder");
+
+        self.rename_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, cx);
+            input.set_text(name, window, cx);
+            input.select_all_text(window, cx);
+
+            let handle = input.focus_handle(cx);
+
+            window.focus(&handle, cx);
+        });
+
+        cx.notify();
+    }
+
     fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat_id) = self.editing_chat_id.take() else {
+        let Some(target) = self.editing_target.take() else {
             return;
         };
 
@@ -271,19 +474,51 @@ impl SidebarView {
         let trimmed = value.trim().to_string();
 
         if !trimmed.is_empty() {
-            let result = self
-                .store
-                .update(cx, |store, cx| store.rename_chat(&chat_id, trimmed, cx));
+            match target {
+                SidebarInlineEdit::Chat(chat_id) => {
+                    let result = self
+                        .store
+                        .update(cx, |store, cx| store.rename_chat(&chat_id, trimmed, cx));
 
-            if let Err(err) = result {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Rename failed",
-                        Some(err.to_string().into()),
-                        cx,
-                    );
-                });
+                    if let Err(err) = result {
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Rename failed",
+                                Some(err.to_string().into()),
+                                cx,
+                            );
+                        });
+                    }
+                }
+                SidebarInlineEdit::Workspace(workspace_id) => {
+                    let existing = self
+                        .store
+                        .read(cx)
+                        .workspaces()
+                        .iter()
+                        .find(|ws| ws.id == workspace_id)
+                        .cloned();
+
+                    if let Some(mut workspace) = existing {
+                        workspace.name = trimmed;
+
+                        let result = self
+                            .store
+                            .update(cx, |store, cx| store.update_workspace(workspace, cx));
+
+                        if let Err(err) = result {
+                            self.overlays.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Error,
+                                    "Rename failed",
+                                    Some(err.to_string().into()),
+                                    cx,
+                                );
+                            });
+                        }
+                    }
+                }
             }
         }
 
@@ -291,7 +526,7 @@ impl SidebarView {
     }
 
     fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_chat_id.take().is_some() {
+        if self.editing_target.take().is_some() {
             if self
                 .rename_input
                 .read(cx)
@@ -308,6 +543,7 @@ impl SidebarView {
     fn create_chat_or_prompt_workspace(
         &self,
         workspace_id: Option<WorkspaceId>,
+        provider_id: Option<ProviderId>,
         cx: &mut Context<Self>,
     ) {
         if self.store.read(cx).workspaces().is_empty() {
@@ -319,7 +555,7 @@ impl SidebarView {
         }
 
         let result = self.store.update(cx, |store, cx| {
-            store.create_chat(workspace_id, None, None, cx)
+            store.create_chat(workspace_id, provider_id, None, cx)
         });
 
         if let Err(err) = result {
@@ -331,6 +567,211 @@ impl SidebarView {
                     cx,
                 );
             });
+        }
+    }
+
+    fn request_hibernate_or_resume_chat(
+        &self,
+        chat_id: ChatId,
+        display_title: String,
+        is_hibernated: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if is_hibernated {
+            self.store.update(cx, |store, cx| {
+                store.resume_chat(&chat_id, cx);
+            });
+
+            return;
+        }
+
+        if self.store.read(cx).is_chat_id_busy(&chat_id) {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_hibernate_chat(chat_id, display_title, cx);
+            });
+
+            return;
+        }
+
+        self.store.update(cx, |store, cx| {
+            store.hibernate_chat(&chat_id, cx);
+        });
+    }
+
+    fn request_archive_chat(&self, chat_id: ChatId, display_title: String, cx: &mut Context<Self>) {
+        if self.store.read(cx).is_chat_id_busy(&chat_id) {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_archive_chat(chat_id, display_title, cx);
+            });
+
+            return;
+        }
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.archive_chat(&chat_id, cx));
+
+        match result {
+            Ok(()) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "chat.archived_toast"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Archive failed",
+                        Some(err.to_string().into()),
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn request_close_chat(&self, chat_id: ChatId, display_title: String, cx: &mut Context<Self>) {
+        let (is_busy, confirm_pref) = {
+            let store = self.store.read(cx);
+
+            (
+                store.is_chat_id_busy(&chat_id),
+                store.preferences().confirm_before_close_tab,
+            )
+        };
+
+        if is_busy || confirm_pref {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_close_chat(chat_id, display_title, is_busy, cx);
+            });
+
+            return;
+        }
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.close_chat_tab(&chat_id, cx));
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    "Close failed",
+                    Some(err.to_string().into()),
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn request_hibernate_workspace_chats(
+        &self,
+        workspace_id: WorkspaceId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (non_hibernated, busy_count) = {
+            let store = self.store.read(cx);
+
+            (
+                store.non_hibernated_chat_count_in_workspace(&workspace_id),
+                store.busy_chat_count_in_workspace(&workspace_id),
+            )
+        };
+
+        if non_hibernated == 0 {
+            return;
+        }
+
+        if busy_count > 0 {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_hibernate_workspace_chats(workspace_id, name, busy_count, cx);
+            });
+
+            return;
+        }
+
+        let count = self.store.update(cx, |store, cx| {
+            store.hibernate_workspace_chats(&workspace_id, cx)
+        });
+
+        if count > 0 {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Success,
+                    tr!(cx, "workspace.hibernated_all_toast", count = count),
+                    None,
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn request_close_workspace_tabs(
+        &self,
+        workspace_id: WorkspaceId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (tab_count, busy_count, confirm_pref) = {
+            let store = self.store.read(cx);
+
+            (
+                store.open_chat_count_in_workspace(&workspace_id),
+                store.busy_chat_count_in_workspace(&workspace_id),
+                store.preferences().confirm_before_close_tab,
+            )
+        };
+
+        if tab_count == 0 {
+            return;
+        }
+
+        if busy_count > 0 || confirm_pref {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_close_workspace_tabs(
+                    workspace_id,
+                    name,
+                    tab_count,
+                    busy_count,
+                    cx,
+                );
+            });
+
+            return;
+        }
+
+        let result = self.store.update(cx, |store, cx| {
+            store.close_workspace_tabs(&workspace_id, cx)
+        });
+
+        match result {
+            Ok(count) if count > 0 => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "workspace.closed_all_toast", count = count),
+                        None,
+                        cx,
+                    );
+                });
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Close failed",
+                        Some(err.to_string().into()),
+                        cx,
+                    );
+                });
+            }
         }
     }
 
@@ -416,9 +857,11 @@ impl SidebarView {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_workspace_group(
         &self,
         workspace: &WorkspaceConfig,
+        ws_index: usize,
         chats: &[&ChatSummary],
         collapsed: bool,
         current_ms: u64,
@@ -433,10 +876,20 @@ impl SidebarView {
         let ws_id_more = workspace.id.clone();
         let ws_name_menu = workspace.name.clone();
         let ws_name_more = workspace.name.clone();
+        let ws_root_menu = workspace.root_path.clone();
+        let ws_root_more = workspace.root_path.clone();
         let store_toggle = self.store.clone();
-        let is_ws_menu_open = self.open_workspace_menu_id() == Some(&workspace.id);
+        let is_ws_more_open = self.open_workspace_menu_id() == Some(&workspace.id);
+        let is_new_tab_open = self.open_new_tab_menu_id() == Some(&workspace.id);
+        let is_ws_menu_open = is_ws_more_open || is_new_tab_open;
+
+        let is_editing_ws = self.editing_target.as_ref()
+            == Some(&SidebarInlineEdit::Workspace(workspace.id.clone()));
+
         let hover_surface = palette.hover_surface;
         let action_hover_bg = palette.action_hover_bg;
+        let drop_bg = theme.accent_soft;
+        let drop_border = theme.accent;
         let base_fg = theme.fg_muted;
         let hover_fg = theme.fg_secondary;
         let primary_fg = theme.fg_primary;
@@ -447,220 +900,336 @@ impl SidebarView {
             IconName::FolderOpen
         };
 
-        // Keep row highlight active while the workspace menu is open so the fade mask
-        // underneath the action strip blends seamlessly into the row background.
-        let header_bg = if is_ws_menu_open {
-            hover_surface
-        } else {
-            Hsla::transparent_black()
-        };
-
-        let actions_fade = linear_gradient(
-            90.0,
-            linear_color_stop(hover_surface.opacity(0.0), 0.0),
-            linear_color_stop(hover_surface, 0.34),
-        );
-
-        let more_btn_group = SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str()));
-        let add_btn_group = SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str()));
-
-        let this_ws_more = cx.entity().clone();
-
-        let ws_more_btn = MenuTrigger::new(
+        let ws_header = if is_editing_ws {
             div()
                 .id(SharedString::from(format!(
-                    "ws-more-{}",
+                    "ws-header-edit-{}",
                     workspace.id.as_str()
                 )))
                 .debug_selector({
                     let ws_id = workspace.id.clone();
 
-                    move || format!("ws-more:{}", ws_id.as_str())
+                    move || format!("ws-header-edit:{}", ws_id.as_str())
                 })
-                .group(more_btn_group.clone())
                 .flex()
                 .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(action_hover_bg))
+                .w_full()
+                .h(px(32.0))
+                .pl(px(7.0))
+                .pr(px(8.0))
+                .rounded(px(8.0))
+                .bg(palette.selected_surface)
+                .border_1()
+                .border_color(palette.selected_border)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
+                    this.cancel_rename(window, cx);
+                }))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+
+                        this.cancel_rename(window, cx);
+                    }
+                }))
                 .child(
                     svg()
-                        .path(IconName::EllipsisVertical.path())
-                        .size(px(13.0))
+                        .path(folder_icon.path())
+                        .size(px(16.0))
                         .flex_shrink_0()
-                        .text_color(base_fg)
-                        .group_hover(more_btn_group, move |style| style.text_color(primary_fg)),
-                ),
-        )
-        .open(is_ws_menu_open)
-        .on_open(move |bounds, _window, cx| {
-            let ws_id = ws_id_more.clone();
-            let ws_name = ws_name_more.clone();
+                        .text_color(hover_fg),
+                )
+                .child(div().flex_1().min_w_0().child(self.rename_input.clone()))
+                .into_any_element()
+        } else {
+            // Keep row highlight active while a workspace menu is open so the fade mask
+            // underneath the action strip blends seamlessly into the row background.
+            let header_bg = if is_ws_menu_open {
+                hover_surface
+            } else {
+                Hsla::transparent_black()
+            };
 
-            this_ws_more.update(cx, |this, cx| {
-                this.context_menu.open(
-                    SidebarContextMenu::Workspace {
-                        workspace_id: ws_id,
-                        name: ws_name,
-                        anchor: SidebarMenuAnchor::Button(bounds),
-                    },
-                    cx,
-                );
-            });
-        });
+            let actions_fade = linear_gradient(
+                90.0,
+                linear_color_stop(hover_surface.opacity(0.0), 0.0),
+                linear_color_stop(hover_surface, 0.34),
+            );
 
-        let ws_header = div()
-            .id(SharedString::from(format!(
-                "ws-header-{}",
-                workspace.id.as_str()
-            )))
-            .debug_selector({
-                let ws_id = workspace.id.clone();
+            let more_btn_group =
+                SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str()));
 
-                move || format!("ws-header:{}", ws_id.as_str())
-            })
-            .group(ws_group.clone())
-            .relative()
-            .flex()
-            .items_center()
-            .w_full()
-            .h(px(32.0))
-            .rounded(px(8.0))
-            .bg(header_bg)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover_surface))
-            .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
-                store_toggle.update(cx, |store, cx| {
-                    store.toggle_workspace_collapsed(&ws_id_toggle, cx);
-                });
-            })
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                    cx.stop_propagation();
+            let add_btn_group = SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str()));
 
+            let this_ws_more = cx.entity().clone();
+            let this_ws_new_tab = cx.entity().clone();
+
+            let ws_more_btn = MenuTrigger::new(
+                div()
+                    .id(SharedString::from(format!(
+                        "ws-more-{}",
+                        workspace.id.as_str()
+                    )))
+                    .debug_selector({
+                        let ws_id = workspace.id.clone();
+
+                        move || format!("ws-more:{}", ws_id.as_str())
+                    })
+                    .group(more_btn_group.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(action_hover_bg))
+                    .child(
+                        svg()
+                            .path(IconName::EllipsisVertical.path())
+                            .size(px(13.0))
+                            .flex_shrink_0()
+                            .text_color(base_fg)
+                            .group_hover(more_btn_group, move |style| style.text_color(primary_fg)),
+                    ),
+            )
+            .open(is_ws_more_open)
+            .on_open(move |bounds, _window, cx| {
+                let ws_id = ws_id_more.clone();
+                let ws_name = ws_name_more.clone();
+                let ws_root = ws_root_more.clone();
+
+                this_ws_more.update(cx, |this, cx| {
                     this.context_menu.open(
                         SidebarContextMenu::Workspace {
-                            workspace_id: ws_id_menu.clone(),
-                            name: ws_name_menu.clone(),
-                            anchor: SidebarMenuAnchor::Cursor(
-                                event.position + point(px(2.0), px(2.0)),
-                            ),
+                            workspace_id: ws_id,
+                            name: ws_name,
+                            root_path: ws_root,
+                            anchor: SidebarMenuAnchor::Button(bounds),
                         },
                         cx,
                     );
-                }),
-            )
-            .child(
+                });
+            });
+
+            let ws_add_btn = MenuTrigger::new(
                 div()
+                    .id(SharedString::from(format!(
+                        "ws-add-chat-{}",
+                        workspace.id.as_str()
+                    )))
                     .debug_selector({
                         let ws_id = workspace.id.clone();
 
-                        move || format!("ws-toggle:{}", ws_id.as_str())
+                        move || format!("ws-add-chat:{}", ws_id.as_str())
                     })
+                    .group(add_btn_group.clone())
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pl(px(8.0))
-                    .pr(px(8.0))
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(action_hover_bg))
+                    .tooltip(tooltip_text(tr!(cx, "nav.new_chat")))
                     .child(
                         svg()
-                            .path(folder_icon.path())
-                            .size(px(16.0))
+                            .path(IconName::Plus.path())
+                            .size(px(14.0))
                             .flex_shrink_0()
-                            .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                            .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg)),
-                    )
-                    .child(
-                        div()
-                            .debug_selector({
-                                let ws_id = workspace.id.clone();
-
-                                move || format!("ws-name:{}", ws_id.as_str())
-                            })
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(13.0))
-                            .line_height(px(18.0))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                            .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg))
-                            .child(workspace.name.clone()),
+                            .text_color(base_fg)
+                            .group_hover(add_btn_group, move |style| style.text_color(primary_fg)),
                     ),
             )
-            .child(
-                // Stop left mouse-down propagation on the hover action strip instead of
-                // occluding hitboxes so the parent row keeps `group_hover` active cleanly.
-                div()
-                    .debug_selector({
-                        let ws_id = workspace.id.clone();
+            .open(is_new_tab_open)
+            .on_open(move |bounds, _window, cx| {
+                let ws_id = ws_id_new.clone();
 
-                        move || format!("ws-actions:{}", ws_id.as_str())
+                this_ws_new_tab.update(cx, |this, cx| {
+                    this.context_menu.open(
+                        SidebarContextMenu::NewTab {
+                            workspace_id: ws_id,
+                            anchor: SidebarMenuAnchor::Button(bounds),
+                        },
+                        cx,
+                    );
+                });
+            });
+
+            let drag_payload = DraggedWorkspace {
+                workspace_id: workspace.id.clone(),
+                name: workspace.name.clone(),
+                index: ws_index,
+            };
+
+            let ws_id_can_drop = workspace.id.clone();
+            let ws_id_drag_over = workspace.id.clone();
+            let ws_id_on_drop = workspace.id.clone();
+
+            div()
+                .id(SharedString::from(format!(
+                    "ws-header-{}",
+                    workspace.id.as_str()
+                )))
+                .debug_selector({
+                    let ws_id = workspace.id.clone();
+
+                    move || format!("ws-header:{}", ws_id.as_str())
+                })
+                .group(ws_group.clone())
+                .relative()
+                .flex()
+                .items_center()
+                .w_full()
+                .h(px(32.0))
+                .rounded(px(8.0))
+                .bg(header_bg)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_surface))
+                .on_click(move |_event, _window, cx| {
+                    store_toggle.update(cx, |store, cx| {
+                        store.toggle_workspace_collapsed(&ws_id_toggle, cx);
+                    });
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+
+                        this.context_menu.open(
+                            SidebarContextMenu::Workspace {
+                                workspace_id: ws_id_menu.clone(),
+                                name: ws_name_menu.clone(),
+                                root_path: ws_root_menu.clone(),
+                                anchor: SidebarMenuAnchor::Cursor(
+                                    event.position + point(px(2.0), px(2.0)),
+                                ),
+                            },
+                            cx,
+                        );
+                    }),
+                )
+                .on_drag(drag_payload, |dragged, offset, _window, cx| {
+                    cx.new(|_| DraggedWorkspacePreview {
+                        name: dragged.name.clone(),
+                        cursor_offset: offset,
                     })
-                    .absolute()
-                    .right(px(4.0))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .pl(px(16.0))
-                    .rounded_r(px(8.0))
-                    .bg(actions_fade)
-                    .opacity(if is_ws_menu_open { 1.0 } else { 0.0 })
-                    .group_hover(ws_group, |style| style.opacity(1.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(ws_more_btn)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "ws-add-chat-{}",
-                                workspace.id.as_str()
-                            )))
-                            .debug_selector({
-                                let ws_id = workspace.id.clone();
+                })
+                .can_drop(move |value, _window, _cx| {
+                    value
+                        .downcast_ref::<DraggedWorkspace>()
+                        .is_some_and(|item| item.workspace_id != ws_id_can_drop)
+                })
+                .drag_over::<DraggedWorkspace>(move |style, dragged, _window, _cx| {
+                    if dragged.workspace_id == ws_id_drag_over {
+                        return style;
+                    }
 
-                                move || format!("ws-add-chat:{}", ws_id.as_str())
-                            })
-                            .group(add_btn_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(action_hover_bg))
-                            .tooltip(tooltip_text(tr!(cx, "nav.new_chat")))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _event, _window, cx| {
-                                    cx.stop_propagation();
+                    let highlighted = style.bg(drop_bg);
 
-                                    this.create_chat_or_prompt_workspace(
-                                        Some(ws_id_new.clone()),
+                    if dragged.index < ws_index {
+                        highlighted.border_b_2().border_color(drop_border)
+                    } else {
+                        highlighted.border_t_2().border_color(drop_border)
+                    }
+                })
+                .on_drop(
+                    cx.listener(move |this, dragged: &DraggedWorkspace, _window, cx| {
+                        if dragged.workspace_id != ws_id_on_drop {
+                            let result = this.store.update(cx, |store, cx| {
+                                store.reorder_workspace(&dragged.workspace_id, &ws_id_on_drop, cx)
+                            });
+
+                            if let Err(err) = result {
+                                this.overlays.update(cx, |overlays, cx| {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Reorder failed",
+                                        Some(err.to_string().into()),
                                         cx,
                                     );
+                                });
+                            }
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-toggle:{}", ws_id.as_str())
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(px(8.0))
+                        .pr(px(8.0))
+                        .child(
+                            svg()
+                                .path(folder_icon.path())
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
+                                .group_hover(ws_group.clone(), move |style| {
+                                    style.text_color(hover_fg)
                                 }),
-                            )
-                            .child(
-                                svg()
-                                    .path(IconName::Plus.path())
-                                    .size(px(14.0))
-                                    .flex_shrink_0()
-                                    .text_color(base_fg)
-                                    .group_hover(add_btn_group, move |style| {
-                                        style.text_color(primary_fg)
-                                    }),
-                            ),
-                    ),
-            );
+                        )
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let ws_id = workspace.id.clone();
+
+                                    move || format!("ws-name:{}", ws_id.as_str())
+                                })
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(13.0))
+                                .line_height(px(18.0))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
+                                .group_hover(ws_group.clone(), move |style| {
+                                    style.text_color(hover_fg)
+                                })
+                                .child(workspace.name.clone()),
+                        ),
+                )
+                .child(
+                    // Stop left mouse-down and click propagation on the hover action strip
+                    // instead of occluding hitboxes so the parent row keeps `group_hover` active.
+                    div()
+                        .id(SharedString::from(format!(
+                            "ws-actions-{}",
+                            workspace.id.as_str()
+                        )))
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-actions:{}", ws_id.as_str())
+                        })
+                        .absolute()
+                        .right(px(4.0))
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .pl(px(16.0))
+                        .rounded_r(px(8.0))
+                        .bg(actions_fade)
+                        .opacity(if is_ws_menu_open { 1.0 } else { 0.0 })
+                        .group_hover(ws_group, |style| style.opacity(1.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(ws_more_btn)
+                        .child(ws_add_btn),
+                )
+                .into_any_element()
+        };
 
         let mut group = div().flex().flex_col().gap(px(1.0)).child(ws_header);
 
@@ -685,8 +1254,8 @@ impl SidebarView {
             );
         }
 
-        for chat in chats {
-            group = group.child(self.render_chat_row(chat, current_ms, palette, cx));
+        for (chat_index, chat) in chats.iter().enumerate() {
+            group = group.child(self.render_chat_row(chat, chat_index, current_ms, palette, cx));
         }
 
         group
@@ -695,6 +1264,7 @@ impl SidebarView {
     fn render_chat_row(
         &self,
         chat: &ChatSummary,
+        chat_index: usize,
         current_ms: u64,
         palette: &SidebarRowPalette,
         cx: &Context<Self>,
@@ -704,7 +1274,8 @@ impl SidebarView {
         let is_selected = self.last_slice.active_surface == ActiveSurface::Workspace
             && self.last_slice.active_chat_id.as_ref() == Some(&chat.chat_id);
 
-        let is_editing = self.editing_chat_id.as_ref() == Some(&chat.chat_id);
+        let is_editing =
+            self.editing_target.as_ref() == Some(&SidebarInlineEdit::Chat(chat.chat_id.clone()));
 
         if is_editing {
             return div()
@@ -746,6 +1317,8 @@ impl SidebarView {
         let hover_surface = palette.hover_surface;
         let selected_surface = palette.selected_surface;
         let action_hover_bg = palette.action_hover_bg;
+        let drop_bg = theme.accent_soft;
+        let drop_border = theme.accent;
 
         let (row_bg, row_border, action_surface) = if is_selected {
             (selected_surface, palette.selected_border, selected_surface)
@@ -767,21 +1340,28 @@ impl SidebarView {
             theme.fg_secondary
         };
 
+        let provider_meta = self.provider_meta(&chat.provider_id);
+
+        let provider_logo = ProviderLogo::resolve(
+            Some(chat.provider_kind),
+            provider_meta.map(|meta| meta.icon.as_str()),
+        );
+
+        let provider_accent = provider_meta.and_then(|meta| meta.accent_color.clone());
+
         let hover_title_fg = theme.fg_primary;
         let base_action_fg = theme.fg_muted;
         let hover_action_fg = theme.fg_primary;
         let chat_id_select = chat.chat_id.clone();
         let chat_id_rename = chat.chat_id.clone();
         let chat_id_menu = chat.chat_id.clone();
-        let chat_id_more = chat.chat_id.clone();
-        let chat_id_delete = chat.chat_id.clone();
+        let chat_id_archive = chat.chat_id.clone();
         let display_title = display_chat_title(&chat.title, cx);
         let title_for_rename = display_title.to_string();
         let title_for_menu = display_title.to_string();
-        let title_for_more = display_title.to_string();
-        let title_for_delete = display_title.to_string();
+        let title_for_archive = display_title.to_string();
+        let title_for_drag = display_title.to_string();
         let hibernated_for_menu = chat.hibernated;
-        let hibernated_for_more = chat.hibernated;
         let store_select = self.store.clone();
         let relative = format_relative_time(chat.updated_at_ms, current_ms);
 
@@ -791,61 +1371,97 @@ impl SidebarView {
             linear_color_stop(action_surface, 0.34),
         );
 
-        let delete_btn_group =
-            SharedString::from(format!("chat-delete-btn-{}", chat.chat_id.as_str()));
+        let archive_btn_group =
+            SharedString::from(format!("chat-archive-btn-{}", chat.chat_id.as_str()));
 
-        let more_btn_group = SharedString::from(format!("chat-more-btn-{}", chat.chat_id.as_str()));
+        let drag_payload = DraggedChatTab {
+            chat_id: chat.chat_id.clone(),
+            workspace_id: chat.workspace_id.clone(),
+            title: title_for_drag,
+            provider_logo,
+            provider_accent: provider_accent.clone(),
+            index: chat_index,
+        };
 
-        let this_chat_more = cx.entity().clone();
+        let ws_id_can_drop = chat.workspace_id.clone();
+        let chat_id_can_drop = chat.chat_id.clone();
+        let ws_id_drag_over = chat.workspace_id.clone();
+        let chat_id_drag_over = chat.chat_id.clone();
+        let ws_id_on_drop = chat.workspace_id.clone();
+        let chat_id_on_drop = chat.chat_id.clone();
 
-        let chat_more_btn = MenuTrigger::new(
+        let mut title_cluster = div().flex().items_center().gap(px(4.0)).flex_1().min_w_0();
+
+        if chat.parent_chat_id.is_some() {
+            title_cluster = title_cluster.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "chat-row-fork-{}",
+                        chat.chat_id.as_str()
+                    )))
+                    .debug_selector({
+                        let chat_id = chat.chat_id.clone();
+
+                        move || format!("chat-row-fork:{}", chat_id.as_str())
+                    })
+                    .flex_shrink_0()
+                    .tooltip(tooltip_text(tr!(cx, "chat.fork_tooltip")))
+                    .child(
+                        Icon::new(IconName::GitFork)
+                            .size(px(11.5))
+                            .color(theme.fg_muted),
+                    ),
+            );
+        }
+
+        title_cluster = title_cluster.child(
             div()
-                .id(SharedString::from(format!(
-                    "chat-row-more-{}",
-                    chat.chat_id.as_str()
-                )))
                 .debug_selector({
                     let chat_id = chat.chat_id.clone();
 
-                    move || format!("chat-row-more:{}", chat_id.as_str())
+                    move || format!("chat-row-title:{}", chat_id.as_str())
                 })
-                .group(more_btn_group.clone())
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(22.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(action_hover_bg))
-                .child(
-                    svg()
-                        .path(IconName::EllipsisVertical.path())
-                        .size(px(13.0))
-                        .flex_shrink_0()
-                        .text_color(base_action_fg)
-                        .group_hover(more_btn_group, move |style| {
-                            style.text_color(hover_action_fg)
-                        }),
-                ),
-        )
-        .open(is_chat_menu_open)
-        .on_open(move |bounds, _window, cx| {
-            let chat_id = chat_id_more.clone();
-            let display_title = title_for_more.clone();
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .font_weight(if is_selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(title_fg)
+                .group_hover(row_group.clone(), move |style| {
+                    style.text_color(hover_title_fg)
+                })
+                .child(display_title),
+        );
 
-            this_chat_more.update(cx, |this, cx| {
-                this.context_menu.open(
-                    SidebarContextMenu::Chat {
-                        chat_id,
-                        display_title,
-                        hibernated: hibernated_for_more,
-                        anchor: SidebarMenuAnchor::Button(bounds),
-                    },
-                    cx,
-                );
-            });
-        });
+        if chat.has_external_update {
+            title_cluster = title_cluster.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "chat-row-ext-dot-{}",
+                        chat.chat_id.as_str()
+                    )))
+                    .debug_selector({
+                        let chat_id = chat.chat_id.clone();
 
+                        move || format!("chat-row-external-dot:{}", chat_id.as_str())
+                    })
+                    .size(px(6.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(theme.danger)
+                    .tooltip(tooltip_text(tr!(cx, "chat.external_update_tooltip"))),
+            );
+        }
+
+        // 1px border + 29px left padding = 30px, keeping conversation titles
+        // vertically aligned with workspace names (8px + 16px folder + 6px gap).
         let mut row = div()
             .id(SharedString::from(format!(
                 "chat-row-{}",
@@ -908,31 +1524,47 @@ impl SidebarView {
                 );
             }),
         )
-        .child(
-            div()
-                .debug_selector({
-                    let chat_id = chat.chat_id.clone();
+        .on_drag(drag_payload, |dragged, offset, _window, cx| {
+            cx.new(|_| DraggedChatPreview {
+                title: dragged.title.clone(),
+                provider_logo: dragged.provider_logo,
+                provider_accent: dragged.provider_accent.clone(),
+                cursor_offset: offset,
+            })
+        })
+        .can_drop(move |value, _window, _cx| {
+            value.downcast_ref::<DraggedChatTab>().is_some_and(|item| {
+                item.workspace_id == ws_id_can_drop && item.chat_id != chat_id_can_drop
+            })
+        })
+        .drag_over::<DraggedChatTab>(move |style, dragged, _window, _cx| {
+            if dragged.workspace_id != ws_id_drag_over || dragged.chat_id == chat_id_drag_over {
+                return style;
+            }
 
-                    move || format!("chat-row-title:{}", chat_id.as_str())
-                })
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.0))
-                .line_height(px(18.0))
-                .font_weight(if is_selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(title_fg)
-                .group_hover(row_group.clone(), move |style| {
-                    style.text_color(hover_title_fg)
-                })
-                .child(display_title),
+            let highlighted = style.bg(drop_bg);
+
+            if dragged.index < chat_index {
+                highlighted.border_b_2().border_color(drop_border)
+            } else {
+                highlighted.border_t_2().border_color(drop_border)
+            }
+        })
+        .on_drop(
+            cx.listener(move |this, dragged: &DraggedChatTab, _window, cx| {
+                if dragged.workspace_id == ws_id_on_drop && dragged.chat_id != chat_id_on_drop {
+                    this.store.update(cx, |store, cx| {
+                        store.reorder_chat_in_workspace(
+                            &dragged.workspace_id,
+                            &dragged.chat_id,
+                            &chat_id_on_drop,
+                            cx,
+                        );
+                    });
+                }
+            }),
         )
+        .child(title_cluster)
         .child(
             div()
                 .debug_selector({
@@ -943,8 +1575,9 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .justify_end()
+                .pl(px(2.0))
                 .flex_shrink_0()
-                .opacity(if is_chat_menu_open { 0.0 } else { 1.0 })
+                .opacity(1.0)
                 .group_hover(row_group.clone(), |style| style.opacity(0.0))
                 .child(render_chat_trailing_status(chat, relative, cx)),
         )
@@ -961,25 +1594,24 @@ impl SidebarView {
                 .bottom_0()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
                 .pl(px(18.0))
                 .rounded_r(px(7.0))
                 .bg(actions_fade)
-                .opacity(if is_chat_menu_open { 1.0 } else { 0.0 })
+                .opacity(0.0)
                 .group_hover(row_group, |style| style.opacity(1.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .id(SharedString::from(format!(
-                            "chat-row-delete-{}",
+                            "chat-row-archive-{}",
                             chat.chat_id.as_str()
                         )))
                         .debug_selector({
                             let chat_id = chat.chat_id.clone();
 
-                            move || format!("chat-row-delete:{}", chat_id.as_str())
+                            move || format!("chat-row-archive:{}", chat_id.as_str())
                         })
-                        .group(delete_btn_group.clone())
+                        .group(archive_btn_group.clone())
                         .flex()
                         .items_center()
                         .justify_center()
@@ -987,33 +1619,30 @@ impl SidebarView {
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .hover(move |style| style.bg(action_hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "chat.delete")))
+                        .tooltip(tooltip_text(tr!(cx, "chat.archive")))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _event, _window, cx| {
                                 cx.stop_propagation();
 
-                                this.overlays.update(cx, |overlays, cx| {
-                                    overlays.confirm_delete_chat(
-                                        chat_id_delete.clone(),
-                                        title_for_delete.clone(),
-                                        cx,
-                                    );
-                                });
+                                this.request_archive_chat(
+                                    chat_id_archive.clone(),
+                                    title_for_archive.clone(),
+                                    cx,
+                                );
                             }),
                         )
                         .child(
                             svg()
-                                .path(IconName::Trash.path())
+                                .path(IconName::Archive.path())
                                 .size(px(13.0))
                                 .flex_shrink_0()
                                 .text_color(base_action_fg)
-                                .group_hover(delete_btn_group, move |style| {
+                                .group_hover(archive_btn_group, move |style| {
                                     style.text_color(hover_action_fg)
                                 }),
                         ),
-                )
-                .child(chat_more_btn),
+                ),
         )
     }
 
@@ -1031,12 +1660,19 @@ impl SidebarView {
                 let this_rename = cx.entity().clone();
                 let this_fork = cx.entity().clone();
                 let this_hib = cx.entity().clone();
+                let this_archive = cx.entity().clone();
+                let this_close = cx.entity().clone();
                 let this_del = cx.entity().clone();
 
                 let chat_id_rename = chat_id.clone();
                 let title_rename = display_title.clone();
                 let chat_id_fork = chat_id.clone();
                 let chat_id_hib = chat_id.clone();
+                let title_hib = display_title.clone();
+                let chat_id_archive = chat_id.clone();
+                let title_archive = display_title.clone();
+                let chat_id_close = chat_id.clone();
+                let title_close = display_title.clone();
                 let chat_id_del = chat_id.clone();
                 let title_del = display_title.clone();
                 let is_hibernated = *hibernated;
@@ -1079,19 +1715,38 @@ impl SidebarView {
                             }
                         });
                     })
-                    .with_icon(IconName::GitFork),
+                    .with_icon(IconName::GitFork)
+                    .with_debug_selector("sidebar-chat-menu-fork"),
                     ContextMenuItem::action(hib_label, move |_window, cx| {
                         this_hib.update(cx, |this, cx| {
-                            this.store.update(cx, |store, cx| {
-                                if is_hibernated {
-                                    store.resume_chat(&chat_id_hib, cx);
-                                } else {
-                                    store.hibernate_chat(&chat_id_hib, cx);
-                                }
-                            });
+                            this.request_hibernate_or_resume_chat(
+                                chat_id_hib.clone(),
+                                title_hib.clone(),
+                                is_hibernated,
+                                cx,
+                            );
                         });
                     })
-                    .with_icon(hib_icon),
+                    .with_icon(hib_icon)
+                    .with_debug_selector("sidebar-chat-menu-hibernate"),
+                    ContextMenuItem::action(tr!(cx, "chat.archive"), move |_window, cx| {
+                        this_archive.update(cx, |this, cx| {
+                            this.request_archive_chat(
+                                chat_id_archive.clone(),
+                                title_archive.clone(),
+                                cx,
+                            );
+                        });
+                    })
+                    .with_icon(IconName::Archive)
+                    .with_debug_selector("sidebar-chat-menu-archive"),
+                    ContextMenuItem::action(tr!(cx, "chat.close_tab"), move |_window, cx| {
+                        this_close.update(cx, |this, cx| {
+                            this.request_close_chat(chat_id_close.clone(), title_close.clone(), cx);
+                        });
+                    })
+                    .with_icon(IconName::X)
+                    .with_debug_selector("sidebar-chat-menu-close"),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(tr!(cx, "chat.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
@@ -1105,6 +1760,7 @@ impl SidebarView {
                         });
                     })
                     .with_icon(IconName::Trash)
+                    .with_debug_selector("sidebar-chat-menu-delete")
                     .danger(),
                 ];
 
@@ -1113,22 +1769,137 @@ impl SidebarView {
             SidebarContextMenu::Workspace {
                 workspace_id,
                 name,
+                root_path,
                 anchor,
             } => {
+                let open_count = self
+                    .last_slice
+                    .chats
+                    .iter()
+                    .filter(|chat| &chat.workspace_id == workspace_id)
+                    .count();
+
+                let non_hibernated_count = self
+                    .last_slice
+                    .chats
+                    .iter()
+                    .filter(|chat| &chat.workspace_id == workspace_id && !chat.hibernated)
+                    .count();
+
                 let this_new = cx.entity().clone();
+                let this_history = cx.entity().clone();
+                let this_copy = cx.entity().clone();
+                let this_rename = cx.entity().clone();
+                let this_settings = cx.entity().clone();
+                let this_hib_all = cx.entity().clone();
+                let this_close_all = cx.entity().clone();
                 let this_del = cx.entity().clone();
+
                 let ws_id_new = workspace_id.clone();
+                let ws_id_history = workspace_id.clone();
+                let ws_root_open = root_path.clone();
+                let ws_root_copy = root_path.clone();
+                let ws_id_rename = workspace_id.clone();
+                let ws_name_rename = name.clone();
+                let ws_id_settings = workspace_id.clone();
+                let ws_id_hib = workspace_id.clone();
+                let ws_name_hib = name.clone();
+                let ws_id_close = workspace_id.clone();
+                let ws_name_close = name.clone();
                 let ws_id_del = workspace_id.clone();
                 let ws_name_del = name.clone();
 
                 let items = vec![
                     ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
                         this_new.update(cx, |this, cx| {
-                            this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), cx);
+                            this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
                         });
                     })
                     .with_icon(IconName::Plus)
                     .with_debug_selector("sidebar-ws-menu-new-chat"),
+                    ContextMenuItem::action(tr!(cx, "workspace.history"), move |_window, cx| {
+                        this_history.update(cx, |this, cx| {
+                            this.overlays.update(cx, |overlays, cx| {
+                                overlays.open_project_history(ws_id_history.clone(), cx);
+                            });
+                        });
+                    })
+                    .with_icon(IconName::History)
+                    .with_debug_selector("sidebar-ws-menu-history"),
+                    ContextMenuItem::Separator,
+                    ContextMenuItem::action(
+                        tr!(cx, "workspace.open_in_file_manager"),
+                        move |_window, cx| {
+                            cx.open_with_system(Path::new(&ws_root_open));
+                        },
+                    )
+                    .with_icon(IconName::FolderOpen)
+                    .with_debug_selector("sidebar-ws-menu-reveal"),
+                    ContextMenuItem::action(tr!(cx, "workspace.copy_path"), move |_window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(ws_root_copy.clone()));
+
+                        this_copy.update(cx, |this, cx| {
+                            this.overlays.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Success,
+                                    tr!(cx, "workspace.path_copied"),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        });
+                    })
+                    .with_icon(IconName::Copy)
+                    .with_debug_selector("sidebar-ws-menu-copy-path"),
+                    ContextMenuItem::action(tr!(cx, "workspace.rename"), move |window, cx| {
+                        this_rename.update(cx, |this, cx| {
+                            this.start_workspace_rename(
+                                ws_id_rename.clone(),
+                                &ws_name_rename,
+                                window,
+                                cx,
+                            );
+                        });
+                    })
+                    .with_icon(IconName::Pencil)
+                    .with_debug_selector("sidebar-ws-menu-rename"),
+                    ContextMenuItem::action(tr!(cx, "workspace.settings"), move |_window, cx| {
+                        this_settings.update(cx, |this, cx| {
+                            this.overlays.update(cx, |overlays, cx| {
+                                overlays.open_workspace_settings(ws_id_settings.clone(), cx);
+                            });
+                        });
+                    })
+                    .with_icon(IconName::Settings)
+                    .with_debug_selector("sidebar-ws-menu-settings"),
+                    ContextMenuItem::Separator,
+                    ContextMenuItem::action(
+                        tr!(cx, "workspace.hibernate_all"),
+                        move |_window, cx| {
+                            this_hib_all.update(cx, |this, cx| {
+                                this.request_hibernate_workspace_chats(
+                                    ws_id_hib.clone(),
+                                    ws_name_hib.clone(),
+                                    cx,
+                                );
+                            });
+                        },
+                    )
+                    .with_icon(IconName::Moon)
+                    .with_debug_selector("sidebar-ws-menu-hibernate-all")
+                    .disabled(non_hibernated_count == 0),
+                    ContextMenuItem::action(tr!(cx, "workspace.close_all"), move |_window, cx| {
+                        this_close_all.update(cx, |this, cx| {
+                            this.request_close_workspace_tabs(
+                                ws_id_close.clone(),
+                                ws_name_close.clone(),
+                                cx,
+                            );
+                        });
+                    })
+                    .with_icon(IconName::X)
+                    .with_debug_selector("sidebar-ws-menu-close-all")
+                    .disabled(open_count == 0),
                     ContextMenuItem::Separator,
                     ContextMenuItem::action(tr!(cx, "common.delete"), move |_window, cx| {
                         this_del.update(cx, |this, cx| {
@@ -1142,10 +1913,61 @@ impl SidebarView {
                         });
                     })
                     .with_icon(IconName::Trash)
+                    .with_debug_selector("sidebar-ws-menu-delete")
                     .danger(),
                 ];
 
                 ("sidebar-ws-context-menu", *anchor, items)
+            }
+            SidebarContextMenu::NewTab {
+                workspace_id,
+                anchor,
+            } => {
+                let workspace = self
+                    .last_slice
+                    .workspaces
+                    .iter()
+                    .find(|ws| &ws.id == workspace_id);
+
+                let default_provider_id =
+                    workspace.and_then(|ws| self.resolved_default_provider_id_for(ws));
+
+                let mut items = vec![ContextMenuItem::section(tr!(
+                    cx,
+                    "workspace.new_tab_agents"
+                ))];
+
+                for provider in self.last_slice.providers.iter().filter(|p| p.enabled) {
+                    let this_create = cx.entity().clone();
+                    let ws_id = workspace_id.clone();
+                    let provider_id = provider.id.clone();
+                    let logo = ProviderLogo::resolve(Some(provider.kind), Some(&provider.icon));
+                    let is_default = default_provider_id.as_ref() == Some(&provider.id);
+
+                    let mut item =
+                        ContextMenuItem::action(provider.name.clone(), move |_window, cx| {
+                            this_create.update(cx, |this, cx| {
+                                this.create_chat_or_prompt_workspace(
+                                    Some(ws_id.clone()),
+                                    Some(provider_id.clone()),
+                                    cx,
+                                );
+                            });
+                        })
+                        .with_provider_icon(logo, provider.accent_color.clone())
+                        .with_debug_selector(format!(
+                            "sidebar-new-tab-provider:{}",
+                            provider.id.as_str()
+                        ));
+
+                    if is_default {
+                        item = item.with_badge(tr!(cx, "workspace.default_badge"));
+                    }
+
+                    items.push(item);
+                }
+
+                ("sidebar-new-tab-menu", *anchor, items)
             }
         };
 
@@ -1213,7 +2035,7 @@ impl Render for SidebarView {
                         .child(tr!(cx, "settings.workspaces_empty")),
                 );
             } else {
-                for workspace in &self.last_slice.workspaces {
+                for (ws_index, workspace) in self.last_slice.workspaces.iter().enumerate() {
                     let collapsed = self
                         .last_slice
                         .collapsed_workspaces
@@ -1228,7 +2050,7 @@ impl Render for SidebarView {
                         .collect();
 
                     list_content = list_content.child(self.render_workspace_group(
-                        workspace, &ws_chats, collapsed, current_ms, &palette, cx,
+                        workspace, ws_index, &ws_chats, collapsed, current_ms, &palette, cx,
                     ));
                 }
             }
@@ -1262,7 +2084,7 @@ impl Render for SidebarView {
                         .cursor_pointer()
                         .hover(move |style| style.bg(new_chat_hover_bg))
                         .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.create_chat_or_prompt_workspace(None, cx);
+                            this.create_chat_or_prompt_workspace(None, None, cx);
                         }))
                         .child(
                             Icon::new(IconName::Plus)
@@ -1346,18 +2168,21 @@ fn render_chat_trailing_status(
             .into_any_element();
     }
 
-    match chat.phase {
-        ChatPhase::Starting
-        | ChatPhase::Replaying
-        | ChatPhase::Prompting
-        | ChatPhase::Cancelling => Spinner::new()
+    if is_chat_busy(chat) {
+        if chat.phase == ChatPhase::AwaitingPermission {
+            return Icon::new(IconName::Bell)
+                .size(px(14.0))
+                .color(theme.warn)
+                .into_any_element();
+        }
+
+        return Spinner::new()
             .size(px(14.0))
             .color(theme.fg_muted)
-            .into_any_element(),
-        ChatPhase::AwaitingPermission => Icon::new(IconName::Bell)
-            .size(px(14.0))
-            .color(theme.warn)
-            .into_any_element(),
+            .into_any_element();
+    }
+
+    match chat.phase {
         ChatPhase::AuthRequired => Icon::new(IconName::Lock)
             .size(px(14.0))
             .color(theme.warn)
@@ -1366,7 +2191,7 @@ fn render_chat_trailing_status(
             .size(px(14.0))
             .color(theme.danger)
             .into_any_element(),
-        ChatPhase::Idle | ChatPhase::Ready | ChatPhase::Closed => div()
+        _ => div()
             .text_size(px(11.5))
             .text_color(theme.fg_muted.opacity(0.75))
             .child(relative_time)
