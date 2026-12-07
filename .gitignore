@@ -30,3 +30,5 @@ result/
 .secrets/
 
 __pycache__/
+
+.worktrees/
