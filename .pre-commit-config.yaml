@@ -1,0 +1,81 @@
+minimum_pre_commit_version: "3.2.0"
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+  - pre-push
+default_stages:
+  - pre-commit
+fail_fast: false
+
+repos:
+  - repo: local
+    hooks:
+      - id: ai-docs-separate
+        name: Keep AI docs separate from code commits
+        entry: python3 tools/hooks/pre_commit.py ai-docs-separate
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: third-party-separate
+        name: Keep third-party gpui directories in separate commits
+        entry: python3 tools/hooks/pre_commit.py third-party-separate
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: no-ai-slop-marker
+        name: Block AI slop wording and em dashes in Rust comments
+        entry: python3 tools/hooks/pre_commit.py no-ai-slop-marker
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: comment-rationale
+        name: Require technical rationale in code comments
+        entry: python3 tools/hooks/pre_commit.py comment-rationale
+        language: system
+        files: (^|/)(Cargo\.(toml|lock)|build\.rs)$|\.(rs|zig|c|cc|cpp|cxx|h|hh|hpp|hxx|m|mm|swift|py|sh|bash|zsh|ps1|js|jsx|ts|tsx|css|scss|html|wgsl|hlsl|metal)$
+        exclude: ^(\.agents|\.claude|\.codex|openspec|spec|docs/adr|docs/agents|docs/superpowers)(/|$)|^third_party/[^/]+/(prebuilt/|src/bindings\.rs$)
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: no-xcode-signing-identity
+        name: Block personal Xcode signing identities
+        entry: python3 tools/hooks/pre_commit.py no-xcode-signing-identity
+        language: system
+        files: (^|/)(Local\.xcconfig$|xcuserdata/)|\.(pbxproj|xcconfig)$
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: readability
+        name: Check Rust and Swift readability
+        entry: python3 tools/hooks/pre_commit.py readability
+        language: system
+        files: ^(crates/.*\.rs|mobile/ios/.*\.swift)$
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: rustfmt
+        name: Check Rust formatting (rustfmt)
+        entry: rustfmt --edition 2024 --check --config skip_children=true
+        language: system
+        types: [rust]
+        stages: [pre-commit]
+
+      - id: clippy
+        name: Check changed workspace crates (clippy)
+        entry: python3 tools/hooks/pre_commit.py clippy
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: commit-msg
+        name: Validate commit message format
+        entry: python3 tools/hooks/commit_msg.py
+        language: system
+        always_run: true
+        stages: [commit-msg]
