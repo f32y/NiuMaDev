@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
-    ChatPhase, QueuePauseReason, RewindScope, ToolCallStatus, ToolDiffChangeKind, TranscriptItem,
-    TurnOutcome,
+    ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
+    TranscriptItem, TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
@@ -61,6 +61,8 @@ struct FakeCodexState {
     reject_thread_revert: Mutex<bool>,
     revert_requests: Mutex<Vec<(String, String)>>,
     rollback_requests: Mutex<Vec<(String, usize)>>,
+    skills_response: Mutex<Option<Value>>,
+    turn_inputs: Mutex<Vec<Value>>,
 }
 
 impl FakeCodexState {
@@ -82,6 +84,8 @@ impl FakeCodexState {
             reject_thread_revert: Mutex::new(false),
             revert_requests: Mutex::new(Vec::new()),
             rollback_requests: Mutex::new(Vec::new()),
+            skills_response: Mutex::new(None),
+            turn_inputs: Mutex::new(Vec::new()),
         })
     }
 
@@ -292,6 +296,17 @@ fn spawn_fake_codex_server<R, W>(
                         );
                     }
                 }
+                "skills/list" => {
+                    if let Some(req_id) = id {
+                        let payload = state
+                            .skills_response
+                            .lock()
+                            .clone()
+                            .unwrap_or_else(|| json!({ "data": [] }));
+
+                        send_rpc_ok(&out_tx, req_id, payload);
+                    }
+                }
                 "thread/start" => {
                     let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
                     let thread_id = format!("thread-{num}");
@@ -493,6 +508,10 @@ fn spawn_fake_codex_server<R, W>(
                     }
                 }
                 "turn/start" => {
+                    if let Some(input) = params.get("input") {
+                        state.turn_inputs.lock().push(input.clone());
+                    }
+
                     let thread_id = params
                         .get("threadId")
                         .and_then(Value::as_str)
@@ -2453,7 +2472,18 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
                                     }));
                                 }
                             }
-                            _ => {}
+                            _ => {
+                                if let Some(req_id) = id {
+                                    outgoing.push(json!({
+                                        "jsonrpc": "2.0",
+                                        "id": req_id,
+                                        "error": {
+                                            "code": -32601,
+                                            "message": "Method not found"
+                                        }
+                                    }));
+                                }
+                            }
                         }
 
                         for payload in outgoing {
@@ -2555,5 +2585,97 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
     assert_eq!(turn_err.user_message(), "401 Unauthorized: token expired");
 
     client_2.close().await;
+    pool.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    *state.skills_response.lock() = Some(json!({
+        "data": [
+            {
+                "cwd": "/repo",
+                "skills": [
+                    {
+                        "name": "review-pr",
+                        "shortDescription": "Review pull request",
+                        "path": "/repo/.codex/skills/review-pr/SKILL.md",
+                        "enabled": true
+                    },
+                    {
+                        "name": "disabled-skill",
+                        "description": "Hidden",
+                        "path": "/repo/.codex/skills/disabled/SKILL.md",
+                        "enabled": false
+                    }
+                ]
+            }
+        ]
+    }));
+
+    let connector = Arc::new(FakeCodexConnector {
+        state: Arc::clone(&state),
+    });
+
+    let pool = CodexProcessPool::new(connector);
+
+    let key = CodexPoolKey {
+        provider_id: ProviderId::from("codex-skills"),
+        binary_path: String::new(),
+        home_path: String::new(),
+        allow_bypass_permissions: true,
+        extra_args: Vec::new(),
+        env_overrides: BTreeMap::new(),
+        unset_env: Vec::new(),
+    };
+
+    let server = pool.acquire(key);
+    let (client, _events) = CodexClient::new(server);
+
+    client.initialize().await.expect("initialize codex");
+
+    let started = client
+        .start_chat("/repo".to_string(), Vec::new())
+        .await
+        .expect("start codex chat");
+
+    assert_eq!(started.commands.len(), 1);
+    assert_eq!(started.commands[0].name, "review-pr");
+    assert_eq!(started.commands[0].description, "Review pull request");
+    assert_eq!(started.commands[0].kind, SlashCommandKind::Skill);
+    assert_eq!(
+        started.commands[0].path.as_deref(),
+        Some("/repo/.codex/skills/review-pr/SKILL.md")
+    );
+
+    let outcome = client
+        .send_prompt(
+            started.external_chat_id,
+            PromptSubmission {
+                text: "Please run $review-pr on this diff".to_string(),
+                images: Vec::new(),
+                references: Vec::new(),
+            },
+        )
+        .await
+        .expect("send codex prompt with skill");
+
+    assert_eq!(outcome.stop_reason, PromptStopReason::EndTurn);
+
+    let recorded = state.turn_inputs.lock().clone();
+
+    assert_eq!(recorded.len(), 1);
+
+    let items = recorded[0].as_array().expect("turn input array");
+
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["type"], "text");
+    assert_eq!(items[0]["text"], "Please run $review-pr on this diff");
+    assert_eq!(items[1]["type"], "skill");
+    assert_eq!(items[1]["name"], "review-pr");
+    assert_eq!(items[1]["path"], "/repo/.codex/skills/review-pr/SKILL.md");
+
+    client.close().await;
     pool.shutdown().await;
 }

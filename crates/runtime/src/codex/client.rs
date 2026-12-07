@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nmt_protocol::chat::{
-    ChatConfigOption, ContextUsage, SteeringMode, ToolCallKind, ToolCallStatus,
+    ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, ToolCallKind, ToolCallStatus,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ExternalChatId, ToolCallId};
@@ -26,6 +26,7 @@ use crate::codex::normalize::{
     extract_reasoning_item_text, get_codex_mode_preset, infer_codex_mode_id, is_codex_auth_error,
     map_mcp_servers_to_codex_config, map_prompt_to_codex_inputs, normalize_codex_item_completed,
     normalize_codex_item_started, normalize_codex_plan_steps, normalize_codex_server_request,
+    normalize_codex_skills,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
 use crate::error::RuntimeError;
@@ -54,6 +55,7 @@ struct CodexClientState {
     streamed_agent_items: HashSet<String>,
     streamed_reasoning_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
+    skills_by_name: HashMap<String, SlashCommand>,
     pending_server_requests: HashMap<JsonRpcId, oneshot::Sender<()>>,
 }
 
@@ -92,6 +94,7 @@ impl CodexClient {
             streamed_agent_items: HashSet::new(),
             streamed_reasoning_items: HashSet::new(),
             command_output_tails: HashMap::new(),
+            skills_by_name: HashMap::new(),
             pending_server_requests: HashMap::new(),
         }));
 
@@ -242,6 +245,47 @@ impl CodexClient {
         }
 
         params
+    }
+
+    async fn fetch_workspace_skills(&self, cwd: &str) -> Vec<SlashCommand> {
+        let trimmed = cwd.trim();
+
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+
+        let response = match self
+            .server
+            .request("skills/list", json!({ "cwds": [trimmed] }))
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::debug!(
+                    error = %error,
+                    cwd = trimmed,
+                    "Codex skills/list unavailable"
+                );
+
+                return Vec::new();
+            }
+        };
+
+        let skills = normalize_codex_skills(&response);
+
+        {
+            let mut guard = self.state.lock();
+
+            guard.skills_by_name.clear();
+
+            for skill in &skills {
+                guard
+                    .skills_by_name
+                    .insert(skill.name.to_ascii_lowercase(), skill.clone());
+            }
+        }
+
+        skills
     }
 
     async fn sync_mode_to_thread(
@@ -565,12 +609,14 @@ impl AgentClient for CodexClient {
                 .map_err(map_codex_error)?;
 
             let thread_id = extract_response_thread_id(&response)?;
+            let skills_cwd = cwd.clone();
             let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+            let commands = self.fetch_workspace_skills(&skills_cwd).await;
 
             Ok(ChatSessionStart {
                 external_chat_id: ExternalChatId::from(thread_id),
                 config_options,
-                commands: Vec::new(),
+                commands,
             })
         })
     }
@@ -611,6 +657,8 @@ impl AgentClient for CodexClient {
             let thread_id = extract_response_thread_id(&response)
                 .unwrap_or_else(|_| external_chat_id.as_str().to_string());
 
+            let skills_cwd = cwd.clone();
+
             let (config_options, downgraded_bypass) =
                 self.bind_thread(&thread_id, cwd, &response, true);
 
@@ -620,10 +668,12 @@ impl AgentClient for CodexClient {
                     .await;
             }
 
+            let commands = self.fetch_workspace_skills(&skills_cwd).await;
+
             Ok(ChatSessionStart {
                 external_chat_id: ExternalChatId::from(thread_id),
                 config_options,
-                commands: Vec::new(),
+                commands,
             })
         })
     }
@@ -653,12 +703,14 @@ impl AgentClient for CodexClient {
                 .map_err(map_codex_error)?;
 
             let thread_id = extract_response_thread_id(&response)?;
+            let skills_cwd = cwd.clone();
             let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+            let commands = self.fetch_workspace_skills(&skills_cwd).await;
 
             Ok(ChatSessionStart {
                 external_chat_id: ExternalChatId::from(thread_id),
                 config_options,
-                commands: Vec::new(),
+                commands,
             })
         })
     }
@@ -766,7 +818,10 @@ impl AgentClient for CodexClient {
 
                 params.insert(
                     "input".to_string(),
-                    Value::Array(map_prompt_to_codex_inputs(&submission)),
+                    Value::Array(map_prompt_to_codex_inputs(
+                        &submission,
+                        &guard.skills_by_name,
+                    )),
                 );
 
                 params.insert(
