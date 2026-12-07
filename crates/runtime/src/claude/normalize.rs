@@ -11,7 +11,10 @@ use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::agent_client::{PermissionDecision, PromptSubmission, QuestionDecision, UrlDecision};
+use crate::agent_client::{
+    InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision, UrlDecision,
+    extract_inline_images_from_value,
+};
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
@@ -59,6 +62,7 @@ pub struct ExtractedClaudeToolOutput {
     pub output_text: Option<String>,
     pub exit_code: Option<i32>,
     pub diffs: Vec<ToolDiff>,
+    pub images: Vec<InlineImageSource>,
 }
 
 pub fn map_claude_mode_to_ui(mode: &str) -> String {
@@ -661,10 +665,27 @@ pub fn extract_claude_tool_output(
         output_text = extract_text_from_tool_result_content(tool_result_content);
     }
 
+    let mut images = extract_inline_images_from_value(tool_result_content);
+
+    if images.is_empty()
+        && let Some(structured) = tool_use_result
+    {
+        if let Some(obj) = structured.as_object() {
+            images.extend(extract_inline_images_from_value(obj.get("content")));
+
+            if images.is_empty() {
+                images.extend(extract_inline_images_from_value(Some(structured)));
+            }
+        } else {
+            images.extend(extract_inline_images_from_value(Some(structured)));
+        }
+    }
+
     ExtractedClaudeToolOutput {
         output_text,
         exit_code,
         diffs,
+        images,
     }
 }
 

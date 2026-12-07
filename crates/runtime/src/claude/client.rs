@@ -22,7 +22,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
-    UrlDecision,
+    UrlDecision, extract_inline_image_from_block,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -1530,6 +1530,7 @@ fn handle_system_message(
                     status: Some(ToolCallStatus::Failed),
                     locations: Vec::new(),
                     diffs: Vec::new(),
+                    images: Vec::new(),
                     output_text: message
                         .get("message")
                         .and_then(Value::as_str)
@@ -1756,6 +1757,12 @@ fn handle_stream_event(
                         });
                     }
                 }
+                Some("image") => {
+                    if let Some(image) = extract_inline_image_from_block(event.get("content_block"))
+                    {
+                        let _ = events_tx.send(ClientEvent::AssistantImage(image));
+                    }
+                }
                 Some("tool_use") => {
                     let Some(tool_id) = block.get("id").and_then(Value::as_str) else {
                         return;
@@ -1936,6 +1943,11 @@ fn handle_assistant_message(
                     });
                 }
             }
+            Some("image") => {
+                if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                    let _ = events_tx.send(ClientEvent::AssistantImage(image));
+                }
+            }
             Some("tool_use") => {
                 let Some(tool_id) = obj.get("id").and_then(Value::as_str) else {
                     continue;
@@ -1979,6 +1991,7 @@ fn handle_assistant_message(
                         status: None,
                         locations,
                         diffs: Vec::new(),
+                        images: Vec::new(),
                         output_text: None,
                         exit_code: None,
                     }));
@@ -2081,6 +2094,7 @@ fn handle_user_message(
             }),
             locations: Vec::new(),
             diffs: extracted.diffs,
+            images: extracted.images,
             output_text: extracted.output_text,
             exit_code: extracted.exit_code,
         }));

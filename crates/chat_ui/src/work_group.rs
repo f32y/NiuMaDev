@@ -426,6 +426,24 @@ fn render_work_step(
                 );
             }
 
+            if !images.is_empty() {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.0))
+                        .flex_shrink_0()
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(
+                            Icon::new(IconName::Image)
+                                .size(px(11.5))
+                                .color(theme.fg_muted),
+                        )
+                        .child(images.len().to_string()),
+                );
+            }
+
             row = row.child(render_rotating_chevron(
                 SharedString::from(format!("{id}-cmd-chevron")),
                 is_open,
@@ -687,6 +705,7 @@ fn render_work_step(
             let step_key = id.clone();
 
             let verb = match kind {
+                ToolCallKind::Read => tr!(cx, "chat.analyzed_file"),
                 ToolCallKind::Search => tr!(cx, "chat.searched"),
                 ToolCallKind::Fetch => tr!(cx, "chat.fetched"),
                 _ => tr!(cx, "chat.called_tool"),
@@ -725,6 +744,24 @@ fn render_work_step(
                         .color(theme.danger),
                 );
             } else if has_detail {
+                if !images.is_empty() {
+                    row = row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.fg_muted)
+                            .child(
+                                Icon::new(IconName::Image)
+                                    .size(px(11.5))
+                                    .color(theme.fg_muted),
+                            )
+                            .child(images.len().to_string()),
+                    );
+                }
+
                 row = row.cursor_pointer().child(render_rotating_chevron(
                     SharedString::from(format!("{id}-gen-chevron")),
                     is_open,

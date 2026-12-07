@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, ToolCallUpdateData,
+    QuestionDecision, ToolCallUpdateData, extract_inline_image_from_block,
 };
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
@@ -1620,7 +1620,9 @@ fn handle_session_event(
 
                     let block_type = obj.get("type").and_then(Value::as_str);
 
-                    if let Some(text) = obj
+                    if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                        let _ = events_tx.send(ClientEvent::AssistantImage(image));
+                    } else if let Some(text) = obj
                         .get("text")
                         .and_then(Value::as_str)
                         .filter(|v| !v.is_empty())
@@ -1692,6 +1694,7 @@ fn handle_session_event(
                     status: Some(patch.status),
                     locations: Vec::new(),
                     diffs: patch.diffs,
+                    images: patch.images,
                     output_text: patch.output_text,
                     exit_code: patch.exit_code,
                 }));

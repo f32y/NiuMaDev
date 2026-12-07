@@ -16,7 +16,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
-    UrlDecision,
+    UrlDecision, extract_inline_images_from_value,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -1260,6 +1260,7 @@ fn handle_notification(
                     status: Some(ToolCallStatus::InProgress),
                     locations: Vec::new(),
                     diffs: Vec::new(),
+                    images: Vec::new(),
                     output_text: Some(updated_tail),
                     exit_code: None,
                 }));
@@ -1291,6 +1292,10 @@ fn handle_notification(
                         let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                             delta: text.to_string(),
                         });
+                    }
+
+                    for image in extract_inline_images_from_value(item.get("content")) {
+                        let _ = events_tx.send(ClientEvent::AssistantImage(image));
                     }
                 }
                 "reasoning" => {

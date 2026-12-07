@@ -10,7 +10,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{ExternalChatId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 
 use crate::error::RuntimeError;
@@ -96,6 +96,185 @@ pub struct PromptImagePayload {
     pub base64_data: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InlineImageSource {
+    Base64 {
+        media_type: Option<String>,
+        base64_data: String,
+    },
+    LocalFile {
+        path: String,
+    },
+}
+
+/// Extracts an inline image payload from Anthropic, MCP/ACP, OpenAI/Codex, or DSH content blocks.
+pub fn extract_inline_image_from_block(block: Option<&Value>) -> Option<InlineImageSource> {
+    let obj = block?.as_object()?;
+    let block_type = obj.get("type").and_then(Value::as_str);
+
+    match block_type {
+        Some("content") => extract_inline_image_from_block(obj.get("content")),
+        Some("resource") => {
+            let resource = obj.get("resource").and_then(Value::as_object)?;
+            let mime = extract_media_type_field(resource)?;
+
+            if !mime.to_ascii_lowercase().starts_with("image/") {
+                return None;
+            }
+
+            let blob = resource
+                .get("blob")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())?;
+
+            Some(InlineImageSource::Base64 {
+                media_type: Some(mime),
+                base64_data: blob.to_string(),
+            })
+        }
+        Some("image" | "input_image" | "output_image" | "image_url" | "file") => {
+            let explicit_mime = extract_media_type_field(obj);
+
+            if block_type == Some("file")
+                && !explicit_mime
+                    .as_deref()
+                    .is_some_and(|mime| mime.to_ascii_lowercase().starts_with("image/"))
+            {
+                return None;
+            }
+
+            if let Some(source) = obj.get("source").and_then(Value::as_object) {
+                let source_type = source.get("type").and_then(Value::as_str);
+
+                if matches!(source_type, None | Some("base64"))
+                    && let Some(raw_data) = source
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                {
+                    if let Some((mime, payload)) = parse_base64_data_image_url(raw_data) {
+                        return Some(InlineImageSource::Base64 {
+                            media_type: Some(mime),
+                            base64_data: payload,
+                        });
+                    }
+
+                    return Some(InlineImageSource::Base64 {
+                        media_type: extract_media_type_field(source).or(explicit_mime),
+                        base64_data: raw_data.to_string(),
+                    });
+                }
+            }
+
+            for key in ["data", "image"] {
+                if let Some(raw) = obj
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                {
+                    if let Some((mime, payload)) = parse_base64_data_image_url(raw) {
+                        return Some(InlineImageSource::Base64 {
+                            media_type: Some(mime),
+                            base64_data: payload,
+                        });
+                    }
+
+                    if !looks_like_non_data_uri(raw) {
+                        return Some(InlineImageSource::Base64 {
+                            media_type: explicit_mime,
+                            base64_data: raw.to_string(),
+                        });
+                    }
+                }
+            }
+
+            for key in ["image_url", "imageUrl", "url"] {
+                let candidate = match obj.get(key) {
+                    Some(Value::String(url)) => Some(url.as_str()),
+                    Some(Value::Object(nested)) => nested.get("url").and_then(Value::as_str),
+                    _ => None,
+                };
+
+                if let Some(url) = candidate
+                    && let Some((mime, payload)) = parse_base64_data_image_url(url)
+                {
+                    return Some(InlineImageSource::Base64 {
+                        media_type: Some(mime),
+                        base64_data: payload,
+                    });
+                }
+            }
+
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Extracts all inline image payloads from either a JSON array of blocks or a single content block.
+pub fn extract_inline_images_from_value(value: Option<&Value>) -> Vec<InlineImageSource> {
+    match value {
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .filter_map(|entry| extract_inline_image_from_block(Some(entry)))
+            .collect(),
+        Some(Value::Object(_)) => extract_inline_image_from_block(value).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn extract_media_type_field(obj: &Map<String, Value>) -> Option<String> {
+    for key in ["media_type", "mediaType", "mimeType", "mime_type"] {
+        if let Some(val) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(val.to_string());
+        }
+    }
+
+    None
+}
+
+fn looks_like_non_data_uri(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+}
+
+fn parse_base64_data_image_url(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let prefix_len = "data:".len();
+
+    if trimmed.len() < prefix_len || !trimmed[..prefix_len].eq_ignore_ascii_case("data:") {
+        return None;
+    }
+
+    let rest = &trimmed[prefix_len..];
+    let (meta, payload) = rest.split_once(',')?;
+
+    let mut parts = meta.split(';');
+
+    let mime = parts.next()?.trim().to_ascii_lowercase();
+
+    if !mime.starts_with("image/") {
+        return None;
+    }
+
+    let is_base64 = parts.any(|part| part.trim().eq_ignore_ascii_case("base64"));
+
+    if !is_base64 || payload.trim().is_empty() {
+        return None;
+    }
+
+    Some((mime, payload.trim().to_string()))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptSubmission {
     pub text: String,
@@ -147,6 +326,7 @@ pub struct ToolCallUpdateData {
     pub status: Option<ToolCallStatus>,
     pub locations: Vec<ToolLocation>,
     pub diffs: Vec<ToolDiff>,
+    pub images: Vec<InlineImageSource>,
     pub output_text: Option<String>,
     pub exit_code: Option<i32>,
 }
@@ -156,6 +336,7 @@ pub enum ClientEvent {
     AssistantTextDelta {
         delta: String,
     },
+    AssistantImage(InlineImageSource),
     ThoughtTextDelta {
         delta: String,
     },

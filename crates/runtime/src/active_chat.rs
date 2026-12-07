@@ -1,9 +1,14 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fs, mem};
 
 use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
+};
 use nmt_protocol::chat::{
     AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatConfigOption, ChatPatch,
     ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
@@ -21,7 +26,7 @@ use nmt_protocol::id::{
 };
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::ProviderKind;
-use nmt_storage::blob_store::BlobStore;
+use nmt_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
@@ -33,9 +38,9 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, PermissionDecision, PromptImagePayload, PromptOutcome,
-    PromptStopReason, PromptSubmission, QuestionDecision, RewindChatRequest, SharedAgentClient,
-    ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
+    ClientCapabilities, ClientEvent, InlineImageSource, PermissionDecision, PromptImagePayload,
+    PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, RewindChatRequest,
+    SharedAgentClient, ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
 };
 use crate::error::RuntimeError;
 use crate::prompt_queue::PromptQueue;
@@ -43,6 +48,7 @@ use crate::provider_ops::is_chat_phase_working;
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
 
 pub const TURN_CHECKPOINTS_META_KEY: &str = "turn_checkpoints";
+const MAX_INLINE_IMAGES_PER_ITEM: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1907,10 +1913,35 @@ impl ActiveChat {
         *self.pump_task.lock() = Some(EventPump { task, sync_tx });
     }
 
-    fn handle_client_event(self: &Arc<Self>, event: ClientEvent) {
+    fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
         let mut flush_immediately = false;
         let mut schedule_coalesced_flush = false;
         let mut checkpoint_needed = false;
+
+        let persisted_assistant_image = match &event {
+            ClientEvent::AssistantImage(source) => {
+                let cwd = matches!(source, InlineImageSource::LocalFile { .. })
+                    .then(|| self.core.lock().cwd.clone());
+
+                persist_inline_image(&self.blobs, source, cwd.as_deref())
+            }
+            _ => None,
+        };
+
+        let persisted_tool_images = match &mut event {
+            ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
+                let raw_images = mem::take(&mut update.images);
+
+                let needs_cwd = raw_images
+                    .iter()
+                    .any(|src| matches!(src, InlineImageSource::LocalFile { .. }));
+
+                let cwd = needs_cwd.then(|| self.core.lock().cwd.clone());
+
+                persist_inline_images(&self.blobs, &raw_images, cwd.as_deref())
+            }
+            _ => Vec::new(),
+        };
 
         {
             let mut core = self.core.lock();
@@ -1953,6 +1984,49 @@ impl ActiveChat {
                     }
 
                     schedule_coalesced_flush = true;
+                }
+                ClientEvent::AssistantImage(_) => {
+                    if let Some(blob) = persisted_assistant_image {
+                        if let Some(thought) = core.active_thought.take() {
+                            core.publisher
+                                .set_streaming(thought.index, &thought.item_id, false);
+                        }
+
+                        if let Some(slot_index) =
+                            core.active_assistant.as_ref().map(|slot| slot.index)
+                            && let Some(TranscriptItem::AssistantMessage(existing)) =
+                                core.publisher.items().get(slot_index).cloned()
+                        {
+                            let mut updated = existing;
+
+                            append_unique_blob_refs(&mut updated.images, vec![blob]);
+
+                            core.publisher.replace_item(
+                                slot_index,
+                                TranscriptItem::AssistantMessage(updated),
+                            );
+                        } else {
+                            let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
+
+                            let item = AssistantMessageItem {
+                                id: item_id.clone(),
+                                turn: core.turn_counter,
+                                text: String::new(),
+                                images: Some(vec![blob]),
+                                streaming: true,
+                                created_at_ms: now,
+                            };
+
+                            let index = core
+                                .publisher
+                                .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
+
+                            core.active_assistant = Some(ActiveStreamSlot { index, item_id });
+                        }
+
+                        flush_immediately = true;
+                        checkpoint_needed = true;
+                    }
                 }
                 ClientEvent::ThoughtTextDelta { delta } => {
                     if let Some(assistant) = core.active_assistant.take() {
@@ -2050,9 +2124,11 @@ impl ActiveChat {
                         )
                     );
 
-                    apply_tool_call_update(&mut core, update, now);
+                    let has_images = !persisted_tool_images.is_empty();
 
-                    if is_terminal {
+                    apply_tool_call_update(&mut core, update, persisted_tool_images, now);
+
+                    if is_terminal || has_images {
                         flush_immediately = true;
                         checkpoint_needed = true;
                     } else {
@@ -2371,7 +2447,12 @@ fn write_turn_checkpoints(
     backend_meta.insert(TURN_CHECKPOINTS_META_KEY.to_string(), Value::Object(map));
 }
 
-fn apply_tool_call_update(core: &mut ChatCore, update: ToolCallUpdateData, now: u64) {
+fn apply_tool_call_update(
+    core: &mut ChatCore,
+    update: ToolCallUpdateData,
+    stored_images: Vec<BlobRef>,
+    now: u64,
+) {
     if let Some(&index) = core.tool_indices.get(&update.tool_call_id)
         && let Some(TranscriptItem::ToolCall(existing)) = core.publisher.items().get(index).cloned()
     {
@@ -2403,6 +2484,10 @@ fn apply_tool_call_update(core: &mut ChatCore, update: ToolCallUpdateData, now: 
 
         if !update.diffs.is_empty() {
             updated.diffs = Some(update.diffs);
+        }
+
+        if !stored_images.is_empty() {
+            append_unique_blob_refs(&mut updated.images, stored_images);
         }
 
         if let Some(output) = update.output_text {
@@ -2446,7 +2531,7 @@ fn apply_tool_call_update(core: &mut ChatCore, update: ToolCallUpdateData, now: 
         status: update.status.unwrap_or(ToolCallStatus::InProgress),
         locations: update.locations,
         diffs: (!update.diffs.is_empty()).then_some(update.diffs),
-        images: None,
+        images: (!stored_images.is_empty()).then_some(stored_images),
         html_render,
         output_text: update.output_text,
         exit_code: update.exit_code,
@@ -2607,6 +2692,110 @@ fn format_answer_value(value: &Value) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         other => other.to_string(),
+    }
+}
+
+fn persist_inline_images(
+    blobs: &BlobStore,
+    sources: &[InlineImageSource],
+    chat_cwd: Option<&str>,
+) -> Vec<BlobRef> {
+    let mut stored = Vec::new();
+    let mut seen = HashSet::new();
+
+    for source in sources.iter().take(MAX_INLINE_IMAGES_PER_ITEM) {
+        if let Some(blob) = persist_inline_image(blobs, source, chat_cwd)
+            && seen.insert(blob.blob_id.clone())
+        {
+            stored.push(blob);
+        }
+    }
+
+    stored
+}
+
+fn persist_inline_image(
+    blobs: &BlobStore,
+    source: &InlineImageSource,
+    chat_cwd: Option<&str>,
+) -> Option<BlobRef> {
+    let bytes = match source {
+        InlineImageSource::Base64 { base64_data, .. } => {
+            let trimmed = base64_data.trim();
+
+            if trimmed.is_empty() {
+                return None;
+            }
+
+            let cleaned: Cow<'_, str> = if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
+                Cow::Owned(
+                    trimmed
+                        .chars()
+                        .filter(|ch| !ch.is_ascii_whitespace())
+                        .collect(),
+                )
+            } else {
+                Cow::Borrowed(trimmed)
+            };
+
+            if (cleaned.len() / 4).saturating_mul(3) > MAX_IMAGE_BLOB_BYTES + 64 {
+                return None;
+            }
+
+            BASE64_STANDARD
+                .decode(cleaned.as_bytes())
+                .or_else(|_| BASE64_STANDARD_NO_PAD.decode(cleaned.as_bytes()))
+                .ok()?
+        }
+        InlineImageSource::LocalFile { path } => {
+            let raw_path = Path::new(path);
+
+            let resolved: PathBuf = if raw_path.is_absolute() {
+                raw_path.to_path_buf()
+            } else {
+                let cwd = chat_cwd.filter(|val| !val.trim().is_empty())?;
+
+                Path::new(cwd).join(raw_path)
+            };
+
+            let meta = fs::symlink_metadata(&resolved).ok()?;
+
+            if meta.file_type().is_symlink()
+                || !meta.is_file()
+                || meta.len() == 0
+                || meta.len() > MAX_IMAGE_BLOB_BYTES as u64
+            {
+                return None;
+            }
+
+            fs::read(&resolved).ok()?
+        }
+    };
+
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BLOB_BYTES {
+        return None;
+    }
+
+    let media_type = sniff_image_media_type(&bytes)?;
+
+    blobs.put(&bytes, media_type).ok()
+}
+
+fn append_unique_blob_refs(target: &mut Option<Vec<BlobRef>>, incoming: Vec<BlobRef>) {
+    if incoming.is_empty() {
+        return;
+    }
+
+    let list = target.get_or_insert_with(Vec::new);
+
+    for blob in incoming {
+        if list.len() >= MAX_INLINE_IMAGES_PER_ITEM {
+            break;
+        }
+
+        if !list.iter().any(|existing| existing.blob_id == blob.blob_id) {
+            list.push(blob);
+        }
     }
 }
 
@@ -2898,6 +3087,464 @@ mod tests {
                 Some(format!("ckpt-{prompt}").as_str())
             );
         }
+
+        active.close().await;
+    }
+
+    #[test]
+    fn provider_normalizers_extract_inline_images_across_formats() {
+        use serde_json::json;
+
+        use crate::agent_client::extract_inline_image_from_block;
+        use crate::claude::normalize::extract_claude_tool_output;
+        use crate::codex::normalize::normalize_codex_item_completed;
+        use crate::dsh::normalize::extract_dsh_tool_result_patch;
+
+        let anthropic_block = json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgo="
+            }
+        });
+
+        assert!(matches!(
+            extract_inline_image_from_block(Some(&anthropic_block)),
+            Some(InlineImageSource::Base64 {
+                media_type: Some(mime),
+                base64_data,
+            }) if mime == "image/png" && base64_data == "iVBORw0KGgo="
+        ));
+
+        let data_url_block = json!({
+            "type": "image_url",
+            "image_url": {
+                "url": "data:image/webp;base64,UklGRh4AAABXRUJQ"
+            }
+        });
+
+        assert!(matches!(
+            extract_inline_image_from_block(Some(&data_url_block)),
+            Some(InlineImageSource::Base64 {
+                media_type: Some(mime),
+                base64_data,
+            }) if mime == "image/webp" && base64_data == "UklGRh4AAABXRUJQ"
+        ));
+
+        let claude_tool_content = json!([
+            { "type": "text", "text": "Read screenshot" },
+            anthropic_block
+        ]);
+
+        let claude_out = extract_claude_tool_output("Read", Some(&claude_tool_content), None);
+
+        assert_eq!(claude_out.output_text.as_deref(), Some("Read screenshot"));
+        assert_eq!(claude_out.images.len(), 1);
+
+        let codex_mcp = json!({
+            "id": "mcp-1",
+            "type": "mcpToolCall",
+            "server": "browser",
+            "tool": "screenshot",
+            "status": "completed",
+            "result": {
+                "content": [
+                    { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+                ]
+            }
+        });
+
+        let codex_mcp_event =
+            normalize_codex_item_completed(codex_mcp.as_object().expect("codex mcp object"), None);
+
+        assert!(matches!(
+            codex_mcp_event,
+            Some(ClientEvent::ToolCallUpdated(update)) if update.images.len() == 1
+        ));
+
+        let codex_view = json!({
+            "id": "view-1",
+            "type": "imageView",
+            "path": "shot.png"
+        });
+
+        let codex_view_event = normalize_codex_item_completed(
+            codex_view.as_object().expect("codex imageView object"),
+            None,
+        );
+
+        assert!(matches!(
+            codex_view_event,
+            Some(ClientEvent::ToolCallUpdated(update))
+                if matches!(
+                    update.images.as_slice(),
+                    [InlineImageSource::LocalFile { path }] if path == "shot.png"
+                )
+        ));
+
+        let dsh_result = json!({
+            "message": {
+                "content": [
+                    {
+                        "type": "tool-result",
+                        "toolCallId": "dsh-tc-1",
+                        "content": [
+                            { "type": "text", "text": "ok" },
+                            { "type": "image", "mediaType": "image/png", "data": "iVBORw0KGgo=" }
+                        ]
+                    }
+                ]
+            }
+        });
+
+        let dsh_patch =
+            extract_dsh_tool_result_patch(&dsh_result, Some("read_image")).expect("dsh patch");
+
+        assert_eq!(dsh_patch.output_text.as_deref(), Some("ok"));
+        assert_eq!(dsh_patch.images.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_invalid() {
+        use nmt_protocol::workspace::WorkspaceConfig;
+
+        use crate::agent_client::{
+            AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,
+        };
+
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        const TINY_GIF_B64: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+        struct InlineImageMockClient {
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+        }
+
+        impl AgentClient for InlineImageMockClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: Some("Mock".to_string()),
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-img"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                _cwd: String,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id: source_external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let tx = self.events_tx.clone();
+
+                Box::pin(async move {
+                    let tool_id = ToolCallId::from("tc-shot-1");
+
+                    let _ = tx.send(ClientEvent::ToolCallStarted {
+                        tool_call_id: tool_id.clone(),
+                        name: "screenshot".to_string(),
+                        title: "Take screenshot".to_string(),
+                        tool_kind: ToolCallKind::Read,
+                        status: ToolCallStatus::InProgress,
+                        locations: Vec::new(),
+                    });
+
+                    let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: tool_id,
+                        name: Some("screenshot".to_string()),
+                        title: None,
+                        tool_kind: None,
+                        status: Some(ToolCallStatus::Completed),
+                        locations: Vec::new(),
+                        diffs: Vec::new(),
+                        images: vec![
+                            InlineImageSource::Base64 {
+                                media_type: Some("image/png".to_string()),
+                                base64_data: TINY_PNG_B64.to_string(),
+                            },
+                            InlineImageSource::Base64 {
+                                media_type: Some("image/png".to_string()),
+                                base64_data: TINY_PNG_B64.to_string(),
+                            },
+                            InlineImageSource::LocalFile {
+                                path: "local_shot.gif".to_string(),
+                            },
+                            InlineImageSource::Base64 {
+                                media_type: Some("image/png".to_string()),
+                                base64_data: BASE64_STANDARD
+                                    .encode(b"<svg><script>x</script></svg>"),
+                            },
+                        ],
+                        output_text: None,
+                        exit_code: None,
+                    }));
+
+                    let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
+                        media_type: Some("image/png".to_string()),
+                        base64_data: TINY_PNG_B64.to_string(),
+                    }));
+
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "Here is the rendered screenshot.".to_string(),
+                    });
+
+                    let _ = tx.send(ClientEvent::AssistantImage(InlineImageSource::Base64 {
+                        media_type: Some("image/png".to_string()),
+                        base64_data: TINY_PNG_B64.to_string(),
+                    }));
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let gif_bytes = BASE64_STANDARD.decode(TINY_GIF_B64).expect("decode gif");
+
+        fs::write(dir.path().join("local_shot.gif"), &gif_bytes).expect("write local gif");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let client: SharedAgentClient = Arc::new(InlineImageMockClient { events_tx });
+        let chat_id = ChatId::from("chat-inline-images");
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: WorkspaceId::from("ws-img"),
+            provider_id: ProviderId::from("claude"),
+            provider_kind: ProviderKind::Claude,
+            backend_id: "mock".to_string(),
+            external_chat_id: ExternalChatId::from("ext-img"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Inline images".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from("ws-img"),
+            name: "Img Workspace".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            default_model: None,
+            default_thought_level: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        {
+            let db_guard = db.lock();
+
+            db_guard
+                .upsert_workspace(&workspace, Some(0))
+                .expect("insert workspace");
+
+            db_guard.upsert_chat(&record).expect("insert chat record");
+        }
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig {
+                coalesce_ms: 10,
+                ..ViewPublisherConfig::default()
+            },
+            db: Arc::clone(&db),
+            blobs: Arc::clone(&blobs),
+        });
+
+        let (_, mut patches) = active.attach(None);
+
+        active
+            .submit_prompt("Capture a screenshot".to_string(), Vec::new(), Vec::new())
+            .expect("submit prompt");
+
+        loop {
+            let patch = patches.recv().await.expect("receive patch");
+
+            if patch.ops.iter().any(|op| {
+                matches!(
+                    op,
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    }
+                )
+            }) {
+                break;
+            }
+        }
+
+        let (snapshot, _) = active.attach(Some(32));
+
+        let tool_item = snapshot
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::ToolCall(tc) => Some(tc),
+                _ => None,
+            })
+            .expect("tool call item");
+
+        let tool_images = tool_item.images.as_ref().expect("tool images");
+
+        assert_eq!(tool_images.len(), 2);
+        assert_eq!(tool_images[0].media_type, "image/png");
+        assert_eq!(tool_images[1].media_type, "image/gif");
+        assert!(blobs.has(&tool_images[0].blob_id));
+        assert!(blobs.has(&tool_images[1].blob_id));
+
+        let assistant_item = snapshot
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::AssistantMessage(msg) => Some(msg),
+                _ => None,
+            })
+            .expect("assistant message item");
+
+        assert_eq!(assistant_item.text, "Here is the rendered screenshot.");
+
+        let assistant_images = assistant_item.images.as_ref().expect("assistant images");
+
+        assert_eq!(assistant_images.len(), 1);
+        assert_eq!(assistant_images[0].media_type, "image/png");
+        assert!(blobs.has(&assistant_images[0].blob_id));
+
+        // Verify persisted SQLite transcript retains both tool and assistant image references.
+        let reloaded = db
+            .lock()
+            .get_transcript_tail(&chat_id, 32)
+            .expect("reload transcript");
+
+        assert!(reloaded.items.iter().any(|item| matches!(
+            item,
+            TranscriptItem::ToolCall(tc) if tc.images.as_ref().is_some_and(|imgs| imgs.len() == 2)
+        )));
+
+        assert!(reloaded.items.iter().any(|item| matches!(
+            item,
+            TranscriptItem::AssistantMessage(msg)
+                if msg.images.as_ref().is_some_and(|imgs| imgs.len() == 1)
+        )));
 
         active.close().await;
     }

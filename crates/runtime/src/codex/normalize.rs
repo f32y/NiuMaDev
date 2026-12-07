@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::active_chat::now_ms;
 use crate::agent_client::{
-    ClientEvent, PermissionDecision, PromptSubmission, QuestionDecision, ToolCallUpdateData,
-    UrlDecision,
+    ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
+    ToolCallUpdateData, UrlDecision, extract_inline_images_from_value,
 };
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
@@ -696,6 +696,7 @@ pub fn normalize_codex_item_completed(
                 status: Some(status),
                 locations: Vec::new(),
                 diffs: Vec::new(),
+                images: Vec::new(),
                 output_text: output,
                 exit_code,
             }))
@@ -713,6 +714,7 @@ pub fn normalize_codex_item_completed(
                 status: Some(status),
                 locations,
                 diffs,
+                images: Vec::new(),
                 output_text: None,
                 exit_code: None,
             }))
@@ -724,6 +726,12 @@ pub fn normalize_codex_item_completed(
             let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
             let output_text = extract_mcp_tool_result_text(item.get("result"), item.get("error"));
 
+            let images = extract_inline_images_from_value(
+                item.get("result")
+                    .and_then(Value::as_object)
+                    .and_then(|res| res.get("content")),
+            );
+
             Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(qualified),
@@ -732,11 +740,12 @@ pub fn normalize_codex_item_completed(
                 status: Some(status),
                 locations: Vec::new(),
                 diffs: Vec::new(),
+                images,
                 output_text,
                 exit_code: None,
             }))
         }
-        "webSearch" | "imageView" => Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+        "webSearch" => Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
             tool_call_id: ToolCallId::from(item_id),
             name: Some(item_type.to_string()),
             title: None,
@@ -744,9 +753,47 @@ pub fn normalize_codex_item_completed(
             status: Some(ToolCallStatus::Completed),
             locations: Vec::new(),
             diffs: Vec::new(),
+            images: Vec::new(),
             output_text: None,
             exit_code: None,
         })),
+        "imageView" => {
+            let path = item
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty());
+
+            let locations = path
+                .map(|p| {
+                    vec![ToolLocation {
+                        path: p.to_string(),
+                        line: None,
+                    }]
+                })
+                .unwrap_or_default();
+
+            let images = path
+                .map(|p| {
+                    vec![InlineImageSource::LocalFile {
+                        path: p.to_string(),
+                    }]
+                })
+                .unwrap_or_default();
+
+            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from(item_id),
+                name: Some(item_type.to_string()),
+                title: None,
+                tool_kind: Some(ToolCallKind::Read),
+                status: Some(ToolCallStatus::Completed),
+                locations,
+                diffs: Vec::new(),
+                images,
+                output_text: None,
+                exit_code: None,
+            }))
+        }
         "collabAgentToolCall" | "subAgentActivity" => {
             normalize_codex_subagent_item(item).map(ClientEvent::SubagentUpserted)
         }

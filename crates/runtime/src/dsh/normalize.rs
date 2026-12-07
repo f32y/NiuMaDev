@@ -15,7 +15,10 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::agent_client::{ClientEvent, PermissionDecision, PromptSubmission, QuestionDecision};
+use crate::agent_client::{
+    ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
+    extract_inline_image_from_block,
+};
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -124,6 +127,7 @@ pub struct DshToolResultPatch {
     pub status: ToolCallStatus,
     pub output_text: Option<String>,
     pub diffs: Vec<ToolDiff>,
+    pub images: Vec<InlineImageSource>,
     pub exit_code: Option<i32>,
 }
 
@@ -1310,6 +1314,7 @@ pub fn extract_dsh_tool_result_patch(
             == Some(true);
 
     let mut text_parts = Vec::new();
+    let mut images = Vec::new();
 
     if let Some(blocks) = message
         .and_then(|m| m.get("content"))
@@ -1334,7 +1339,9 @@ pub fn extract_dsh_tool_result_patch(
 
                     if let Some(inner) = obj.get("content").and_then(Value::as_array) {
                         for child in inner {
-                            if child.get("type").and_then(Value::as_str) == Some("text")
+                            if let Some(image) = extract_inline_image_from_block(Some(child)) {
+                                images.push(image);
+                            } else if child.get("type").and_then(Value::as_str) == Some("text")
                                 && let Some(text) = child.get("text").and_then(Value::as_str)
                             {
                                 text_parts.push(text.to_string());
@@ -1347,7 +1354,11 @@ pub fn extract_dsh_tool_result_patch(
                         text_parts.push(text.to_string());
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                        images.push(image);
+                    }
+                }
             }
         }
     }
@@ -1430,6 +1441,7 @@ pub fn extract_dsh_tool_result_patch(
         },
         output_text,
         diffs,
+        images,
         exit_code,
     })
 }
@@ -1595,10 +1607,14 @@ pub fn extract_assistant_stream_record_updates(records: &[Value]) -> Vec<ClientE
                 }
             }
             Some("chunk") => {
-                if let Some(chunk) = obj.get("chunk").and_then(Value::as_object) {
+                if let Some(chunk_val) = obj.get("chunk")
+                    && let Some(chunk) = chunk_val.as_object()
+                {
                     let chunk_type = chunk.get("type").and_then(Value::as_str);
 
-                    if let Some(text) = chunk
+                    if let Some(image) = extract_inline_image_from_block(Some(chunk_val)) {
+                        updates.push(ClientEvent::AssistantImage(image));
+                    } else if let Some(text) = chunk
                         .get("text")
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())

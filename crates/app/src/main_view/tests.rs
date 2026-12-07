@@ -1367,6 +1367,7 @@ impl AgentClient for MockStreamingClient {
                     change_kind: Some(ToolDiffChangeKind::Edited),
                     truncated: None,
                 }],
+                images: Vec::new(),
                 output_text: Some("Applied edit".to_string()),
                 exit_code: Some(0),
             }));
@@ -1905,6 +1906,7 @@ impl AgentClient for MockInteractiveClient {
                 status: Some(ToolCallStatus::Completed),
                 locations: Vec::new(),
                 diffs: Vec::new(),
+                images: Vec::new(),
                 output_text: Some("ok".to_string()),
                 exit_code: Some(0),
             }));

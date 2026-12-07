@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::active_chat::now_ms;
 use crate::agent_client::{
-    ClientEvent, PermissionDecision, QuestionDecision, ToolCallUpdateData, UrlDecision,
+    ClientEvent, InlineImageSource, PermissionDecision, QuestionDecision, ToolCallUpdateData,
+    UrlDecision, extract_inline_image_from_block, extract_inline_images_from_value,
 };
 
 const MAX_DIFF_TEXT_CHARS: usize = 96_000;
@@ -97,6 +98,10 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
 
     match kind {
         "agent_message_chunk" => {
+            if let Some(image) = extract_inline_image_from_block(update.get("content")) {
+                return vec![ClientEvent::AssistantImage(image)];
+            }
+
             let text = extract_content_block_text(update.get("content"));
 
             if text.is_empty() {
@@ -411,6 +416,7 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
 
     if extracted.output_text.is_some()
         || !extracted.diffs.is_empty()
+        || !extracted.images.is_empty()
         || extracted.exit_code.is_some()
     {
         events.push(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -421,6 +427,7 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
             status: Some(status),
             locations,
             diffs: extracted.diffs,
+            images: extracted.images,
             output_text: extracted.output_text,
             exit_code: extracted.exit_code,
         }));
@@ -470,6 +477,7 @@ fn normalize_tool_call_update(update: &Map<String, Value>) -> Option<ToolCallUpd
             .map(|raw| normalize_tool_status(Some(raw))),
         locations: normalize_tool_locations(update.get("locations")),
         diffs: extracted.diffs,
+        images: extracted.images,
         output_text: extracted.output_text,
         exit_code: extracted.exit_code,
     })
@@ -504,12 +512,14 @@ fn extract_tool_name(update: &Map<String, Value>) -> Option<String> {
 struct ExtractedToolOutput {
     output_text: Option<String>,
     diffs: Vec<ToolDiff>,
+    images: Vec<InlineImageSource>,
     exit_code: Option<i32>,
 }
 
 fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> ExtractedToolOutput {
     let mut parts = Vec::new();
     let mut diffs = Vec::new();
+    let mut images = Vec::new();
     let mut exit_code: Option<i32> = None;
 
     if let Some(entries) = content.and_then(Value::as_array) {
@@ -525,10 +535,14 @@ fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> E
                     }
                 }
                 Some("content") => {
-                    let text = extract_content_block_text(obj.get("content"));
+                    if let Some(image) = extract_inline_image_from_block(obj.get("content")) {
+                        images.push(image);
+                    } else {
+                        let text = extract_content_block_text(obj.get("content"));
 
-                    if !text.is_empty() {
-                        parts.push(text);
+                        if !text.is_empty() {
+                            parts.push(text);
+                        }
                     }
                 }
                 Some("text") => {
@@ -539,10 +553,14 @@ fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> E
                     }
                 }
                 _ => {
-                    let text = extract_content_block_text(Some(entry));
+                    if let Some(image) = extract_inline_image_from_block(Some(entry)) {
+                        images.push(image);
+                    } else {
+                        let text = extract_content_block_text(Some(entry));
 
-                    if !text.is_empty() {
-                        parts.push(text);
+                        if !text.is_empty() {
+                            parts.push(text);
+                        }
                     }
                 }
             }
@@ -550,6 +568,14 @@ fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> E
     }
 
     if let Some(raw) = raw_output {
+        if images.is_empty() {
+            if let Some(obj) = raw.as_object() {
+                images.extend(extract_inline_images_from_value(obj.get("content")));
+            } else {
+                images.extend(extract_inline_images_from_value(Some(raw)));
+            }
+        }
+
         if let Some(obj) = raw.as_object() {
             if let Some(code) = obj
                 .get("exitCode")
@@ -598,6 +624,7 @@ fn extract_tool_output(content: Option<&Value>, raw_output: Option<&Value>) -> E
     ExtractedToolOutput {
         output_text,
         diffs,
+        images,
         exit_code,
     }
 }
@@ -1064,7 +1091,7 @@ fn extract_content_block_text(block: Option<&Value>) -> String {
                 .map(|uri| format!("[{uri}]"))
                 .unwrap_or_default()
         }
-        Some("image") => "[image]".to_string(),
+        Some("image") => String::new(),
         _ => String::new(),
     }
 }
@@ -1305,7 +1332,7 @@ mod tests {
     use serde_json::json;
 
     use super::normalize_session_update_params;
-    use crate::agent_client::ClientEvent;
+    use crate::agent_client::{ClientEvent, InlineImageSource};
 
     #[test]
     fn normalizes_acp_plan_update_items_markdown_and_plan_removed() {
@@ -1424,6 +1451,69 @@ mod tests {
                 assert_eq!(steps[1].status, PlanStepStatus::InProgress);
             }
             _ => panic!("expected PlanUpdated from update_steps"),
+        }
+    }
+
+    #[test]
+    fn normalizes_assistant_and_tool_inline_images() {
+        let msg_payload = json!({
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "data": "iVBORw0KGgo="
+                }
+            }
+        });
+
+        let msg_events = normalize_session_update_params(&msg_payload);
+
+        assert!(matches!(
+            msg_events.as_slice(),
+            [ClientEvent::AssistantImage(InlineImageSource::Base64 {
+                media_type: Some(mime),
+                base64_data,
+            })] if mime == "image/png" && base64_data == "iVBORw0KGgo="
+        ));
+
+        let tool_payload = json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-img-1",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "content",
+                        "content": {
+                            "type": "image",
+                            "mimeType": "image/jpeg",
+                            "data": "/9j/4AAQ"
+                        }
+                    },
+                    {
+                        "type": "text",
+                        "text": "Captured viewport"
+                    }
+                ]
+            }
+        });
+
+        let tool_events = normalize_session_update_params(&tool_payload);
+
+        match tool_events.as_slice() {
+            [ClientEvent::ToolCallUpdated(update)] => {
+                assert_eq!(update.output_text.as_deref(), Some("Captured viewport"));
+                assert_eq!(update.images.len(), 1);
+                assert!(matches!(
+                    &update.images[0],
+                    InlineImageSource::Base64 {
+                        media_type: Some(mime),
+                        base64_data,
+                    } if mime == "image/jpeg" && base64_data == "/9j/4AAQ"
+                ));
+            }
+            _ => panic!("expected ToolCallUpdated with inline image"),
         }
     }
 }
