@@ -80,9 +80,9 @@ use crate::menus::build_app_menus;
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
 use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_CHAT_NEW, ACTION_NAV_BACK, ACTION_NAV_OPEN_SETTINGS,
-    ACTION_NAV_QUICK_SEARCH, ActiveShortcuts, apply_keybindings, find_shortcut_conflicts,
-    format_shortcut_for_os, keystroke_to_shortcut_spec, normalize_shortcut_spec,
-    resolve_shortcut_for_os, shortcut_display_label,
+    ACTION_NAV_QUICK_SEARCH, ACTION_WORKSPACE_ADD, ActiveShortcuts, apply_keybindings,
+    find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
+    normalize_shortcut_spec, resolve_shortcut_for_os, shortcut_display_label,
 };
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
@@ -15270,5 +15270,183 @@ async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestA
     assert_eq!(
         visual_cx.update(|_window, cx| cx.ui_locale()),
         ResolvedLocale::ZhCn
+    );
+}
+
+#[gpui::test]
+async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let temp_dir = TempDir::new().expect("shortcut recording data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |o, cx| {
+        o.open_settings(cx);
+    });
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Shortcuts, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let shortcuts_panel =
+        settings_dialog.read_with(visual_cx, |d, _| d.shortcuts_panel_for_test().clone());
+
+    let dispatch_chord = |visual_cx: &mut VisualTestContext, spec: &str| {
+        visual_cx.update(|window, cx| {
+            let keystroke =
+                Keystroke::parse_with_os(spec, cx.platform_info().os).expect("parse keystroke");
+
+            window.dispatch_keystroke(keystroke, cx);
+        });
+
+        visual_cx.run_until_parked();
+    };
+
+    assert!(store.read_with(visual_cx, |s, _| s.sidebar_open()));
+    assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    // 1. Pressing existing ToggleSidebar chord (secondary-b) while recording nav.quickSearch
+    // records the chord instead of toggling the sidebar.
+    let quick_search_btn = visual_cx
+        .debug_bounds("shortcut-record:nav.quickSearch")
+        .expect("quick search record button");
+
+    visual_cx.simulate_click(quick_search_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        Some(ACTION_NAV_QUICK_SEARCH)
+    );
+    assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    dispatch_chord(visual_cx, "secondary-b");
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.sidebar_open()),
+        "recording secondary-b must not trigger ToggleSidebar"
+    );
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        None
+    );
+    assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.preferences()
+                .keybindings
+                .get(ACTION_NAV_QUICK_SEARCH)
+                .cloned()
+                .flatten()
+        }),
+        Some("secondary-b".to_string())
+    );
+
+    // 2. Pressing OpenSettings chord (secondary-,) while recording workspace.add
+    // records the chord without dismissing the Settings dialog.
+    let add_ws_btn = visual_cx
+        .debug_bounds("shortcut-record:workspace.add")
+        .expect("add workspace record button");
+
+    visual_cx.simulate_click(add_ws_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        Some(ACTION_WORKSPACE_ADD)
+    );
+    assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    dispatch_chord(visual_cx, "secondary-,");
+
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        "recording secondary-, must not close the Settings dialog"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.preferences()
+                .keybindings
+                .get(ACTION_WORKSPACE_ADD)
+                .cloned()
+                .flatten()
+        }),
+        Some("secondary-,".to_string())
+    );
+    assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    // 3. Pressing Escape intercepts and cancels recording before Settings closes, resuming hotkeys.
+    let new_chat_btn = visual_cx
+        .debug_bounds("shortcut-record:chat.new")
+        .expect("new chat record button");
+
+    visual_cx.simulate_click(new_chat_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_settings_open()));
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        None
+    );
+    assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    // 4. Switching away from Shortcuts while recording stops recording and restores global hotkeys.
+    let new_chat_btn_2 = visual_cx
+        .debug_bounds("shortcut-record:chat.new")
+        .expect("new chat record button 2");
+
+    visual_cx.simulate_click(new_chat_btn_2.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    let general_nav = visual_cx
+        .debug_bounds("settings-nav-item:General")
+        .expect("general settings nav item");
+
+    visual_cx.simulate_click(general_nav.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        shortcuts_panel.read_with(visual_cx, |p, _| p.recording_action_for_test()),
+        None
+    );
+    assert!(!visual_cx.update(|_w, cx| cx.global::<ActiveShortcuts>().is_paused()));
+
+    // 5. After resetting bindings, global hotkeys fire normally again.
+    store.update(visual_cx, |s, cx| {
+        s.reset_all_keybindings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    dispatch_chord(visual_cx, "secondary-b");
+
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.sidebar_open()),
+        "global ToggleSidebar shortcut must resume working after recording stops"
     );
 }

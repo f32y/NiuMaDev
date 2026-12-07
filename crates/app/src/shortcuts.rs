@@ -260,6 +260,7 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
 #[derive(Clone, Debug, Default)]
 pub struct ActiveShortcuts {
     overrides: BTreeMap<String, Option<String>>,
+    paused: bool,
 }
 
 impl Global for ActiveShortcuts {}
@@ -268,45 +269,76 @@ impl ActiveShortcuts {
     pub fn overrides(&self) -> &BTreeMap<String, Option<String>> {
         &self.overrides
     }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
 }
 
 /// Applies default and overridden shortcuts to GPUI's keymap and refreshes native app menus.
 pub fn apply_keybindings(overrides: &BTreeMap<String, Option<String>>, cx: &mut App) {
+    let paused = cx
+        .try_global::<ActiveShortcuts>()
+        .is_some_and(ActiveShortcuts::is_paused);
+
+    rebuild_keymap(overrides, paused, cx);
+}
+
+/// Temporarily suspends or restores active keybindings while keeping `ActiveShortcuts::overrides`
+/// intact for UI badges and tooltips. GPUI dispatches keybindings ahead of element key listeners,
+/// so shortcut recording pauses the keymap to prevent existing chords from executing mid-capture.
+pub fn set_global_shortcuts_paused(paused: bool, cx: &mut App) {
+    let (overrides, currently_paused) = cx
+        .try_global::<ActiveShortcuts>()
+        .map(|active| (active.overrides.clone(), active.paused))
+        .unwrap_or_default();
+
+    if currently_paused == paused {
+        return;
+    }
+
+    rebuild_keymap(&overrides, paused, cx);
+}
+
+fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx: &mut App) {
     cx.set_global(ActiveShortcuts {
         overrides: overrides.clone(),
+        paused,
     });
 
     cx.clear_key_bindings();
 
-    bind_input_keys(cx);
+    if !paused {
+        bind_input_keys(cx);
 
-    let os = cx.platform_info().os;
+        let os = cx.platform_info().os;
 
-    let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len());
+        let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len());
 
-    for spec in SHORTCUT_SPECS {
-        let Some(keystrokes) = resolve_shortcut_for_os(spec.id, overrides, os) else {
-            continue;
-        };
+        for spec in SHORTCUT_SPECS {
+            let Some(keystrokes) = resolve_shortcut_for_os(spec.id, overrides, os) else {
+                continue;
+            };
 
-        let predicate = spec
-            .context
-            .and_then(|ctx| KeyBindingContextPredicate::parse(ctx).ok())
-            .map(Rc::new);
+            let predicate = spec
+                .context
+                .and_then(|ctx| KeyBindingContextPredicate::parse(ctx).ok())
+                .map(Rc::new);
 
-        if let Ok(binding) = KeyBinding::load(
-            &keystrokes,
-            (spec.build_action)(),
-            predicate,
-            false,
-            None,
-            cx,
-        ) {
-            bindings.push(binding);
+            if let Ok(binding) = KeyBinding::load(
+                &keystrokes,
+                (spec.build_action)(),
+                predicate,
+                false,
+                None,
+                cx,
+            ) {
+                bindings.push(binding);
+            }
         }
-    }
 
-    cx.bind_keys(bindings);
+        cx.bind_keys(bindings);
+    }
 
     refresh_app_menus(cx);
 }

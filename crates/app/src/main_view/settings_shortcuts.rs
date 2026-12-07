@@ -18,6 +18,7 @@ use crate::app_store::AppStore;
 use crate::shortcuts::{
     SHORTCUT_SPECS, ShortcutCategory, find_shortcut_conflicts, format_shortcut_for_os,
     keystroke_to_shortcut_spec, resolve_shortcut_for_os, send_shortcut_label,
+    set_global_shortcuts_paused,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub(crate) struct ShortcutsSettingsPanel {
     recorder_focus: FocusHandle,
     filter: ShortcutFilter,
     recording_action: Option<&'static str>,
+    blur_sub: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,20 +79,32 @@ impl ShortcutsSettingsPanel {
             }
         });
 
+        let release_sub = cx.on_release(|this, cx| {
+            if this.recording_action.take().is_some() {
+                set_global_shortcuts_paused(false, cx);
+            }
+        });
+
         Self {
             store,
             search_input,
             recorder_focus: cx.focus_handle(),
             filter: ShortcutFilter::All,
             recording_action: None,
-            _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub, keystroke_sub],
+            blur_sub: None,
+            _subscriptions: vec![
+                search_sub,
+                store_sub,
+                theme_sub,
+                locale_sub,
+                keystroke_sub,
+                release_sub,
+            ],
         }
     }
 
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
-        if self.recording_action.take().is_some() {
-            cx.notify();
-        }
+        self.stop_recording(cx);
     }
 
     pub fn has_active_submodal(&self) -> bool {
@@ -98,13 +112,7 @@ impl ShortcutsSettingsPanel {
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.recording_action.take().is_some() {
-            cx.notify();
-
-            return true;
-        }
-
-        false
+        self.stop_recording(cx)
     }
 
     #[cfg(test)]
@@ -120,9 +128,31 @@ impl ShortcutsSettingsPanel {
     ) {
         self.recording_action = Some(action_id);
 
+        set_global_shortcuts_paused(true, cx);
+
+        if self.blur_sub.is_none() {
+            self.blur_sub = Some(
+                cx.on_blur(&self.recorder_focus, window, |this, _window, cx| {
+                    this.stop_recording(cx);
+                }),
+            );
+        }
+
         window.focus(&self.recorder_focus, cx);
 
         cx.notify();
+    }
+
+    fn stop_recording(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.recording_action.take().is_some() {
+            set_global_shortcuts_paused(false, cx);
+
+            cx.notify();
+
+            return true;
+        }
+
+        false
     }
 
     fn handle_recorded_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
@@ -138,21 +168,17 @@ impl ShortcutsSettingsPanel {
             && !keystroke.modifiers.shift;
 
         if key == "escape" && no_mods {
-            self.recording_action = None;
-
-            cx.notify();
+            self.stop_recording(cx);
 
             return true;
         }
 
         if matches!(key, "backspace" | "delete") && no_mods {
-            self.recording_action = None;
+            self.stop_recording(cx);
 
             self.store.update(cx, |store, cx| {
                 store.set_keybinding(action_id, None, cx);
             });
-
-            cx.notify();
 
             return true;
         }
@@ -160,13 +186,11 @@ impl ShortcutsSettingsPanel {
         let os = cx.platform_info().os;
 
         if let Some(spec) = keystroke_to_shortcut_spec(keystroke, os) {
-            self.recording_action = None;
+            self.stop_recording(cx);
 
             self.store.update(cx, |store, cx| {
                 store.set_keybinding(action_id, Some(spec), cx);
             });
-
-            cx.notify();
         }
 
         true
@@ -233,17 +257,21 @@ impl Render for ShortcutsSettingsPanel {
                         ],
                         send_index,
                     )
-                    .on_select(move |&index, _window, cx| {
-                        store_send.update(cx, |store, cx| {
-                            let next = if index == 1 {
-                                SendShortcut::ModEnter
-                            } else {
-                                SendShortcut::Enter
-                            };
+                    .on_select(cx.listener(
+                        move |this, &index: &usize, _window, cx| {
+                            this.stop_recording(cx);
 
-                            store.set_send_shortcut(next, cx);
-                        });
-                    }),
+                            store_send.update(cx, |store, cx| {
+                                let next = if index == 1 {
+                                    SendShortcut::ModEnter
+                                } else {
+                                    SendShortcut::Enter
+                                };
+
+                                store.set_send_shortcut(next, cx);
+                            });
+                        },
+                    )),
                 ),
         );
 
@@ -271,7 +299,14 @@ impl Render for ShortcutsSettingsPanel {
             .justify_between()
             .flex_wrap()
             .gap(px(10.0))
-            .child(div().w(px(220.0)).child(self.search_input.clone()))
+            .child(
+                div()
+                    .w(px(220.0))
+                    .capture_any_mouse_down(cx.listener(|this, _event, _window, cx| {
+                        this.stop_recording(cx);
+                    }))
+                    .child(self.search_input.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -289,6 +324,8 @@ impl Render for ShortcutsSettingsPanel {
                         )
                         .on_select(cx.listener(
                             |this, &index: &usize, _window, cx| {
+                                this.stop_recording(cx);
+
                                 this.filter = match index {
                                     1 => ShortcutFilter::Modified,
                                     2 => ShortcutFilter::Conflicts,
@@ -305,18 +342,20 @@ impl Render for ShortcutsSettingsPanel {
                             .secondary()
                             .icon(IconName::RotateCcw)
                             .disabled(overrides.is_empty())
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.stop_recording(cx);
+
                                 store_reset_all.update(cx, |store, cx| {
                                     store.reset_all_keybindings(cx);
                                 });
-                            }),
+                            })),
                     ),
             );
 
         let mut root = div()
             .id("shortcuts-settings-panel")
             .track_focus(&self.recorder_focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_recorder_key_down(event, window, cx);
             }))
             .flex()
@@ -442,9 +481,7 @@ impl Render for ShortcutsSettingsPanel {
                         .text_color(theme.accent_fg)
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.recording_action = None;
-
-                            cx.notify();
+                            this.stop_recording(cx);
                         }))
                         .child(tr!(cx, "shortcuts.press_keys"))
                         .into_any_element()
@@ -493,11 +530,13 @@ impl Render for ShortcutsSettingsPanel {
                         IconButton::new(("shortcut-unbind", spec_index), IconName::X)
                             .size(UiSize::Xs)
                             .ghost()
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.stop_recording(cx);
+
                                 store_unbind.update(cx, |store, cx| {
                                     store.set_keybinding(action_id, None, cx);
                                 });
-                            }),
+                            })),
                     );
                 }
 
@@ -508,11 +547,13 @@ impl Render for ShortcutsSettingsPanel {
                         IconButton::new(("shortcut-reset", spec_index), IconName::RotateCcw)
                             .size(UiSize::Xs)
                             .ghost()
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.stop_recording(cx);
+
                                 store_reset.update(cx, |store, cx| {
                                     store.reset_keybinding(action_id, cx);
                                 });
-                            }),
+                            })),
                     );
                 }
 
