@@ -16,6 +16,7 @@ use nmt_ui::{
 };
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
+use crate::diff_stats::split_display_file_path;
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
 
@@ -33,6 +34,7 @@ pub type ForkTurnHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 
 pub struct TurnFooterRenderContext<'a> {
     pub now_ms: u64,
+    pub workspace_root: Option<&'a str>,
     pub show_actions: bool,
     pub expanded_diff_footers: &'a AnimatedDisclosureSet,
     pub expanded_diff_file_lists: &'a HashSet<SharedString>,
@@ -226,7 +228,11 @@ fn render_diff_summary_card(
             let toggle_key = file_key.clone();
             let row_selector_key = file_key.clone();
             let row_group = SharedString::from(format!("{file_key}-hover-group"));
-            let can_open = file.change_kind != ToolDiffChangeKind::Deleted;
+            let is_deleted = file.change_kind == ToolDiffChangeKind::Deleted;
+            let can_open = !is_deleted;
+
+            let (base_name, dir_name) =
+                split_display_file_path(file.path.as_ref(), ctx.workspace_root);
 
             let mut quick_actions = div()
                 .flex()
@@ -268,6 +274,59 @@ fn render_diff_summary_card(
                 ));
             }
 
+            let mut badge_el = div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(file.badge.color(theme))
+                .child(file.badge.label);
+
+            if is_deleted {
+                badge_el = badge_el.opacity(0.65);
+            }
+
+            let mut base_name_el = div()
+                .flex_shrink_0()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(base_name);
+
+            if is_deleted {
+                let deleted_selector_key = file_key.clone();
+
+                base_name_el = base_name_el
+                    .debug_selector(move || format!("diff-file-deleted:{deleted_selector_key}"))
+                    .text_color(theme.fg_muted)
+                    .line_through();
+            } else {
+                base_name_el = base_name_el.text_color(theme.fg_primary);
+            }
+
+            let mut left_info = div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .flex_1()
+                .child(badge_el)
+                .child(base_name_el);
+
+            if let Some(dir) = dir_name {
+                left_info = left_info.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(dir),
+                );
+            }
+
             let mut file_header = div()
                 .id(SharedString::from(format!("{file_key}-row")))
                 .debug_selector(move || format!("diff-file-row:{row_selector_key}"))
@@ -280,32 +339,7 @@ fn render_diff_summary_card(
                 .px(px(14.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(header_hover))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(file.badge.color(theme))
-                                .child(file.badge.label),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.5))
-                                .text_color(theme.fg_primary)
-                                .child(file.path.clone()),
-                        ),
-                )
+                .child(left_info)
                 .child(
                     div()
                         .flex()

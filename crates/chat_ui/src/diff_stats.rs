@@ -395,6 +395,63 @@ pub fn short_display_path(raw: &str) -> SharedString {
     SharedString::from(trimmed.to_string())
 }
 
+/// Splits a file path into `(basename, optional_dir)` for diff rows, stripping `workspace_root`
+/// when present and normalizing separators to forward slashes.
+pub fn split_display_file_path(
+    raw: &str,
+    workspace_root: Option<&str>,
+) -> (SharedString, Option<SharedString>) {
+    let normalized = raw.trim().replace('\\', "/");
+
+    if normalized.is_empty() {
+        return (SharedString::from("file"), None);
+    }
+
+    let relative = strip_workspace_root(&normalized, workspace_root);
+    let cleaned = relative.strip_prefix("./").unwrap_or(relative);
+
+    match cleaned.rsplit_once('/') {
+        Some((dir, base)) if !base.is_empty() => {
+            let dir_opt =
+                (!dir.is_empty() && dir != ".").then(|| SharedString::from(dir.to_string()));
+
+            (SharedString::from(base.to_string()), dir_opt)
+        }
+        _ => (SharedString::from(cleaned.to_string()), None),
+    }
+}
+
+fn strip_workspace_root<'a>(normalized_path: &'a str, workspace_root: Option<&str>) -> &'a str {
+    let Some(root) = workspace_root.map(str::trim).filter(|val| !val.is_empty()) else {
+        return normalized_path;
+    };
+
+    let normalized_root = root.replace('\\', "/");
+    let trimmed_root = normalized_root.trim_end_matches('/');
+
+    if trimmed_root.is_empty() || normalized_path.len() <= trimmed_root.len() {
+        return normalized_path;
+    }
+
+    let prefix_matches = if trimmed_root.as_bytes().get(1) == Some(&b':') {
+        normalized_path
+            .get(..trimmed_root.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(trimmed_root))
+    } else {
+        normalized_path.starts_with(trimmed_root)
+    };
+
+    if prefix_matches
+        && let Some(rest) = normalized_path.get(trimmed_root.len()..)
+        && let Some(stripped) = rest.strip_prefix('/')
+        && !stripped.is_empty()
+    {
+        return stripped;
+    }
+
+    normalized_path
+}
+
 /// Computes (or retrieves from the shared 128-entry LRU cache) the `imara-diff` line summary and
 /// collapsed hunk preview for `diff`.
 pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {

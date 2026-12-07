@@ -3171,8 +3171,49 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
 
     assert!(
         visual_cx
+            .debug_bounds("diff-file-deleted:turn-footer-1-file-0")
+            .is_none(),
+        "edited file must not use deleted styling"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-deleted:turn-footer-1-file-1")
+            .is_some(),
+        "deleted file must render with deleted styling"
+    );
+
+    assert!(
+        visual_cx
             .debug_bounds("diff-file-reveal:turn-footer-1-file-0")
             .is_none(),
         "clicking quick actions must not expand the file row"
     );
+}
+
+#[test]
+fn split_display_file_path_strips_workspace_root_and_separates_dir() {
+    use nmt_chat_ui::split_display_file_path;
+
+    let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
+
+    assert_eq!(base.as_ref(), "diff_summary.rs");
+    assert_eq!(dir.as_deref(), Some("crates/chat_ui/src"));
+
+    let (root_base, root_dir) = split_display_file_path("Cargo.toml", None);
+
+    assert_eq!(root_base.as_ref(), "Cargo.toml");
+    assert_eq!(root_dir, None);
+
+    let (win_base, win_dir) = split_display_file_path(
+        "C:\\Workspace\\NiumaTerm\\crates\\app\\src\\main.rs",
+        Some("c:\\workspace\\niumaterm\\"),
+    );
+
+    assert_eq!(win_base.as_ref(), "main.rs");
+    assert_eq!(win_dir.as_deref(), Some("crates/app/src"));
+
+    let (dot_base, dot_dir) = split_display_file_path("./docs/readme.md", None);
+
+    assert_eq!(dot_base.as_ref(), "readme.md");
+    assert_eq!(dot_dir.as_deref(), Some("docs"));
 }

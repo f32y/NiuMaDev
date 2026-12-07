@@ -7,7 +7,7 @@ pub use crate::diff_card::{
 pub use crate::diff_stats::{
     DIFF_CACHE_CAPACITY, DiffCacheStats, DiffLineKind, DiffPreviewLine, FileBadgeTone,
     FileDiffSummary, FileExtBadge, INITIAL_VISIBLE_DIFF_LINES, clear_diff_cache,
-    compute_tool_diff_summary, diff_cache_stats, short_display_path,
+    compute_tool_diff_summary, diff_cache_stats, short_display_path, split_display_file_path,
 };
 pub use crate::diff_summary::{INITIAL_VISIBLE_DIFF_FILES, format_exact_timestamp};
 pub use crate::grouper::{

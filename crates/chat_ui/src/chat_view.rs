@@ -2921,6 +2921,7 @@ impl ChatView {
 
                 let footer_ctx = TurnFooterRenderContext {
                     now_ms: now_ms(),
+                    workspace_root: self.workspace_root.as_deref(),
                     show_actions,
                     expanded_diff_footers: &self.expanded_diff_footers,
                     expanded_diff_file_lists: &self.expanded_diff_file_lists,
