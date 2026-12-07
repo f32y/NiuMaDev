@@ -212,17 +212,13 @@ fn is_executable_file(path: &Path) -> bool {
         return false;
     };
 
-    if !meta.is_file() {
-        return false;
-    }
-
     #[cfg(unix)]
     {
-        meta.permissions().mode() & 0o111 != 0
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
 
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
