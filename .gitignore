@@ -5,7 +5,6 @@ target/
 # Worktrees & local scratch
 .worktrees/
 .scratch/
-.secrets/
 AGENTS.local.md
 *.log
 
@@ -28,3 +27,6 @@ result/
 # Local secrets & Cloudflare wrangler dev state
 .wrangler/
 .dev.vars
+.secrets/
+
+__pycache__/
