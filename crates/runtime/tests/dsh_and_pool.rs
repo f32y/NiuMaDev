@@ -5,7 +5,8 @@ use std::time::Duration;
 use std::{fs, io};
 
 use nmt_protocol::chat::{
-    BackgroundTaskStatus, ChatPhase, QueuePauseReason, ToolCallStatus, TranscriptItem, TurnOutcome,
+    BackgroundTaskStatus, ChatPhase, QueuePauseReason, SlashCommandKind, ToolCallStatus,
+    TranscriptItem, TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
@@ -515,10 +516,35 @@ async fn handle_fake_unary_rpc(
                 { "name": "compact", "description": "Compact conversation history" }
             ]
         }),
-        "skills/list" => json!({
-            "ok": true,
-            "value": { "items": [] }
-        }),
+        "skills/list" => {
+            let has_nested_session = args
+                .get("request")
+                .and_then(|req| req.get("sessionId"))
+                .and_then(Value::as_str)
+                .is_some_and(|val| !val.is_empty());
+
+            if has_nested_session {
+                json!({
+                    "ok": true,
+                    "value": {
+                        "items": [
+                            {
+                                "name": "review-skill",
+                                "description": "Review workspace changes"
+                            }
+                        ]
+                    }
+                })
+            } else {
+                json!({
+                    "ok": false,
+                    "error": {
+                        "code": "INVALID_REQUEST",
+                        "message": "Missing request.sessionId"
+                    }
+                })
+            }
+        }
         "commands/execute" => {
             let line = args
                 .get("line")
@@ -1684,7 +1710,14 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
             .slots
             .commands
             .iter()
-            .any(|cmd| cmd.name == "compact")
+            .any(|cmd| cmd.name == "compact" && cmd.kind == SlashCommandKind::Command)
+    );
+    assert!(
+        snap_a
+            .slots
+            .commands
+            .iter()
+            .any(|cmd| cmd.name == "review-skill" && cmd.kind == SlashCommandKind::Skill)
     );
 
     runtime
@@ -2049,7 +2082,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             .contains_key("wf-cancelled-1")
     );
 
-    // 2. Registered slash command executes via commands/execute directly.
+    // 2. Registered slash command executes via commands/execute and emits its output text.
     runtime
         .submit_prompt(&chat_id, "/compact".to_string(), Vec::new(), Vec::new())
         .expect("submit slash command");
@@ -2063,6 +2096,34 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             .lock()
             .iter()
             .any(|cmd| cmd == "/compact")
+    );
+
+    let (after_cmd, _) = chat.attach(None);
+
+    assert!(after_cmd.items.iter().any(|item| matches!(
+        item,
+        TranscriptItem::AssistantMessage(msg) if msg.turn == 2 && msg.text == "ok"
+    )));
+
+    // 2b. DSH skills must route through session/prompt instead of commands/execute.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "/review-skill check diff".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit skill prompt");
+
+    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert!(
+        !state
+            .executed_commands
+            .lock()
+            .iter()
+            .any(|cmd| cmd.starts_with("/review-skill"))
     );
 
     // 3. Interrupt turn and pause queued prompt.
@@ -2096,7 +2157,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
 
     runtime.cancel_turn(&chat_id).await.expect("cancel turn");
 
-    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
+    wait_for_turns(&chat, 4, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
     assert!(!state.cancelled_sessions.lock().is_empty());

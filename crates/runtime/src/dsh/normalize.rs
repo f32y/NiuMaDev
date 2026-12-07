@@ -6,8 +6,8 @@ use nmt_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption,
     ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
     PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolLocation,
+    QuestionPrompt, QuestionPromptSource, SlashCommand, SlashCommandKind, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolLocation,
 };
 use nmt_protocol::id::{BackgroundTaskId, ToolCallId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -1570,7 +1570,14 @@ pub fn normalize_dsh_commands_and_skills(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
-    for source in [commands_val, skills_val].into_iter().flatten() {
+    for (source, kind) in [
+        (commands_val, SlashCommandKind::Command),
+        (skills_val, SlashCommandKind::Skill),
+    ] {
+        let Some(source) = source else {
+            continue;
+        };
+
         let items = source
             .as_array()
             .or_else(|| source.get("items").and_then(Value::as_array))
@@ -1589,13 +1596,13 @@ pub fn normalize_dsh_commands_and_skills(
             let Some(name) = obj
                 .get("name")
                 .and_then(Value::as_str)
-                .map(str::trim)
+                .map(|raw| raw.trim().trim_start_matches('/').trim())
                 .filter(|val| !val.is_empty())
             else {
                 continue;
             };
 
-            if !seen.insert(name.to_string()) {
+            if !seen.insert(name.to_ascii_lowercase()) {
                 continue;
             }
 
@@ -1606,7 +1613,28 @@ pub fn normalize_dsh_commands_and_skills(
                 .unwrap_or("")
                 .to_string();
 
-            out.push(SlashCommand::command(name, description));
+            let argument_hint = obj
+                .get("argumentHint")
+                .or_else(|| obj.get("argument_hint"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let path = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            out.push(SlashCommand {
+                name: name.to_string(),
+                description,
+                kind,
+                argument_hint,
+                path,
+            });
         }
     }
 
@@ -2459,5 +2487,44 @@ mod command_line_tests {
         assert!(patch_idx < host_idx);
         assert!(from_idx < host_idx);
         assert!(host_idx < verbose_idx);
+    }
+
+    #[test]
+    fn normalize_dsh_commands_and_skills_tags_kinds_and_deduplicates() {
+        let commands = json!([
+            {
+                "name": "/compact",
+                "description": "Compact history",
+                "argumentHint": "[focus]"
+            }
+        ]);
+
+        let skills = json!({
+            "items": [
+                {
+                    "name": "Compact",
+                    "description": "Duplicate name should not shadow command"
+                },
+                {
+                    "name": "review-diff",
+                    "description": "Review workspace changes",
+                    "path": "/skills/review-diff/SKILL.md"
+                }
+            ]
+        });
+
+        let normalized = normalize_dsh_commands_and_skills(Some(&commands), Some(&skills));
+
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(normalized[0].name, "compact");
+        assert_eq!(normalized[0].kind, SlashCommandKind::Command);
+        assert_eq!(normalized[0].argument_hint.as_deref(), Some("[focus]"));
+
+        assert_eq!(normalized[1].name, "review-diff");
+        assert_eq!(normalized[1].kind, SlashCommandKind::Skill);
+        assert_eq!(
+            normalized[1].path.as_deref(),
+            Some("/skills/review-diff/SKILL.md")
+        );
     }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, ContextUsage,
-    SlashCommand, SteeringMode, ToolCallStatus,
+    SlashCommand, SlashCommandKind, SteeringMode, ToolCallStatus,
 };
 use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
@@ -349,7 +349,10 @@ impl DshClient {
 
         let skills_val = self
             .server
-            .call("skills/list", json!({ "sessionId": session_id }))
+            .call(
+                "skills/list",
+                json!({ "request": { "sessionId": session_id } }),
+            )
             .await
             .ok();
 
@@ -362,16 +365,22 @@ impl DshClient {
             guard.registered_commands.clear();
 
             for cmd in &commands {
-                guard
-                    .registered_commands
-                    .insert(cmd.name.to_ascii_lowercase());
+                if cmd.kind == SlashCommandKind::Command {
+                    guard
+                        .registered_commands
+                        .insert(cmd.name.to_ascii_lowercase());
+                }
             }
         }
 
         commands
     }
 
-    async fn execute_mode_command(&self, session_id: &str, line: &str) -> Result<(), RuntimeError> {
+    async fn execute_slash_command(
+        &self,
+        session_id: &str,
+        line: &str,
+    ) -> Result<Option<String>, RuntimeError> {
         let response = self
             .server
             .call(
@@ -406,6 +415,20 @@ impl DshClient {
 
             return Err(RuntimeError::invalid_request(text));
         }
+
+        let output_text = response
+            .get("result")
+            .and_then(|r| r.get("text").or_else(|| r.get("message")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string);
+
+        Ok(output_text)
+    }
+
+    async fn execute_mode_command(&self, session_id: &str, line: &str) -> Result<(), RuntimeError> {
+        let _ = self.execute_slash_command(session_id, line).await?;
 
         Ok(())
     }
@@ -835,7 +858,13 @@ impl AgentClient for DshClient {
                     let is_registered = self.state.lock().registered_commands.contains(&lower);
 
                     if is_registered {
-                        self.execute_mode_command(&session_id, trimmed).await?;
+                        if let Some(output_text) =
+                            self.execute_slash_command(&session_id, trimmed).await?
+                        {
+                            let _ = self
+                                .events_tx
+                                .send(ClientEvent::AssistantTextDelta { delta: output_text });
+                        }
 
                         return Ok(PromptOutcome {
                             stop_reason: PromptStopReason::EndTurn,
@@ -1212,7 +1241,10 @@ fn spawn_server_message_pump(
                                 .ok();
 
                             let skills_val = srv
-                                .call("skills/list", json!({ "sessionId": session_id }))
+                                .call(
+                                    "skills/list",
+                                    json!({ "request": { "sessionId": session_id } }),
+                                )
                                 .await
                                 .ok();
 
@@ -1227,9 +1259,11 @@ fn spawn_server_message_pump(
                                 guard.registered_commands.clear();
 
                                 for cmd in &commands {
-                                    guard
-                                        .registered_commands
-                                        .insert(cmd.name.to_ascii_lowercase());
+                                    if cmd.kind == SlashCommandKind::Command {
+                                        guard
+                                            .registered_commands
+                                            .insert(cmd.name.to_ascii_lowercase());
+                                    }
                                 }
                             }
 
