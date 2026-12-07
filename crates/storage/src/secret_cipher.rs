@@ -17,6 +17,34 @@ const IV_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 
+const KEY_FILE_MAGIC: &[u8; 4] = b"NMTK";
+const KEY_TAG_WINDOWS_DPAPI: u8 = 1;
+const KEY_TAG_MACOS_KEYCHAIN: u8 = 2;
+const KEY_TAG_LINUX_SECRET_SERVICE: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretKeyProtection {
+    WindowsDpapi,
+    MacOsKeychain,
+    LinuxSecretService,
+    PlaintextFile,
+}
+
+pub fn inspect_secret_key_protection(path: &Path) -> Option<SecretKeyProtection> {
+    let bytes = fs::read(path).ok()?;
+
+    if bytes.len() > KEY_FILE_MAGIC.len() && bytes.starts_with(KEY_FILE_MAGIC) {
+        return match bytes[KEY_FILE_MAGIC.len()] {
+            KEY_TAG_WINDOWS_DPAPI => Some(SecretKeyProtection::WindowsDpapi),
+            KEY_TAG_MACOS_KEYCHAIN => Some(SecretKeyProtection::MacOsKeychain),
+            KEY_TAG_LINUX_SECRET_SERVICE => Some(SecretKeyProtection::LinuxSecretService),
+            _ => None,
+        };
+    }
+
+    (bytes.len() == KEY_BYTES).then_some(SecretKeyProtection::PlaintextFile)
+}
+
 pub fn create_ephemeral_secret_key() -> [u8; KEY_BYTES] {
     let mut key = [0u8; KEY_BYTES];
 
@@ -27,10 +55,16 @@ pub fn create_ephemeral_secret_key() -> [u8; KEY_BYTES] {
 
 pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], StorageError> {
     match fs::read(path) {
+        Ok(bytes) if bytes.len() > KEY_FILE_MAGIC.len() && bytes.starts_with(KEY_FILE_MAGIC) => {
+            return unseal_protected_key(&bytes);
+        }
         Ok(bytes) if bytes.len() == KEY_BYTES => {
             let mut key = [0u8; KEY_BYTES];
 
             key.copy_from_slice(&bytes);
+
+            // Upgrade pre-existing raw key files into OS-protected storage on first read.
+            let _ = persist_secret_key(path, &key);
 
             return Ok(key);
         }
@@ -39,14 +73,141 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], Storage
         Err(error) => return Err(StorageError::Io(error)),
     }
 
+    let key = create_ephemeral_secret_key();
+
+    persist_secret_key(path, &key)?;
+
+    Ok(key)
+}
+
+fn unseal_protected_key(raw: &[u8]) -> Result<[u8; KEY_BYTES], StorageError> {
+    let tag = raw[KEY_FILE_MAGIC.len()];
+    let payload = &raw[KEY_FILE_MAGIC.len() + 1..];
+
+    match tag {
+        KEY_TAG_WINDOWS_DPAPI => {
+            #[cfg(windows)]
+            {
+                windows_dpapi::unprotect(payload)
+            }
+
+            #[cfg(not(windows))]
+            {
+                let _ = payload;
+
+                Err(StorageError::Crypto(
+                    "secret key protected by Windows DPAPI cannot be opened on this OS".to_string(),
+                ))
+            }
+        }
+        KEY_TAG_MACOS_KEYCHAIN => {
+            #[cfg(target_os = "macos")]
+            {
+                let account = str::from_utf8(payload).map_err(|_| {
+                    StorageError::Crypto("invalid macOS keychain key handle".into())
+                })?;
+
+                macos_keychain::load_key(account)
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = payload;
+
+                Err(StorageError::Crypto(
+                    "secret key protected by macOS Keychain cannot be opened on this OS"
+                        .to_string(),
+                ))
+            }
+        }
+        KEY_TAG_LINUX_SECRET_SERVICE => {
+            #[cfg(target_os = "linux")]
+            {
+                let account = str::from_utf8(payload).map_err(|_| {
+                    StorageError::Crypto("invalid Linux secret service key handle".into())
+                })?;
+
+                linux_secret_service::load_key(account)
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = payload;
+
+                Err(StorageError::Crypto(
+                    "secret key protected by Linux Secret Service cannot be opened on this OS"
+                        .to_string(),
+                ))
+            }
+        }
+        _ => Err(StorageError::Crypto(
+            "unsupported secret key protection header".to_string(),
+        )),
+    }
+}
+
+fn persist_secret_key(path: &Path, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
+    #[cfg(windows)]
+    {
+        let protected = windows_dpapi::protect(key)?;
+
+        let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + protected.len());
+
+        payload.extend_from_slice(KEY_FILE_MAGIC);
+        payload.push(KEY_TAG_WINDOWS_DPAPI);
+        payload.extend_from_slice(&protected);
+
+        write_key_file_atomic(path, &payload)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let account = random_keychain_account_id();
+
+        if macos_keychain::store_key(&account, key).is_ok() {
+            let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+
+            payload.extend_from_slice(KEY_FILE_MAGIC);
+            payload.push(KEY_TAG_MACOS_KEYCHAIN);
+            payload.extend_from_slice(account.as_bytes());
+
+            return write_key_file_atomic(path, &payload);
+        }
+
+        write_key_file_atomic(path, key)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let account = random_keychain_account_id();
+
+        if linux_secret_service::store_key(&account, key).is_ok() {
+            let mut payload = Vec::with_capacity(KEY_FILE_MAGIC.len() + 1 + account.len());
+
+            payload.extend_from_slice(KEY_FILE_MAGIC);
+            payload.push(KEY_TAG_LINUX_SECRET_SERVICE);
+            payload.extend_from_slice(account.as_bytes());
+
+            return write_key_file_atomic(path, &payload);
+        }
+
+        write_key_file_atomic(path, key)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        write_key_file_atomic(path, key)
+    }
+}
+
+fn write_key_file_atomic(path: &Path, payload: &[u8]) -> Result<(), StorageError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let key = create_ephemeral_secret_key();
     let temp_path = path.with_extension("key.tmp");
 
-    fs::write(&temp_path, key)?;
+    fs::write(&temp_path, payload)?;
 
     #[cfg(unix)]
     {
@@ -57,7 +218,348 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], Storage
 
     fs::rename(&temp_path, path)?;
 
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn random_keychain_account_id() -> String {
+    let mut raw = [0u8; 16];
+
+    OsRng.fill_bytes(&mut raw);
+
+    format!("nmt-{}", hex::encode(raw))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn decode_hex_secret_key(raw: &str) -> Result<[u8; KEY_BYTES], StorageError> {
+    let bytes = hex::decode(raw.trim())
+        .map_err(|_| StorageError::Crypto("invalid hex key in OS keystore".to_string()))?;
+
+    if bytes.len() != KEY_BYTES {
+        return Err(StorageError::Crypto(format!(
+            "OS keystore returned {}-byte key, expected {KEY_BYTES}",
+            bytes.len()
+        )));
+    }
+
+    let mut key = [0u8; KEY_BYTES];
+
+    key.copy_from_slice(&bytes);
+
     Ok(key)
+}
+
+#[cfg(windows)]
+mod windows_dpapi {
+    use std::ffi::c_void;
+    use std::{ptr, slice};
+
+    use super::{KEY_BYTES, StorageError};
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
+    const DPAPI_ENTROPY: &[u8] = b"NiumaTerm.SecretKey.v3";
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    struct LocalAllocGuard {
+        ptr: *mut u8,
+        len: usize,
+        zeroize: bool,
+    }
+
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                // SAFETY: `self.ptr` was allocated by CryptProtectData/CryptUnprotectData via LocalAlloc.
+                unsafe {
+                    if self.zeroize && self.len > 0 {
+                        ptr::write_bytes(self.ptr, 0, self.len);
+                    }
+
+                    LocalFree(self.ptr.cast());
+                }
+            }
+        }
+    }
+
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub(super) fn protect(key: &[u8; KEY_BYTES]) -> Result<Vec<u8>, StorageError> {
+        let input = DataBlob {
+            cb_data: key.len() as u32,
+            pb_data: key.as_ptr().cast_mut(),
+        };
+
+        let entropy = DataBlob {
+            cb_data: DPAPI_ENTROPY.len() as u32,
+            pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
+        };
+
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+
+        // SAFETY: Input and entropy slices stay alive for the duration of the FFI call.
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                ptr::null(),
+                &entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(StorageError::Crypto(
+                "Windows DPAPI CryptProtectData failed".to_string(),
+            ));
+        }
+
+        let len = output.cb_data as usize;
+
+        let _guard = LocalAllocGuard {
+            ptr: output.pb_data,
+            len,
+            zeroize: false,
+        };
+
+        // SAFETY: `output.pb_data` is valid for `len` initialized bytes until `_guard` drops.
+        let bytes = unsafe { slice::from_raw_parts(output.pb_data, len) };
+
+        Ok(bytes.to_vec())
+    }
+
+    pub(super) fn unprotect(blob: &[u8]) -> Result<[u8; KEY_BYTES], StorageError> {
+        if blob.is_empty() {
+            return Err(StorageError::Crypto(
+                "Windows DPAPI secret key payload is empty".to_string(),
+            ));
+        }
+
+        let input = DataBlob {
+            cb_data: u32::try_from(blob.len())
+                .map_err(|_| StorageError::Crypto("DPAPI secret key blob too large".to_string()))?,
+            pb_data: blob.as_ptr().cast_mut(),
+        };
+
+        let entropy = DataBlob {
+            cb_data: DPAPI_ENTROPY.len() as u32,
+            pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
+        };
+
+        let mut output = DataBlob {
+            cb_data: 0,
+            pb_data: ptr::null_mut(),
+        };
+
+        // SAFETY: Input and entropy slices stay alive for the duration of the FFI call.
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                ptr::null_mut(),
+                &entropy,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+
+        if ok == 0 || output.pb_data.is_null() {
+            return Err(StorageError::Crypto(
+                "Windows DPAPI CryptUnprotectData failed".to_string(),
+            ));
+        }
+
+        let len = output.cb_data as usize;
+
+        let _guard = LocalAllocGuard {
+            ptr: output.pb_data,
+            len,
+            zeroize: true,
+        };
+
+        if len != KEY_BYTES {
+            return Err(StorageError::Crypto(format!(
+                "Windows DPAPI unprotected {len} bytes, expected {KEY_BYTES}"
+            )));
+        }
+
+        // SAFETY: `output.pb_data` is valid for `KEY_BYTES` bytes until `_guard` zeroizes and frees it.
+        let bytes = unsafe { slice::from_raw_parts(output.pb_data, KEY_BYTES) };
+
+        let mut key = [0u8; KEY_BYTES];
+
+        key.copy_from_slice(bytes);
+
+        Ok(key)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_keychain {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use super::{KEY_BYTES, StorageError, decode_hex_secret_key};
+
+    const KEYCHAIN_SERVICE: &str = "com.niumaterm.secret-key";
+
+    pub(super) fn store_key(account: &str, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
+        let mut child = Command::new("/usr/bin/security")
+            .arg("-i")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| StorageError::Crypto(format!("failed to spawn security CLI: {err}")))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let encoded = hex::encode(key);
+
+            writeln!(
+                stdin,
+                "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {account} -w {encoded}"
+            )
+            .map_err(|err| {
+                StorageError::Crypto(format!("failed writing keychain command: {err}"))
+            })?;
+        }
+
+        let status = child
+            .wait()
+            .map_err(|err| StorageError::Crypto(format!("security CLI failed: {err}")))?;
+
+        if !status.success() {
+            return Err(StorageError::Crypto(
+                "macOS Keychain rejected storing secret key".to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn load_key(account: &str) -> Result<[u8; KEY_BYTES], StorageError> {
+        let output = Command::new("/usr/bin/security")
+            .args([
+                "find-generic-password",
+                "-s",
+                KEYCHAIN_SERVICE,
+                "-a",
+                account,
+                "-w",
+            ])
+            .output()
+            .map_err(|err| StorageError::Crypto(format!("failed to read macOS Keychain: {err}")))?;
+
+        if !output.status.success() {
+            return Err(StorageError::Crypto(
+                "macOS Keychain secret key entry not found or locked".to_string(),
+            ));
+        }
+
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| StorageError::Crypto("non-UTF-8 macOS Keychain response".to_string()))?;
+
+        decode_hex_secret_key(&text)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_secret_service {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use super::{KEY_BYTES, StorageError, decode_hex_secret_key};
+
+    pub(super) fn store_key(account: &str, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
+        let mut child = Command::new("secret-tool")
+            .args([
+                "store",
+                "--label=NiumaTerm Secret Key",
+                "service",
+                "niumaterm",
+                "account",
+                account,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| StorageError::Crypto(format!("failed to spawn secret-tool: {err}")))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let encoded = hex::encode(key);
+
+            stdin.write_all(encoded.as_bytes()).map_err(|err| {
+                StorageError::Crypto(format!("failed writing secret-tool stdin: {err}"))
+            })?;
+        }
+
+        let status = child
+            .wait()
+            .map_err(|err| StorageError::Crypto(format!("secret-tool failed: {err}")))?;
+
+        if !status.success() {
+            return Err(StorageError::Crypto(
+                "Linux Secret Service rejected storing secret key".to_string(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn load_key(account: &str) -> Result<[u8; KEY_BYTES], StorageError> {
+        let output = Command::new("secret-tool")
+            .args(["lookup", "service", "niumaterm", "account", account])
+            .output()
+            .map_err(|err| StorageError::Crypto(format!("failed to run secret-tool: {err}")))?;
+
+        if !output.status.success() {
+            return Err(StorageError::Crypto(
+                "Linux Secret Service key entry not found or locked".to_string(),
+            ));
+        }
+
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| StorageError::Crypto("non-UTF-8 secret-tool response".to_string()))?;
+
+        decode_hex_secret_key(&text)
+    }
 }
 
 /// AES-256-GCM cipher matching v2 binary layout:
@@ -352,4 +854,70 @@ pub fn resolve_stored_env_vars(
     }
 
     resolved
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn secret_key_roundtrips_and_upgrades_plaintext_key_files() {
+        let dir = tempdir().expect("temp dir");
+        let key_path = dir.path().join("secret.key");
+
+        let created = load_or_create_secret_key(&key_path).expect("create key");
+        let reloaded = load_or_create_secret_key(&key_path).expect("reload key");
+
+        assert_eq!(created, reloaded);
+
+        #[cfg(windows)]
+        {
+            let on_disk = fs::read(&key_path).expect("read key file");
+
+            assert!(on_disk.starts_with(KEY_FILE_MAGIC));
+            assert_eq!(on_disk[KEY_FILE_MAGIC.len()], KEY_TAG_WINDOWS_DPAPI);
+            assert!(
+                !on_disk.windows(KEY_BYTES).any(|win| win == created),
+                "raw 32-byte key must not appear on disk in plaintext"
+            );
+            assert_eq!(
+                inspect_secret_key_protection(&key_path),
+                Some(SecretKeyProtection::WindowsDpapi)
+            );
+        }
+
+        // Legacy 32-byte raw key must return the identical key and upgrade on disk.
+        let legacy_path = dir.path().join("legacy.key");
+        let legacy_key = [0xABu8; KEY_BYTES];
+
+        fs::write(&legacy_path, legacy_key).expect("write legacy key");
+
+        let loaded_legacy = load_or_create_secret_key(&legacy_path).expect("upgrade legacy key");
+
+        assert_eq!(loaded_legacy, legacy_key);
+
+        #[cfg(windows)]
+        assert_eq!(
+            inspect_secret_key_protection(&legacy_path),
+            Some(SecretKeyProtection::WindowsDpapi)
+        );
+    }
+
+    #[test]
+    fn corrupted_protected_key_fails_instead_of_silently_regenerating() {
+        let dir = tempdir().expect("temp dir");
+        let key_path = dir.path().join("broken.key");
+
+        let mut bad = Vec::new();
+
+        bad.extend_from_slice(KEY_FILE_MAGIC);
+        bad.push(KEY_TAG_WINDOWS_DPAPI);
+        bad.extend_from_slice(b"corrupted-dpapi-blob");
+
+        fs::write(&key_path, bad).expect("write broken key");
+
+        assert!(load_or_create_secret_key(&key_path).is_err());
+    }
 }
