@@ -1244,7 +1244,8 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
     assert_eq!(mode_val, Some("acceptEdits"));
     assert_eq!(model_val, Some("claude-sonnet-4-6"));
 
-    // 3. Hibernate -> Resume (--resume) -> Fork (--resume + --fork-session).
+    // 3. Hibernate -> Resume (--resume) -> Native Fork (--resume + --fork-session)
+    //    -> Truncated Fork (fresh --session-id with handoff digest).
     harness.runtime.hibernate_chat(&chat_id).await;
 
     assert_eq!(chat.phase(), ChatPhase::Idle);
@@ -1262,7 +1263,23 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     assert!(resumed.is_live());
 
-    let forked = harness
+    let source_item_count = resumed.attach(None).0.items.len();
+
+    let native_forked = harness
+        .runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat_id.clone(),
+            provider: harness.provider.clone(),
+            max_seq_inclusive: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("native fork claude chat");
+
+    assert_eq!(native_forked.attach(None).0.items.len(), source_item_count);
+
+    let truncated_forked = harness
         .runtime
         .fork_chat(ForkChatRequest {
             source_chat_id: chat_id.clone(),
@@ -1272,16 +1289,34 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
             allow_html_file_read: true,
         })
         .await
-        .expect("fork claude chat");
+        .expect("truncated fork claude chat");
 
-    assert_eq!(forked.attach(None).0.items.len(), 3);
+    assert_eq!(truncated_forked.attach(None).0.items.len(), 3);
+
+    let truncated_record = harness
+        .runtime
+        .db()
+        .lock()
+        .get_chat(&truncated_forked.chat_id())
+        .expect("load truncated fork record")
+        .expect("truncated fork record must exist");
+
+    assert!(
+        truncated_record
+            .pending_handoff_text
+            .as_deref()
+            .is_some_and(|text| text.contains("<niuma_fork_context>"))
+    );
 
     let spawned_args = harness.state.lock().spawned_args.clone();
 
-    assert_eq!(spawned_args.len(), 3);
+    assert_eq!(spawned_args.len(), 4);
     assert!(spawned_args[0].iter().any(|arg| arg == "--session-id"));
     assert!(spawned_args[1].iter().any(|arg| arg == "--resume"));
+    assert!(spawned_args[2].iter().any(|arg| arg == "--resume"));
     assert!(spawned_args[2].iter().any(|arg| arg == "--fork-session"));
+    assert!(spawned_args[3].iter().any(|arg| arg == "--session-id"));
+    assert!(!spawned_args[3].iter().any(|arg| arg == "--fork-session"));
 
     harness.runtime.shutdown().await;
 }
