@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: Feed and script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run Python script unit tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+
+  rust:
+    name: Rust check and test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: NiumaTerm
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: NiumaTerm
+
+      - id: zed-check
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          if grep -q '../zed/' NiumaTerm/Cargo.toml; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling zed workspace
+        if: steps.zed-check.outputs.needed == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ vars.NMT_ZED_REPO || 'f32y/zed' }}
+          ref: ${{ vars.NMT_ZED_REF || 'nmt' }}
+          token: ${{ secrets.NMT_ZED_TOKEN || github.token }}
+          path: zed
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            NiumaTerm/target/
+          key: ${{ runner.os }}-ci-${{ hashFiles('NiumaTerm/rust-toolchain.toml', 'NiumaTerm/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-ci-
+
+      - name: Check formatting (rustfmt)
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Check readability
+        shell: bash
+        run: cargo readability --check
+
+      - name: Run strict clippy
+        shell: bash
+        run: |
+          cargo clippy --locked \
+            -p nmt_protocol -p nmt_storage -p nmt_runtime -p nmt_ui -p nmt_chat_ui -p nmt_updater -p nmt_app \
+            --all-targets --no-deps -- \
+            -D clippy::absolute_paths -D clippy::complexity -D clippy::perf -D clippy::style -D warnings
+
+      - name: Run workspace unit and GPUI tests
+        shell: bash
+        run: |
+          cargo test --locked -p nmt_protocol -p nmt_storage -p nmt_updater
+          cargo test --locked -p nmt_ui
+          cargo test --locked -p nmt_runtime --lib
+          cargo test --locked -p nmt_runtime --test workspace_services
+          cargo test --locked -p nmt_app --lib
+          cargo check --locked -p nmt_app --bins

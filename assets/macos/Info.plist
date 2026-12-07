@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Bundle Info.plist template rendered by scripts/bundle-macos.sh.
+  Distribution metadata (CFBundleVersion, SUFeedURL, SUPublicEDKey) is stamped
+  by the release packaging workflow so local dev bundles stay isolated from
+  live update feeds.
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>NiumaTerm</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>@@BUNDLE_ID@@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>NiumaTerm</string>
+  <key>CFBundleDisplayName</key>
+  <string>NiumaTerm</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@@SHORT_VERSION@@</string>
+  <key>CFBundleVersion</key>
+  <string>@@SHORT_VERSION@@</string>
+  <key>NMTVersionLabel</key>
+  <string>@@VERSION_LABEL@@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>@@MIN_MACOS@@</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>NiumaTerm needs access so commands you run can read and write files on your Desktop.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>NiumaTerm needs access so commands you run can read and write files in your Documents.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>NiumaTerm needs access so commands you run can read and write files in your Downloads.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>NiumaTerm needs access so commands you run can read and write files on removable volumes.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>NiumaTerm needs access so commands you run can read and write files on network volumes.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>NiumaTerm uses the local network to connect with local developer tools and services.</string>
+</dict>
+</plist>

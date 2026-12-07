@@ -68,7 +68,7 @@ impl UpdaterRuntimeConfig {
 
         Self {
             feed_base_url: resolve_feed_base_url(),
-            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            current_version: env!("NMT_APP_VERSION").to_string(),
             target_key: current_target_key().to_string(),
             updates_dir,
             install_dir: current_install_dir(),

@@ -1,0 +1,88 @@
+name: Nightly build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        run: |
+          python3 scripts/resolve-release-version.py \
+            --channel nightly \
+            --ref "$GITHUB_SHA" \
+            --format github-output >> "$GITHUB_OUTPUT"
+
+  package-windows:
+    needs: prepare
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      ref: ${{ github.sha }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
+  package-macos:
+    needs: prepare
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      ref: ${{ github.sha }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
+  release-windows:
+    needs: [prepare, package-windows]
+    uses: ./.github/workflows/publish-package.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      artifact: ${{ needs.package-windows.outputs.artifact }}
+      prerelease: true
+
+  release-macos:
+    needs: [prepare, package-macos]
+    uses: ./.github/workflows/publish-package.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      artifact: ${{ needs.package-macos.outputs.artifact }}
+      prerelease: true
+
+  updates-windows:
+    needs: [prepare, package-windows, release-windows]
+    uses: ./.github/workflows/updates.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+      channel: nightly
+      target: ${{ needs.package-windows.outputs.target }}
+      asset: ${{ needs.package-windows.outputs.asset }}
+      sha256: ${{ needs.package-windows.outputs.sha256 }}
+      size: ${{ needs.package-windows.outputs.size }}
+    secrets:
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  updates-macos:
+    needs: [prepare, package-macos, release-macos]
+    uses: ./.github/workflows/updates.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+      channel: nightly
+      macos-asset: ${{ needs.package-macos.outputs.asset }}
+      bundle-version: ${{ needs.package-macos.outputs.bundle-version }}
+      length: ${{ needs.package-macos.outputs.length }}
+      signature: ${{ needs.package-macos.outputs.ed-signature }}
+    secrets:
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

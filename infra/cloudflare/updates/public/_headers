@@ -1,0 +1,17 @@
+# Five-minute edge TTL keeps fresh releases visible promptly without origin churn.
+/appcast.xml
+  Cache-Control: public, max-age=300
+  Content-Type: application/rss+xml; charset=utf-8
+
+/v3/*
+  Cache-Control: public, max-age=300
+  Content-Type: application/json; charset=utf-8
+
+# Preserved for legacy v1 Windows and v2 Electron installations.
+/windows/*
+  Cache-Control: public, max-age=300
+  Content-Type: application/json; charset=utf-8
+
+/*.yml
+  Cache-Control: public, max-age=300
+  Content-Type: text/yaml; charset=utf-8

@@ -1,0 +1,171 @@
+name: Update metadata
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag (e.g. v3.0.0 or nightly-20261207-abc1234)
+        type: string
+        required: true
+      version:
+        description: SemVer release version (e.g. 3.0.0)
+        type: string
+        required: true
+      channel:
+        description: Release channel ('stable' or 'nightly')
+        type: string
+        required: true
+      target:
+        description: v3 manifest target key (e.g. windows-x86_64); empty to skip v3 JSON update
+        type: string
+        default: ''
+      asset:
+        description: Filename for v3 JSON target download
+        type: string
+        default: ''
+      sha256:
+        description: SHA-256 digest for v3 JSON target download
+        type: string
+        default: ''
+      size:
+        description: Byte size for v3 JSON target download
+        type: string
+        default: ''
+      notes:
+        description: Markdown release notes for v3 JSON feed
+        type: string
+        default: ''
+      macos-asset:
+        description: Signed macOS .dmg filename for Sparkle appcast; empty to preserve appcast
+        type: string
+        default: ''
+      bundle-version:
+        description: CFBundleVersion integer for Sparkle appcast
+        type: string
+        default: ''
+      length:
+        description: Byte size of the macOS .dmg for Sparkle appcast
+        type: string
+        default: ''
+      signature:
+        description: Sparkle EdDSA signature of the macOS .dmg
+        type: string
+        default: ''
+      notes-html:
+        description: HTML release notes for Sparkle update dialog
+        type: string
+        default: ''
+    secrets:
+      cloudflare-api-token:
+        description: Cloudflare API token with Workers Scripts edit permissions
+        required: true
+
+permissions:
+  contents: read
+
+# Workers Assets deployments replace the entire public directory, so serialize
+# publishes and preserve every existing live feed file before updating the new
+# channel metadata.
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: update-metadata
+      cancel-in-progress: false
+    env:
+      ASSETS_DIR: infra/cloudflare/updates/public
+      UPDATES_BASE: https://niumaterm-updates.f32.io
+      DOWNLOAD_BASE: https://niumaterm-downloads.f32.io
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Preserve live update feeds
+        run: |
+          mkdir -p "$ASSETS_DIR/v3" "$ASSETS_DIR/windows"
+          for rel in \
+            appcast.xml \
+            v3/stable.json \
+            v3/nightly.json \
+            windows/stable.json \
+            windows/nightly.json \
+            latest.yml \
+            latest-mac.yml \
+            latest-linux.yml \
+            nightly.yml \
+            nightly-mac.yml \
+            nightly-linux.yml; do
+            dest="$ASSETS_DIR/$rel"
+            status=$(curl -sS -o "$dest" -w '%{http_code}' \
+              "$UPDATES_BASE/$rel?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RANDOM")
+            case "$status" in
+              200) ;;
+              404) rm -f "$dest" ;;
+              *)
+                echo "unexpected HTTP $status fetching $UPDATES_BASE/$rel" >&2
+                exit 1
+                ;;
+            esac
+          done
+
+      - name: Update Sparkle appcast.xml for macOS DMG
+        if: inputs.macos-asset != ''
+        env:
+          TAG: ${{ inputs.tag }}
+          BUNDLE_VERSION: ${{ inputs.bundle-version }}
+          CHANNEL: ${{ inputs.channel }}
+          ASSET: ${{ inputs.macos-asset }}
+          LENGTH: ${{ inputs.length }}
+          SIGNATURE: ${{ inputs.signature }}
+          NOTES_HTML: ${{ inputs.notes-html }}
+        run: |
+          sparkle_channel=""
+          if [ "$CHANNEL" = "nightly" ]; then
+            sparkle_channel="nightly"
+          fi
+          printf '%s\n' "$NOTES_HTML" > "$RUNNER_TEMP/notes.html"
+          python3 scripts/update-appcast.py \
+            --appcast "$ASSETS_DIR/appcast.xml" \
+            --label "$TAG" \
+            --bundle-version "$BUNDLE_VERSION" \
+            --channel "$sparkle_channel" \
+            --url "$DOWNLOAD_BASE/$TAG/$ASSET" \
+            --page-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+            --length "$LENGTH" \
+            --signature "$SIGNATURE" \
+            --notes-file "$RUNNER_TEMP/notes.html"
+
+      - name: Update v3 JSON feed
+        if: inputs.target != ''
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          TARGET: ${{ inputs.target }}
+          ASSET: ${{ inputs.asset }}
+          SHA256: ${{ inputs.sha256 }}
+          SIZE: ${{ inputs.size }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          feed_file="$ASSETS_DIR/v3/$CHANNEL.json"
+          printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+          python3 scripts/update-v3-feed.py \
+            --feed "$feed_file" \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --target "$TARGET" \
+            --asset "$ASSET" \
+            --sha256 "$SHA256" \
+            --size "$SIZE" \
+            --download-base "$DOWNLOAD_BASE" \
+            --release-page-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Deploy static feeds to Cloudflare Workers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare-api-token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy -c infra/cloudflare/updates/wrangler.toml

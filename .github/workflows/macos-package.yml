@@ -1,0 +1,277 @@
+name: macOS package
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit, branch, or tag to build
+        type: string
+        required: true
+      tag:
+        description: Release tag used in artifact and .dmg names (e.g. v3.0.0)
+        type: string
+        required: true
+      version:
+        description: SemVer version stamped into the binary
+        type: string
+        required: true
+    outputs:
+      artifact:
+        description: Name of the uploaded GitHub Actions artifact
+        value: ${{ jobs.package.outputs.artifact }}
+      asset:
+        description: Filename of the notarized and Sparkle-signed .dmg
+        value: ${{ jobs.package.outputs.asset }}
+      bundle-version:
+        description: Monotonic CFBundleVersion integer for Sparkle ordering
+        value: ${{ jobs.package.outputs.bundle-version }}
+      length:
+        description: Size of the .dmg in bytes
+        value: ${{ jobs.package.outputs.length }}
+      ed-signature:
+        description: Sparkle EdDSA signature over the .dmg
+        value: ${{ jobs.package.outputs.ed-signature }}
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch, or tag to build
+        type: string
+        required: true
+      tag:
+        description: Release tag (e.g. v3.0.0)
+        type: string
+        required: true
+      version:
+        description: SemVer version (e.g. 3.0.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: NiumaTerm
+    outputs:
+      artifact: ${{ steps.names.outputs.artifact }}
+      asset: ${{ steps.names.outputs.dmg }}
+      bundle-version: ${{ steps.names.outputs.bundle }}
+      ed-signature: ${{ steps.sparkle-sign.outputs.signature }}
+      length: ${{ steps.sparkle-sign.outputs.length }}
+
+    env:
+      SPARKLE_VERSION: 2.9.6
+      SPARKLE_SHA256: 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
+      SPARKLE_FEED_URL: https://niumaterm-updates.f32.io/appcast.xml
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          path: NiumaTerm
+
+      - id: zed-check
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          if grep -q '../zed/' NiumaTerm/Cargo.toml; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling zed workspace
+        if: steps.zed-check.outputs.needed == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ vars.NMT_ZED_REPO || 'f32y/zed' }}
+          ref: ${{ vars.NMT_ZED_REF || 'nmt' }}
+          token: ${{ secrets.NMT_ZED_TOKEN || github.token }}
+          path: zed
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            NiumaTerm/target/
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('NiumaTerm/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-release-
+
+      - name: Check Sparkle public EdDSA key is configured
+        env:
+          NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          if [ -z "$NMT_SPARKLE_PUBLIC_ED_KEY" ]; then
+            echo "repository variable NMT_SPARKLE_PUBLIC_ED_KEY is unset" >&2
+            exit 1
+          fi
+
+      - id: names
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          artifact="NiumaTerm-macos-arm64-$TAG"
+          {
+            echo "artifact=$artifact"
+            echo "dmg=$artifact.dmg"
+            echo "bundle=$(git show -s --format=%ct HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pinned Sparkle tools and framework
+        run: |
+          archive="$RUNNER_TEMP/Sparkle-$SPARKLE_VERSION.tar.xz"
+          curl -fsSL -o "$archive" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+          echo "$SPARKLE_SHA256  $archive" | shasum -a 256 -c
+
+          sparkle="$RUNNER_TEMP/sparkle"
+          mkdir -p "$sparkle"
+          tar -xJf "$archive" -C "$sparkle"
+          echo "SPARKLE_DIR=$sparkle" >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        env:
+          NIUMATERM_VERSION: ${{ inputs.version }}
+          NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: cargo build --release --locked -p nmt_app --bin NiumaTerm
+
+      - name: Assemble NiumaTerm.app bundle
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: ./scripts/bundle-macos.sh --profile release --out dist --version "$VERSION" --label "$TAG"
+
+      - name: Stamp Sparkle distribution metadata
+        env:
+          NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
+          BUNDLE_VERSION: ${{ steps.names.outputs.bundle }}
+        run: |
+          plist=dist/NiumaTerm.app/Contents/Info.plist
+          plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$plist"
+          plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$plist"
+          plutil -replace SUPublicEDKey -string "$NMT_SPARKLE_PUBLIC_ED_KEY" "$plist"
+          plutil -replace SUEnableAutomaticChecks -bool true "$plist"
+          plutil -replace SUScheduledCheckInterval -integer 21600 "$plist"
+          plutil -lint "$plist"
+
+      - name: Import Developer ID signing certificate
+        env:
+          NMT_MACOS_CERT_P12: ${{ secrets.NMT_MACOS_CERT_P12 }}
+          NMT_MACOS_CERT_PASSWORD: ${{ secrets.NMT_MACOS_CERT_PASSWORD }}
+          NMT_MACOS_KEYCHAIN_PASSWORD: ${{ secrets.NMT_MACOS_KEYCHAIN_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/build.keychain-db"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+          security create-keychain -p "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain"
+          security list-keychains -d user -s "$keychain" \
+            $(security list-keychains -d user | sed 's/["[:space:]]//g')
+
+          echo "$NMT_MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$NMT_MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$NMT_MACOS_KEYCHAIN_PASSWORD" "$keychain" > /dev/null
+          security find-identity -v -p codesigning "$keychain"
+
+      # Sign inside-out without --deep so nested framework signatures remain intact.
+      - name: Sign bundle with hardened runtime
+        env:
+          IDENTITY: ${{ secrets.NMT_MACOS_SIGN_IDENTITY }}
+        run: |
+          app=dist/NiumaTerm.app
+          fw="$app/Contents/Frameworks/Sparkle.framework"
+          sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
+
+          sign "$fw/Versions/B/Autoupdate"
+          sign "$fw/Versions/B/Updater.app"
+          sign "$fw"
+          sign "$app"
+
+          codesign --verify --deep --strict --verbose=2 "$app"
+
+      - name: Notarize and staple NiumaTerm.app
+        env:
+          NMT_AC_API_KEY_P8: ${{ secrets.NMT_AC_API_KEY_P8 }}
+          NMT_AC_API_KEY_ID: ${{ secrets.NMT_AC_API_KEY_ID }}
+          NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
+        run: |
+          app=dist/NiumaTerm.app
+          echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
+
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --key "$RUNNER_TEMP/api_key.p8" \
+            --key-id "$NMT_AC_API_KEY_ID" \
+            --issuer "$NMT_AC_API_ISSUER_ID" \
+            --wait --timeout 30m --no-progress
+          rm "$RUNNER_TEMP/api_key.p8"
+
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl -a -t exec -vvv "$app"
+
+      - name: Build, sign, notarize, and staple DMG
+        env:
+          NMT_MACOS_SIGN_IDENTITY: ${{ secrets.NMT_MACOS_SIGN_IDENTITY }}
+          NMT_AC_API_KEY_P8: ${{ secrets.NMT_AC_API_KEY_P8 }}
+          NMT_AC_API_KEY_ID: ${{ secrets.NMT_AC_API_KEY_ID }}
+          NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
+          DMG: ${{ steps.names.outputs.dmg }}
+        run: |
+          ./scripts/make-dmg.sh dist/NiumaTerm.app "dist/$DMG"
+
+          codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
+
+          echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
+          xcrun notarytool submit "dist/$DMG" \
+            --key "$RUNNER_TEMP/api_key.p8" \
+            --key-id "$NMT_AC_API_KEY_ID" \
+            --issuer "$NMT_AC_API_ISSUER_ID" \
+            --wait --timeout 30m --no-progress
+          rm "$RUNNER_TEMP/api_key.p8"
+
+          xcrun stapler staple "dist/$DMG"
+          xcrun stapler validate "dist/$DMG"
+          spctl -a -t open --context context:primary-signature -vvv "dist/$DMG"
+
+      # Sign the notarized and stapled .dmg directly so Sparkle's appcast points
+      # straight to the .dmg without publishing a second zip archive.
+      - id: sparkle-sign
+        name: Sign DMG for Sparkle and write checksum
+        env:
+          NMT_SPARKLE_ED_PRIVATE_KEY: ${{ secrets.NMT_SPARKLE_ED_PRIVATE_KEY }}
+          DMG: ${{ steps.names.outputs.dmg }}
+        run: |
+          printf '%s' "$NMT_SPARKLE_ED_PRIVATE_KEY" > "$RUNNER_TEMP/ed.key"
+          signature=$("$SPARKLE_DIR/bin/sign_update" \
+            --ed-key-file "$RUNNER_TEMP/ed.key" -p "dist/$DMG")
+          rm "$RUNNER_TEMP/ed.key"
+
+          test -n "$signature"
+          (cd dist && shasum -a 256 "$DMG" > "$DMG.sha256")
+          {
+            echo "signature=$signature"
+            echo "length=$(wc -c < "dist/$DMG" | tr -d ' ')"
+          } >> "$GITHUB_OUTPUT"
+
+      - if: always()
+        run: security delete-keychain "$KEYCHAIN" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.artifact }}
+          retention-days: 1
+          path: |
+            NiumaTerm/dist/${{ steps.names.outputs.dmg }}
+            NiumaTerm/dist/${{ steps.names.outputs.dmg }}.sha256

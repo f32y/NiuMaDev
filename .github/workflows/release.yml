@@ -1,0 +1,119 @@
+name: Release build
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v3.0.0)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      markdown: ${{ steps.notes.outputs.markdown }}
+      html: ${{ steps.notes.outputs.html }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+
+      - id: version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 scripts/resolve-release-version.py \
+            --channel stable \
+            --tag "$TAG" \
+            --format github-output >> "$GITHUB_OUTPUT"
+
+      - id: notes
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          delimiter="notes-$(openssl rand -hex 16)"
+          {
+            echo "markdown<<$delimiter"
+            python3 scripts/release-notes.py --tag "$TAG" --format markdown
+            echo "$delimiter"
+            echo "html<<$delimiter"
+            python3 scripts/release-notes.py --tag "$TAG" --format html
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  package-windows:
+    needs: prepare
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
+  package-macos:
+    needs: prepare
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      ref: ${{ needs.prepare.outputs.tag }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
+
+  release-windows:
+    needs: [prepare, package-windows]
+    uses: ./.github/workflows/publish-package.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      artifact: ${{ needs.package-windows.outputs.artifact }}
+      notes: ${{ needs.prepare.outputs.markdown }}
+
+  release-macos:
+    needs: [prepare, package-macos]
+    uses: ./.github/workflows/publish-package.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      artifact: ${{ needs.package-macos.outputs.artifact }}
+      notes: ${{ needs.prepare.outputs.markdown }}
+
+  updates-windows:
+    needs: [prepare, package-windows, release-windows]
+    uses: ./.github/workflows/updates.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+      channel: stable
+      target: ${{ needs.package-windows.outputs.target }}
+      asset: ${{ needs.package-windows.outputs.asset }}
+      sha256: ${{ needs.package-windows.outputs.sha256 }}
+      size: ${{ needs.package-windows.outputs.size }}
+      notes: ${{ needs.prepare.outputs.markdown }}
+    secrets:
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  updates-macos:
+    needs: [prepare, package-macos, release-macos]
+    uses: ./.github/workflows/updates.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      version: ${{ needs.prepare.outputs.version }}
+      channel: stable
+      macos-asset: ${{ needs.package-macos.outputs.asset }}
+      bundle-version: ${{ needs.package-macos.outputs.bundle-version }}
+      length: ${{ needs.package-macos.outputs.length }}
+      signature: ${{ needs.package-macos.outputs.ed-signature }}
+      notes-html: ${{ needs.prepare.outputs.html }}
+    secrets:
+      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

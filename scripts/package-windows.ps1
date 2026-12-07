@@ -1,0 +1,113 @@
+<#
+.SYNOPSIS
+    Packages NiumaTerm for Windows as a portable .zip archive with SHA-256 and JSON metadata.
+.DESCRIPTION
+    Builds NiumaTerm.exe (unless -SkipBuild is provided), compresses a flat zip archive
+    ready for both direct download and in-place self-updates, writes a sha256sum-compatible
+    .sha256 sidecar, and writes a .meta.json file consumed by the release feed publisher.
+#>
+[CmdletBinding()]
+param(
+    [string]$Version = "",
+    [string]$Tag = "",
+    [string]$Profile = "release",
+    [string]$Arch = "x86_64",
+    [string]$Binary = "",
+    [string]$OutDir = "dist",
+    [switch]$SkipBuild,
+    [switch]$Locked
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Push-Location $repoRoot
+
+try {
+    $cargoToml = Get-Content (Join-Path $repoRoot "Cargo.toml") -Raw
+    $crateVersionMatch = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"([^"]+)"')
+    if (-not $crateVersionMatch.Success) {
+        throw "Could not read workspace version from Cargo.toml"
+    }
+    $crateVersion = $crateVersionMatch.Groups[1].Value
+
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = $crateVersion
+    }
+    $cleanVersion = $Version.Trim().TrimStart('v')
+
+    if ([string]::IsNullOrWhiteSpace($Tag)) {
+        $Tag = "v$cleanVersion"
+    }
+
+    if (-not $SkipBuild) {
+        $env:NIUMATERM_VERSION = $cleanVersion
+        $cargoArgs = @("build", "-p", "nmt_app", "--bin", "NiumaTerm")
+        if ($Profile -eq "release") {
+            $cargoArgs += "--release"
+        } elseif ($Profile -ne "debug") {
+            $cargoArgs += @("--profile", $Profile)
+        }
+        if ($Locked) {
+            $cargoArgs += "--locked"
+        }
+
+        Write-Host "Running: cargo $($cargoArgs -join ' ')"
+        & cargo @cargoArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Binary)) {
+        $Binary = Join-Path $repoRoot "target/$Profile/NiumaTerm.exe"
+    }
+    if (-not (Test-Path $Binary -PathType Leaf)) {
+        throw "Executable not found at $Binary"
+    }
+
+    $packageName = "NiumaTerm-windows-$Arch-$Tag"
+    $outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
+    $stageDir = Join-Path $outPath $packageName
+    $zipPath = Join-Path $outPath "$packageName.zip"
+    $shaPath = "$zipPath.sha256"
+    $metaPath = Join-Path $outPath "$packageName.meta.json"
+
+    New-Item -ItemType Directory -Force -Path $outPath | Out-Null
+    if (Test-Path $stageDir) {
+        Remove-Item -Recurse -Force $stageDir
+    }
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+    Copy-Item -Path $Binary -Destination (Join-Path $stageDir "NiumaTerm.exe")
+
+    if (Test-Path $zipPath) {
+        Remove-Item -Force $zipPath
+    }
+    Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+
+    $digest = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $size = (Get-Item -Path $zipPath).Length
+
+    # Write LF line endings so `sha256sum -c` on Linux runners parses the filename cleanly.
+    $shaLine = "$digest  $packageName.zip`n"
+    [System.IO.File]::WriteAllText($shaPath, $shaLine, [System.Text.Encoding]::ASCII)
+
+    $meta = [ordered]@{
+        target  = "windows-$Arch"
+        version = $cleanVersion
+        tag     = $Tag
+        asset   = "$packageName.zip"
+        sha256  = $digest
+        size    = [int64]$size
+    } | ConvertTo-Json -Depth 4
+    [System.IO.File]::WriteAllText($metaPath, "$meta`n", [System.Text.UTF8Encoding]::new($false))
+
+    Remove-Item -Recurse -Force $stageDir
+
+    Write-Host "Packaged: $zipPath ($size bytes, sha256=$digest)"
+}
+finally {
+    Pop-Location
+}

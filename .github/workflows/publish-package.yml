@@ -1,0 +1,59 @@
+name: Publish package
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag shared by platform builds
+        type: string
+        required: true
+      artifact:
+        description: Uploaded build artifact to attach to the release
+        type: string
+        required: true
+      prerelease:
+        description: Mark GitHub Release as a prerelease (nightly builds)
+        type: boolean
+        default: false
+      notes:
+        description: Markdown body of a stable release
+        type: string
+        default: ''
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ inputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+      - name: Upload platform assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          elif [ "$PRERELEASE" = true ]; then
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --prerelease \
+              --notes "Automated nightly build of $GITHUB_SHA."
+          else
+            printf '%s\n' "$NOTES" > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi

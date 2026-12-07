@@ -1,0 +1,13 @@
+# Static assets-only Worker hosting NiumaTerm update feeds on niumaterm-updates.f32.io:
+#   - /appcast.xml (macOS Sparkle, compatible with v1 and v3 builds)
+#   - /v3/stable.json, /v3/nightly.json (v3 Windows/Linux updater)
+#   - /windows/* and /*.yml (preserved for existing v1/v2 clients)
+name = "niumaterm-updates"
+compatibility_date = "2026-09-01"
+
+[assets]
+directory = "./public"
+
+[[routes]]
+pattern = "niumaterm-updates.f32.io"
+custom_domain = true
