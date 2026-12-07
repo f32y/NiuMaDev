@@ -25,12 +25,15 @@ pub use crate::shortcuts::{
     Zoom, apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec,
     resolve_shortcut_for_os, send_shortcut_label, shortcut_display_label,
 };
+pub use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
     WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options,
     main_window_options_with_saved_bounds, open_main_window, resolve_window_bounds,
 };
+
+pub mod update;
 
 mod app_store;
 mod main_view;

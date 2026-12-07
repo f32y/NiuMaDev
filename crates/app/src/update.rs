@@ -1,0 +1,892 @@
+//! Desktop auto-update controller coordinating platform engines (`Sparkle` on macOS and the
+//! JSON/zip updater on Windows/Linux), background check scheduling, and restart-when-idle state.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gpui::{Context, Entity, Subscription, Task};
+use gpui_tokio::Tokio;
+use nmt_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
+#[cfg(target_os = "linux")]
+use nmt_updater::linux::{
+    current_appimage_path, install_and_relaunch as linux_install_and_relaunch,
+};
+#[cfg(target_os = "macos")]
+use nmt_updater::macos::Updater as SparkleUpdater;
+#[cfg(windows)]
+use nmt_updater::windows::install_and_relaunch as windows_install_and_relaunch;
+use nmt_updater::{
+    AvailableUpdate, CheckOutcome, GITHUB_RELEASES_URL, InstallError, UpdaterError,
+    check_for_update, current_install_dir, current_target_key, download_and_verify,
+    is_install_dir_writable, resolve_feed_base_url,
+};
+use tokio::sync::mpsc;
+use tokio::task::spawn_blocking;
+use tracing::{info, warn};
+
+use crate::app_store::AppStore;
+use crate::runtime_bridge::now_ms;
+
+/// Delay before running the first automatic update check after window startup.
+pub const INITIAL_AUTO_CHECK_DELAY: Duration = Duration::from_secs(10);
+
+/// Interval between subsequent periodic automatic update checks.
+pub const PERIODIC_AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Semantic classification of the latest updater error so UI copy can adapt dynamically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateErrorKind {
+    Generic,
+    NotWritable,
+}
+
+type InstallHook = Arc<dyn Fn(&Path, &Path) -> Result<(), InstallError> + Send + Sync>;
+
+/// Injectable configuration for `UpdaterController`, used both in production and isolated tests.
+#[derive(Clone)]
+pub struct UpdaterRuntimeConfig {
+    pub feed_base_url: String,
+    pub current_version: String,
+    pub target_key: String,
+    pub updates_dir: PathBuf,
+    pub install_dir: Option<PathBuf>,
+    pub use_sparkle: bool,
+    pub auto_schedule: bool,
+    pub quit_on_install: bool,
+    pub install_hook: Option<InstallHook>,
+}
+
+impl UpdaterRuntimeConfig {
+    /// Builds the default production configuration for the active platform and data directory.
+    pub fn for_app(data_dir: Option<&Path>) -> Self {
+        let updates_dir = data_dir
+            .map(|dir| dir.join("updates"))
+            .unwrap_or_else(|| env::temp_dir().join("niumaterm-updates"));
+
+        Self {
+            feed_base_url: resolve_feed_base_url(),
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            target_key: current_target_key().to_string(),
+            updates_dir,
+            install_dir: current_install_dir(),
+            use_sparkle: cfg!(target_os = "macos") && !cfg!(test),
+            auto_schedule: !cfg!(test),
+            quit_on_install: !cfg!(test),
+            install_hook: None,
+        }
+    }
+}
+
+/// Reactive GPUI entity owning client update state and coordinating background operations.
+pub struct UpdaterController {
+    store: Entity<AppStore>,
+    config: UpdaterRuntimeConfig,
+    state: AppUpdateState,
+    available_update: Option<AvailableUpdate>,
+    downloaded_archive: Option<PathBuf>,
+    waiting_for_idle: bool,
+    error_kind: Option<UpdateErrorKind>,
+    show_error_in_card: bool,
+    dismissed_card_key: Option<String>,
+    cancel_download: Option<Arc<AtomicBool>>,
+    active_op_seq: u64,
+    last_synced_auto_check: bool,
+    last_synced_channel: UpdateChannel,
+    #[cfg(target_os = "macos")]
+    sparkle: Option<SparkleUpdater>,
+    _scheduler_task: Option<Task<()>>,
+    _op_task: Option<Task<()>>,
+    _progress_task: Option<Task<()>>,
+    _store_sub: Subscription,
+}
+
+impl UpdaterController {
+    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let data_dir = store.read(cx).bridge().data_dir().map(Path::to_path_buf);
+        let config = UpdaterRuntimeConfig::for_app(data_dir.as_deref());
+
+        Self::new_with_config(store, config, cx)
+    }
+
+    pub fn new_with_config(
+        store: Entity<AppStore>,
+        config: UpdaterRuntimeConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (auto_check, channel) = {
+            let prefs = store.read(cx).preferences();
+
+            (prefs.auto_check_updates, prefs.update_channel)
+        };
+
+        #[cfg(target_os = "macos")]
+        let (sparkle, enabled, disabled_reason) = if config.use_sparkle {
+            match SparkleUpdater::start(auto_check, channel, cfg!(test)) {
+                Ok(handle) => (handle, true, None),
+                Err(err) => {
+                    warn!(?err, "Sparkle updater disabled for this build");
+
+                    (None, false, Some(err.to_string()))
+                }
+            }
+        } else {
+            (None, true, None)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let (enabled, disabled_reason) = (true, None);
+
+        let status = if enabled {
+            AppUpdateStatus::Idle
+        } else {
+            AppUpdateStatus::Disabled
+        };
+
+        let state = AppUpdateState {
+            status,
+            enabled,
+            disabled_reason,
+            current_version: config.current_version.clone(),
+            channel,
+            auto_check,
+            checked_at_ms: None,
+            release: None,
+            progress: None,
+            error_message: None,
+        };
+
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            this.handle_store_changed(&store, cx);
+        });
+
+        let scheduler_task = if enabled && !config.use_sparkle && config.auto_schedule {
+            Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(INITIAL_AUTO_CHECK_DELAY)
+                    .await;
+
+                loop {
+                    let should_continue = this
+                        .update(cx, |controller, cx| {
+                            if controller.state.auto_check && controller.can_run_background_check()
+                            {
+                                controller.check_for_updates(false, cx);
+                            }
+                        })
+                        .is_ok();
+
+                    if !should_continue {
+                        break;
+                    }
+
+                    cx.background_executor()
+                        .timer(PERIODIC_AUTO_CHECK_INTERVAL)
+                        .await;
+                }
+            }))
+        } else {
+            None
+        };
+
+        Self {
+            store,
+            config,
+            state,
+            available_update: None,
+            downloaded_archive: None,
+            waiting_for_idle: false,
+            error_kind: None,
+            show_error_in_card: false,
+            dismissed_card_key: None,
+            cancel_download: None,
+            active_op_seq: 0,
+            last_synced_auto_check: auto_check,
+            last_synced_channel: channel,
+            #[cfg(target_os = "macos")]
+            sparkle,
+            _scheduler_task: scheduler_task,
+            _op_task: None,
+            _progress_task: None,
+            _store_sub: store_sub,
+        }
+    }
+
+    pub fn state(&self) -> &AppUpdateState {
+        &self.state
+    }
+
+    pub fn is_sparkle_managed(&self) -> bool {
+        self.config.use_sparkle
+    }
+
+    pub fn waiting_for_idle(&self) -> bool {
+        self.waiting_for_idle
+    }
+
+    pub fn error_kind(&self) -> Option<UpdateErrorKind> {
+        self.error_kind
+    }
+
+    pub fn is_not_writable_error(&self) -> bool {
+        self.error_kind == Some(UpdateErrorKind::NotWritable)
+    }
+
+    pub fn release_page_url(&self) -> String {
+        self.state
+            .release
+            .as_ref()
+            .map(|release| release.release_page_url.clone())
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| GITHUB_RELEASES_URL.to_string())
+    }
+
+    pub fn can_trigger_check(&self) -> bool {
+        if !self.state.enabled {
+            return false;
+        }
+
+        if self.config.use_sparkle {
+            #[cfg(target_os = "macos")]
+            {
+                return self.sparkle.as_ref().is_some_and(SparkleUpdater::can_check);
+            }
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                return false;
+            }
+        }
+
+        !matches!(
+            self.state.status,
+            AppUpdateStatus::Checking | AppUpdateStatus::Downloading | AppUpdateStatus::Installing
+        )
+    }
+
+    /// Reports whether the floating bottom-right `UpdateNotificationCard` should render.
+    pub fn should_show_floating_card(&self) -> bool {
+        if self.config.use_sparkle || !self.state.enabled {
+            return false;
+        }
+
+        let Some(key) = self.current_card_key() else {
+            return false;
+        };
+
+        self.dismissed_card_key.as_deref() != Some(key.as_str())
+    }
+
+    pub fn dismiss_floating_card(&mut self, cx: &mut Context<Self>) {
+        if self.state.status == AppUpdateStatus::Installing {
+            return;
+        }
+
+        self.dismissed_card_key = self.current_card_key();
+
+        cx.notify();
+    }
+
+    /// Starts an update check (`manual = true` surfaces errors in the floating card and opens
+    /// Sparkle's native dialog on macOS).
+    pub fn check_for_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if !self.can_trigger_check() {
+            return;
+        }
+
+        if self.config.use_sparkle {
+            #[cfg(target_os = "macos")]
+            if let Some(sparkle) = &self.sparkle {
+                sparkle.check();
+
+                self.state.checked_at_ms = Some(now_ms());
+
+                cx.notify();
+            }
+
+            return;
+        }
+
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
+
+        let op_seq = self.active_op_seq;
+
+        self.waiting_for_idle = false;
+        self.error_kind = None;
+        self.show_error_in_card = false;
+        self.state.status = AppUpdateStatus::Checking;
+        self.state.progress = None;
+        self.state.error_message = None;
+
+        if manual {
+            self.dismissed_card_key = None;
+        }
+
+        cx.notify();
+
+        let feed_base_url = self.config.feed_base_url.clone();
+        let channel = self.state.channel;
+        let current_version = self.config.current_version.clone();
+        let target_key = self.config.target_key.clone();
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            check_for_update(&feed_base_url, channel, &current_version, &target_key).await
+        });
+
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let result = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => Err(UpdaterError::Network(format!("update check failed: {err}"))),
+            };
+
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq != op_seq {
+                    return;
+                }
+
+                controller.state.checked_at_ms = Some(now_ms());
+
+                match result {
+                    Ok(CheckOutcome::UpToDate) => {
+                        controller.available_update = None;
+                        controller.downloaded_archive = None;
+                        controller.state.release = None;
+                        controller.state.status = AppUpdateStatus::UpToDate;
+                        controller.state.error_message = None;
+                        controller.error_kind = None;
+                        controller.show_error_in_card = false;
+                    }
+                    Ok(CheckOutcome::Available(update)) => {
+                        let update = *update;
+
+                        let same_downloaded =
+                            controller
+                                .available_update
+                                .as_ref()
+                                .is_some_and(|existing| {
+                                    existing.release.version == update.release.version
+                                        && existing.asset.sha256 == update.asset.sha256
+                                })
+                                && controller
+                                    .downloaded_archive
+                                    .as_ref()
+                                    .is_some_and(|path| path.is_file());
+
+                        controller.state.release = Some(update.release.clone());
+                        controller.available_update = Some(update);
+                        controller.state.error_message = None;
+                        controller.error_kind = None;
+                        controller.show_error_in_card = false;
+
+                        if same_downloaded {
+                            controller.state.status = AppUpdateStatus::Downloaded;
+                        } else {
+                            controller.downloaded_archive = None;
+                            controller.state.status = AppUpdateStatus::Available;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(?err, manual, "update check failed");
+
+                        controller.state.status = AppUpdateStatus::Error;
+                        controller.state.error_message = Some(err.to_string());
+                        controller.error_kind = Some(UpdateErrorKind::Generic);
+                        controller.show_error_in_card = manual;
+                    }
+                }
+
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Downloads and SHA-256 verifies the available update archive after checking install
+    /// directory write permissions.
+    pub fn download_update(&mut self, cx: &mut Context<Self>) {
+        if self.config.use_sparkle || !self.state.enabled {
+            return;
+        }
+
+        if matches!(
+            self.state.status,
+            AppUpdateStatus::Downloading | AppUpdateStatus::Installing
+        ) {
+            return;
+        }
+
+        let Some(update) = self.available_update.clone() else {
+            self.check_for_updates(true, cx);
+
+            return;
+        };
+
+        if !self.is_target_install_writable() {
+            self.set_not_writable_error(cx);
+
+            return;
+        }
+
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
+
+        let op_seq = self.active_op_seq;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_for_task = Arc::clone(&cancel);
+
+        self.cancel_download = Some(cancel);
+        self.waiting_for_idle = false;
+        self.error_kind = None;
+        self.show_error_in_card = false;
+        self.dismissed_card_key = None;
+        self.state.status = AppUpdateStatus::Downloading;
+        self.state.error_message = None;
+
+        self.state.progress = Some(UpdateDownloadProgress {
+            percent: 0.0,
+            bytes_per_second: 0.0,
+            transferred: 0.0,
+            total: update.asset.size.unwrap_or(0) as f64,
+        });
+
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<UpdateDownloadProgress>();
+
+        self._progress_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(progress) = progress_rx.recv().await {
+                let updated = this
+                    .update(cx, |controller, cx| {
+                        if controller.active_op_seq != op_seq
+                            || controller.state.status != AppUpdateStatus::Downloading
+                        {
+                            return false;
+                        }
+
+                        controller.state.progress = Some(progress);
+
+                        cx.notify();
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !updated {
+                    break;
+                }
+            }
+        }));
+
+        let feed_base_url = self.config.feed_base_url.clone();
+        let channel = self.state.channel;
+        let current_version = self.config.current_version.clone();
+        let updates_dir = self.config.updates_dir.clone();
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            download_and_verify(
+                &feed_base_url,
+                channel,
+                &current_version,
+                &update,
+                &updates_dir,
+                cancel_for_task,
+                move |progress| {
+                    let _ = progress_tx.send(progress);
+                },
+            )
+            .await
+        });
+
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let result = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => Err(UpdaterError::Network(format!(
+                    "download task failed: {err}"
+                ))),
+            };
+
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq != op_seq {
+                    return;
+                }
+
+                controller.cancel_download = None;
+                controller._progress_task = None;
+
+                match result {
+                    Ok(outcome) => {
+                        info!(
+                            path = %outcome.archive_path.display(),
+                            bytes = outcome.bytes,
+                            "verified update archive downloaded"
+                        );
+
+                        controller.downloaded_archive = Some(outcome.archive_path);
+                        controller.state.status = AppUpdateStatus::Downloaded;
+                        controller.state.progress = None;
+                        controller.state.error_message = None;
+                        controller.error_kind = None;
+                        controller.show_error_in_card = false;
+                        controller.dismissed_card_key = None;
+                    }
+                    Err(UpdaterError::Cancelled) => {
+                        controller.state.status = if controller.available_update.is_some() {
+                            AppUpdateStatus::Available
+                        } else {
+                            AppUpdateStatus::Idle
+                        };
+
+                        controller.state.progress = None;
+                        controller.state.error_message = None;
+                        controller.error_kind = None;
+                        controller.show_error_in_card = false;
+                    }
+                    Err(err) => {
+                        warn!(?err, "update download failed");
+
+                        controller.state.status = AppUpdateStatus::Error;
+                        controller.state.progress = None;
+                        controller.state.error_message = Some(err.to_string());
+                        controller.error_kind = Some(UpdateErrorKind::Generic);
+                        controller.show_error_in_card = true;
+                        controller.dismissed_card_key = None;
+                    }
+                }
+
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        if self.state.status != AppUpdateStatus::Downloading {
+            return;
+        }
+
+        if let Some(flag) = self.cancel_download.take() {
+            flag.store(true, Ordering::Release);
+        }
+
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
+        self._op_task = None;
+        self._progress_task = None;
+
+        self.state.status = if self.available_update.is_some() {
+            AppUpdateStatus::Available
+        } else {
+            AppUpdateStatus::Idle
+        };
+
+        self.state.progress = None;
+        self.state.error_message = None;
+        self.error_kind = None;
+        self.show_error_in_card = false;
+
+        cx.notify();
+    }
+
+    /// Defers installation until all running conversations finish, or installs immediately if idle.
+    pub fn schedule_install_when_idle(&mut self, cx: &mut Context<Self>) {
+        if self.state.status != AppUpdateStatus::Downloaded {
+            return;
+        }
+
+        if self.store.read(cx).busy_chat_count() == 0 {
+            self.install_and_restart(cx);
+
+            return;
+        }
+
+        self.waiting_for_idle = true;
+        self.dismissed_card_key = None;
+
+        cx.notify();
+    }
+
+    pub fn cancel_waiting_for_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.waiting_for_idle {
+            return;
+        }
+
+        self.waiting_for_idle = false;
+
+        cx.notify();
+    }
+
+    /// Applies the downloaded package in place, launches the new binary, and quits the current app.
+    pub fn install_and_restart(&mut self, cx: &mut Context<Self>) {
+        if self.config.use_sparkle || !self.state.enabled {
+            return;
+        }
+
+        if self.state.status != AppUpdateStatus::Downloaded {
+            return;
+        }
+
+        let Some(archive_path) = self.downloaded_archive.clone() else {
+            self.state.status = AppUpdateStatus::Error;
+            self.state.error_message = Some("Downloaded update file is missing.".to_string());
+            self.error_kind = Some(UpdateErrorKind::Generic);
+            self.show_error_in_card = true;
+
+            cx.notify();
+
+            return;
+        };
+
+        let Some(install_dir) = self.config.install_dir.clone() else {
+            self.set_not_writable_error(cx);
+
+            return;
+        };
+
+        if !self.is_target_install_writable() {
+            self.set_not_writable_error(cx);
+
+            return;
+        }
+
+        self.active_op_seq = self.active_op_seq.saturating_add(1);
+
+        let op_seq = self.active_op_seq;
+
+        self.waiting_for_idle = false;
+        self.error_kind = None;
+        self.show_error_in_card = false;
+        self.dismissed_card_key = None;
+        self.state.status = AppUpdateStatus::Installing;
+        self.state.error_message = None;
+
+        cx.notify();
+
+        let staging_dir = self.config.updates_dir.join("staging");
+        let install_hook = self.config.install_hook.clone();
+        let quit_on_install = self.config.quit_on_install;
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            spawn_blocking(move || {
+                if let Some(hook) = install_hook {
+                    return hook(&archive_path, &install_dir);
+                }
+
+                run_platform_install(&archive_path, &staging_dir, &install_dir)
+            })
+            .await
+            .map_err(|err| InstallError::Unpack(format!("install task panicked: {err}")))?
+        });
+
+        self._op_task = Some(cx.spawn(async move |this, cx| {
+            let result = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => Err(InstallError::Unpack(format!("install task failed: {err}"))),
+            };
+
+            let _ = this.update(cx, |controller, cx| {
+                if controller.active_op_seq != op_seq {
+                    return;
+                }
+
+                match result {
+                    Ok(()) => {
+                        info!("update applied successfully; exiting for relaunch");
+
+                        if quit_on_install {
+                            cx.quit();
+                        }
+                    }
+                    Err(err) => {
+                        warn!(?err, "update installation failed");
+
+                        if err.is_not_writable() {
+                            controller.set_not_writable_error(cx);
+                        } else {
+                            controller.state.status = AppUpdateStatus::Error;
+                            controller.state.error_message = Some(err.to_string());
+                            controller.error_kind = Some(UpdateErrorKind::Generic);
+                            controller.show_error_in_card = true;
+                            controller.dismissed_card_key = None;
+
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        }));
+    }
+
+    fn handle_store_changed(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
+        let (auto_check, channel, busy_count) = {
+            let state = store.read(cx);
+            let prefs = state.preferences();
+
+            (
+                prefs.auto_check_updates,
+                prefs.update_channel,
+                state.busy_chat_count(),
+            )
+        };
+
+        let auto_changed = self.last_synced_auto_check != auto_check;
+        let channel_changed = self.last_synced_channel != channel;
+
+        if auto_changed || channel_changed {
+            self.last_synced_auto_check = auto_check;
+            self.last_synced_channel = channel;
+            self.state.auto_check = auto_check;
+            self.state.channel = channel;
+
+            #[cfg(target_os = "macos")]
+            if let Some(sparkle) = &self.sparkle {
+                sparkle.set_settings(auto_check, channel);
+            }
+
+            if channel_changed && !self.config.use_sparkle {
+                if let Some(flag) = self.cancel_download.take() {
+                    flag.store(true, Ordering::Release);
+                }
+
+                self.active_op_seq = self.active_op_seq.saturating_add(1);
+                self._op_task = None;
+                self._progress_task = None;
+                self.available_update = None;
+                self.downloaded_archive = None;
+                self.waiting_for_idle = false;
+                self.error_kind = None;
+                self.show_error_in_card = false;
+                self.dismissed_card_key = None;
+                self.state.release = None;
+                self.state.progress = None;
+                self.state.error_message = None;
+
+                if self.state.enabled {
+                    self.state.status = AppUpdateStatus::Idle;
+
+                    if auto_check && self.config.auto_schedule {
+                        self.check_for_updates(false, cx);
+                    }
+                }
+            }
+
+            cx.notify();
+        }
+
+        if self.waiting_for_idle
+            && self.state.status == AppUpdateStatus::Downloaded
+            && busy_count == 0
+        {
+            self.install_and_restart(cx);
+        }
+    }
+
+    fn can_run_background_check(&self) -> bool {
+        self.state.enabled
+            && matches!(
+                self.state.status,
+                AppUpdateStatus::Idle | AppUpdateStatus::UpToDate | AppUpdateStatus::Error
+            )
+    }
+
+    fn is_target_install_writable(&self) -> bool {
+        if self.config.install_hook.is_some() {
+            return self
+                .config
+                .install_dir
+                .as_deref()
+                .is_some_and(is_install_dir_writable);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            return current_appimage_path()
+                .and_then(|path| path.parent().map(is_install_dir_writable))
+                .unwrap_or(false);
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.config
+                .install_dir
+                .as_deref()
+                .is_some_and(is_install_dir_writable)
+        }
+    }
+
+    fn set_not_writable_error(&mut self, cx: &mut Context<Self>) {
+        let dir_hint = self
+            .config
+            .install_dir
+            .as_ref()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_else(|| "installation folder".to_string());
+
+        self.waiting_for_idle = false;
+        self.state.status = AppUpdateStatus::Error;
+        self.state.progress = None;
+
+        self.state.error_message = Some(format!(
+            "No write permission to {dir_hint}. Please download and replace manually."
+        ));
+
+        self.error_kind = Some(UpdateErrorKind::NotWritable);
+        self.show_error_in_card = true;
+        self.dismissed_card_key = None;
+
+        cx.notify();
+    }
+
+    fn current_card_key(&self) -> Option<String> {
+        let version = self
+            .state
+            .release
+            .as_ref()
+            .map(|release| release.version.as_str())
+            .unwrap_or("unknown");
+
+        match self.state.status {
+            AppUpdateStatus::Available => Some(format!("available:{version}")),
+            AppUpdateStatus::Downloading => Some(format!("downloading:{version}")),
+            AppUpdateStatus::Downloaded if self.waiting_for_idle => {
+                Some(format!("waiting:{version}"))
+            }
+            AppUpdateStatus::Downloaded => Some(format!("downloaded:{version}")),
+            AppUpdateStatus::Installing => Some(format!("installing:{version}")),
+            AppUpdateStatus::Error if self.show_error_in_card => {
+                let kind = match self.error_kind {
+                    Some(UpdateErrorKind::NotWritable) => "not-writable",
+                    _ => "error",
+                };
+
+                Some(format!("{kind}:{version}"))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn run_platform_install(
+    archive_path: &Path,
+    staging_dir: &Path,
+    install_dir: &Path,
+) -> Result<(), InstallError> {
+    #[cfg(windows)]
+    {
+        windows_install_and_relaunch(archive_path, staging_dir, install_dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (staging_dir, install_dir);
+
+        linux_install_and_relaunch(archive_path)
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (archive_path, staging_dir);
+
+        Err(InstallError::NotWritable {
+            install_dir: install_dir.to_path_buf(),
+        })
+    }
+}

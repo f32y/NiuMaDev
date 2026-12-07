@@ -22,6 +22,7 @@ use nmt_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
@@ -31,6 +32,7 @@ use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::runtime_bridge::StorageDiagnosticsSnapshot;
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
+use crate::update::UpdaterController;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
@@ -43,6 +45,7 @@ pub(crate) enum SettingsSection {
     Providers,
     Mcp,
     Diagnostics,
+    About,
 }
 
 impl SettingsSection {
@@ -56,7 +59,7 @@ impl SettingsSection {
 
     const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Mcp];
 
-    const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics];
+    const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics, Self::About];
 
     const fn is_agent_child(self) -> bool {
         matches!(self, Self::Providers | Self::Mcp)
@@ -76,6 +79,7 @@ impl SettingsSection {
             Self::Providers => IconName::Layers,
             Self::Mcp => IconName::Wrench,
             Self::Diagnostics => IconName::Cpu,
+            Self::About => IconName::Info,
         }
     }
 
@@ -89,6 +93,7 @@ impl SettingsSection {
             Self::Providers => tr!(cx, "settings.providers"),
             Self::Mcp => tr!(cx, "settings.mcp"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
+            Self::About => tr!(cx, "settings.about"),
         }
     }
 }
@@ -101,6 +106,7 @@ pub(crate) struct SettingsDialog {
     workspaces_panel: Entity<WorkspacesSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
+    about_panel: Entity<AboutSettingsPanel>,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     section: SettingsSection,
@@ -125,6 +131,7 @@ impl SettingsDialog {
         started_at: Instant,
         store: Entity<AppStore>,
         overlays: Entity<ShellOverlayState>,
+        updater: Entity<UpdaterController>,
         cx: &mut Context<Self>,
     ) -> Self {
         let cold_start_duration = started_at.elapsed();
@@ -144,6 +151,9 @@ impl SettingsDialog {
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let mcp_panel = cx.new(|cx| McpSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let about_panel =
+            cx.new(|cx| AboutSettingsPanel::new(store.clone(), overlays.clone(), updater, cx));
 
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
@@ -223,6 +233,7 @@ impl SettingsDialog {
             workspaces_panel,
             providers_panel,
             mcp_panel,
+            about_panel,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             section: SettingsSection::General,
@@ -1077,6 +1088,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
+                SettingsSection::About => self.about_panel.clone().into_any_element(),
                 SettingsSection::Providers | SettingsSection::Workspaces => {
                     div().into_any_element()
                 }

@@ -8,6 +8,7 @@ members = [
     "crates/runtime",
     "crates/storage",
     "crates/ui",
+    "crates/updater",
     "tools/readability",
 ]
 default-members = [
@@ -96,12 +97,23 @@ nmt_protocol = { path = "crates/protocol" }
 nmt_runtime = { path = "crates/runtime" }
 nmt_storage = { path = "crates/storage" }
 nmt_ui = { path = "crates/ui" }
+nmt_updater = { path = "crates/updater" }
 notify-rust = "4"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSBundle",
+    "NSError",
+    "NSSet",
+    "NSString",
+] }
 parking_lot = "0.12"
 pulldown-cmark = { version = "0.13", default-features = false }
+reqwest = { version = "0.12.24", default-features = false }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 rust-i18n = "4"
+semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
@@ -115,7 +127,13 @@ tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.13"
+url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
 async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }

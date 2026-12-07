@@ -18,7 +18,7 @@ use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
     DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
     LocalePreference, PersistedWindowBounds, ResolvedLocale, SendShortcut, StatusBarItemConfig,
-    StatusBarItemId, ThemeContrastPreference, ThemePreference, clamp_chat_font_size,
+    StatusBarItemId, ThemeContrastPreference, ThemePreference, UpdateChannel, clamp_chat_font_size,
     normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
@@ -1783,6 +1783,36 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             confirm_before_close_window: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.auto_check_updates == enabled {
+            return;
+        }
+
+        self.preferences.auto_check_updates = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            auto_check_updates: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
+        if self.preferences.update_channel == channel {
+            return;
+        }
+
+        self.preferences.update_channel = channel;
+
+        self.persist_preferences(AppPreferencesPatch {
+            update_channel: Some(channel),
             ..AppPreferencesPatch::default()
         });
 

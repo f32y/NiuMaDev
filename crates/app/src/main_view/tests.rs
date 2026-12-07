@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::sync::Arc;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -32,9 +34,9 @@ use nmt_protocol::provider::{
     PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmt_protocol::state::{
-    BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
+    AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
     HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
-    StatusBarItemConfig, StatusBarItemId, ThemePreference,
+    StatusBarItemConfig, StatusBarItemId, ThemePreference, UpdateChannel,
 };
 use nmt_protocol::theme::DiffPalettePreference;
 use nmt_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
@@ -56,11 +58,17 @@ use nmt_ui::{
     ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
+use nmt_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
@@ -84,6 +92,7 @@ use crate::shortcuts::{
     find_shortcut_conflicts, format_shortcut_for_os, keystroke_to_shortcut_spec,
     normalize_shortcut_spec, resolve_shortcut_for_os, shortcut_display_label,
 };
+use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options, resolve_window_bounds,
@@ -15448,5 +15457,502 @@ async fn shortcut_recording_pauses_global_hotkeys_and_captures_existing_chords(
     assert!(
         !store.read_with(visual_cx, |s, _| s.sidebar_open()),
         "global ToggleSidebar shortcut must resume working after recording stops"
+    );
+}
+
+fn build_mock_update_zip(exe_bytes: &[u8]) -> Vec<u8> {
+    let dir = TempDir::new().expect("temp zip dir");
+    let zip_path = dir.path().join("mock-release.zip");
+    let file = File::create(&zip_path).expect("create zip");
+
+    let mut writer = ZipWriter::new(file);
+
+    writer
+        .start_file(WINDOWS_EXECUTABLE_NAME, SimpleFileOptions::default())
+        .expect("start zip entry");
+
+    writer.write_all(exe_bytes).expect("write exe bytes");
+    writer.finish().expect("finish zip");
+
+    fs::read(&zip_path).expect("read zip bytes")
+}
+
+fn spawn_mock_update_feed_server(
+    version: &str,
+    zip_bytes: Vec<u8>,
+    cx: &mut VisualTestContext,
+) -> String {
+    let sha256 = hex::encode(Sha256::digest(&zip_bytes));
+    let version = version.to_string();
+
+    let (tx, rx) = std_mpsc::channel::<String>();
+
+    cx.update(|_w, app| {
+        Tokio::spawn(app, async move {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock update server");
+
+            let addr = listener.local_addr().expect("local addr");
+            let base_url = format!("http://{addr}");
+
+            let manifest = format!(
+                r#"{{
+                    "version": "{version}",
+                    "tag": "v{version}",
+                    "releaseDate": "2026-05-01T12:00:00Z",
+                    "releaseNotes": "Highlights:\n- Faster startup\n- Auto-update flow",
+                    "targets": {{
+                        "windows-x86_64": {{
+                            "url": "{base_url}/NiumaTerm-{version}.zip",
+                            "sha256": "{sha256}",
+                            "size": {}
+                        }}
+                    }}
+                }}"#,
+                zip_bytes.len()
+            );
+
+            let _ = tx.send(base_url);
+
+            for _ in 0..10 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+
+                let manifest_body = manifest.clone();
+                let payload = zip_bytes.clone();
+                let zip_route = format!("/NiumaTerm-{version}.zip");
+
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+
+                    let Ok(read) = stream.read(&mut buf).await else {
+                        return;
+                    };
+
+                    let req = String::from_utf8_lossy(&buf[..read]);
+
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+
+                    if path == "/v3/stable.json" || path == "/v3/nightly.json" {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            manifest_body.len()
+                        );
+
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(manifest_body.as_bytes()).await;
+                    } else if path == zip_route {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        );
+
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&payload).await;
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+
+                    let _ = stream.shutdown().await;
+                });
+            }
+        })
+        .detach();
+    });
+
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("mock update server URL")
+}
+
+#[gpui::test]
+async fn settings_about_copies_system_info_and_persists_update_preferences(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let data_path = temp_dir.path().to_path_buf();
+    let bridge = RuntimeBridge::open_at(data_path.clone()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.store().clone(), main_view.overlays().clone())
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let about_nav = visual_cx
+        .debug_bounds("settings-nav-item:About")
+        .expect("About nav item should render in settings sidebar");
+
+    visual_cx.simulate_click(about_nav.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("settings-about-panel").is_some());
+    assert!(visual_cx.debug_bounds("settings-about-identity").is_some());
+
+    let copy_btn = visual_cx
+        .debug_bounds("about-copy-system-info")
+        .expect("copy system info button");
+
+    visual_cx.simulate_click(copy_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let clipboard_text = visual_cx
+        .update(|_w, app| app.read_from_clipboard().and_then(|item| item.text()))
+        .expect("clipboard should contain copied system info");
+
+    assert!(clipboard_text.contains("NiumaTerm"));
+    assert!(clipboard_text.contains(env!("CARGO_PKG_VERSION")));
+
+    store.update(visual_cx, |store, cx| {
+        store.set_auto_check_updates(false, cx);
+        store.set_update_channel(UpdateChannel::Nightly, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let reopened = RuntimeBridge::open_at(data_path).expect("reopen bridge");
+    let hydrated = reopened.hydrate_initial_state().expect("hydrate state");
+
+    assert!(!hydrated.persisted_app_state.preferences.auto_check_updates);
+    assert_eq!(
+        hydrated.persisted_app_state.preferences.update_channel,
+        UpdateChannel::Nightly
+    );
+}
+
+#[gpui::test]
+async fn updater_mock_flow_downloads_waits_for_busy_chat_and_installs_when_idle(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let install_dir = temp_dir.path().join("install");
+    let updates_dir = temp_dir.path().join("updates");
+    let workspace_dir = temp_dir.path().join("workspace");
+
+    fs::create_dir_all(&install_dir).expect("create install dir");
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+    fs::write(install_dir.join(WINDOWS_EXECUTABLE_NAME), b"old-v3-exe").expect("seed old exe");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let installed_archive = Arc::new(Mutex::new(None::<PathBuf>));
+    let installed_capture = Arc::clone(&installed_archive);
+    let staging_dir = updates_dir.join("staging");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let zip_bytes = build_mock_update_zip(b"updated-v3-0-1-exe");
+    let feed_base_url = spawn_mock_update_feed_server("3.0.1", zip_bytes, visual_cx);
+
+    let (store, updater) = view.read_with(visual_cx, |main_view, _| {
+        (main_view.store().clone(), main_view.updater().clone())
+    });
+
+    let real_config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(install_dir.clone()),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: Some(Arc::new(move |archive, target_install| {
+            install_zip_package(archive, &staging_dir, target_install)?;
+
+            *installed_capture.lock() = Some(archive.to_path_buf());
+
+            Ok(())
+        })),
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), real_config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(20)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Available
+    );
+    assert!(visual_cx.debug_bounds("update-notification-card").is_some());
+
+    // Create a workspace chat and mark it busy before downloading so the card offers Restart After Turn.
+    let chat_id = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(workspace_dir.display().to_string(), Some("Demo".into()), cx)
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(Some(ws.id), None, None, cx)
+            .expect("create chat");
+
+        store.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
+
+        chat.chat_id
+    });
+
+    visual_cx.run_until_parked();
+
+    let download_btn = visual_cx
+        .debug_bounds("update-card-download")
+        .expect("floating card download button");
+
+    visual_cx.simulate_click(download_btn.center(), Modifiers::none());
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Downloaded {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(20)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Downloaded
+    );
+
+    let after_turn_btn = visual_cx
+        .debug_bounds("update-card-restart-after-turn")
+        .expect("busy chat should expose Restart After Turn button");
+
+    visual_cx.simulate_click(after_turn_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(updater.read_with(visual_cx, |c, _| c.waiting_for_idle()));
+    assert!(visual_cx.debug_bounds("update-card-cancel-wait").is_some());
+    assert!(installed_archive.lock().is_none());
+
+    // Finishing the active chat turn automatically triggers installation.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&chat_id, ChatPhase::Idle, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if installed_archive.lock().is_some() {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(20)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    assert!(installed_archive.lock().is_some());
+    assert_eq!(
+        fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).expect("read updated exe"),
+        b"updated-v3-0-1-exe"
+    );
+}
+
+#[gpui::test]
+async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismiss_card(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let updates_dir = temp_dir.path().join("updates");
+    let unwritable_install_dir = temp_dir.path().join("missing-readonly-install");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        let placeholder_config = UpdaterRuntimeConfig {
+            feed_base_url: "http://127.0.0.1:1".to_string(),
+            current_version: "3.0.0-alpha.0".to_string(),
+            target_key: "windows-x86_64".to_string(),
+            updates_dir: updates_dir.clone(),
+            install_dir: Some(unwritable_install_dir.clone()),
+            use_sparkle: false,
+            auto_schedule: false,
+            quit_on_install: false,
+            install_hook: None,
+        };
+
+        MainView::new_with_bridge_and_updater_config(
+            Instant::now(),
+            bridge,
+            placeholder_config,
+            window,
+            cx,
+        )
+    });
+
+    visual_cx.run_until_parked();
+
+    let zip_bytes = build_mock_update_zip(b"updated-exe");
+    let feed_base_url = spawn_mock_update_feed_server("3.0.2", zip_bytes, visual_cx);
+
+    let (store, overlays, updater) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.updater().clone(),
+        )
+    });
+
+    let config = UpdaterRuntimeConfig {
+        feed_base_url,
+        current_version: "3.0.0-alpha.0".to_string(),
+        target_key: "windows-x86_64".to_string(),
+        updates_dir,
+        install_dir: Some(unwritable_install_dir),
+        use_sparkle: false,
+        auto_schedule: false,
+        quit_on_install: false,
+        install_hook: None,
+    };
+
+    updater.update(visual_cx, |controller, cx| {
+        *controller = UpdaterController::new_with_config(store.clone(), config, cx);
+
+        controller.check_for_updates(true, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if updater.read_with(visual_cx, |c, _| c.state().status) == AppUpdateStatus::Available {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(20)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    let download_btn = visual_cx
+        .debug_bounds("update-card-download")
+        .expect("floating card download button");
+
+    visual_cx.simulate_click(download_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.state().status),
+        AppUpdateStatus::Error
+    );
+    assert_eq!(
+        updater.read_with(visual_cx, |c, _| c.error_kind()),
+        Some(UpdateErrorKind::NotWritable)
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("update-card-download-manually")
+            .is_some(),
+        "floating card should present manual download button when install dir is not writable"
+    );
+
+    // Dismissing the floating card hides the overlay while About still displays the manual-update banner.
+    let dismiss_btn = visual_cx
+        .debug_bounds("update-card-dismiss")
+        .expect("floating card dismiss button");
+
+    visual_cx.simulate_click(dismiss_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("update-notification-card").is_none());
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let about_nav = visual_cx
+        .debug_bounds("settings-nav-item:About")
+        .expect("About nav item");
+
+    visual_cx.simulate_click(about_nav.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("about-not-writable-banner")
+            .is_some(),
+        "About page should continue showing the read-only install folder prompt"
+    );
+    assert!(
+        visual_cx.debug_bounds("about-download-manually").is_some(),
+        "About page should provide a manual download button"
     );
 }

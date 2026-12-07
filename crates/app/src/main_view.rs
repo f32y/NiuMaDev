@@ -10,6 +10,7 @@ mod project_history_dialog;
 mod prompt_cards;
 mod quick_search_dialog;
 mod resume_session_dialog;
+mod settings_about;
 mod settings_appearance;
 mod settings_dialog;
 mod settings_mcp;
@@ -19,6 +20,7 @@ mod settings_workspaces;
 mod sidebar_view;
 mod status_bar;
 mod topbar_view;
+mod update_card;
 mod workspace_view;
 
 #[cfg(test)]
@@ -58,6 +60,7 @@ use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::sidebar_view::SidebarView;
 use self::topbar_view::TopbarView;
+use self::update_card::render_update_notification_card;
 use self::workspace_view::WorkspaceView;
 use crate::app_store::{
     ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
@@ -68,6 +71,7 @@ use crate::shortcuts::{
     AddWorkspace, CloseWindow, NavigateBack, NavigateForward, NewChat, OpenSettings, QuickSearch,
     Quit, ToggleAppearance, ToggleSidebar,
 };
+use crate::update::{UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
@@ -696,7 +700,9 @@ pub struct MainView {
     confirm_focus_handle: FocusHandle,
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
+    updater: Entity<UpdaterController>,
     layout_slice: ShellLayoutSlice,
+    last_busy_chat_count: usize,
     topbar: Entity<TopbarView>,
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
@@ -742,6 +748,19 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let updater_config = UpdaterRuntimeConfig::for_app(bridge.data_dir());
+
+        Self::new_with_bridge_and_updater_config(started_at, bridge, updater_config, window, cx)
+    }
+
+    /// Creates the root view with a caller-supplied `RuntimeBridge` and `UpdaterRuntimeConfig`.
+    pub fn new_with_bridge_and_updater_config(
+        started_at: Instant,
+        bridge: RuntimeBridge,
+        updater_config: UpdaterRuntimeConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = window.appearance();
         let initial_visible = window.is_visible();
         let initial_active = window.is_window_active();
@@ -760,7 +779,12 @@ impl MainView {
         });
 
         let overlays = cx.new(ShellOverlayState::new);
+
+        let updater =
+            cx.new(|cx| UpdaterController::new_with_config(store.clone(), updater_config, cx));
+
         let layout_slice = store.read(cx).shell_layout_slice();
+        let last_busy_chat_count = store.read(cx).busy_chat_count();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
         let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
@@ -777,8 +801,15 @@ impl MainView {
         let project_history =
             cx.new(|cx| ProjectHistoryDialog::new(store.clone(), overlays.clone(), cx));
 
-        let settings_dialog =
-            cx.new(|cx| SettingsDialog::new(started_at, store.clone(), overlays.clone(), cx));
+        let settings_dialog = cx.new(|cx| {
+            SettingsDialog::new(
+                started_at,
+                store.clone(),
+                overlays.clone(),
+                updater.clone(),
+                cx,
+            )
+        });
 
         let lightbox_loader = bridge.image_byte_loader();
         let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
@@ -798,7 +829,13 @@ impl MainView {
         });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).shell_layout_slice();
+            let (next, busy_count) = {
+                let state = store.read(cx);
+
+                (state.shell_layout_slice(), state.busy_chat_count())
+            };
+
+            let mut should_notify = false;
 
             if this.layout_slice != next {
                 if next.sidebar_open != this.layout_slice.sidebar_open {
@@ -808,10 +845,23 @@ impl MainView {
                 }
 
                 this.layout_slice = next;
+                should_notify = true;
+            }
 
+            if this.last_busy_chat_count != busy_count {
+                this.last_busy_chat_count = busy_count;
+
+                if this.updater.read(cx).should_show_floating_card() {
+                    should_notify = true;
+                }
+            }
+
+            if should_notify {
                 cx.notify();
             }
         });
+
+        let updater_sub = cx.observe(&updater, |_this, _updater, cx| cx.notify());
 
         let overlay_sub = cx.observe_in(&overlays, window, |this, overlays, window, cx| {
             let (
@@ -1129,7 +1179,9 @@ impl MainView {
             confirm_focus_handle,
             store,
             overlays,
+            updater,
             layout_slice,
+            last_busy_chat_count,
             topbar,
             sidebar,
             workspace_view,
@@ -1154,6 +1206,7 @@ impl MainView {
             window_bounds_save_task: None,
             _subscriptions: vec![
                 store_sub,
+                updater_sub,
                 overlay_sub,
                 lightbox_sub,
                 toast_sub,
@@ -1313,6 +1366,11 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn image_lightbox(&self) -> &Entity<ImageLightboxView> {
         &self.image_lightbox
+    }
+
+    #[cfg(test)]
+    pub(crate) fn updater(&self) -> &Entity<UpdaterController> {
+        &self.updater
     }
 
     fn create_chat_or_prompt_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2291,7 +2349,18 @@ impl MainView {
             }
         }
 
-        if toasts.read(cx).has_visible_entries() {
+        let has_visible_toasts = toasts.read(cx).has_visible_entries();
+
+        if let Some(card) = render_update_notification_card(
+            self.updater.clone(),
+            self.store.clone(),
+            has_visible_toasts,
+            cx,
+        ) {
+            host = host.mount(OverlayLayer::Toast, card);
+        }
+
+        if has_visible_toasts {
             host = host.mount(OverlayLayer::Toast, ToastViewport::new(toasts));
         }
 

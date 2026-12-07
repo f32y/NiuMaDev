@@ -26,6 +26,9 @@ fn main() -> ExitCode {
     }
 
     let started_at = Instant::now();
+    let data_dir = nmt_app::resolve_data_dir();
+
+    nmt_updater::settle_startup_update(Some(&data_dir));
 
     nmt_app::run_application(started_at);
 
