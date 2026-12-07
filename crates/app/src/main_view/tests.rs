@@ -6897,22 +6897,35 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         ChatPhase::Prompting
     );
 
-    // 2. Queue 5 prompts to verify collapsible overflow beyond 4 rows.
-    for text in ["q1", "q2", "q3", "q4", "q5"] {
+    // 2. Queue 5 prompts sequentially so concurrent Tokio tasks cannot reorder enqueue order.
+    for (idx, text) in ["q1", "q2", "q3", "q4", "q5"].into_iter().enumerate() {
+        let expected_len = idx + 1;
+
         composer.update_in(visual_cx, |composer, window, cx| {
             composer.set_draft_text(text, window, cx);
             composer.submit_current(window, cx);
         });
+
+        for _ in 0..80 {
+            visual_cx.run_until_parked();
+
+            if chat_view.read_with(visual_cx, |pane, _| {
+                pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(expected_len)
+            }) {
+                break;
+            }
+
+            visual_cx
+                .background_executor
+                .timer(Duration::from_millis(15))
+                .await;
+        }
     }
 
-    for _ in 0..80 {
+    for _ in 0..40 {
         visual_cx.run_until_parked();
 
-        if visual_cx.debug_bounds("queued-show-more").is_some()
-            && chat_view.read_with(visual_cx, |pane, _| {
-                pane.slots().queued_prompts.as_ref().map(Vec::len) == Some(5)
-            })
-        {
+        if visual_cx.debug_bounds("queued-show-more").is_some() {
             break;
         }
 
@@ -6921,6 +6934,18 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             .timer(Duration::from_millis(15))
             .await;
     }
+
+    let queued_texts: Vec<String> = chat_view.read_with(visual_cx, |pane, _| {
+        pane.slots()
+            .queued_prompts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item.text.clone())
+            .collect()
+    });
+
+    assert_eq!(queued_texts, vec!["q1", "q2", "q3", "q4", "q5"]);
 
     assert!(visual_cx.debug_bounds("queued-row:3").is_some());
     assert!(
