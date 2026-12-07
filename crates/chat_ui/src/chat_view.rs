@@ -254,6 +254,7 @@ pub struct ChatView {
     drag_origin: Option<Point<Pixels>>,
     selection_menu_open: bool,
     link_menu: Option<LinkMenuState>,
+    link_menu_epoch: u64,
     selection_registry: Rc<RefCell<SelectionRegistry>>,
     last_viewport_bounds: Rc<Cell<Bounds<Pixels>>>,
     auto_scroll_pointer: Rc<Cell<Option<Point<Pixels>>>>,
@@ -400,6 +401,7 @@ impl ChatView {
             drag_origin: None,
             selection_menu_open: false,
             link_menu: None,
+            link_menu_epoch: 0,
             selection_registry: Rc::new(RefCell::new(SelectionRegistry::default())),
             last_viewport_bounds: Rc::new(Cell::new(Bounds::default())),
             auto_scroll_pointer: Rc::new(Cell::new(None)),
@@ -924,6 +926,95 @@ impl ChatView {
         }
     }
 
+    fn handle_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging_selection = false;
+        self.drag_origin = None;
+
+        self.auto_scroll_pointer.set(None);
+
+        self.auto_scroll_task = None;
+
+        let link_hit = self
+            .selection_registry
+            .borrow()
+            .hit_test_link(event.position);
+
+        if let Some((href, anchor_bounds)) = link_hit
+            && let Some(target) = classify_markdown_href(href.as_ref())
+        {
+            cx.stop_propagation();
+
+            window.focus(&self.focus_handle, cx);
+
+            self.selection_menu_open = false;
+
+            self.open_link_menu(target, anchor_bounds);
+
+            cx.notify();
+
+            return;
+        }
+
+        let had_link_menu = self.link_menu.take().is_some();
+
+        let keep_selection_menu = self.selection.as_ref().is_some_and(|sel| {
+            !sel.is_collapsed()
+                && self
+                    .selection_registry
+                    .borrow()
+                    .selection_anchor_bounds(sel)
+                    .is_some_and(|bounds| bounds.contains(&event.position))
+        });
+
+        if keep_selection_menu {
+            cx.stop_propagation();
+
+            window.focus(&self.focus_handle, cx);
+
+            let has_text = !self.selected_text().trim().is_empty();
+
+            if had_link_menu || self.selection_menu_open != has_text {
+                self.selection_menu_open = has_text;
+
+                cx.notify();
+            }
+
+            return;
+        }
+
+        if had_link_menu {
+            cx.notify();
+        }
+    }
+
+    fn open_link_menu(&mut self, target: DetectedTarget, anchor_bounds: Bounds<Pixels>) {
+        let relative_path = match &target {
+            DetectedTarget::LocalFile { file_path, .. } => {
+                self.resolve_relative_path(file_path.as_ref())
+            }
+            DetectedTarget::ExternalUrl { .. } => None,
+        };
+
+        self.link_menu_epoch = self.link_menu_epoch.wrapping_add(1);
+
+        self.link_menu = Some(LinkMenuState {
+            target,
+            relative_path,
+            anchor_bounds,
+        });
+    }
+
+    fn dismiss_link_menu_if_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if self.link_menu_epoch == epoch && self.link_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if !self.dragging_selection {
             return;
@@ -1065,24 +1156,15 @@ impl ChatView {
             self.selection = None;
             self.selection_menu_open = false;
 
-            if let Some((href, anchor_bounds)) = self.selection_registry.borrow().hit_test_link(pos)
+            let link_hit = self.selection_registry.borrow().hit_test_link(pos);
+
+            if let Some((href, anchor_bounds)) = link_hit
                 && let Some(target) = classify_markdown_href(href.as_ref())
             {
                 if platform_modifier {
                     self.open_detected_target(&target, cx);
                 } else {
-                    let relative_path = match &target {
-                        DetectedTarget::LocalFile { file_path, .. } => {
-                            self.resolve_relative_path(file_path.as_ref())
-                        }
-                        DetectedTarget::ExternalUrl { .. } => None,
-                    };
-
-                    self.link_menu = Some(LinkMenuState {
-                        target,
-                        relative_path,
-                        anchor_bounds,
-                    });
+                    self.open_link_menu(target, anchor_bounds);
                 }
             }
 
@@ -3207,6 +3289,12 @@ impl Render for ChatView {
                     this.handle_mouse_down(event, window, cx);
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.handle_right_mouse_down(event, window, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
                 this.handle_mouse_move(event, cx);
             }))
@@ -3669,6 +3757,8 @@ impl Render for ChatView {
                 }) as Rc<dyn Fn(&mut Window, &mut App)>
             });
 
+            let expected_epoch = self.link_menu_epoch;
+
             let callbacks = LinkMenuCallbacks {
                 on_open_default: Rc::new(move |_window, cx| {
                     let target = open_target.clone();
@@ -3693,12 +3783,17 @@ impl Render for ChatView {
                 on_copy_relative,
                 on_dismiss: Rc::new(move |_window, cx| {
                     entity_dismiss.update(cx, |this, cx| {
-                        this.dismiss_floating_menus(cx);
+                        this.dismiss_link_menu_if_epoch(expected_epoch, cx);
                     });
                 }),
             };
 
-            container = container.child(render_link_menu(link_state, callbacks, cx));
+            container = container.child(render_link_menu(
+                link_state,
+                self.last_viewport_bounds.get(),
+                callbacks,
+                cx,
+            ));
         }
 
         container.into_any_element()

@@ -103,6 +103,9 @@ pub fn render_selection_menu(
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
         })
+        .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
         .on_mouse_up(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
         })
@@ -243,6 +246,7 @@ fn selection_toolbar_button(
 /// Renders the compact vertical `LinkMenu` popover anchored below/above a clicked Markdown link.
 pub fn render_link_menu(
     state: &LinkMenuState,
+    viewport_bounds: Bounds<Pixels>,
     callbacks: LinkMenuCallbacks,
     cx: &App,
 ) -> AnyElement {
@@ -428,28 +432,57 @@ pub fn render_link_menu(
         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
             cx.stop_propagation();
         })
+        .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
+            cx.stop_propagation();
+        })
         .on_mouse_down_out(move |_event, window, cx| {
             on_dismiss(window, cx);
         })
         .child(header)
         .child(body);
 
+    let est_height = if is_local { 248.0 } else { 132.0 };
+
+    let has_viewport = f32::from(viewport_bounds.size.height) > 0.0;
+
+    let fits_below = !has_viewport
+        || f32::from(state.anchor_bounds.bottom()) + 6.0 + est_height + 8.0
+            <= f32::from(viewport_bounds.bottom());
+
+    let space_above =
+        f32::from(state.anchor_bounds.top()) - 6.0 - f32::from(viewport_bounds.top()) - 8.0;
+
+    let (anchor_pos, anchor_corner, anim_offset_y) = if !fits_below && space_above >= 120.0 {
+        (
+            point(
+                state.anchor_bounds.left(),
+                state.anchor_bounds.top() - px(6.0),
+            ),
+            Anchor::BottomLeft,
+            px(4.0),
+        )
+    } else {
+        (
+            point(
+                state.anchor_bounds.left(),
+                state.anchor_bounds.bottom() + px(6.0),
+            ),
+            Anchor::TopLeft,
+            px(-4.0),
+        )
+    };
+
     let animated = overlay_surface_transition(
         ElementId::Name(SharedString::from("transcript-link-menu-motion")),
         true,
-        OverlayMotion::popover(point(0.0, 0.0), px(-4.0)),
+        OverlayMotion::popover(point(0.0, 0.0), anim_offset_y),
         menu,
-    );
-
-    let anchor_pos = point(
-        state.anchor_bounds.left(),
-        state.anchor_bounds.bottom() + px(6.0),
     );
 
     deferred(
         anchored()
             .position(anchor_pos)
-            .anchor(Anchor::TopLeft)
+            .anchor(anchor_corner)
             .snap_to_window_with_margin(px(8.0))
             .child(animated),
     )

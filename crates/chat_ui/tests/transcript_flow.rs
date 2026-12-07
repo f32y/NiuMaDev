@@ -3787,3 +3787,144 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
         "external URL link must hide local Preview image item"
     );
 }
+
+#[gpui::test]
+async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-right-click-links");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let markdown = "Inspect plain text here.\n\nOpen [Diagram](./docs/arch.png) or visit [Zed](https://zed.dev).";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Show links", 1_000),
+                    assistant_item("a1", 1, markdown, false, 1_500),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let local_link_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.link_bounds("./docs/arch.png"))
+        .expect("local link bounds");
+
+    let ext_link_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.link_bounds("https://zed.dev"))
+        .expect("external link bounds");
+
+    // 1. Right-click local image link opens LinkMenu with local actions.
+    visual_cx.simulate_mouse_down(
+        local_link_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        local_link_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-open-file").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-preview-image").is_some());
+
+    // 2. Right-clicking a second link while the first menu is open switches directly to it.
+    visual_cx.simulate_mouse_down(
+        ext_link_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        ext_link_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-open-external").is_some());
+    assert!(visual_cx.debug_bounds("link-menu-copy-url").is_some());
+
+    // 3. Right-clicking outside links dismisses the open LinkMenu.
+    let empty_pos = point(px(12.0), px(12.0));
+
+    visual_cx.simulate_mouse_down(empty_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(empty_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
+
+    // 4. Right-clicking an active text selection keeps the selection and selection toolbar visible.
+    let plain_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
+        .expect("plain text bounds");
+
+    let drag_start = point(plain_bounds.left() + px(4.0), plain_bounds.center().y);
+    let drag_end = point(plain_bounds.right() - px(4.0), plain_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-menu")
+            .is_some()
+    );
+
+    let selected_before = pane.read_with(visual_cx, |pane, _| pane.selected_text());
+
+    assert!(!selected_before.trim().is_empty());
+
+    visual_cx.simulate_mouse_down(plain_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(plain_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(visual_cx, |pane, _| pane.selected_text()),
+        selected_before
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-menu")
+            .is_some()
+    );
+}
