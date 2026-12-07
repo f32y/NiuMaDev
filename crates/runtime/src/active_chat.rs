@@ -269,13 +269,18 @@ pub struct ActiveChatInit {
     pub blobs: Arc<BlobStore>,
 }
 
+struct EventPump {
+    task: JoinHandle<()>,
+    sync_tx: mpsc::UnboundedSender<oneshot::Sender<()>>,
+}
+
 /// Live chat execution host managing one conversation's state machine, streaming patches,
 /// pending interactive approvals, prompt queue, and WAL persistence checkpoints.
 pub struct ActiveChat {
     core: Arc<Mutex<ChatCore>>,
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
-    pump_task: Mutex<Option<JoinHandle<()>>>,
+    pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -521,7 +526,7 @@ impl ActiveChat {
         events_rx: mpsc::UnboundedReceiver<ClientEvent>,
     ) {
         if let Some(previous) = self.pump_task.lock().take() {
-            previous.abort();
+            previous.task.abort();
         }
 
         {
@@ -1545,8 +1550,8 @@ impl ActiveChat {
             handle.abort();
         }
 
-        if let Some(handle) = self.pump_task.lock().take() {
-            handle.abort();
+        if let Some(pump) = self.pump_task.lock().take() {
+            pump.task.abort();
         }
 
         let client = {
@@ -1663,6 +1668,9 @@ impl ActiveChat {
         let handle = tokio::spawn(async move {
             let result = client.send_prompt(external_chat_id, submission).await;
 
+            // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
+            // before finalizing streaming blocks, pushing `TurnStatus`, or starting queued work.
+            active.drain_pending_events().await;
             active.finish_turn(result, started_at_ms);
         });
 
@@ -1847,16 +1855,56 @@ impl ActiveChat {
         }
     }
 
+    async fn drain_pending_events(&self) {
+        let sync_tx = self
+            .pump_task
+            .lock()
+            .as_ref()
+            .map(|pump| pump.sync_tx.clone());
+
+        let Some(sync_tx) = sync_tx else {
+            return;
+        };
+
+        let (ack_tx, ack_rx) = oneshot::channel();
+
+        if sync_tx.send(ack_tx).is_ok() {
+            let _ = ack_rx.await;
+        }
+    }
+
     fn attach_event_stream(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<ClientEvent>) {
         let active = Arc::clone(self);
 
-        let handle = tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                active.handle_client_event(event);
+        let (sync_tx, mut sync_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    maybe_event = rx.recv() => {
+                        match maybe_event {
+                            Some(event) => active.handle_client_event(event),
+                            None => break,
+                        }
+                    }
+
+                    maybe_ack = sync_rx.recv() => {
+                        let Some(ack) = maybe_ack else {
+                            break;
+                        };
+
+                        while let Ok(event) = rx.try_recv() {
+                            active.handle_client_event(event);
+                        }
+
+                        let _ = ack.send(());
+                    }
+                }
             }
         });
 
-        *self.pump_task.lock() = Some(handle);
+        *self.pump_task.lock() = Some(EventPump { task, sync_tx });
     }
 
     fn handle_client_event(self: &Arc<Self>, event: ClientEvent) {
@@ -2588,4 +2636,269 @@ pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::chat::ViewOp;
+    use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::agent_client::{
+        AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,
+    };
+
+    struct ImmediateReplyClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+    }
+
+    impl AgentClient for ImmediateReplyClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: None,
+                    agent_version: None,
+                    capabilities: ClientCapabilities::default(),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.load_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Reply: {}", submission.text),
+                });
+
+                let _ = events_tx.send(ClientEvent::TurnCheckpointRecorded {
+                    kind: TurnCheckpointKind::AssistantMessage,
+                    id: format!("ckpt-{}", submission.text),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn finish_turn_drains_enqueued_client_events_before_turn_status() {
+        let dir = TempDir::new().expect("temp dir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let client: SharedAgentClient = Arc::new(ImmediateReplyClient { events_tx });
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-drain"),
+            workspace_id: WorkspaceId::from("ws-drain"),
+            provider_id: ProviderId::from("codex"),
+            provider_kind: ProviderKind::Codex,
+            backend_id: "mock".to_string(),
+            external_chat_id: ExternalChatId::from("ext-drain"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Drain test".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: Map::new(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots,
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig {
+                coalesce_ms: 50,
+                ..ViewPublisherConfig::default()
+            },
+            db,
+            blobs,
+        });
+
+        let (_, mut patches) = active.attach(None);
+
+        for turn in 1..=50u32 {
+            let prompt = format!("turn-{turn}");
+
+            active
+                .submit_prompt(prompt.clone(), Vec::new(), Vec::new())
+                .expect("submit prompt");
+
+            loop {
+                let patch = patches.recv().await.expect("receive chat patch");
+
+                if patch.ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        ViewOp::ReplaceSlot {
+                            slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                        }
+                    )
+                }) {
+                    break;
+                }
+            }
+
+            let (snapshot, _) = active.attach(Some(256));
+            let expected_len = (turn as usize) * 3;
+
+            assert_eq!(
+                snapshot.items.len(),
+                expected_len,
+                "turn {turn} must flush UserMessage + AssistantMessage + TurnStatus before Ready"
+            );
+
+            match &snapshot.items[expected_len - 2] {
+                TranscriptItem::AssistantMessage(msg) => {
+                    assert_eq!(msg.turn, turn);
+                    assert_eq!(msg.text, format!("Reply: {prompt}"));
+                    assert!(!msg.streaming, "assistant message must be finalized");
+                }
+                other => panic!("expected AssistantMessage before TurnStatus, got {other:?}"),
+            }
+
+            match &snapshot.items[expected_len - 1] {
+                TranscriptItem::TurnStatus(status) => {
+                    assert_eq!(status.turn, turn);
+                    assert_eq!(status.status, TurnOutcome::Completed);
+                }
+                other => panic!("expected TurnStatus at end of turn, got {other:?}"),
+            }
+
+            let checkpoint = active
+                .core
+                .lock()
+                .turn_checkpoints
+                .get(&turn)
+                .and_then(|record| record.assistant_message_id.clone());
+
+            assert_eq!(
+                checkpoint.as_deref(),
+                Some(format!("ckpt-{prompt}").as_str())
+            );
+        }
+
+        active.close().await;
+    }
 }
