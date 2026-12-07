@@ -9813,3 +9813,236 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
 
     assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
 }
+
+#[gpui::test]
+async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_row_actions(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, sidebar) = view.read_with(visual_cx, |v, _| {
+        (v.store().clone(), v.overlays().clone(), v.sidebar().clone())
+    });
+
+    let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumaterm-sidebar".to_string(),
+                Some("NiumaTerm".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Sidebar Polish".to_string()),
+                cx,
+            )
+            .expect("create chat a");
+
+        let chat_b = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Active Session".to_string()),
+                cx,
+            )
+            .expect("create chat b");
+
+        (ws, chat_a, chat_b)
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Workspaces section header owns the Add Workspace button and collapses the list.
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-workspaces-header")
+            .is_some()
+    );
+
+    let add_ws_btn = visual_cx
+        .debug_bounds("sidebar-add-workspace")
+        .expect("add workspace button in section header");
+
+    visual_cx.simulate_click(add_ws_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()),
+        "clicking section header plus button must open Add Workspace dialog"
+    );
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+    visual_cx.run_until_parked();
+
+    // 2. Indented chat titles align vertically with the workspace name and use 1px row spacing.
+    let ws_header_sel: &'static str =
+        Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
+
+    let ws_name_sel: &'static str =
+        Box::leak(format!("ws-name:{}", ws.id.as_str()).into_boxed_str());
+
+    let row_a_sel: &'static str =
+        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let row_b_sel: &'static str =
+        Box::leak(format!("chat-row:{}", chat_b.chat_id.as_str()).into_boxed_str());
+
+    let title_a_sel: &'static str =
+        Box::leak(format!("chat-row-title:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let ws_header_bounds = visual_cx
+        .debug_bounds(ws_header_sel)
+        .expect("workspace header bounds");
+
+    let ws_name_bounds = visual_cx
+        .debug_bounds(ws_name_sel)
+        .expect("workspace name bounds");
+
+    let row_a_bounds = visual_cx
+        .debug_bounds(row_a_sel)
+        .expect("chat a row bounds");
+
+    let row_b_bounds = visual_cx
+        .debug_bounds(row_b_sel)
+        .expect("chat b row bounds");
+
+    let title_a_bounds = visual_cx
+        .debug_bounds(title_a_sel)
+        .expect("chat a title bounds");
+
+    assert_eq!(ws_header_bounds.size.height, px(32.0));
+    assert_eq!(row_a_bounds.size.height, px(32.0));
+    assert_eq!(
+        title_a_bounds.origin.x, ws_name_bounds.origin.x,
+        "indented conversation title must align with workspace name"
+    );
+
+    let first_row_top = row_a_bounds.origin.y.min(row_b_bounds.origin.y);
+    let second_row_top = row_a_bounds.origin.y.max(row_b_bounds.origin.y);
+    let first_row_bottom = first_row_top + px(32.0);
+
+    assert_eq!(
+        first_row_top - ws_header_bounds.bottom(),
+        px(1.0),
+        "first chat row should sit 1px below its workspace header"
+    );
+    assert_eq!(
+        second_row_top - first_row_bottom,
+        px(1.0),
+        "adjacent chat rows should use tight 1px spacing"
+    );
+
+    // 3. Hover action buttons open menus without collapsing workspace or switching active chat.
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_b.chat_id.clone())
+    );
+
+    let ws_more_sel: &'static str =
+        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button bounds");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_some(),
+        "clicking workspace more button must open workspace context menu"
+    );
+    assert!(
+        !store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)),
+        "clicking workspace more button must not collapse workspace"
+    );
+
+    // Dismiss the workspace menu before interacting with chat rows underneath the popup.
+    visual_cx.simulate_click(point(px(640.0), px(260.0)), Modifiers::none());
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("sidebar-ws-menu-new-chat").is_none());
+
+    let chat_more_sel: &'static str =
+        Box::leak(format!("chat-row-more:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let chat_more_bounds = visual_cx
+        .debug_bounds(chat_more_sel)
+        .expect("chat more button bounds");
+
+    visual_cx.simulate_click(chat_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_b.chat_id.clone()),
+        "clicking inactive chat more button must not switch active chat"
+    );
+
+    let rename_item = visual_cx
+        .debug_bounds("sidebar-chat-menu-rename")
+        .expect("sidebar chat rename menu item");
+
+    visual_cx.simulate_click(rename_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rename_input = sidebar.read_with(visual_cx, |s, _| {
+        assert!(
+            s.is_renaming(),
+            "rename menu action must start inline rename"
+        );
+
+        s.rename_input().clone()
+    });
+
+    let rename_slot_bounds = visual_cx
+        .debug_bounds("text-input-inline-slot")
+        .expect("sidebar inline rename text slot bounds");
+
+    assert_eq!(
+        rename_slot_bounds.origin.x, title_a_bounds.origin.x,
+        "sidebar inline rename text must align horizontally with display title"
+    );
+
+    rename_input.read_with(visual_cx, |input, _| {
+        assert_eq!(input.text(), "Sidebar Polish");
+        assert_eq!(input.selected_text(), Some("Sidebar Polish"));
+    });
+
+    // Clicking outside cancels sidebar inline rename.
+    visual_cx.simulate_click(point(px(640.0), px(260.0)), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(!sidebar.read_with(visual_cx, |s, _| s.is_renaming()));
+
+    // Collapsing the Workspaces section hides workspace headers and rows.
+    let section_toggle = visual_cx
+        .debug_bounds("sidebar-workspaces-toggle")
+        .expect("workspaces section toggle bounds");
+
+    visual_cx.simulate_click(section_toggle.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(sidebar.read_with(visual_cx, |s, _| s.is_workspaces_section_collapsed()));
+    assert!(visual_cx.debug_bounds(ws_header_sel).is_none());
+}

@@ -427,7 +427,7 @@ impl MainView {
         let layout_slice = store.read(cx).shell_layout_slice();
 
         let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
-        let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), cx));
+        let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), window, cx));
 
         let workspace_view =
             cx.new(|cx| WorkspaceView::new(store.clone(), overlays.clone(), window, cx));
@@ -749,6 +749,11 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn topbar_render_count(&self, cx: &App) -> usize {
         self.topbar.read(cx).render_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar(&self) -> &Entity<SidebarView> {
+        &self.sidebar
     }
 
     #[cfg(test)]
