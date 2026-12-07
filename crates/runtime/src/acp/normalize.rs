@@ -833,7 +833,13 @@ fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {
         .iter()
         .filter_map(|entry| {
             let obj = entry.as_object()?;
-            let name = obj.get("name")?.as_str()?.trim();
+
+            let name = obj
+                .get("name")?
+                .as_str()?
+                .trim()
+                .trim_start_matches('/')
+                .trim();
 
             if name.is_empty() {
                 return None;
@@ -842,10 +848,21 @@ fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {
             let description = obj
                 .get("description")
                 .and_then(Value::as_str)
+                .map(str::trim)
                 .unwrap_or("")
                 .to_string();
 
-            Some(SlashCommand::command(name, description))
+            let argument_hint = obj
+                .get("input")
+                .and_then(|input| input.get("hint"))
+                .or_else(|| obj.get("argumentHint"))
+                .or_else(|| obj.get("argument_hint"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            Some(SlashCommand::command(name, description).with_argument_hint(argument_hint))
         })
         .collect()
 }
@@ -1607,6 +1624,45 @@ mod tests {
                 ));
             }
             _ => panic!("expected ToolCallUpdated with inline image"),
+        }
+    }
+
+    #[test]
+    fn normalizes_available_commands_update_with_input_hint() {
+        let payload = json!({
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    {
+                        "name": "/review",
+                        "description": "Review branch changes",
+                        "input": {
+                            "hint": "[branch]"
+                        }
+                    },
+                    {
+                        "name": "compact",
+                        "description": "Summarize context",
+                        "input": {
+                            "hint": "   "
+                        }
+                    }
+                ]
+            }
+        });
+
+        let events = normalize_session_update_params(&payload);
+
+        match events.as_slice() {
+            [ClientEvent::CommandsUpdated(commands)] => {
+                assert_eq!(commands.len(), 2);
+                assert_eq!(commands[0].name, "review");
+                assert_eq!(commands[0].description, "Review branch changes");
+                assert_eq!(commands[0].argument_hint.as_deref(), Some("[branch]"));
+                assert_eq!(commands[1].name, "compact");
+                assert_eq!(commands[1].argument_hint, None);
+            }
+            _ => panic!("expected CommandsUpdated event"),
         }
     }
 }
