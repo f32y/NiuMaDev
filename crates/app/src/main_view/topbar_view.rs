@@ -193,7 +193,6 @@ impl TopbarView {
         &self.rename_input
     }
 
-    #[cfg(test)]
     pub(crate) fn is_renaming(&self) -> bool {
         self.rename_chat_id.is_some()
     }

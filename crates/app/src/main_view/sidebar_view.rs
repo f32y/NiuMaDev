@@ -170,7 +170,6 @@ impl SidebarView {
         &self.rename_input
     }
 
-    #[cfg(test)]
     pub(crate) fn is_renaming(&self) -> bool {
         self.editing_chat_id.is_some()
     }

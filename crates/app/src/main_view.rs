@@ -26,9 +26,9 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
-    SharedString, SpringAnimation, SpringConfig, SpringPlayback, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels,
+    Render, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmt_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
@@ -138,6 +138,14 @@ impl ShellOverlayState {
 
     pub fn is_image_lightbox_open(&self) -> bool {
         self.image_lightbox.is_open()
+    }
+
+    pub fn has_blocking_modal(&self) -> bool {
+        self.add_workspace.is_open()
+            || self.quick_search.is_open()
+            || self.settings.is_open()
+            || self.image_lightbox.is_open()
+            || self.confirm_delete.is_open()
     }
 
     pub fn is_image_lightbox_mounted(&self) -> bool {
@@ -1420,6 +1428,27 @@ impl Render for MainView {
             .text_color(theme.fg_primary)
             .track_focus(&self.focus_handle)
             .key_context("Workspace")
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.layout_slice.active_surface != ActiveSurface::Workspace {
+                    return;
+                }
+
+                if this.overlays.read(cx).has_blocking_modal()
+                    || this.workspace_view.read(cx).has_pending_trust_modal()
+                    || this.sidebar.read(cx).is_renaming()
+                    || this.topbar.read(cx).is_renaming()
+                {
+                    return;
+                }
+
+                let handled = this.workspace_view.update(cx, |workspace, cx| {
+                    workspace.handle_question_key_down(event, window, cx)
+                });
+
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &QuickSearch, _window, cx| {
                 this.overlays.update(cx, |overlays, cx| {
                     if overlays.is_quick_search_open() {

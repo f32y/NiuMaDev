@@ -10356,3 +10356,795 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
         "3rd click on status bar gear button must re-open the popover"
     );
 }
+
+#[derive(Default)]
+struct MultiStepCardOutcomes {
+    question: Option<QuestionDecision>,
+    permissions: Vec<(String, PermissionDecision)>,
+    urls: Vec<(String, UrlDecision)>,
+}
+
+struct MockWizardAndStackClient {
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    outcomes: Arc<Mutex<MultiStepCardOutcomes>>,
+}
+
+impl AgentClient for MockWizardAndStackClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                agent_name: Some("WizardMock".to_string()),
+                agent_version: Some("1.0".to_string()),
+                capabilities: ClientCapabilities::default(),
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("ext-wizard-1"),
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _submission: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let tx = self.events_tx.clone();
+        let outcomes = Arc::clone(&self.outcomes);
+
+        Box::pin(async move {
+            // 1. Multi-step QuestionPrompt covering single-select, boolean, optional integer, and multi-select.
+            let (q_tx, q_rx) = oneshot::channel();
+
+            let _ = tx.send(ClientEvent::QuestionRequested {
+                prompt: QuestionPrompt {
+                    question_request_id: "q-wizard-1".to_string(),
+                    source: QuestionPromptSource::ElicitationForm,
+                    tool_call_id: None,
+                    message: Some("Configure release options".to_string()),
+                    questions: vec![
+                        QuestionField {
+                            id: "env".to_string(),
+                            header: Some("Target".to_string()),
+                            prompt: "Deploy to **staging** or `prod`?".to_string(),
+                            input_kind: QuestionFieldKind::SingleSelect,
+                            options: vec![
+                                QuestionOption {
+                                    id: "staging".to_string(),
+                                    label: "Staging".to_string(),
+                                    description: Some("Preview cluster".to_string()),
+                                    recommended: Some(true),
+                                },
+                                QuestionOption {
+                                    id: "prod".to_string(),
+                                    label: "Production".to_string(),
+                                    description: None,
+                                    recommended: None,
+                                },
+                            ],
+                            required: true,
+                            allow_other: true,
+                            other_placeholder: None,
+                            default_value: None,
+                            min_length: None,
+                            min_items: None,
+                            max_items: None,
+                        },
+                        QuestionField {
+                            id: "confirm".to_string(),
+                            header: Some("Confirm".to_string()),
+                            prompt: "Run smoke checks after rollout?".to_string(),
+                            input_kind: QuestionFieldKind::Boolean,
+                            options: Vec::new(),
+                            required: true,
+                            allow_other: false,
+                            other_placeholder: None,
+                            default_value: None,
+                            min_length: None,
+                            min_items: None,
+                            max_items: None,
+                        },
+                        QuestionField {
+                            id: "retries".to_string(),
+                            header: Some("Retries".to_string()),
+                            prompt: "Optional retry count".to_string(),
+                            input_kind: QuestionFieldKind::Integer,
+                            options: Vec::new(),
+                            required: false,
+                            allow_other: false,
+                            other_placeholder: None,
+                            default_value: None,
+                            min_length: None,
+                            min_items: None,
+                            max_items: None,
+                        },
+                        QuestionField {
+                            id: "checks".to_string(),
+                            header: Some("Checks".to_string()),
+                            prompt: "Pick exactly two verification steps".to_string(),
+                            input_kind: QuestionFieldKind::MultiSelect,
+                            options: vec![
+                                QuestionOption {
+                                    id: "lint".to_string(),
+                                    label: "Lint".to_string(),
+                                    description: None,
+                                    recommended: None,
+                                },
+                                QuestionOption {
+                                    id: "test".to_string(),
+                                    label: "Unit tests".to_string(),
+                                    description: None,
+                                    recommended: None,
+                                },
+                                QuestionOption {
+                                    id: "bench".to_string(),
+                                    label: "Benchmarks".to_string(),
+                                    description: None,
+                                    recommended: None,
+                                },
+                            ],
+                            required: true,
+                            allow_other: false,
+                            other_placeholder: None,
+                            default_value: None,
+                            min_length: None,
+                            min_items: Some(2),
+                            max_items: Some(2),
+                        },
+                    ],
+                    subagent_id: None,
+                    subagent_label: Some("deployer".to_string()),
+                },
+                responder: q_tx,
+            });
+
+            let q_decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
+
+            outcomes.lock().question = Some(q_decision);
+
+            // 2. Concurrent stacked PermissionPrompts (one normal + one is_question) and UrlPrompts.
+            let (p1_tx, p1_rx) = oneshot::channel();
+            let (p2_tx, p2_rx) = oneshot::channel();
+            let (u1_tx, u1_rx) = oneshot::channel();
+            let (u2_tx, u2_rx) = oneshot::channel();
+
+            let _ = tx.send(ClientEvent::PermissionRequested {
+                prompt: PermissionPrompt {
+                    permission_request_id: "perm-stack-1".to_string(),
+                    tool_call_id: ToolCallId::from("tc-stack-1"),
+                    title: "Run cargo test".to_string(),
+                    tool_kind: ToolCallKind::Execute,
+                    is_question: false,
+                    raw_input_preview: Some("cargo test".to_string()),
+                    options: vec![PermissionOption {
+                        option_id: "allow_a".to_string(),
+                        name: "Allow A".to_string(),
+                        kind: PermissionOptionKind::AllowOnce,
+                        warning: Some("Runs local build scripts".to_string()),
+                    }],
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: p1_tx,
+            });
+
+            let _ = tx.send(ClientEvent::PermissionRequested {
+                prompt: PermissionPrompt {
+                    permission_request_id: "perm-stack-2".to_string(),
+                    tool_call_id: ToolCallId::from("tc-stack-2"),
+                    title: "Proceed with cleanup?".to_string(),
+                    tool_kind: ToolCallKind::Other,
+                    is_question: true,
+                    raw_input_preview: None,
+                    options: vec![PermissionOption {
+                        option_id: "allow_b".to_string(),
+                        name: "Proceed".to_string(),
+                        kind: PermissionOptionKind::AllowOnce,
+                        warning: None,
+                    }],
+                    subagent_id: None,
+                    subagent_label: Some("worker".to_string()),
+                },
+                responder: p2_tx,
+            });
+
+            let _ = tx.send(ClientEvent::UrlRequested {
+                prompt: UrlPrompt {
+                    elicitation_request_id: "url-stack-1".to_string(),
+                    elicitation_id: "elicit-stack-1".to_string(),
+                    tool_call_id: None,
+                    message: "Sign in to GitHub".to_string(),
+                    url: "https://github.com/login".to_string(),
+                    display_host: "github.com".to_string(),
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: u1_tx,
+            });
+
+            let _ = tx.send(ClientEvent::UrlRequested {
+                prompt: UrlPrompt {
+                    elicitation_request_id: "url-stack-2".to_string(),
+                    elicitation_id: "elicit-stack-2".to_string(),
+                    tool_call_id: None,
+                    message: "Sign in to Linear".to_string(),
+                    url: "https://linear.app/login".to_string(),
+                    display_host: "linear.app".to_string(),
+                    subagent_id: None,
+                    subagent_label: None,
+                },
+                responder: u2_tx,
+            });
+
+            let p1 = p1_rx.await.unwrap_or(PermissionDecision::Cancelled);
+            let p2 = p2_rx.await.unwrap_or(PermissionDecision::Cancelled);
+            let u1 = u1_rx.await.unwrap_or(UrlDecision::Cancelled);
+            let u2 = u2_rx.await.unwrap_or(UrlDecision::Cancelled);
+
+            {
+                let mut guard = outcomes.lock();
+
+                guard.permissions.push(("perm-stack-1".to_string(), p1));
+                guard.permissions.push(("perm-stack-2".to_string(), p2));
+                guard.urls.push(("url-stack-1".to_string(), u1));
+                guard.urls.push(("url-stack-2".to_string(), u2));
+            }
+
+            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                delta: "Wizard and stacked cards completed.".to_string(),
+            });
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _config_id: String,
+        _value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct MockWizardAndStackFactory {
+    outcomes: Arc<Mutex<MultiStepCardOutcomes>>,
+}
+
+impl AgentClientFactory for MockWizardAndStackFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let outcomes = Arc::clone(&self.outcomes);
+
+        Box::pin(async move {
+            let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+            let client: SharedAgentClient = Arc::new(MockWizardAndStackClient {
+                events_tx,
+                outcomes,
+            });
+
+            Ok((client, events_rx))
+        })
+    }
+}
+
+#[gpui::test]
+async fn question_wizard_shortcuts_collapse_validation_and_stacked_cards(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let outcomes = Arc::new(Mutex::new(MultiStepCardOutcomes::default()));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        dir.path(),
+        Some(Arc::new(MockWizardAndStackFactory {
+            outcomes: Arc::clone(&outcomes),
+        })),
+    )
+    .expect("open wizard runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Wizard".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Wizard Chat".to_string()),
+                cx,
+            )
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Run wizard", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("question-prompt-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    // Step 1/4: only step 1 options and step counter are rendered.
+    assert!(visual_cx.debug_bounds("question-step-counter").is_some());
+    assert!(visual_cx.debug_bounds("question-opt:env:prod").is_some());
+    assert!(visual_cx.debug_bounds("question-other-box").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("question-opt:confirm:true")
+            .is_none()
+    );
+
+    let expanded_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    // Esc collapses the card with a spring transition and unmounts the body once settled.
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("question-card-collapsed").is_some());
+    assert!(visual_cx.debug_bounds("question-prompt-card").is_none());
+    assert!(
+        visual_cx.debug_bounds("question-body-reveal").is_some(),
+        "question body should stay mounted while its collapse transition plays"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("question-body-reveal").is_none(),
+        "question body must unmount once collapse transition finishes"
+    );
+
+    let collapsed_height = composer.read_with(visual_cx, |c, cx| c.desired_height(cx));
+
+    assert!(collapsed_height < expanded_height);
+
+    // Click collapsed bar to expand back with spring reveal.
+    let collapsed_bar = visual_cx
+        .debug_bounds("question-card-collapsed")
+        .expect("collapsed bar bounds");
+
+    visual_cx.simulate_click(
+        point(collapsed_bar.origin.x + px(40.0), collapsed_bar.center().y),
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert!(visual_cx.debug_bounds("question-prompt-card").is_some());
+    assert!(visual_cx.debug_bounds("question-form-body").is_some());
+
+    // Clicking anywhere on the expanded title header collapses it again, and mid-flight click expands back.
+    let expanded_header = visual_cx
+        .debug_bounds("question-header-toggle")
+        .expect("expanded question header toggle bounds");
+
+    visual_cx.simulate_click(
+        point(
+            expanded_header.origin.x + px(28.0),
+            expanded_header.center().y,
+        ),
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("question-card-collapsed").is_some());
+
+    let collapsed_header = visual_cx
+        .debug_bounds("question-header-toggle")
+        .expect("collapsed question header toggle bounds");
+
+    visual_cx.simulate_click(collapsed_header.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    for _ in 0..6 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert!(visual_cx.debug_bounds("question-prompt-card").is_some());
+
+    // Step 1: press "2" to pick Production and auto-advance to step 2 (Boolean).
+    visual_cx.simulate_keystrokes("2");
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(220));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-opt:confirm:true")
+            .is_some(),
+        "picking single-select option via digit key must auto-advance to step 2 Boolean choices"
+    );
+
+    // Step 2: press "1" to pick Yes (true) and auto-advance to step 3 (Optional Integer).
+    visual_cx.simulate_keystrokes("1");
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(220));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("question-skip-btn").is_some(),
+        "optional unanswered step 3 must expose Skip button"
+    );
+
+    // Step 3: typing a non-integer shows inline validation error; clearing restores Skip.
+    visual_cx.simulate_input("3.5");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_some(),
+        "non-integer input must show inline validation error"
+    );
+
+    visual_cx.simulate_keystrokes("backspace backspace backspace");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_none()
+    );
+
+    // Skip step 3 -> step 4 (MultiSelect min 2, max 2), test Back and forward again.
+    let skip_bounds = visual_cx
+        .debug_bounds("question-skip-btn")
+        .expect("skip button bounds");
+
+    visual_cx.simulate_click(skip_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("question-opt:checks:lint").is_some());
+
+    let back_bounds = visual_cx
+        .debug_bounds("question-back-btn")
+        .expect("back button bounds");
+
+    visual_cx.simulate_click(back_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("question-skip-btn").is_some());
+
+    let skip_again = visual_cx
+        .debug_bounds("question-skip-btn")
+        .expect("skip button bounds");
+
+    visual_cx.simulate_click(skip_again.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Step 4: test min_items (1 selected -> error), valid (2 selected), max_items (3 selected -> error), then submit via Enter.
+    visual_cx.simulate_keystrokes("1");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_some()
+    );
+
+    visual_cx.simulate_keystrokes("2");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_none()
+    );
+
+    visual_cx.simulate_keystrokes("3");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_some()
+    );
+
+    visual_cx.simulate_keystrokes("3");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-validation-error")
+            .is_none()
+    );
+
+    visual_cx.simulate_keystrokes("enter");
+
+    // Wait for stacked Permission + URL cards to appear together.
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("permission-card:perm-stack-1")
+            .is_some()
+            && visual_cx
+                .debug_bounds("permission-card:perm-stack-2")
+                .is_some()
+            && visual_cx.debug_bounds("url-cancel:url-stack-1").is_some()
+            && visual_cx.debug_bounds("url-decline:url-stack-2").is_some()
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let mut expected = BTreeMap::new();
+
+    expected.insert("env".to_string(), Value::String("prod".to_string()));
+    expected.insert("confirm".to_string(), Value::Bool(true));
+
+    expected.insert(
+        "checks".to_string(),
+        Value::Array(vec![
+            Value::String("lint".to_string()),
+            Value::String("test".to_string()),
+        ]),
+    );
+
+    assert_eq!(
+        outcomes.lock().question,
+        Some(QuestionDecision::Accepted { answers: expected })
+    );
+
+    // Verify all 4 concurrent cards are mounted inside prompt-cards-stack simultaneously.
+    assert!(visual_cx.debug_bounds("prompt-cards-stack").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("permission-card:perm-stack-1")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("permission-card:perm-stack-2")
+            .is_some()
+    );
+    assert!(visual_cx.debug_bounds("url-cancel:url-stack-1").is_some());
+    assert!(visual_cx.debug_bounds("url-decline:url-stack-2").is_some());
+
+    // Cancel permission 1 via X button; approve permission 2 via Proceed button.
+    let p1_cancel = visual_cx
+        .debug_bounds("permission-cancel:perm-stack-1")
+        .expect("perm 1 cancel bounds");
+
+    visual_cx.simulate_click(p1_cancel.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let p2_allow = visual_cx
+        .debug_bounds("permission-opt:allow_b")
+        .expect("perm 2 allow bounds");
+
+    visual_cx.simulate_click(p2_allow.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Cancel URL 1 via X button (Cancelled), decline URL 2 via Decline button (Declined).
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("url-cancel:url-stack-1").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let u1_cancel = visual_cx
+        .debug_bounds("url-cancel:url-stack-1")
+        .expect("url 1 cancel bounds");
+
+    visual_cx.simulate_click(u1_cancel.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let u2_decline = visual_cx
+        .debug_bounds("url-decline:url-stack-2")
+        .expect("url 2 decline bounds");
+
+    visual_cx.simulate_click(u2_decline.center(), Modifiers::none());
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if outcomes.lock().urls.len() == 2 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let final_outcomes = outcomes.lock();
+
+    assert_eq!(
+        final_outcomes.permissions,
+        vec![
+            ("perm-stack-1".to_string(), PermissionDecision::Cancelled),
+            (
+                "perm-stack-2".to_string(),
+                PermissionDecision::Selected {
+                    option_id: "allow_b".to_string(),
+                },
+            ),
+        ]
+    );
+    assert_eq!(
+        final_outcomes.urls,
+        vec![
+            ("url-stack-1".to_string(), UrlDecision::Cancelled),
+            ("url-stack-2".to_string(), UrlDecision::Declined),
+        ]
+    );
+}

@@ -11,8 +11,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task,
-    WeakEntity, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Subscription,
+    Task, WeakEntity, Window, div, px,
 };
 use nmt_chat_ui::{
     ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
@@ -264,6 +264,21 @@ impl WorkspaceView {
 
     pub fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.read(cx).input_focus_handle(cx)
+    }
+
+    pub(crate) fn has_pending_trust_modal(&self) -> bool {
+        self.pending_trust.is_open()
+    }
+
+    pub(crate) fn handle_question_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.composer.update(cx, |composer, cx| {
+            composer.handle_question_key_down(event, window, cx)
+        })
     }
 
     pub fn load_rewound_draft(
@@ -1636,63 +1651,104 @@ impl WorkspaceView {
                 request_id,
                 decision,
             } => {
-                if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().respond_permission(
+                let result = self.active_chat_id.as_ref().map(|chat_id| {
+                    self.store.read(cx).bridge().respond_permission(
                         chat_id,
                         request_id,
                         decision.clone(),
                     )
-                {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to submit approval",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                });
+
+                match result {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_permission_submitting(request_id, cx);
+                        });
+
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to submit approval",
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                    None => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_permission_submitting(request_id, cx);
+                        });
+                    }
                 }
             }
             ComposerEvent::RespondQuestion {
                 request_id,
                 decision,
             } => {
-                if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self.store.read(cx).bridge().respond_question(
+                let result = self.active_chat_id.as_ref().map(|chat_id| {
+                    self.store.read(cx).bridge().respond_question(
                         chat_id,
                         request_id,
                         decision.clone(),
                     )
-                {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to submit response",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                });
+
+                match result {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_question_submitting(request_id, cx);
+                        });
+
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to submit response",
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                    None => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_question_submitting(request_id, cx);
+                        });
+                    }
                 }
             }
             ComposerEvent::RespondUrl {
                 request_id,
                 decision,
             } => {
-                if let Some(chat_id) = &self.active_chat_id
-                    && let Err(err) = self
-                        .store
+                let result = self.active_chat_id.as_ref().map(|chat_id| {
+                    self.store
                         .read(cx)
                         .bridge()
                         .respond_url(chat_id, request_id, *decision)
-                {
-                    self.overlays.update(cx, |overlays, cx| {
-                        overlays.push_toast(
-                            ToastTone::Error,
-                            "Failed to respond to link request",
-                            Some(SharedString::from(err.to_string())),
-                            cx,
-                        );
-                    });
+                });
+
+                match result {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_url_submitting(request_id, cx);
+                        });
+
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                "Failed to respond to link request",
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                    None => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_url_submitting(request_id, cx);
+                        });
+                    }
                 }
             }
             ComposerEvent::ReconnectAuth => {
@@ -1713,6 +1769,13 @@ impl WorkspaceView {
                         Some(SharedString::from(command.clone())),
                         cx,
                     );
+                });
+            }
+            ComposerEvent::CopySnippet(snippet) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(snippet.to_string()));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
                 });
             }
         }

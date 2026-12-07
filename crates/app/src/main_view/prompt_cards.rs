@@ -2,36 +2,40 @@
 //! collapsible `PlanBar`, and the `WorkspaceTrust` repository-script approval modal.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::f32::consts::PI;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, WeakEntity, Window, div, px,
+    AnimationExt, AnimationPhase, AnyElement, App, AppContext, ClickEvent, Context, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
+    Subscription, Task, Transformation, WeakEntity, Window, div, px, radians, svg,
 };
-use nmt_chat_ui::{ChatView, render_plan_dots_indicator};
+use nmt_chat_ui::{
+    ChatView, MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
+    render_markdown_blocks, render_plan_dots_indicator,
+};
 use nmt_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionPrompt, UrlPrompt,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmt_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmt_runtime::agent_client::{PermissionDecision, UrlDecision};
 use nmt_ui::{
-    ActiveTheme, Badge, Button, Checkbox, CollapsibleReveal, Disableable, Icon, IconName,
-    ModalDialog, OVERLAY_PRIORITY_DIALOG, Radio, TextInputEvent, TextInputView, Theme,
-    ToggleSwitch, UiSize, UiTone, blend_hsla, render_rotating_chevron, tr,
+    ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
+    IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, TextAreaView,
+    TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla, render_rotating_chevron, tr,
 };
 use serde_json::{Number, Value};
 
 const MAX_PREVIEW_CHARS: usize = 1200;
 const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
+const MAX_PROMPT_STACK_HEIGHT_PX: f32 = 360.0;
 
 pub(crate) type PermissionRespondFn = Rc<dyn Fn(String, PermissionDecision, &mut Window, &mut App)>;
-
-pub(crate) type QuestionRespondFn = Rc<dyn Fn(String, QuestionDecision, &mut Window, &mut App)>;
 
 pub(crate) type UrlRespondFn = Rc<dyn Fn(String, UrlDecision, &mut Window, &mut App)>;
 
@@ -39,11 +43,13 @@ pub(crate) type PlanToggleFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) type PlanHeightChangeFn = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
-pub(crate) type SelectSingleFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub(crate) type ChoicePickFn = Rc<dyn Fn(String, String, usize, &mut Window, &mut App)>;
 
-pub(crate) type ToggleMultiFn = Rc<dyn Fn(String, String, Option<u32>, &mut Window, &mut App)>;
+pub(crate) type StepSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-pub(crate) type SetBooleanFn = Rc<dyn Fn(String, bool, &mut Window, &mut App)>;
+pub(crate) type CollapsedToggleFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+pub(crate) type CopyCodeFn = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub(crate) type TrustApproveFn = Rc<dyn Fn(RepoScriptApprovalMode, &mut Window, &mut App)>;
 
@@ -385,10 +391,38 @@ pub(crate) fn estimate_auth_required_card_height(
     height
 }
 
-/// Mutable form draft maintained for the currently active `QuestionPrompt`.
+/// Events forwarded from embedded inputs inside `QuestionDraftState` to `ComposerView`.
+#[derive(Clone, Debug)]
+pub(crate) enum QuestionInputCallbackEvent {
+    OtherChanged {
+        field_id: String,
+        text: SharedString,
+    },
+    TextChanged,
+    Submit,
+    Escape,
+}
+
+/// Validation result for a single `QuestionField`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QuestionFieldValidation {
+    pub valid: bool,
+    pub answered: bool,
+    pub error: Option<SharedString>,
+}
+
+/// Mutable form draft and stepper state maintained for the currently active `QuestionPrompt`.
 pub(crate) struct QuestionDraftState {
     request_id: String,
+    step_index: usize,
+    collapsed: bool,
+    submitting: bool,
+    auto_advance_task: Option<Task<()>>,
+    focus_handle: FocusHandle,
     fields: HashMap<String, QuestionFieldDraft>,
+    prompt_blocks: HashMap<String, Vec<MarkdownBlock>>,
+    expanded_code_blocks: HashSet<SharedString>,
+    mermaid_code_blocks: HashSet<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -402,32 +436,37 @@ enum QuestionFieldDraft {
         use_other: bool,
         other_input: Option<Entity<TextInputView>>,
     },
-    Boolean(bool),
-    Text(Entity<TextInputView>),
+    Boolean(Option<bool>),
+    TextArea(Entity<TextAreaView>),
+    NumberInput(Entity<TextInputView>),
 }
 
 impl QuestionDraftState {
-    pub(crate) fn new<V: 'static>(prompt: &QuestionPrompt, cx: &mut Context<V>) -> Self {
+    pub(crate) fn new<V, F>(prompt: &QuestionPrompt, on_input_event: F, cx: &mut Context<V>) -> Self
+    where
+        V: 'static,
+        F: Fn(&mut V, QuestionInputCallbackEvent, &mut Context<V>) + Clone + 'static,
+    {
         let mut fields = HashMap::with_capacity(prompt.questions.len());
+        let mut prompt_blocks = HashMap::with_capacity(prompt.questions.len());
         let mut subscriptions = Vec::new();
 
+        let focus_handle = cx.focus_handle();
+
         for field in &prompt.questions {
+            prompt_blocks.insert(
+                field.id.clone(),
+                parse_markdown_blocks(&field.prompt, false),
+            );
+
             let draft = match field.input_kind {
                 QuestionFieldKind::SingleSelect => {
                     let selected = field
                         .default_value
-                        .clone()
-                        .or_else(|| {
-                            field
-                                .options
-                                .iter()
-                                .find(|opt| opt.recommended == Some(true))
-                                .map(|opt| opt.id.clone())
-                        })
-                        .or_else(|| {
-                            (field.required && !field.options.is_empty())
-                                .then(|| field.options[0].id.clone())
-                        });
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|raw| !raw.is_empty())
+                        .map(str::to_string);
 
                     let other_input = if field.allow_other {
                         let placeholder = field
@@ -442,11 +481,25 @@ impl QuestionDraftState {
                                 .placeholder(placeholder)
                         });
 
+                        let field_id = field.id.clone();
+                        let cb = on_input_event.clone();
+
                         subscriptions.push(cx.subscribe(
                             &input,
-                            |_this, _input, event: &TextInputEvent, cx| {
-                                if matches!(event, TextInputEvent::Changed(_)) {
-                                    cx.notify();
+                            move |this, _input, event: &TextInputEvent, cx| match event {
+                                TextInputEvent::Changed(text) => cb(
+                                    this,
+                                    QuestionInputCallbackEvent::OtherChanged {
+                                        field_id: field_id.clone(),
+                                        text: text.clone(),
+                                    },
+                                    cx,
+                                ),
+                                TextInputEvent::Submit(_) => {
+                                    cb(this, QuestionInputCallbackEvent::Submit, cx);
+                                }
+                                TextInputEvent::Escape => {
+                                    cb(this, QuestionInputCallbackEvent::Escape, cx);
                                 }
                             },
                         ));
@@ -487,11 +540,25 @@ impl QuestionDraftState {
                                 .placeholder(placeholder)
                         });
 
+                        let field_id = field.id.clone();
+                        let cb = on_input_event.clone();
+
                         subscriptions.push(cx.subscribe(
                             &input,
-                            |_this, _input, event: &TextInputEvent, cx| {
-                                if matches!(event, TextInputEvent::Changed(_)) {
-                                    cx.notify();
+                            move |this, _input, event: &TextInputEvent, cx| match event {
+                                TextInputEvent::Changed(text) => cb(
+                                    this,
+                                    QuestionInputCallbackEvent::OtherChanged {
+                                        field_id: field_id.clone(),
+                                        text: text.clone(),
+                                    },
+                                    cx,
+                                ),
+                                TextInputEvent::Submit(_) => {
+                                    cb(this, QuestionInputCallbackEvent::Submit, cx);
+                                }
+                                TextInputEvent::Escape => {
+                                    cb(this, QuestionInputCallbackEvent::Escape, cx);
                                 }
                             },
                         ));
@@ -511,18 +578,65 @@ impl QuestionDraftState {
                     let initial = field
                         .default_value
                         .as_deref()
-                        .is_some_and(|raw| raw.eq_ignore_ascii_case("true") || raw == "1");
+                        .map(str::trim)
+                        .and_then(parse_boolean_string);
 
                     QuestionFieldDraft::Boolean(initial)
                 }
-                QuestionFieldKind::Text
-                | QuestionFieldKind::Number
-                | QuestionFieldKind::Integer => {
+                QuestionFieldKind::Text => {
                     let placeholder = field
                         .other_placeholder
                         .as_deref()
                         .map(SharedString::from)
                         .unwrap_or_else(|| tr!(cx, "prompt.text_placeholder"));
+
+                    let default_val = field.default_value.clone().unwrap_or_default();
+
+                    let input = cx.new(|cx| {
+                        let view = TextAreaView::new(cx)
+                            .min_lines(2)
+                            .max_lines(5)
+                            .submit_shortcut(SubmitShortcut::Enter)
+                            .placeholder(placeholder);
+
+                        if default_val.is_empty() {
+                            view
+                        } else {
+                            view.value(default_val)
+                        }
+                    });
+
+                    let cb = on_input_event.clone();
+
+                    subscriptions.push(cx.subscribe(
+                        &input,
+                        move |this, _input, event: &TextInputEvent, cx| match event {
+                            TextInputEvent::Changed(_) => {
+                                cb(this, QuestionInputCallbackEvent::TextChanged, cx);
+                            }
+                            TextInputEvent::Submit(_) => {
+                                cb(this, QuestionInputCallbackEvent::Submit, cx);
+                            }
+                            TextInputEvent::Escape => {
+                                cb(this, QuestionInputCallbackEvent::Escape, cx);
+                            }
+                        },
+                    ));
+
+                    QuestionFieldDraft::TextArea(input)
+                }
+                QuestionFieldKind::Number | QuestionFieldKind::Integer => {
+                    let placeholder = field
+                        .other_placeholder
+                        .as_deref()
+                        .map(SharedString::from)
+                        .unwrap_or_else(|| {
+                            if field.input_kind == QuestionFieldKind::Integer {
+                                tr!(cx, "prompt.integer_placeholder")
+                            } else {
+                                tr!(cx, "prompt.number_placeholder")
+                            }
+                        });
 
                     let default_val = field.default_value.clone().unwrap_or_default();
 
@@ -538,16 +652,24 @@ impl QuestionDraftState {
                         }
                     });
 
+                    let cb = on_input_event.clone();
+
                     subscriptions.push(cx.subscribe(
                         &input,
-                        |_this, _input, event: &TextInputEvent, cx| {
-                            if matches!(event, TextInputEvent::Changed(_)) {
-                                cx.notify();
+                        move |this, _input, event: &TextInputEvent, cx| match event {
+                            TextInputEvent::Changed(_) => {
+                                cb(this, QuestionInputCallbackEvent::TextChanged, cx);
+                            }
+                            TextInputEvent::Submit(_) => {
+                                cb(this, QuestionInputCallbackEvent::Submit, cx);
+                            }
+                            TextInputEvent::Escape => {
+                                cb(this, QuestionInputCallbackEvent::Escape, cx);
                             }
                         },
                     ));
 
-                    QuestionFieldDraft::Text(input)
+                    QuestionFieldDraft::NumberInput(input)
                 }
             };
 
@@ -556,7 +678,15 @@ impl QuestionDraftState {
 
         Self {
             request_id: prompt.question_request_id.clone(),
+            step_index: 0,
+            collapsed: false,
+            submitting: false,
+            auto_advance_task: None,
+            focus_handle,
             fields,
+            prompt_blocks,
+            expanded_code_blocks: HashSet::new(),
+            mermaid_code_blocks: HashSet::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -565,59 +695,370 @@ impl QuestionDraftState {
         &self.request_id
     }
 
-    pub(crate) fn select_single(&mut self, field_id: &str, option_id: String) {
-        if let Some(QuestionFieldDraft::SingleSelect { selected, .. }) =
-            self.fields.get_mut(field_id)
-        {
-            *selected = Some(option_id);
+    pub(crate) fn focus_handle(&self) -> &FocusHandle {
+        &self.focus_handle
+    }
+
+    pub(crate) fn safe_step_index(&self, total: usize) -> usize {
+        if total == 0 {
+            0
+        } else {
+            self.step_index.min(total - 1)
         }
     }
 
-    pub(crate) fn toggle_multi(&mut self, field_id: &str, option_id: &str, max_items: Option<u32>) {
-        if let Some(QuestionFieldDraft::MultiSelect {
-            selected,
-            use_other,
-            ..
-        }) = self.fields.get_mut(field_id)
-        {
-            if option_id == OTHER_OPTION_SENTINEL {
-                if *use_other {
-                    *use_other = false;
-                } else {
-                    let current = selected.len();
+    pub(crate) fn set_step_index(&mut self, index: usize, total: usize) {
+        self.clear_auto_advance();
 
-                    if max_items.is_none_or(|limit| current < limit as usize) {
-                        *use_other = true;
+        self.step_index = if total == 0 { 0 } else { index.min(total - 1) };
+    }
+
+    pub(crate) fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    pub(crate) fn set_collapsed(&mut self, collapsed: bool) {
+        self.clear_auto_advance();
+
+        self.collapsed = collapsed;
+    }
+
+    pub(crate) fn is_submitting(&self) -> bool {
+        self.submitting
+    }
+
+    pub(crate) fn set_submitting(&mut self, submitting: bool) {
+        if submitting {
+            self.clear_auto_advance();
+        }
+
+        self.submitting = submitting;
+    }
+
+    pub(crate) fn clear_auto_advance(&mut self) {
+        self.auto_advance_task = None;
+    }
+
+    pub(crate) fn set_auto_advance_task(&mut self, task: Task<()>) {
+        self.auto_advance_task = Some(task);
+    }
+
+    /// Returns whether focus is currently inside any embedded text or number input of this draft.
+    pub(crate) fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields.values().any(|draft| match draft {
+            QuestionFieldDraft::SingleSelect {
+                other_input: Some(input),
+                ..
+            }
+            | QuestionFieldDraft::MultiSelect {
+                other_input: Some(input),
+                ..
+            }
+            | QuestionFieldDraft::NumberInput(input) => input.focus_handle(cx).is_focused(window),
+            QuestionFieldDraft::TextArea(input) => input.focus_handle(cx).is_focused(window),
+            _ => false,
+        })
+    }
+
+    /// Returns the preferred focus handle for the active step (input for text/number, card for choices).
+    pub(crate) fn active_focus_handle(&self, prompt: &QuestionPrompt, cx: &App) -> FocusHandle {
+        let Some(field) = prompt
+            .questions
+            .get(self.safe_step_index(prompt.questions.len()))
+        else {
+            return self.focus_handle.clone();
+        };
+
+        match self.fields.get(&field.id) {
+            Some(QuestionFieldDraft::TextArea(input)) => input.focus_handle(cx),
+            Some(QuestionFieldDraft::NumberInput(input)) => input.focus_handle(cx),
+            _ => self.focus_handle.clone(),
+        }
+    }
+
+    /// Picks a choice option on the given field. Returns `true` if the field should auto-advance.
+    pub(crate) fn pick_choice(
+        &mut self,
+        field: &QuestionField,
+        option_id: String,
+        option_index: usize,
+    ) -> bool {
+        self.clear_auto_advance();
+
+        let Some(draft) = self.fields.get_mut(&field.id) else {
+            return false;
+        };
+
+        match (field.input_kind, draft) {
+            (
+                QuestionFieldKind::SingleSelect,
+                QuestionFieldDraft::SingleSelect { selected, .. },
+            ) => {
+                *selected = Some(option_id);
+
+                true
+            }
+            (QuestionFieldKind::MultiSelect, QuestionFieldDraft::MultiSelect { selected, .. }) => {
+                if !selected.remove(&option_id) {
+                    selected.insert(option_id);
+                }
+
+                false
+            }
+            (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(current)) => {
+                *current = Some(parse_boolean_option_id(&option_id, option_index));
+
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn on_other_text_changed(&mut self, field_id: &str, text: &str) {
+        self.clear_auto_advance();
+
+        let has_text = !text.trim().is_empty();
+
+        match self.fields.get_mut(field_id) {
+            Some(QuestionFieldDraft::SingleSelect { selected, .. }) => {
+                if has_text {
+                    *selected = Some(OTHER_OPTION_SENTINEL.to_string());
+                } else if selected.as_deref() == Some(OTHER_OPTION_SENTINEL) {
+                    *selected = None;
+                }
+            }
+            Some(QuestionFieldDraft::MultiSelect { use_other, .. }) => {
+                *use_other = has_text;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn validate_field(
+        &self,
+        field: &QuestionField,
+        cx: &App,
+    ) -> QuestionFieldValidation {
+        let Some(draft) = self.fields.get(&field.id) else {
+            return QuestionFieldValidation {
+                valid: !field.required,
+                answered: false,
+                error: None,
+            };
+        };
+
+        match (field.input_kind, draft) {
+            (
+                QuestionFieldKind::SingleSelect,
+                QuestionFieldDraft::SingleSelect {
+                    selected,
+                    other_input,
+                },
+            ) => match selected.as_deref() {
+                None => QuestionFieldValidation {
+                    valid: !field.required,
+                    answered: false,
+                    error: None,
+                },
+                Some(OTHER_OPTION_SENTINEL) => {
+                    let text = other_input
+                        .as_ref()
+                        .map(|input| input.read(cx).text().to_string())
+                        .unwrap_or_default();
+
+                    let trimmed = text.trim();
+
+                    if trimmed.is_empty() {
+                        return QuestionFieldValidation {
+                            valid: !field.required,
+                            answered: false,
+                            error: None,
+                        };
+                    }
+
+                    if let Some(min_len) = field.min_length
+                        && trimmed.chars().count() < min_len as usize
+                    {
+                        return QuestionFieldValidation {
+                            valid: false,
+                            answered: true,
+                            error: Some(tr!(cx, "prompt.min_length_error", count = min_len)),
+                        };
+                    }
+
+                    QuestionFieldValidation {
+                        valid: true,
+                        answered: true,
+                        error: None,
                     }
                 }
+                Some(_) => QuestionFieldValidation {
+                    valid: true,
+                    answered: true,
+                    error: None,
+                },
+            },
+            (
+                QuestionFieldKind::MultiSelect,
+                QuestionFieldDraft::MultiSelect {
+                    selected,
+                    use_other,
+                    other_input,
+                },
+            ) => {
+                let has_other = *use_other
+                    && other_input
+                        .as_ref()
+                        .is_some_and(|input| !input.read(cx).text().trim().is_empty());
 
-                return;
-            }
+                let count = selected.len() + usize::from(has_other);
 
-            if !selected.remove(option_id) {
-                let current = selected.len() + usize::from(*use_other);
+                if count == 0 {
+                    return QuestionFieldValidation {
+                        valid: !field.required,
+                        answered: false,
+                        error: None,
+                    };
+                }
 
-                if max_items.is_none_or(|limit| current < limit as usize) {
-                    selected.insert(option_id.to_string());
+                if let Some(min_items) = field.min_items
+                    && count < min_items as usize
+                {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.min_items_error", count = min_items)),
+                    };
+                }
+
+                if let Some(max_items) = field.max_items
+                    && count > max_items as usize
+                {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.max_items_error", count = max_items)),
+                    };
+                }
+
+                QuestionFieldValidation {
+                    valid: true,
+                    answered: true,
+                    error: None,
                 }
             }
+            (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
+                let answered = val.is_some();
+
+                QuestionFieldValidation {
+                    valid: answered || !field.required,
+                    answered,
+                    error: None,
+                }
+            }
+            (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
+                let raw = input.read(cx).text().to_string();
+                let trimmed = raw.trim();
+
+                if trimmed.is_empty() {
+                    return QuestionFieldValidation {
+                        valid: !field.required,
+                        answered: false,
+                        error: None,
+                    };
+                }
+
+                if let Some(min_len) = field.min_length
+                    && raw.chars().count() < min_len as usize
+                {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.min_length_error", count = min_len)),
+                    };
+                }
+
+                QuestionFieldValidation {
+                    valid: true,
+                    answered: true,
+                    error: None,
+                }
+            }
+            (
+                QuestionFieldKind::Integer | QuestionFieldKind::Number,
+                QuestionFieldDraft::NumberInput(input),
+            ) => {
+                let raw = input.read(cx).text().to_string();
+                let trimmed = raw.trim();
+
+                if trimmed.is_empty() {
+                    return QuestionFieldValidation {
+                        valid: !field.required,
+                        answered: false,
+                        error: None,
+                    };
+                }
+
+                let Ok(parsed_f64) = trimmed.parse::<f64>() else {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.valid_number_error")),
+                    };
+                };
+
+                if !parsed_f64.is_finite() {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.valid_number_error")),
+                    };
+                }
+
+                if field.input_kind == QuestionFieldKind::Integer && trimmed.parse::<i64>().is_err()
+                {
+                    return QuestionFieldValidation {
+                        valid: false,
+                        answered: true,
+                        error: Some(tr!(cx, "prompt.whole_number_error")),
+                    };
+                }
+
+                QuestionFieldValidation {
+                    valid: true,
+                    answered: true,
+                    error: None,
+                }
+            }
+            _ => QuestionFieldValidation {
+                valid: true,
+                answered: false,
+                error: None,
+            },
         }
     }
 
-    pub(crate) fn set_boolean(&mut self, field_id: &str, value: bool) {
-        if let Some(QuestionFieldDraft::Boolean(current)) = self.fields.get_mut(field_id) {
-            *current = value;
-        }
+    pub(crate) fn find_first_invalid_index(
+        &self,
+        prompt: &QuestionPrompt,
+        cx: &App,
+    ) -> Option<usize> {
+        prompt
+            .questions
+            .iter()
+            .position(|field| !self.validate_field(field, cx).valid)
+    }
+
+    pub(crate) fn answered_count(&self, prompt: &QuestionPrompt, cx: &App) -> usize {
+        prompt
+            .questions
+            .iter()
+            .filter(|field| self.validate_field(field, cx).answered)
+            .count()
     }
 
     pub(crate) fn can_submit(&self, prompt: &QuestionPrompt, cx: &App) -> bool {
-        for field in &prompt.questions {
-            if !self.is_field_valid(field, cx) {
-                return false;
-            }
-        }
-
-        true
+        self.find_first_invalid_index(prompt, cx).is_none()
     }
 
     pub(crate) fn build_answers(
@@ -679,24 +1120,24 @@ impl QuestionDraftState {
                         answers.insert(field.id.clone(), Value::Array(values));
                     }
                 }
-                (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
+                (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(Some(val))) => {
                     answers.insert(field.id.clone(), Value::Bool(*val));
                 }
-                (QuestionFieldKind::Text, QuestionFieldDraft::Text(input)) => {
+                (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
                     let text = input.read(cx).text().trim().to_string();
 
                     if !text.is_empty() || field.required {
                         answers.insert(field.id.clone(), Value::String(text));
                     }
                 }
-                (QuestionFieldKind::Integer, QuestionFieldDraft::Text(input)) => {
+                (QuestionFieldKind::Integer, QuestionFieldDraft::NumberInput(input)) => {
                     let raw = input.read(cx).text().trim().to_string();
 
                     if let Ok(parsed) = raw.parse::<i64>() {
                         answers.insert(field.id.clone(), Value::Number(Number::from(parsed)));
                     }
                 }
-                (QuestionFieldKind::Number, QuestionFieldDraft::Text(input)) => {
+                (QuestionFieldKind::Number, QuestionFieldDraft::NumberInput(input)) => {
                     let raw = input.read(cx).text().trim().to_string();
 
                     if let Ok(parsed) = raw.parse::<f64>()
@@ -711,138 +1152,219 @@ impl QuestionDraftState {
 
         answers
     }
+}
 
-    fn is_field_valid(&self, field: &QuestionField, cx: &App) -> bool {
-        let Some(draft) = self.fields.get(&field.id) else {
-            return !field.required;
-        };
-
-        match (field.input_kind, draft) {
-            (
-                QuestionFieldKind::SingleSelect,
-                QuestionFieldDraft::SingleSelect {
-                    selected,
-                    other_input,
-                },
-            ) => match selected.as_deref() {
-                None => !field.required,
-                Some(OTHER_OPTION_SENTINEL) => {
-                    let text_len = other_input
-                        .as_ref()
-                        .map_or(0, |input| input.read(cx).text().trim().chars().count());
-
-                    let min_len = field.min_length.unwrap_or(1) as usize;
-
-                    text_len >= min_len
-                }
-                Some(_) => true,
-            },
-            (
-                QuestionFieldKind::MultiSelect,
-                QuestionFieldDraft::MultiSelect {
-                    selected,
-                    use_other,
-                    other_input,
-                },
-            ) => {
-                let other_valid = if *use_other {
-                    other_input
-                        .as_ref()
-                        .is_some_and(|input| !input.read(cx).text().trim().is_empty())
-                } else {
-                    false
-                };
-
-                if *use_other && !other_valid {
-                    return false;
-                }
-
-                let total = selected.len() + usize::from(other_valid);
-                let min_items = field.min_items.unwrap_or(u32::from(field.required)) as usize;
-
-                total >= min_items && field.max_items.is_none_or(|max| total <= max as usize)
+/// Resolves display choices for a `QuestionField`, synthesizing Yes/No options for `Boolean` fields.
+pub(crate) fn effective_choice_options(field: &QuestionField, cx: &App) -> Vec<QuestionOption> {
+    match field.input_kind {
+        QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect => field.options.clone(),
+        QuestionFieldKind::Boolean => {
+            if !field.options.is_empty() {
+                field.options.clone()
+            } else {
+                vec![
+                    QuestionOption {
+                        id: "true".to_string(),
+                        label: tr!(cx, "prompt.yes").to_string(),
+                        description: None,
+                        recommended: None,
+                    },
+                    QuestionOption {
+                        id: "false".to_string(),
+                        label: tr!(cx, "prompt.no").to_string(),
+                        description: None,
+                        recommended: None,
+                    },
+                ]
             }
-            (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(_)) => true,
-            (QuestionFieldKind::Text, QuestionFieldDraft::Text(input)) => {
-                let text = input.read(cx).text().trim().to_string();
-
-                if text.is_empty() {
-                    return !field.required;
-                }
-
-                field
-                    .min_length
-                    .is_none_or(|min| text.chars().count() >= min as usize)
-            }
-            (QuestionFieldKind::Integer, QuestionFieldDraft::Text(input)) => {
-                let raw = input.read(cx).text().trim().to_string();
-
-                if raw.is_empty() {
-                    return !field.required;
-                }
-
-                raw.parse::<i64>().is_ok()
-            }
-            (QuestionFieldKind::Number, QuestionFieldDraft::Text(input)) => {
-                let raw = input.read(cx).text().trim().to_string();
-
-                if raw.is_empty() {
-                    return !field.required;
-                }
-
-                raw.parse::<f64>().is_ok_and(f64::is_finite)
-            }
-            _ => true,
+        }
+        QuestionFieldKind::Text | QuestionFieldKind::Number | QuestionFieldKind::Integer => {
+            Vec::new()
         }
     }
 }
 
-/// Interactive callbacks exposed by `QuestionPromptCard` back to `ComposerView`.
-pub(crate) struct QuestionCardHandlers {
-    pub on_select_single: SelectSingleFn,
-    pub on_toggle_multi: ToggleMultiFn,
-    pub on_set_boolean: SetBooleanFn,
-    pub on_respond: QuestionRespondFn,
+fn parse_boolean_string(raw: &str) -> Option<bool> {
+    if raw.eq_ignore_ascii_case("true") || raw == "1" || raw.eq_ignore_ascii_case("yes") {
+        Some(true)
+    } else if raw.eq_ignore_ascii_case("false") || raw == "0" || raw.eq_ignore_ascii_case("no") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
-/// Renders a permission approval card for the head of `pending_permissions`.
+fn parse_boolean_option_id(option_id: &str, option_index: usize) -> bool {
+    parse_boolean_string(option_id).unwrap_or(option_index == 0)
+}
+
+/// Animated disclosure visibility state for `QuestionPromptCard`'s collapsible body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QuestionDisclosureState {
+    pub open: bool,
+    pub mounted: bool,
+    pub initial_open: bool,
+}
+
+/// Interactive callbacks exposed by `QuestionPromptCard` back to `ComposerView`.
+pub(crate) struct QuestionCardHandlers {
+    pub on_pick_choice: ChoicePickFn,
+    pub on_set_step: StepSelectFn,
+    pub on_set_collapsed: CollapsedToggleFn,
+    pub on_height_change: PlanHeightChangeFn,
+    pub on_confirm_step: WindowActionFn,
+    pub on_cancel: WindowActionFn,
+    pub on_copy_code: CopyCodeFn,
+}
+
+fn render_question_chevron(id: SharedString, open: bool, color: Hsla) -> AnyElement {
+    let target = if open { 0.0 } else { 1.0 };
+
+    svg()
+        .path(IconName::ChevronDown.path())
+        .size(px(14.0))
+        .flex_shrink_0()
+        .text_color(color)
+        .with_spring(
+            id,
+            SpringAnimation::new(CollapsibleMotion::CHEVRON_SPRING)
+                .to(AnimationPhase(target))
+                .with_epsilon(CollapsibleMotion::EPSILON),
+            |icon, anim: AnimationPhase| {
+                let angle = anim.0.clamp(0.0, 1.0) * PI;
+
+                icon.with_transformation(Transformation::rotate(radians(angle)))
+            },
+        )
+        .into_any_element()
+}
+
+fn render_subagent_pill(label: &str, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0()
+        .px(px(7.0))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(theme.accent_soft)
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.accent)
+        .child(Icon::new(IconName::Bot).size(px(11.0)).color(theme.accent))
+        .child(label.to_string())
+        .into_any_element()
+}
+
+/// Renders an individual permission approval card (supports stacking multiple pending requests).
 pub(crate) fn render_permission_card(
     prompt: &PermissionPrompt,
-    pending_count: usize,
+    submitting: bool,
     on_respond: PermissionRespondFn,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let surface = card_surface(theme);
+    let req_id_key = &prompt.permission_request_id;
 
-    let mut header_left = div()
+    let (header_icon, icon_color, title_text, border_color) = if prompt.is_question {
+        (
+            IconName::Info,
+            theme.accent,
+            tr!(cx, "prompt.question_title"),
+            blend_hsla(theme.border_strong, theme.accent, 0.4),
+        )
+    } else {
+        (
+            IconName::Shield,
+            theme.warn,
+            tr!(cx, "prompt.permission_title"),
+            blend_hsla(theme.border_strong, theme.warn, 0.45),
+        )
+    };
+
+    let mut title_row = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .min_w_0()
-        .child(Icon::new(IconName::Shield).size(px(14.0)).color(theme.warn))
         .child(
             div()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
-                .child(tr!(cx, "prompt.permission_title")),
+                .child(title_text),
         );
 
     if let Some(subagent_label) = &prompt.subagent_label {
-        header_left = header_left.child(Badge::new(subagent_label.clone()).tone(UiTone::Neutral));
+        title_row = title_row.child(render_subagent_pill(subagent_label, theme));
     }
 
-    let mut header = div()
+    let cancel_req_id = prompt.permission_request_id.clone();
+    let cancel_respond = Rc::clone(&on_respond);
+
+    let cancel_dbg_id = prompt.permission_request_id.clone();
+
+    let header = div()
         .flex()
-        .items_center()
+        .items_start()
         .justify_between()
         .gap(px(8.0))
-        .child(header_left);
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .flex_shrink_0()
+                        .child(Icon::new(header_icon).size(px(14.0)).color(icon_color)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(title_row)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.fg_secondary)
+                                .child(prompt.title.clone()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("permission-cancel:{cancel_dbg_id}"))
+                .flex_shrink_0()
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("permission-cancel-{req_id_key}")),
+                        IconName::X,
+                    )
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .disabled(submitting)
+                    .on_click(move |_event, window, cx| {
+                        cancel_respond(
+                            cancel_req_id.clone(),
+                            PermissionDecision::Cancelled,
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
+        );
 
-    if pending_count > 1 {
-        header = header.child(Badge::new(format!("1 / {pending_count}")).tone(UiTone::Warn));
-    }
+    let card_dbg_id = prompt.permission_request_id.clone();
 
     let mut card = div()
         .debug_selector(|| "permission-prompt-card".to_string())
@@ -850,20 +1372,16 @@ pub(crate) fn render_permission_card(
         .flex_col()
         .gap(px(8.0))
         .w_full()
-        .mb(px(8.0))
         .p(px(12.0))
         .rounded(px(14.0))
         .border_1()
-        .border_color(theme.border_strong)
+        .border_color(border_color)
         .bg(surface)
         .shadow(theme.shadow_card.clone())
-        .child(header)
         .child(
             div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_primary)
-                .child(prompt.title.clone()),
+                .debug_selector(move || format!("permission-card:{card_dbg_id}"))
+                .child(header),
         );
 
     if let Some(preview) = prompt
@@ -876,8 +1394,10 @@ pub(crate) fn render_permission_card(
 
         card = card.child(
             div()
-                .id("permission-preview-scroll")
-                .max_h(px(88.0))
+                .id(SharedString::from(format!(
+                    "permission-preview-scroll-{req_id_key}"
+                )))
+                .max_h(px(96.0))
                 .overflow_y_scroll()
                 .px(px(10.0))
                 .py(px(7.0))
@@ -893,25 +1413,50 @@ pub(crate) fn render_permission_card(
         );
     }
 
-    for warning in prompt
+    let warnings: Vec<(&str, &str)> = prompt
         .options
         .iter()
-        .filter_map(|opt| opt.warning.as_deref())
-    {
-        card = card.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_size(px(11.5))
-                .text_color(theme.warn)
-                .child(
-                    Icon::new(IconName::TriangleAlert)
-                        .size(px(12.0))
-                        .color(theme.warn),
-                )
-                .child(warning.to_string()),
-        );
+        .filter_map(|opt| opt.warning.as_deref().map(|warn| (opt.name.as_str(), warn)))
+        .collect();
+
+    if !warnings.is_empty() {
+        let mut warn_box = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.warn.opacity(0.3))
+            .bg(theme.warn.opacity(0.1));
+
+        for (opt_name, warning) in warnings {
+            warn_box = warn_box.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(6.0))
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(theme.warn)
+                    .child(
+                        div().pt(px(2.0)).flex_shrink_0().child(
+                            Icon::new(IconName::TriangleAlert)
+                                .size(px(12.0))
+                                .color(theme.warn),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(format!("{opt_name}: {warning}")),
+                    ),
+            );
+        }
+
+        card = card.child(warn_box);
     }
 
     let mut actions = div()
@@ -922,24 +1467,21 @@ pub(crate) fn render_permission_card(
         .gap(px(6.0))
         .pt(px(2.0));
 
-    let has_reject_option = prompt.options.iter().any(|opt| {
-        matches!(
-            opt.kind,
-            PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
-        )
-    });
-
-    if !has_reject_option {
+    if prompt.options.is_empty() {
         let req_id = prompt.permission_request_id.clone();
         let respond = Rc::clone(&on_respond);
 
         actions = actions.child(
-            Button::new("permission-deny-fallback", tr!(cx, "prompt.deny"))
-                .size(UiSize::Sm)
-                .ghost()
-                .on_click(move |_event, window, cx| {
-                    respond(req_id.clone(), PermissionDecision::Cancelled, window, cx);
-                }),
+            Button::new(
+                SharedString::from(format!("permission-deny-fallback-{req_id_key}")),
+                tr!(cx, "prompt.deny"),
+            )
+            .size(UiSize::Sm)
+            .ghost()
+            .disabled(submitting)
+            .on_click(move |_event, window, cx| {
+                respond(req_id.clone(), PermissionDecision::Cancelled, window, cx);
+            }),
         );
     }
 
@@ -949,10 +1491,14 @@ pub(crate) fn render_permission_card(
         let respond = Rc::clone(&on_respond);
 
         let mut btn = Button::new(
-            SharedString::from(format!("permission-opt-{idx}-{}", option.option_id)),
+            SharedString::from(format!(
+                "permission-opt-{req_id_key}-{idx}-{}",
+                option.option_id
+            )),
             option.name.clone(),
         )
-        .size(UiSize::Sm);
+        .size(UiSize::Sm)
+        .disabled(submitting);
 
         btn = match option.kind {
             PermissionOptionKind::AllowOnce => btn.primary(),
@@ -981,178 +1527,510 @@ pub(crate) fn render_permission_card(
     card.child(actions).into_any_element()
 }
 
-/// Renders an interactive `QuestionPrompt` form card with single/multi-select, boolean, and text fields.
+/// Renders an interactive `QuestionPrompt` single-step wizard card with spring collapse,
+/// 180-degree rotating chevron, shortcuts, Markdown prompt rendering, and inline validation.
 pub(crate) fn render_question_card(
     prompt: &QuestionPrompt,
     pending_count: usize,
     draft: &QuestionDraftState,
+    disclosure: QuestionDisclosureState,
     handlers: QuestionCardHandlers,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let surface = card_surface(theme);
-    let can_submit = draft.can_submit(prompt, cx);
+    let border_color = blend_hsla(theme.border_strong, theme.accent, 0.4);
+    let total = prompt.questions.len();
+    let safe_index = draft.safe_step_index(total);
+    let submitting = draft.is_submitting();
+    let open = disclosure.open;
+
+    let Some(active_field) = prompt.questions.get(safe_index) else {
+        return div().into_any_element();
+    };
+
+    let active_validation = draft.validate_field(active_field, cx);
+    let answered_count = draft.answered_count(prompt, cx);
+    let all_valid = draft.can_submit(prompt, cx);
+    let is_last = safe_index + 1 >= total;
+
+    let preview_title = active_field
+        .header
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(active_field.prompt.as_str());
+
+    let header_hover = theme.bg_control_hover;
+
+    let header_title = if open {
+        active_field
+            .header
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(SharedString::from)
+            .unwrap_or_else(|| tr!(cx, "prompt.question_title"))
+    } else {
+        tr!(cx, "prompt.question_title")
+    };
 
     let mut header_left = div()
         .flex()
         .items_center()
         .gap(px(6.0))
         .min_w_0()
+        .flex_1()
         .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent))
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
-                .child(tr!(cx, "prompt.question_title")),
+                .child(header_title),
         );
 
-    if let Some(subagent_label) = &prompt.subagent_label {
-        header_left = header_left.child(Badge::new(subagent_label.clone()).tone(UiTone::Neutral));
+    if open {
+        header_left = header_left.flex_wrap();
+
+        if let Some(subagent_label) = &prompt.subagent_label {
+            header_left = header_left.child(render_subagent_pill(subagent_label, theme));
+        }
+
+        if total > 1 {
+            header_left = header_left.child(
+                div()
+                    .debug_selector(|| "question-step-counter".to_string())
+                    .child(
+                        Badge::new(format!("{} / {total}", safe_index + 1)).tone(UiTone::Accent),
+                    ),
+            );
+        }
+
+        if !active_field.required {
+            header_left =
+                header_left.child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral));
+        }
+
+        if pending_count > 1 {
+            header_left = header_left.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "prompt.more_pending", count = pending_count - 1)),
+            );
+        }
+    } else {
+        if total > 1 {
+            header_left = header_left
+                .child(Badge::new(format!("{}/{}", safe_index + 1, total)).tone(UiTone::Accent));
+        }
+
+        header_left = header_left.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child(preview_title.to_string()),
+        );
     }
 
+    let on_toggle = Rc::clone(&handlers.on_set_collapsed);
+    let on_cancel = Rc::clone(&handlers.on_cancel);
+
+    let mut header_right = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+
+    if open && total > 1 {
+        header_right = header_right.child(
+            div()
+                .mr(px(4.0))
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(tr!(
+                    cx,
+                    "prompt.answered_progress",
+                    answered = answered_count,
+                    total = total
+                )),
+        );
+    }
+
+    let chevron_id = SharedString::from(format!("question-chevron-{}", prompt.question_request_id));
+
+    header_right = header_right
+        .child(
+            div()
+                .debug_selector(|| "question-collapse-btn".to_string())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(6.0))
+                .child(render_question_chevron(chevron_id, open, theme.fg_muted)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "question-cancel-btn".to_string())
+                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    IconButton::new("question-cancel", IconName::X)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .disabled(submitting)
+                        .on_click(move |_event, window, cx| {
+                            cx.stop_propagation();
+
+                            on_cancel(window, cx);
+                        }),
+                ),
+        );
+
     let mut header = div()
+        .id("question-header-toggle")
+        .debug_selector(|| "question-header-toggle".to_string())
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .child(header_left);
+        .w_full()
+        .px(px(12.0))
+        .py(px(8.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(header_hover))
+        .on_click(move |_event, window, cx| {
+            on_toggle(open, window, cx);
+        })
+        .child(header_left)
+        .child(header_right);
 
-    if pending_count > 1 {
-        header = header.child(Badge::new(format!("1 / {pending_count}")).tone(UiTone::Accent));
+    if disclosure.mounted {
+        header = header
+            .rounded_t(px(13.0))
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.45));
+    } else {
+        header = header.rounded(px(13.0));
     }
 
-    let mut form_body = div()
-        .id("question-form-scroll")
+    let card_focus = draft.focus_handle().clone();
+    let card_focus_click = card_focus.clone();
+
+    let mut card = div()
+        .debug_selector(move || {
+            if open {
+                "question-prompt-card".to_string()
+            } else {
+                "question-card-collapsed".to_string()
+            }
+        })
+        .track_focus(&card_focus)
+        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+            if open && !card_focus_click.contains_focused(window, cx) {
+                window.focus(&card_focus_click, cx);
+            }
+        })
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .max_h(px(188.0))
-        .overflow_y_scroll();
+        .w_full()
+        .rounded(px(14.0))
+        .border_1()
+        .border_color(border_color)
+        .bg(surface)
+        .shadow(theme.shadow_card.clone())
+        .child(header);
 
-    if let Some(message) = prompt
-        .message
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
+    if !disclosure.mounted {
+        return card.into_any_element();
+    }
+
+    let mut body = div()
+        .id("question-form-scroll")
+        .debug_selector(|| "question-form-body".to_string())
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .max_h(px(260.0))
+        .overflow_y_scroll()
+        .px(px(14.0))
+        .py(px(10.0));
+
+    if safe_index == 0
+        && let Some(message) = prompt
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
     {
-        form_body = form_body.child(
+        body = body.child(
             div()
-                .text_size(px(12.5))
-                .text_color(theme.fg_secondary)
+                .text_size(px(12.0))
+                .line_height(px(17.0))
+                .text_color(theme.fg_muted)
                 .child(message.to_string()),
         );
     }
 
-    for field in &prompt.questions {
-        form_body = form_body.child(render_question_field(field, draft, &handlers, cx));
+    body = body.child(render_question_prompt_markdown(
+        prompt,
+        active_field,
+        draft,
+        Rc::clone(&handlers.on_copy_code),
+        cx,
+    ));
+
+    body = body.child(render_active_question_controls(
+        active_field,
+        draft,
+        &handlers,
+        cx,
+    ));
+
+    if let Some(error_text) = &active_validation.error {
+        body = body.child(
+            div()
+                .debug_selector(|| "question-validation-error".to_string())
+                .text_size(px(11.5))
+                .text_color(theme.danger)
+                .child(error_text.clone()),
+        );
     }
 
-    let req_decline = prompt.question_request_id.clone();
-    let respond_decline = Rc::clone(&handlers.on_respond);
-    let req_submit = prompt.question_request_id.clone();
-    let respond_submit = Rc::clone(&handlers.on_respond);
+    let is_choice_field = matches!(
+        active_field.input_kind,
+        QuestionFieldKind::SingleSelect
+            | QuestionFieldKind::MultiSelect
+            | QuestionFieldKind::Boolean
+    );
 
-    let answers_for_submit = if can_submit {
-        Some(draft.build_answers(prompt, cx))
+    let shortcut_hint = if is_choice_field {
+        tr!(cx, "prompt.choice_shortcuts_hint")
+    } else if active_field.input_kind == QuestionFieldKind::Text {
+        tr!(cx, "prompt.multiline_shortcuts_hint")
     } else {
-        None
+        tr!(cx, "prompt.text_shortcuts_hint")
     };
+
+    let mut footer_left = div().flex().items_center().gap(px(8.0)).min_w_0();
+
+    if total > 1 {
+        let on_back = Rc::clone(&handlers.on_set_step);
+        let prev_step = safe_index.saturating_sub(1);
+
+        footer_left = footer_left.child(
+            div()
+                .debug_selector(|| "question-back-btn".to_string())
+                .child(
+                    Button::new("question-back", tr!(cx, "prompt.back"))
+                        .icon(IconName::ChevronLeft)
+                        .size(UiSize::Sm)
+                        .secondary()
+                        .disabled(safe_index == 0 || submitting)
+                        .on_click(move |_event, window, cx| {
+                            on_back(prev_step, window, cx);
+                        }),
+                ),
+        );
+    }
+
+    footer_left = footer_left.child(
+        div()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .text_size(px(11.0))
+            .text_color(theme.fg_muted)
+            .child(shortcut_hint),
+    );
+
+    let mut footer_right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+    if !active_field.required && !active_validation.answered && !is_last {
+        let on_skip = Rc::clone(&handlers.on_set_step);
+        let next_step = (safe_index + 1).min(total - 1);
+
+        footer_right = footer_right.child(
+            div()
+                .debug_selector(|| "question-skip-btn".to_string())
+                .child(
+                    Button::new("question-skip", tr!(cx, "prompt.skip"))
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .disabled(submitting)
+                        .on_click(move |_event, window, cx| {
+                            on_skip(next_step, window, cx);
+                        }),
+                ),
+        );
+    }
+
+    let primary_label = if is_last {
+        if !active_field.required && !active_validation.answered && total > 1 {
+            tr!(cx, "prompt.skip_and_submit")
+        } else {
+            tr!(cx, "prompt.submit")
+        }
+    } else {
+        tr!(cx, "prompt.next")
+    };
+
+    let primary_disabled = submitting || !active_validation.valid || (is_last && !all_valid);
+    let on_confirm = Rc::clone(&handlers.on_confirm_step);
+
+    let mut primary_btn = Button::new("question-submit", primary_label)
+        .size(UiSize::Sm)
+        .primary()
+        .loading(submitting)
+        .disabled(primary_disabled);
+
+    if !is_last && !submitting {
+        primary_btn = primary_btn.trailing_icon(IconName::ChevronRight);
+    }
+
+    footer_right = footer_right.child(
+        div()
+            .debug_selector(|| "question-submit-btn".to_string())
+            .child(primary_btn.on_click(move |_event, window, cx| {
+                on_confirm(window, cx);
+            })),
+    );
 
     let footer = div()
         .flex()
         .items_center()
-        .justify_end()
-        .gap(px(6.0))
-        .pt(px(2.0))
-        .child(
-            div()
-                .debug_selector(|| "question-decline-btn".to_string())
-                .child(
-                    Button::new("question-decline", tr!(cx, "prompt.decline"))
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(move |_event, window, cx| {
-                            respond_decline(
-                                req_decline.clone(),
-                                QuestionDecision::Declined,
-                                window,
-                                cx,
-                            );
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .debug_selector(|| "question-submit-btn".to_string())
-                .child(
-                    Button::new("question-submit", tr!(cx, "prompt.submit"))
-                        .size(UiSize::Sm)
-                        .primary()
-                        .disabled(!can_submit)
-                        .on_click(move |_event, window, cx| {
-                            if let Some(answers) = answers_for_submit.clone() {
-                                respond_submit(
-                                    req_submit.clone(),
-                                    QuestionDecision::Accepted { answers },
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }),
-                ),
-        );
-
-    div()
-        .debug_selector(|| "question-prompt-card".to_string())
-        .flex()
-        .flex_col()
+        .justify_between()
         .gap(px(8.0))
-        .w_full()
-        .mb(px(8.0))
-        .p(px(12.0))
-        .rounded(px(14.0))
-        .border_1()
-        .border_color(theme.border_strong)
-        .bg(surface)
-        .shadow(theme.shadow_card.clone())
-        .child(header)
-        .child(form_body)
-        .child(footer)
-        .into_any_element()
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded_b(px(13.0))
+        .border_t_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_control.opacity(0.35))
+        .child(footer_left)
+        .child(footer_right);
+
+    let reveal_content = div().flex().flex_col().w_full().child(body).child(footer);
+
+    let height_cb = Rc::clone(&handlers.on_height_change);
+    let reveal_id = SharedString::from(format!("question-reveal-{}", prompt.question_request_id));
+
+    card = card.child(
+        div()
+            .w_full()
+            .debug_selector(|| "question-body-reveal".to_string())
+            .child(
+                CollapsibleReveal::new(reveal_id, open, reveal_content)
+                    .initial_open(disclosure.initial_open)
+                    .on_height_change(move |height, window, cx| {
+                        height_cb(height, window, cx);
+                    }),
+            ),
+    );
+
+    card.into_any_element()
 }
 
-fn render_question_field(
+fn render_question_prompt_markdown(
+    prompt: &QuestionPrompt,
+    field: &QuestionField,
+    draft: &QuestionDraftState,
+    on_copy_code: CopyCodeFn,
+    cx: &App,
+) -> AnyElement {
+    let Some(blocks) = draft.prompt_blocks.get(&field.id) else {
+        return div()
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().fg_primary)
+            .child(field.prompt.clone())
+            .into_any_element();
+    };
+
+    if blocks.is_empty() {
+        return div()
+            .text_size(px(13.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().fg_primary)
+            .child(field.prompt.clone())
+            .into_any_element();
+    }
+
+    let row_key = format!("question-md-{}-{}", prompt.question_request_id, field.id);
+
+    let mut pending_highlights = Vec::new();
+    let mut pending_images = Vec::new();
+    let mut pending_mermaid = Vec::new();
+
+    let mut pending = MarkdownPendingRequests {
+        highlights: &mut pending_highlights,
+        images: &mut pending_images,
+        mermaid: &mut pending_mermaid,
+    };
+
+    let md_ctx = MarkdownRenderContext {
+        row_key: &row_key,
+        workspace_root: None,
+        expanded_code_blocks: &draft.expanded_code_blocks,
+        mermaid_code_blocks: &draft.mermaid_code_blocks,
+        selection: None,
+        stream_fade: None,
+        stable_block_count: blocks.len(),
+        on_copy_code: Some(on_copy_code),
+        on_toggle_code_expand: None,
+        on_toggle_mermaid_code: None,
+        on_open_image: None,
+        on_open_mermaid: None,
+        on_open_url: Some(Rc::new(|url, _window, cx| {
+            if is_safe_http_url(url.as_ref()) {
+                cx.open_url(url.as_ref());
+            }
+        })),
+    };
+
+    render_markdown_blocks(blocks, &md_ctx, &mut pending, cx)
+}
+
+fn render_active_question_controls(
     field: &QuestionField,
     draft: &QuestionDraftState,
     handlers: &QuestionCardHandlers,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-
-    let mut section = div().flex().flex_col().gap(px(5.0));
-
-    let mut label_row = div().flex().items_center().gap(px(6.0));
-
-    if let Some(header) = &field.header {
-        label_row = label_row.child(Badge::new(header.clone()).tone(UiTone::Neutral));
-    }
-
-    label_row = label_row.child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_primary)
-            .child(field.prompt.clone()),
-    );
-
-    section = section.child(label_row);
+    let submitting = draft.is_submitting();
 
     let Some(field_draft) = draft.fields.get(&field.id) else {
-        return section.into_any_element();
+        return div().into_any_element();
     };
+
+    let mut section = div().flex().flex_col().gap(px(6.0));
+
+    if field.input_kind == QuestionFieldKind::MultiSelect {
+        let mut hint = tr!(cx, "prompt.select_all_that_apply").to_string();
+
+        if let Some(min_items) = field.min_items {
+            hint.push_str(&tr!(cx, "prompt.min_constraint", count = min_items));
+        }
+
+        if let Some(max_items) = field.max_items {
+            hint.push_str(&tr!(cx, "prompt.max_constraint", count = max_items));
+        }
+
+        section = section.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.fg_muted)
+                .child(hint),
+        );
+    }
 
     match (field.input_kind, field_draft) {
         (
@@ -1162,70 +2040,31 @@ fn render_question_field(
                 other_input,
             },
         ) => {
-            let mut list = div().flex().flex_col().gap(px(4.0)).pl(px(2.0));
+            let options = effective_choice_options(field, cx);
 
-            for option in &field.options {
+            for (idx, option) in options.iter().enumerate() {
                 let is_selected = selected.as_deref() == Some(option.id.as_str());
-                let field_id = field.id.clone();
-                let opt_id = option.id.clone();
-                let on_select = Rc::clone(&handlers.on_select_single);
 
-                let label = if option.recommended == Some(true) {
-                    format!("{} ({})", option.label, tr!(cx, "prompt.recommended"))
-                } else {
-                    option.label.clone()
-                };
-
-                let mut radio = Radio::new(
-                    SharedString::from(format!("q-radio-{}-{}", field.id, option.id)),
-                    label,
+                section = section.child(render_choice_option_card(
+                    field,
+                    option,
+                    idx,
                     is_selected,
-                )
-                .on_click(move |_event, window, cx| {
-                    on_select(field_id.clone(), opt_id.clone(), window, cx);
-                });
-
-                if let Some(desc) = &option.description {
-                    radio = radio.description(desc.clone());
-                }
-
-                let dbg_field = field.id.clone();
-                let dbg_opt = option.id.clone();
-
-                list = list.child(
-                    div()
-                        .debug_selector(move || format!("question-opt:{dbg_field}:{dbg_opt}"))
-                        .child(radio),
-                );
+                    false,
+                    submitting,
+                    Rc::clone(&handlers.on_pick_choice),
+                    cx,
+                ));
             }
 
-            if field.allow_other {
-                let is_other = selected.as_deref() == Some(OTHER_OPTION_SENTINEL);
-                let field_id = field.id.clone();
-                let on_select = Rc::clone(&handlers.on_select_single);
+            if field.allow_other
+                && let Some(input) = other_input
+            {
+                let active = selected.as_deref() == Some(OTHER_OPTION_SENTINEL)
+                    && !input.read(cx).text().trim().is_empty();
 
-                list = list.child(
-                    Radio::new(
-                        SharedString::from(format!("q-radio-{}-other", field.id)),
-                        tr!(cx, "prompt.other_option"),
-                        is_other,
-                    )
-                    .on_click(move |_event, window, cx| {
-                        on_select(
-                            field_id.clone(),
-                            OTHER_OPTION_SENTINEL.to_string(),
-                            window,
-                            cx,
-                        );
-                    }),
-                );
-
-                if is_other && let Some(input) = other_input {
-                    list = list.child(div().pl(px(24.0)).child(input.clone()));
-                }
+                section = section.child(render_inline_other_box(input, active, submitting, cx));
             }
-
-            section = section.child(list);
         }
         (
             QuestionFieldKind::MultiSelect,
@@ -1235,96 +2074,70 @@ fn render_question_field(
                 other_input,
             },
         ) => {
-            let mut list = div().flex().flex_col().gap(px(4.0)).pl(px(2.0));
+            let options = effective_choice_options(field, cx);
 
-            for option in &field.options {
-                let checked = selected.contains(&option.id);
-                let field_id = field.id.clone();
-                let opt_id = option.id.clone();
-                let max_items = field.max_items;
-                let on_toggle = Rc::clone(&handlers.on_toggle_multi);
+            for (idx, option) in options.iter().enumerate() {
+                let is_selected = selected.contains(&option.id);
 
-                let label = if let Some(desc) = &option.description {
-                    format!("{} - {}", option.label, desc)
-                } else {
-                    option.label.clone()
-                };
-
-                list = list.child(
-                    Checkbox::new(
-                        SharedString::from(format!("q-check-{}-{}", field.id, option.id)),
-                        checked,
-                    )
-                    .label(label)
-                    .on_toggle(move |_checked, window, cx| {
-                        on_toggle(field_id.clone(), opt_id.clone(), max_items, window, cx);
-                    }),
-                );
+                section = section.child(render_choice_option_card(
+                    field,
+                    option,
+                    idx,
+                    is_selected,
+                    true,
+                    submitting,
+                    Rc::clone(&handlers.on_pick_choice),
+                    cx,
+                ));
             }
 
-            if field.allow_other {
-                let field_id = field.id.clone();
-                let max_items = field.max_items;
-                let on_toggle = Rc::clone(&handlers.on_toggle_multi);
+            if field.allow_other
+                && let Some(input) = other_input
+            {
+                let active = *use_other && !input.read(cx).text().trim().is_empty();
 
-                list = list.child(
-                    Checkbox::new(
-                        SharedString::from(format!("q-check-{}-other", field.id)),
-                        *use_other,
-                    )
-                    .label(tr!(cx, "prompt.other_option"))
-                    .on_toggle(move |_checked, window, cx| {
-                        on_toggle(
-                            field_id.clone(),
-                            OTHER_OPTION_SENTINEL.to_string(),
-                            max_items,
-                            window,
-                            cx,
-                        );
-                    }),
-                );
-
-                if *use_other && let Some(input) = other_input {
-                    list = list.child(div().pl(px(24.0)).child(input.clone()));
-                }
+                section = section.child(render_inline_other_box(input, active, submitting, cx));
             }
-
-            section = section.child(list);
         }
         (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
-            let field_id = field.id.clone();
-            let on_set = Rc::clone(&handlers.on_set_boolean);
+            let options = effective_choice_options(field, cx);
 
-            let label = if *val {
-                tr!(cx, "prompt.yes")
-            } else {
-                tr!(cx, "prompt.no")
-            };
+            for (idx, option) in options.iter().enumerate() {
+                let opt_bool = parse_boolean_option_id(&option.id, idx);
+                let is_selected = *val == Some(opt_bool);
 
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        ToggleSwitch::new(SharedString::from(format!("q-bool-{}", field.id)), *val)
-                            .on_toggle(move |next, window, cx| {
-                                on_set(field_id.clone(), *next, window, cx);
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(theme.fg_secondary)
-                            .child(label),
-                    ),
-            );
+                section = section.child(render_choice_option_card(
+                    field,
+                    option,
+                    idx,
+                    is_selected,
+                    false,
+                    submitting,
+                    Rc::clone(&handlers.on_pick_choice),
+                    cx,
+                ));
+            }
+        }
+        (QuestionFieldKind::Text, QuestionFieldDraft::TextArea(input)) => {
+            let mut box_wrap = div().w_full();
+
+            if submitting {
+                box_wrap = box_wrap.opacity(0.6);
+            }
+
+            section = section.child(box_wrap.child(input.clone()));
         }
         (
-            QuestionFieldKind::Text | QuestionFieldKind::Number | QuestionFieldKind::Integer,
-            QuestionFieldDraft::Text(input),
+            QuestionFieldKind::Number | QuestionFieldKind::Integer,
+            QuestionFieldDraft::NumberInput(input),
         ) => {
-            section = section.child(input.clone());
+            let mut box_wrap = div().w_full();
+
+            if submitting {
+                box_wrap = box_wrap.opacity(0.6);
+            }
+
+            section = section.child(box_wrap.child(input.clone()));
         }
         _ => {}
     }
@@ -1332,55 +2145,305 @@ fn render_question_field(
     section.into_any_element()
 }
 
-/// Renders an external URL elicitation approval card for the head of `pending_url_elicitations`.
+#[allow(clippy::too_many_arguments)]
+fn render_choice_option_card(
+    field: &QuestionField,
+    option: &QuestionOption,
+    idx: usize,
+    is_selected: bool,
+    is_multi: bool,
+    submitting: bool,
+    on_pick: ChoicePickFn,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let hover_bg = theme.bg_control;
+    let hover_border = theme.accent.opacity(0.6);
+
+    let indicator: AnyElement = if is_multi {
+        let mut box_el = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded(px(4.0))
+            .border_1();
+
+        if is_selected {
+            box_el = box_el.border_color(theme.accent).bg(theme.accent).child(
+                Icon::new(IconName::Check)
+                    .size(px(11.0))
+                    .color(theme.accent_fg),
+            );
+        } else {
+            box_el = box_el
+                .border_color(theme.fg_muted.opacity(0.55))
+                .bg(theme.bg_panel);
+        }
+
+        box_el.into_any_element()
+    } else {
+        let mut circle = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded_full()
+            .border_1();
+
+        if is_selected {
+            circle = circle
+                .border_color(theme.accent)
+                .bg(theme.accent)
+                .child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg));
+        } else {
+            circle = circle
+                .border_color(theme.fg_muted.opacity(0.55))
+                .bg(theme.bg_panel);
+        }
+
+        circle.into_any_element()
+    };
+
+    let mut label_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+        div()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.fg_primary)
+            .child(option.label.clone()),
+    );
+
+    if option.recommended == Some(true) {
+        label_row = label_row.child(Badge::new(tr!(cx, "prompt.recommended")).tone(UiTone::Accent));
+    }
+
+    let mut text_col = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .min_w_0()
+        .flex_1()
+        .child(label_row);
+
+    if let Some(desc) = option
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        text_col = text_col.child(
+            div()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.fg_muted)
+                .child(desc.to_string()),
+        );
+    }
+
+    let dbg_field = field.id.clone();
+    let dbg_opt = option.id.clone();
+
+    let mut row = div()
+        .id(SharedString::from(format!(
+            "question-choice-{}-{idx}-{}",
+            field.id, option.id
+        )))
+        .debug_selector(move || format!("question-opt:{dbg_field}:{dbg_opt}"))
+        .flex()
+        .items_start()
+        .gap(px(10.0))
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .child(div().pt(px(2.0)).flex_shrink_0().child(indicator))
+        .child(text_col);
+
+    if is_selected {
+        row = row
+            .border_color(theme.accent)
+            .bg(theme.accent_soft.opacity(0.6));
+    } else {
+        row = row
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.4))
+            .hover(move |s| s.border_color(hover_border).bg(hover_bg));
+    }
+
+    if idx < 9 {
+        row = row.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .min_w(px(20.0))
+                .h(px(20.0))
+                .px(px(4.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(10.5))
+                .text_color(theme.fg_muted)
+                .child(format!("{}", idx + 1)),
+        );
+    }
+
+    if submitting {
+        row = row.opacity(0.5);
+    } else {
+        let field_id = field.id.clone();
+        let opt_id = option.id.clone();
+
+        row = row
+            .cursor_pointer()
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                on_pick(field_id.clone(), opt_id.clone(), idx, window, cx);
+            });
+    }
+
+    row.into_any_element()
+}
+
+fn render_inline_other_box(
+    input: &Entity<TextInputView>,
+    active: bool,
+    submitting: bool,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+
+    let mut wrap = div()
+        .debug_selector(|| "question-other-box".to_string())
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .w_full()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(8.0))
+        .border_1()
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .child(tr!(cx, "prompt.other_custom_answer")),
+        )
+        .child(input.clone());
+
+    if active {
+        wrap = wrap
+            .border_color(theme.accent)
+            .bg(theme.accent_soft.opacity(0.35));
+    } else {
+        wrap = wrap
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control.opacity(0.4));
+    }
+
+    if submitting {
+        wrap = wrap.opacity(0.6);
+    }
+
+    wrap.into_any_element()
+}
+
+/// Renders an external URL elicitation approval card (supports stacking multiple pending requests).
 pub(crate) fn render_url_card(
     prompt: &UrlPrompt,
-    pending_count: usize,
+    submitting: bool,
     on_respond: UrlRespondFn,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let surface = card_surface(theme);
+    let border_color = blend_hsla(theme.border_strong, theme.accent, 0.4);
+    let req_id_key = &prompt.elicitation_request_id;
 
-    let mut header_left = div()
+    let mut title_row = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .min_w_0()
-        .child(
-            Icon::new(IconName::Globe)
-                .size(px(14.0))
-                .color(theme.accent),
-        )
         .child(
             div()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.fg_primary)
                 .child(tr!(cx, "prompt.url_title")),
-        )
-        .child(Badge::new(prompt.display_host.clone()).tone(UiTone::Accent));
+        );
 
     if let Some(subagent_label) = &prompt.subagent_label {
-        header_left = header_left.child(Badge::new(subagent_label.clone()).tone(UiTone::Neutral));
+        title_row = title_row.child(render_subagent_pill(subagent_label, theme));
     }
 
-    let mut header = div()
+    let req_cancel = prompt.elicitation_request_id.clone();
+    let respond_cancel = Rc::clone(&on_respond);
+
+    let url_cancel_dbg = prompt.elicitation_request_id.clone();
+
+    let header = div()
         .flex()
-        .items_center()
+        .items_start()
         .justify_between()
         .gap(px(8.0))
-        .child(header_left);
-
-    if pending_count > 1 {
-        header = header.child(Badge::new(format!("1 / {pending_count}")).tone(UiTone::Accent));
-    }
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div().pt(px(2.0)).flex_shrink_0().child(
+                        Icon::new(IconName::Globe)
+                            .size(px(14.0))
+                            .color(theme.accent),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(title_row)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.fg_secondary)
+                                .child(prompt.message.clone()),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("url-cancel:{url_cancel_dbg}"))
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("url-cancel-{req_id_key}")),
+                        IconName::X,
+                    )
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .disabled(submitting)
+                    .on_click(move |_event, window, cx| {
+                        respond_cancel(req_cancel.clone(), UrlDecision::Cancelled, window, cx);
+                    }),
+                ),
+        );
 
     let req_decline = prompt.elicitation_request_id.clone();
     let respond_decline = Rc::clone(&on_respond);
     let req_accept = prompt.elicitation_request_id.clone();
     let respond_accept = Rc::clone(&on_respond);
-    let url_to_open = prompt.url.clone();
+    let url_decline_dbg = prompt.elicitation_request_id.clone();
 
     let footer = div()
         .flex()
@@ -1392,27 +2455,41 @@ pub(crate) fn render_url_card(
             div()
                 .debug_selector(|| "url-decline-btn".to_string())
                 .child(
-                    Button::new("url-decline", tr!(cx, "prompt.decline"))
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(move |_event, window, cx| {
-                            respond_decline(req_decline.clone(), UrlDecision::Declined, window, cx);
-                        }),
+                    div()
+                        .debug_selector(move || format!("url-decline:{url_decline_dbg}"))
+                        .child(
+                            Button::new(
+                                SharedString::from(format!("url-decline-{req_id_key}")),
+                                tr!(cx, "prompt.decline"),
+                            )
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(submitting)
+                            .on_click(move |_event, window, cx| {
+                                respond_decline(
+                                    req_decline.clone(),
+                                    UrlDecision::Declined,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
                 ),
         )
         .child(
             div().debug_selector(|| "url-accept-btn".to_string()).child(
-                Button::new("url-accept", tr!(cx, "prompt.open_and_allow"))
-                    .trailing_icon(IconName::ExternalLink)
-                    .size(UiSize::Sm)
-                    .primary()
-                    .on_click(move |_event, window, cx| {
-                        if is_safe_http_url(&url_to_open) {
-                            cx.open_url(&url_to_open);
-                        }
-
-                        respond_accept(req_accept.clone(), UrlDecision::Accepted, window, cx);
-                    }),
+                Button::new(
+                    SharedString::from(format!("url-accept-{req_id_key}")),
+                    tr!(cx, "prompt.open_and_allow"),
+                )
+                .trailing_icon(IconName::ExternalLink)
+                .size(UiSize::Sm)
+                .primary()
+                .loading(submitting)
+                .disabled(submitting)
+                .on_click(move |_event, window, cx| {
+                    respond_accept(req_accept.clone(), UrlDecision::Accepted, window, cx);
+                }),
             ),
         );
 
@@ -1422,22 +2499,18 @@ pub(crate) fn render_url_card(
         .flex_col()
         .gap(px(8.0))
         .w_full()
-        .mb(px(8.0))
         .p(px(12.0))
         .rounded(px(14.0))
         .border_1()
-        .border_color(theme.border_strong)
+        .border_color(border_color)
         .bg(surface)
         .shadow(theme.shadow_card.clone())
         .child(header)
         .child(
             div()
-                .text_size(px(12.5))
-                .text_color(theme.fg_secondary)
-                .child(prompt.message.clone()),
-        )
-        .child(
-            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
@@ -1446,11 +2519,23 @@ pub(crate) fn render_url_card(
                 .bg(theme.bg_code)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(px(11.5))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(theme.fg_secondary)
-                .child(prompt.url.clone()),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg_primary)
+                        .child(prompt.display_host.clone()),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(theme.fg_muted)
+                        .child(prompt.url.clone()),
+                ),
         )
         .child(footer)
         .into_any_element()
@@ -1845,36 +2930,76 @@ pub(crate) fn render_workspace_trust_modal(
 }
 
 /// Estimates additional height needed above the composer card for active prompt cards and `PlanBar`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn estimate_prompt_stack_height(
     pending_permissions: &[PermissionPrompt],
     pending_questions: &[QuestionPrompt],
+    question_collapsed: bool,
+    question_body_height_px: Option<f32>,
     pending_urls: &[UrlPrompt],
     plan: &[PlanStep],
     plan_docked: bool,
     plan_steps_height_px: f32,
 ) -> f32 {
-    let mut extra = 0.0f32;
+    let mut cards_height = 0.0f32;
+    let mut card_count = 0usize;
 
-    if let Some(perm) = pending_permissions.first() {
-        extra += 116.0;
+    for perm in pending_permissions {
+        let mut h = 112.0;
 
         if perm
             .raw_input_preview
             .as_deref()
             .is_some_and(|text| !text.trim().is_empty())
         {
-            extra += 84.0;
+            h += 88.0;
         }
 
         if perm.options.iter().any(|opt| opt.warning.is_some()) {
-            extra += 24.0;
+            h += 32.0;
         }
-    } else if let Some(question) = pending_questions.first() {
-        let field_rows = question.questions.len().min(3) as f32;
 
-        extra += 112.0 + (field_rows * 68.0).min(196.0);
-    } else if !pending_urls.is_empty() {
-        extra += 156.0;
+        cards_height += h;
+        card_count += 1;
+    }
+
+    if let Some(question) = pending_questions.first() {
+        if let Some(body_height) = question_body_height_px {
+            cards_height += 44.0 + body_height.max(0.0);
+        } else if question_collapsed {
+            cards_height += 44.0;
+        } else if let Some(field) = question.questions.first() {
+            let option_rows = match field.input_kind {
+                QuestionFieldKind::Boolean => 2usize,
+                QuestionFieldKind::SingleSelect | QuestionFieldKind::MultiSelect => {
+                    field.options.len() + usize::from(field.allow_other)
+                }
+                QuestionFieldKind::Text
+                | QuestionFieldKind::Number
+                | QuestionFieldKind::Integer => 1usize,
+            };
+
+            cards_height += (136.0 + (option_rows.min(4) as f32) * 44.0).min(330.0);
+        } else {
+            cards_height += 140.0;
+        }
+
+        card_count += 1;
+    }
+
+    for _ in pending_urls {
+        cards_height += 152.0;
+        card_count += 1;
+    }
+
+    if card_count > 1 {
+        cards_height += (card_count - 1) as f32 * 8.0;
+    }
+
+    let mut extra = cards_height.min(MAX_PROMPT_STACK_HEIGHT_PX);
+
+    if card_count > 0 {
+        extra += 8.0;
     }
 
     if plan_docked && !plan.is_empty() {
@@ -1892,7 +3017,7 @@ fn card_surface(theme: &Theme) -> Hsla {
     }
 }
 
-fn is_safe_http_url(url: &str) -> bool {
+pub(crate) fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
 
     trimmed.starts_with("https://") || trimmed.starts_with("http://")
