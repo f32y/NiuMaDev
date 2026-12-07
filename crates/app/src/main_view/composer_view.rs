@@ -1289,12 +1289,29 @@ impl ComposerView {
         }));
     }
 
+    fn images_supported(&self) -> bool {
+        self.session.supports_images != Some(false)
+    }
+
+    fn emit_images_unsupported(&self, cx: &mut Context<Self>) {
+        cx.emit(ComposerEvent::AttachmentError {
+            title: tr!(cx, "composer.images_unsupported_title"),
+            detail: Some(tr!(cx, "composer.images_unsupported_detail")),
+        });
+    }
+
     fn open_attachment_picker(&mut self, cx: &mut Context<Self>) {
+        let prompt = if self.images_supported() {
+            tr!(cx, "composer.attach")
+        } else {
+            tr!(cx, "composer.attach_files_only")
+        };
+
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some(tr!(cx, "composer.attach")),
+            prompt: Some(prompt),
             file_types: Vec::new(),
         });
 
@@ -1339,6 +1356,12 @@ impl ComposerView {
         label: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.images_supported() {
+            self.emit_images_unsupported(cx);
+
+            return;
+        }
+
         if self.attachments.len() >= MAX_ATTACHMENTS_PER_MESSAGE {
             cx.emit(ComposerEvent::AttachmentError {
                 title: tr!(
@@ -1416,7 +1439,13 @@ impl ComposerView {
                         });
                     }
                     DroppedPathOutcome::TooLarge { label } => {
-                        let _ = this.update(cx, |_this, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if !this.images_supported() {
+                                this.emit_images_unsupported(cx);
+
+                                return;
+                            }
+
                             cx.emit(ComposerEvent::AttachmentError {
                                 title: tr!(cx, "composer.attachment_error"),
                                 detail: Some(SharedString::from(format!(
@@ -3828,6 +3857,12 @@ impl Render for ComposerView {
 
         let attach_hover = theme.bg_control;
 
+        let attach_tip = if self.images_supported() {
+            tr!(cx, "composer.attach")
+        } else {
+            tr!(cx, "composer.attach_files_only")
+        };
+
         let attach_btn = div()
             .id("composer-attach-btn")
             .debug_selector(|| "composer-attach-btn".to_string())
@@ -3838,7 +3873,7 @@ impl Render for ComposerView {
             .rounded_full()
             .cursor_pointer()
             .hover(move |s| s.bg(attach_hover))
-            .tooltip(tooltip_text(tr!(cx, "composer.attach")))
+            .tooltip(tooltip_text(attach_tip))
             .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                 this.open_attachment_picker(cx);
             }))

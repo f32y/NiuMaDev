@@ -12143,3 +12143,145 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
     assert_eq!(cached_metrics.api_ttft_ms, Some(340));
     assert!(!cached_metrics.streaming);
 }
+
+#[gpui::test]
+async fn composer_supports_images_false_blocks_images_but_allows_file_references(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::write(project_dir.path().join("shot.png"), TINY_PNG).expect("write png");
+    fs::write(project_dir.path().join("notes.rs"), "pub fn note() {}\n").expect("write rs");
+
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("ImageCapTest".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let _chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("No Images Chat".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.providers().first().expect("provider").id.clone()
+    });
+
+    let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let errors_clone = Arc::clone(&errors);
+
+    let _sub = visual_cx.update(|_window, cx| {
+        cx.subscribe(&composer, move |_composer, event, _cx| {
+            if let ComposerEvent::AttachmentError { title, .. } = event {
+                errors_clone.lock().push(title.to_string());
+            }
+        })
+    });
+
+    let slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        supports_images: Some(false),
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws),
+                provider_id,
+                ProviderKind::Acp,
+                true,
+                &slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    // Direct clipboard / byte image attachment is rejected with AttachmentError.
+    composer.update(visual_cx, |composer, cx| {
+        composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert_eq!(errors.lock().len(), 1);
+
+    // Dropping an image file + a regular source file blocks the image but attaches the file reference.
+    composer.update(visual_cx, |composer, cx| {
+        composer.attach_paths_for_test(
+            vec![
+                project_dir.path().join("shot.png"),
+                project_dir.path().join("notes.rs"),
+            ],
+            cx,
+        );
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if composer.read_with(visual_cx, |c, _| !c.references().is_empty())
+            && errors.lock().len() >= 2
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert_eq!(errors.lock().len(), 2);
+
+    let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
+
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].relative_path, "notes.rs");
+}
