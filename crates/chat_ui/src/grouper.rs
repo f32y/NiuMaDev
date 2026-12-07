@@ -1,7 +1,7 @@
 //! Incremental transcript grouping and reference reconciliation for `ListState`.
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -18,7 +18,17 @@ use nmt_protocol::id::{ChatId, TranscriptItemId};
 use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,
 };
+use crate::image_cache::is_previewable_image_path;
 use crate::markdown::{MarkdownBlock, find_stable_markdown_split, parse_markdown_blocks};
+
+const IMAGE_VIEW_TOOL_NAMES: &[&str] = &[
+    "view_image",
+    "read_image",
+    "read_file",
+    "read",
+    "view_file",
+    "read_media",
+];
 
 #[derive(Clone, Debug)]
 pub struct UserRow {
@@ -85,6 +95,7 @@ pub enum WorkStep {
         status: ToolCallStatus,
         output: Option<SharedString>,
         images: Vec<BlobRef>,
+        local_image_paths: Vec<SharedString>,
     },
 }
 
@@ -1247,6 +1258,11 @@ fn build_or_reuse_work_group(
                 tool.exit_code.hash(&mut hasher);
                 tool.output_text.hash(&mut hasher);
                 tool.locations.len().hash(&mut hasher);
+
+                for loc in &tool.locations {
+                    loc.path.hash(&mut hasher);
+                }
+
                 tool.diffs.as_ref().map_or(0, Vec::len).hash(&mut hasher);
                 tool.created_at_ms.hash(&mut hasher);
             }
@@ -1666,6 +1682,7 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                         .filter(|text| !text.trim().is_empty())
                         .map(|text| SharedString::from(text.clone())),
                     images: tool_images,
+                    local_image_paths: Vec::new(),
                 });
             } else {
                 for (idx, loc) in tool.locations.iter().enumerate() {
@@ -1681,6 +1698,12 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
             }
         }
         _ => {
+            let local_image_paths = if tool_images.is_empty() {
+                extract_tool_local_image_paths(tool)
+            } else {
+                Vec::new()
+            };
+
             out.push(WorkStep::GenericTool {
                 id: SharedString::from(base_id),
                 kind: tool.tool_kind,
@@ -1692,9 +1715,32 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                     .filter(|text| !text.trim().is_empty())
                     .map(|text| SharedString::from(text.clone())),
                 images: tool_images,
+                local_image_paths,
             });
         }
     }
+}
+
+fn extract_tool_local_image_paths(tool: &ToolCallItem) -> Vec<SharedString> {
+    let is_image_viewer = tool.tool_kind == ToolCallKind::Read
+        || IMAGE_VIEW_TOOL_NAMES
+            .iter()
+            .any(|name| tool.name.eq_ignore_ascii_case(name));
+
+    if !is_image_viewer {
+        return Vec::new();
+    }
+
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+
+    for loc in &tool.locations {
+        if is_previewable_image_path(&loc.path) && seen.insert(loc.path.as_str()) {
+            paths.push(SharedString::from(loc.path.clone()));
+        }
+    }
+
+    paths
 }
 
 fn summarize_semantic_group(category: SemanticCategory, steps: &[WorkStep]) -> String {

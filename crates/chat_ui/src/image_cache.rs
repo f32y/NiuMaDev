@@ -515,6 +515,47 @@ pub fn load_gpui_image_for_clipboard(
     Ok(GpuiImage::from_bytes(format, loaded.bytes))
 }
 
+/// Returns true when `raw_path` ends with a locally previewable image extension.
+pub fn is_previewable_image_path(raw_path: &str) -> bool {
+    let trimmed = strip_query_and_fragment(raw_path.trim());
+
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    Path::new(trimmed)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" | "tif" | "tiff" | "svg"
+            )
+        })
+}
+
+/// Resolves a local image path (relative or absolute) into a gallery item for preview.
+pub fn resolve_local_image_gallery_item(
+    raw_path: &str,
+    workspace_root: Option<&str>,
+    alt: Option<SharedString>,
+) -> Option<ImageGalleryItem> {
+    if !is_previewable_image_path(raw_path) {
+        return None;
+    }
+
+    match classify_markdown_image_src(raw_path, workspace_root)? {
+        MarkdownImageTarget::Local(source) => Some(ImageGalleryItem::from_source(source, alt)),
+        MarkdownImageTarget::ExternalUrl(_) => None,
+    }
+}
+
+fn strip_query_and_fragment(raw: &str) -> &str {
+    let cut = raw.find(['?', '#']).unwrap_or(raw.len());
+
+    &raw[..cut]
+}
+
 /// Classifies a Markdown `![alt](src)` target into either a locally renderable `ImageSourceRef`
 /// or an external `http(s)://` URL that should not be fetched automatically.
 pub fn classify_markdown_image_src(

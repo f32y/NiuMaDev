@@ -18,6 +18,7 @@ use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_d
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
+    resolve_local_image_gallery_item,
 };
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
@@ -30,6 +31,7 @@ pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub struct WorkGroupRenderContext<'a> {
     pub now_ms: u64,
+    pub workspace_root: Option<&'a str>,
     pub expanded_groups: &'a AnimatedDisclosureSet,
     pub semantic_groups: &'a AnimatedDisclosureSet,
     pub expanded_steps: &'a AnimatedDisclosureSet,
@@ -508,12 +510,24 @@ fn render_work_step(
             col.into_any_element()
         }
         WorkStep::Read {
+            id,
+            path,
             display_name,
             line_hint,
             badge,
             status,
-            ..
         } => {
+            let local_image =
+                if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                    None
+                } else {
+                    resolve_local_image_gallery_item(
+                        path.as_ref(),
+                        ctx.workspace_root,
+                        Some(display_name.clone()),
+                    )
+                };
+
             let mut row = div()
                 .flex()
                 .items_center()
@@ -557,9 +571,40 @@ fn render_work_step(
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
                 row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                row = row.child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(px(12.0))
+                        .color(theme.danger),
+                );
+            } else if local_image.is_some() {
+                row = row.child(
+                    Icon::new(IconName::Image)
+                        .size(px(11.5))
+                        .color(theme.fg_muted),
+                );
             }
 
-            row.into_any_element()
+            if let Some(image_item) = local_image {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .child(row)
+                    .child(div().w_full().pt(px(4.0)).pl(px(12.0)).child(
+                        render_image_thumbnail_strip(
+                            &format!("{id}-local"),
+                            &[image_item],
+                            88.0,
+                            pending_images,
+                            ctx.on_open_image.as_ref(),
+                            cx,
+                        ),
+                    ))
+                    .into_any_element()
+            } else {
+                row.into_any_element()
+            }
         }
         WorkStep::Edit {
             id,
@@ -697,8 +742,22 @@ fn render_work_step(
             status,
             output,
             images,
+            local_image_paths,
         } => {
-            let has_detail = output.is_some() || !images.is_empty();
+            let gallery_items: Vec<ImageGalleryItem> = if !images.is_empty() {
+                images.iter().map(ImageGalleryItem::from_blob_ref).collect()
+            } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
+                Vec::new()
+            } else {
+                local_image_paths
+                    .iter()
+                    .filter_map(|path| {
+                        resolve_local_image_gallery_item(path.as_ref(), ctx.workspace_root, None)
+                    })
+                    .collect()
+            };
+
+            let has_detail = output.is_some() || !gallery_items.is_empty();
             let is_open = has_detail && ctx.expanded_steps.is_open(id);
             let is_mounted = has_detail && ctx.expanded_steps.is_mounted(id);
             let initial_open = ctx.expanded_steps.initial_open(id);
@@ -744,7 +803,7 @@ fn render_work_step(
                         .color(theme.danger),
                 );
             } else if has_detail {
-                if !images.is_empty() {
+                if !gallery_items.is_empty() {
                     row = row.child(
                         div()
                             .flex()
@@ -758,7 +817,7 @@ fn render_work_step(
                                     .size(px(11.5))
                                     .color(theme.fg_muted),
                             )
-                            .child(images.len().to_string()),
+                            .child(gallery_items.len().to_string()),
                     );
                 }
 
@@ -795,10 +854,7 @@ fn render_work_step(
                     ));
                 }
 
-                if !images.is_empty() {
-                    let gallery_items: Vec<ImageGalleryItem> =
-                        images.iter().map(ImageGalleryItem::from_blob_ref).collect();
-
+                if !gallery_items.is_empty() {
                     body = body.child(render_image_thumbnail_strip(
                         &format!("{id}-gen"),
                         &gallery_items,

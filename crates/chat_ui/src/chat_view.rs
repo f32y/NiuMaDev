@@ -2855,6 +2855,7 @@ impl ChatView {
 
                 let wg_ctx = WorkGroupRenderContext {
                     now_ms: now_ms(),
+                    workspace_root: self.workspace_root.as_deref(),
                     expanded_groups: &self.expanded_work_groups,
                     semantic_groups: &self.semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,

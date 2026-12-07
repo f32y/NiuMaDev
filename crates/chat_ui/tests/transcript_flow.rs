@@ -3365,3 +3365,298 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
         "data URI image must still render bottom hint bar"
     );
 }
+
+#[gpui::test]
+async fn work_group_read_and_image_view_tools_render_local_image_fallback_previews(
+    cx: &mut TestAppContext,
+) {
+    use nmt_chat_ui::{
+        ImageByteLoader, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, clear_image_cache,
+    };
+    use nmt_protocol::chat::BlobRef;
+    use nmt_protocol::id::BlobId;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        clear_image_cache(cx);
+    });
+
+    let chat_id = ChatId::from("chat-read-local-img");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let loader: ImageByteLoader = Arc::new(|_source| {
+        Ok(LoadedImageBytes {
+            bytes: TINY_PNG.to_vec(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: None,
+        })
+    });
+
+    let lightbox_requests = Arc::new(Mutex::new(Vec::<ImageLightboxRequest>::new()));
+    let lightbox_sink = Arc::clone(&lightbox_requests);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenImageLightbox(req) = event {
+                lightbox_sink.lock().push(req.clone());
+            }
+        })
+        .detach();
+    });
+
+    let items = vec![
+        user_item("u1", 1, "Inspect diagram", 1_000),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("t-read"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-read"),
+            name: "Read".to_string(),
+            title: "Read files".to_string(),
+            tool_kind: ToolCallKind::Read,
+            status: ToolCallStatus::Completed,
+            output_text: None,
+            exit_code: None,
+            locations: vec![
+                ToolLocation {
+                    path: "docs/diagram.png".to_string(),
+                    line: None,
+                },
+                ToolLocation {
+                    path: "src/lib.rs".to_string(),
+                    line: None,
+                },
+            ],
+            diffs: None,
+            images: None,
+            html_render: None,
+            created_at_ms: 1_500,
+        })),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("t-read-failed"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-read-failed"),
+            name: "Read".to_string(),
+            title: "Read missing image".to_string(),
+            tool_kind: ToolCallKind::Read,
+            status: ToolCallStatus::Failed,
+            output_text: None,
+            exit_code: None,
+            locations: vec![ToolLocation {
+                path: "docs/missing.png".to_string(),
+                line: None,
+            }],
+            diffs: None,
+            images: None,
+            html_render: None,
+            created_at_ms: 1_600,
+        })),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("t-view-img"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-view-img"),
+            name: "view_image".to_string(),
+            title: "View mockup".to_string(),
+            tool_kind: ToolCallKind::Other,
+            status: ToolCallStatus::Completed,
+            output_text: None,
+            exit_code: None,
+            locations: vec![ToolLocation {
+                path: "assets/mockup.webp".to_string(),
+                line: None,
+            }],
+            diffs: None,
+            images: None,
+            html_render: None,
+            created_at_ms: 1_700,
+        })),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("t-view-blob"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-view-blob"),
+            name: "view_image".to_string(),
+            title: "View inline blob".to_string(),
+            tool_kind: ToolCallKind::Other,
+            status: ToolCallStatus::Completed,
+            output_text: None,
+            exit_code: None,
+            locations: vec![ToolLocation {
+                path: "assets/ignored.png".to_string(),
+                line: None,
+            }],
+            diffs: None,
+            images: Some(vec![BlobRef {
+                blob_id: BlobId::from("blob-inline-1"),
+                media_type: "image/png".to_string(),
+                byte_length: TINY_PNG.len() as u64,
+            }]),
+            html_render: None,
+            created_at_ms: 1_800,
+        })),
+        assistant_item("a1", 1, "Reviewed.", false, 2_000),
+        turn_status_item("s1", 1, TurnOutcome::Completed, 2_100),
+    ];
+
+    let total_items = items.len();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_image_loader(loader);
+        pane.set_workspace_root(Some(SharedString::from("/repo")));
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: total_items,
+                    total_items,
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let (work_key, sg_ids, read_ids, gen_ids, blob_step_has_local) =
+        pane.read_with(visual_cx, |pane, _| {
+            pane.rows()
+                .iter()
+                .find_map(|row| match row.as_ref() {
+                    PreparedRow::WorkGroup(wg) => {
+                        let sgs: Vec<SharedString> =
+                            wg.semantic_groups.iter().map(|g| g.id.clone()).collect();
+
+                        let mut reads = Vec::new();
+                        let mut gens = Vec::new();
+                        let mut blob_has_local = false;
+
+                        for step in wg.semantic_groups.iter().flat_map(|g| g.steps.iter()) {
+                            match step {
+                                WorkStep::Read { id, .. } => reads.push(id.clone()),
+                                WorkStep::GenericTool {
+                                    id,
+                                    images,
+                                    local_image_paths,
+                                    ..
+                                } => {
+                                    if !images.is_empty() {
+                                        blob_has_local = !local_image_paths.is_empty();
+                                    } else if !local_image_paths.is_empty() {
+                                        gens.push(id.clone());
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+
+                        Some((wg.key.clone(), sgs, reads, gens, blob_has_local))
+                    }
+                    _ => None,
+                })
+                .expect("work group row")
+        });
+
+    assert!(
+        !blob_step_has_local,
+        "tools with inline blobs must not duplicate local image paths"
+    );
+    assert_eq!(read_ids.len(), 3);
+    assert_eq!(gen_ids.len(), 1);
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key, cx);
+
+        for sg in sg_ids {
+            pane.toggle_semantic_group(sg, cx);
+        }
+
+        for step_id in &gen_ids {
+            pane.toggle_tool_step(step_id.clone(), cx);
+        }
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(40));
+
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_ids[0].as_ref(), "work-1-t-read-tool-t-read-read-0");
+    assert_eq!(read_ids[1].as_ref(), "work-1-t-read-tool-t-read-read-1");
+    assert_eq!(
+        read_ids[2].as_ref(),
+        "work-1-t-read-tool-t-read-failed-read-0"
+    );
+    assert_eq!(gen_ids[0].as_ref(), "work-1-t-read-tool-t-view-img");
+
+    let read_thumb = visual_cx
+        .debug_bounds("work-1-t-read-tool-t-read-read-0-local-img-0")
+        .expect("Read local image thumbnail must render");
+
+    assert!(
+        visual_cx
+            .debug_bounds("work-1-t-read-tool-t-read-read-1-local-img-0")
+            .is_none(),
+        "non-image Read file must not render image thumbnail"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("work-1-t-read-tool-t-read-failed-read-0-local-img-0")
+            .is_none(),
+        "failed Read image must not render image thumbnail"
+    );
+
+    let view_img_thumb = visual_cx
+        .debug_bounds("work-1-t-read-tool-t-view-img-gen-img-0")
+        .expect("view_image local fallback thumbnail must render");
+
+    visual_cx.simulate_click(read_thumb.center(), Modifiers::none());
+    visual_cx.simulate_click(view_img_thumb.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let requests = lightbox_requests.lock().clone();
+
+    assert_eq!(requests.len(), 2);
+
+    match &requests[0].images[0].source {
+        ImageSourceRef::LocalFile { path } => {
+            assert!(path.ends_with("diagram.png"), "unexpected path: {path}");
+        }
+        other => panic!("expected local file source, got {other:?}"),
+    }
+
+    match &requests[1].images[0].source {
+        ImageSourceRef::LocalFile { path } => {
+            assert!(path.ends_with("mockup.webp"), "unexpected path: {path}");
+        }
+        other => panic!("expected local file source, got {other:?}"),
+    }
+}

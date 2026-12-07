@@ -33,8 +33,9 @@ pub use crate::image_cache::{
     classify_markdown_image_src, clear_image_cache, compute_downsampled_dimensions,
     compute_image_cache_key, compute_inline_display_size, decode_image_bytes_for_tier,
     decode_image_for_lightbox, dispatch_image_requests, flush_pending_image_gpu_drops,
-    image_cache_stats, load_gpui_image_for_clipboard, peek_or_queue_image, read_local_image_file,
-    render_image_thumbnail_strip, render_inline_image_gallery, validate_image_dimensions,
+    image_cache_stats, is_previewable_image_path, load_gpui_image_for_clipboard,
+    peek_or_queue_image, read_local_image_file, render_image_thumbnail_strip,
+    render_inline_image_gallery, resolve_local_image_gallery_item, validate_image_dimensions,
 };
 pub use crate::lightbox::{
     ImageLightboxEvent, ImageLightboxView, LIGHTBOX_MAX_SCALE, LIGHTBOX_MIN_SCALE, LightboxPayload,
