@@ -2749,7 +2749,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     visual_cx.run_until_parked();
 
-    // 1. Slash command completion (`/`, arrow down -> `/compact`, confirm).
+    // 1. Slash command completion (`/` merges built-in + agent commands; `/comp` -> `/compact `).
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
@@ -2763,11 +2763,26 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     );
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
-        2
+        6
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:new")
+            .is_some()
     );
 
     composer.update_in(visual_cx, |composer, window, cx| {
-        composer.move_completion_for_test(1, cx);
+        composer.set_draft_text("/com", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()),
+        1
+    );
+
+    composer.update_in(visual_cx, |composer, window, cx| {
         composer.confirm_completion_for_test(window, cx);
     });
 
@@ -12855,4 +12870,353 @@ async fn composer_queue_expand_drag_reorder_up_edit_and_alternate_submit(cx: &mu
     visual_cx.run_until_parked();
 
     assert_eq!(captured_steers.lock().as_slice(), &["q1".to_string()]);
+}
+
+#[gpui::test]
+async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("SlashWorkspace".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let first_chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Original Thread".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    let second_chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Pinned Sibling".to_string()),
+                cx,
+            )
+            .expect("create sibling chat")
+    });
+
+    // Focus back on `first_chat` so it sits at index 1 in the sidebar list.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&first_chat.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // 1. Blank session with zero agent commands shows built-in `/new`, `/clear`, `/fork`, `/resume`
+    //    with Built-in badges (and excludes `/import`, `/btw`, `/side`).
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_some()
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.completion_item_count()),
+        4
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:new")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:clear")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:fork")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:resume")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:btw")
+            .is_none()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("completion-builtin-badge:import")
+            .is_none()
+    );
+
+    // 2. Arrow down from `/new` to `/clear` and press Tab to complete text without executing.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.move_completion_for_test(1, cx);
+        composer.complete_completion_for_test(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "/clear"
+    );
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(first_chat.chat_id.clone())
+    );
+
+    // 3. Resetting an empty chat with `/new` deletes the empty row and replaces it in place.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/new", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_empty_reset_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("active chat after empty /new");
+
+    assert_ne!(after_empty_reset_id, first_chat.chat_id);
+
+    let chat_ids_after_empty: Vec<ChatId> = store.read_with(visual_cx, |s, _| {
+        s.chats().iter().map(|c| c.chat_id.clone()).collect()
+    });
+
+    assert_eq!(
+        chat_ids_after_empty,
+        vec![second_chat.chat_id.clone(), after_empty_reset_id.clone()],
+        "reset must replace the conversation in place without shifting sidebar tab order"
+    );
+
+    let history_after_empty = bridge
+        .list_workspace_chat_history(&ws.id)
+        .expect("workspace history");
+
+    assert!(
+        !history_after_empty
+            .iter()
+            .any(|record| record.chat_id == first_chat.chat_id),
+        "resetting an empty conversation must delete it instead of cluttering history"
+    );
+
+    // 4. Persist a transcript turn, configure pending options & expired prompt cache, then run
+    //    `/clear`: must bypass cache expiry confirmation, inherit options, and close old chat.
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == after_empty_reset_id)
+            .expect("active chat")
+            .provider_id
+            .clone()
+    });
+
+    store.update(visual_cx, |store, cx| {
+        let mut provider = store
+            .provider_by_id(&provider_id)
+            .expect("provider")
+            .clone();
+
+        provider.prompt_cache_ttl = Some(PromptCacheTtl::FiveMinutes);
+
+        store.save_provider(provider, cx).expect("update ttl");
+
+        store
+            .rename_chat(&after_empty_reset_id, "Important History".to_string(), cx)
+            .expect("rename chat");
+    });
+
+    bridge.queue_pending_mode(&after_empty_reset_id, "plan".to_string());
+
+    bridge.queue_pending_config_option(
+        &after_empty_reset_id,
+        "model".to_string(),
+        "claude-sonnet-4".to_string(),
+    );
+
+    bridge.queue_pending_config_option(
+        &after_empty_reset_id,
+        "thought_level".to_string(),
+        "high".to_string(),
+    );
+
+    bridge
+        .seed_transcript_for_test(
+            &after_empty_reset_id,
+            vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-reset-1"),
+                turn: 1,
+                text: "Keep this in history".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: now_ms(),
+            }))],
+        )
+        .expect("seed transcript");
+
+    let expired_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        last_model_activity_at_ms: Some(now_ms().saturating_sub(10 * 60 * 1_000)),
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &expired_slots,
+                false,
+            )
+            .with_chat_id(after_empty_reset_id.clone()),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(composer.read_with(visual_cx, |c, _| {
+        c.is_cache_expired_banner_visible_for_test()
+    }));
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/clear", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !view.read_with(visual_cx, |v, cx| v.overlays().read(cx).is_confirm_open()),
+        "/clear must bypass prompt cache expiry confirmation modal"
+    );
+
+    let after_clear_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("active chat after /clear");
+
+    assert_ne!(after_clear_id, after_empty_reset_id);
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+
+    let inherited_pending = bridge
+        .pending_chat_options(&after_clear_id)
+        .expect("inherited pending options after /clear");
+
+    assert_eq!(inherited_pending.mode.as_deref(), Some("plan"));
+    assert!(
+        inherited_pending
+            .config_options
+            .iter()
+            .any(|(id, val)| id == "model" && val == "claude-sonnet-4")
+    );
+    assert!(
+        inherited_pending
+            .config_options
+            .iter()
+            .any(|(id, val)| id == "thought_level" && val == "high")
+    );
+
+    let history = bridge
+        .list_workspace_chat_history(&ws.id)
+        .expect("workspace history after /clear");
+
+    let closed_entry = history
+        .iter()
+        .find(|record| record.chat_id == after_empty_reset_id)
+        .expect("non-empty cleared chat must be saved as Closed");
+
+    assert_eq!(closed_entry.lifecycle, ChatLifecycle::Closed);
+
+    // 5. `/resume` opens ResumeSessionDialog showing the closed conversation and restores it.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/resume", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(view.read_with(visual_cx, |v, cx| {
+        v.overlays().read(cx).is_resume_session_open()
+    }));
+    assert!(visual_cx.debug_bounds("resume-session-modal").is_some());
+
+    let resume_dialog = view.read_with(visual_cx, |v, _| v.resume_session_dialog().clone());
+
+    resume_dialog.update_in(visual_cx, |dialog, window, cx| {
+        dialog.set_query_for_test("Important History", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        resume_dialog.read_with(visual_cx, |d, cx| d.match_count(cx)),
+        1
+    );
+
+    resume_dialog.update(visual_cx, |dialog, cx| {
+        dialog.activate_selected(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!view.read_with(visual_cx, |v, cx| {
+        v.overlays().read(cx).is_resume_session_open()
+    }));
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(after_empty_reset_id.clone())
+    );
+
+    // 6. `/fork` branches the active conversation into a new tab.
+    let count_before_fork = store.read_with(visual_cx, |s, _| s.chats().len());
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/fork", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let forked_id = store
+        .read_with(visual_cx, |s, _| s.active_chat_id().cloned())
+        .expect("forked active chat");
+
+    assert_ne!(forked_id, after_empty_reset_id);
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.chats().len()),
+        count_before_fork + 1
+    );
 }

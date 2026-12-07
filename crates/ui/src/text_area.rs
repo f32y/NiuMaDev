@@ -38,6 +38,7 @@ pub enum TextAreaEvent {
     CompletionUp,
     CompletionDown,
     CompletionConfirm,
+    CompletionComplete,
     CursorMoved(usize),
     PasteClipboard(ClipboardItem),
     AlternateSubmit(SharedString),
@@ -278,7 +279,7 @@ impl TextAreaView {
 
     fn tab_key(&mut self, _: &TabKey, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.disabled && self.completion_active {
-            cx.emit(TextAreaEvent::CompletionConfirm);
+            cx.emit(TextAreaEvent::CompletionComplete);
         } else {
             cx.propagate();
         }

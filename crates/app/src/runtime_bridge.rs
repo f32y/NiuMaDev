@@ -1132,7 +1132,15 @@ impl RuntimeBridge {
             ..ChatRecordPatch::default()
         };
 
-        Ok(self.inner.db.lock().update_chat(chat_id, &patch)?)
+        let updated = self.inner.db.lock().update_chat(chat_id, &patch)?;
+
+        if let Some(record) = &updated
+            && let Some(active) = self.runtime().and_then(|rt| rt.get_active_chat(chat_id))
+        {
+            active.set_title(record.title.clone());
+        }
+
+        Ok(updated)
     }
 
     pub fn update_chat_provider(
@@ -1177,6 +1185,195 @@ impl RuntimeBridge {
             .db
             .lock()
             .delete_chat(chat_id, &ChatDeleteOptions::default())?)
+    }
+
+    /// Resets an open conversation in place: persists non-empty history as `Closed` (or deletes
+    /// empty records), tears down any live agent process, and creates a fresh chat at the same
+    /// tab order inheriting mode, model, and thought-level selections.
+    pub fn reset_local_chat(
+        &self,
+        chat_id: &ChatId,
+        provider: &ProviderConfig,
+        cx: &App,
+    ) -> Result<ChatRecord> {
+        let old_pending = self.inner.pending_options.lock().remove(chat_id);
+        let active_chat = self.runtime().and_then(|rt| rt.get_active_chat(chat_id));
+
+        let (live_has_items, live_options) = if let Some(active) = active_chat.as_ref() {
+            let item_count = active.transcript_item_count();
+
+            if item_count > 0 {
+                active.checkpoint_to_storage();
+            }
+
+            (item_count > 0, active.config_options())
+        } else {
+            (false, Vec::new())
+        };
+
+        let now = now_ms();
+
+        let (new_record, inherited_pending) = {
+            let db = self.inner.db.lock();
+
+            let Some(old_record) = db.get_chat(chat_id)? else {
+                bail!("conversation not found");
+            };
+
+            if old_record.chat_kind != ChatKind::Main {
+                bail!("cannot reset a side conversation");
+            }
+
+            let db_has_items = db
+                .get_transcript_tail(chat_id, 1)
+                .map(|tail| tail.total_items > 0)
+                .unwrap_or(false);
+
+            let has_messages = live_has_items || db_has_items;
+
+            let inherited_mode = old_pending
+                .as_ref()
+                .and_then(|pending| pending.mode.clone())
+                .or_else(|| find_config_option_value(&live_options, "mode"))
+                .or_else(|| old_record.last_mode_id.clone());
+
+            let inherited_model = old_pending
+                .as_ref()
+                .and_then(|pending| {
+                    pending
+                        .config_options
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case("model"))
+                        .map(|(_, val)| val.clone())
+                })
+                .or_else(|| find_config_option_value(&live_options, "model"))
+                .or_else(|| old_record.last_model_id.clone());
+
+            let inherited_thought = old_pending
+                .as_ref()
+                .and_then(|pending| {
+                    pending
+                        .config_options
+                        .iter()
+                        .find(|(id, _)| {
+                            id.eq_ignore_ascii_case("thought_level")
+                                || id.eq_ignore_ascii_case("thoughtlevel")
+                        })
+                        .map(|(_, val)| val.clone())
+                })
+                .or_else(|| find_config_option_value(&live_options, "thought_level"))
+                .or_else(|| old_record.last_thought_level.clone());
+
+            if has_messages {
+                db.close_chat_tab(chat_id, now)?;
+            } else {
+                db.delete_chat(chat_id, &ChatDeleteOptions::default())?;
+            }
+
+            let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
+
+            let record = ChatRecord {
+                chat_id: new_chat_id.clone(),
+                workspace_id: old_record.workspace_id,
+                provider_id: provider.id.clone(),
+                provider_kind: provider.kind(),
+                backend_id: provider.id.as_str().to_string(),
+                external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
+                cwd: old_record.cwd,
+                title: "New Chat".to_string(),
+                lifecycle: ChatLifecycle::Open,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: old_record.tab_order,
+                last_mode_id: inherited_mode.clone(),
+                last_model_id: inherited_model.clone(),
+                last_thought_level: inherited_thought.clone(),
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: Map::new(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                archived_at_ms: None,
+            };
+
+            db.upsert_chat(&record)?;
+
+            let mut next_pending = PendingChatOptions::default();
+
+            if let Some(mode) = inherited_mode {
+                next_pending.set_mode(mode);
+            }
+
+            if let Some(model) = inherited_model {
+                next_pending.set_config_option("model".to_string(), model);
+            }
+
+            if let Some(thought) = inherited_thought {
+                next_pending.set_config_option("thought_level".to_string(), thought);
+            }
+
+            if let Some(prev) = old_pending {
+                for (id, value) in prev.config_options {
+                    if !id.eq_ignore_ascii_case("model")
+                        && !id.eq_ignore_ascii_case("thought_level")
+                        && !id.eq_ignore_ascii_case("thoughtlevel")
+                    {
+                        next_pending.set_config_option(id, value);
+                    }
+                }
+            }
+
+            (record, next_pending)
+        };
+
+        if !inherited_pending.is_empty() {
+            self.inner
+                .pending_options
+                .lock()
+                .insert(new_record.chat_id.clone(), inherited_pending);
+        }
+
+        if let Some(runtime) = self.runtime() {
+            let target = chat_id.clone();
+
+            gpui_tokio::Tokio::handle(cx).spawn(async move {
+                // Live transcript items were already checkpointed synchronously above; skip
+                // a trailing checkpoint during teardown so dormant chats do not clobber DB state.
+                runtime.close_chat_without_db(&target, false).await;
+            });
+        }
+
+        Ok(new_record)
+    }
+
+    pub fn list_workspace_chat_history(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Vec<ChatRecord>> {
+        Ok(self.inner.db.lock().list_chats(&ChatListFilter {
+            workspace_id: Some(workspace_id.clone()),
+            include_archived: true,
+            chat_kind: Some(ChatKind::Main),
+            parent_chat_id: None,
+        })?)
+    }
+
+    pub fn reopen_chat_record(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>> {
+        Ok(self.inner.db.lock().reopen_chat_tab(chat_id, now_ms())?)
+    }
+
+    #[cfg(test)]
+    pub fn seed_transcript_for_test(
+        &self,
+        chat_id: &ChatId,
+        items: Vec<TranscriptItem>,
+    ) -> Result<()> {
+        self.inner.db.lock().replace_transcript(chat_id, &items)?;
+
+        Ok(())
     }
 
     pub fn hibernate_chat(&self, chat_id: &ChatId, cx: &mut App) {
@@ -2379,4 +2576,18 @@ fn extract_http_host_port(url: &str) -> Option<String> {
     } else {
         Some(format!("{host_port}:{default_port}"))
     }
+}
+
+fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<String> {
+    options
+        .iter()
+        .find(|opt| {
+            opt.id.eq_ignore_ascii_case(key)
+                || opt
+                    .category
+                    .as_deref()
+                    .is_some_and(|cat| cat.eq_ignore_ascii_case(key))
+        })
+        .map(|opt| opt.current_value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }

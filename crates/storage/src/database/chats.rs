@@ -431,6 +431,22 @@ impl SqliteDatabase {
         )
     }
 
+    pub fn reopen_chat_tab(
+        &self,
+        chat_id: &ChatId,
+        updated_at_ms: u64,
+    ) -> Result<Option<ChatRecord>, StorageError> {
+        self.update_chat(
+            chat_id,
+            &ChatRecordPatch {
+                lifecycle: Some(ChatLifecycle::Open),
+                archived_at_ms: Some(None),
+                updated_at_ms: Some(updated_at_ms),
+                ..ChatRecordPatch::default()
+            },
+        )
+    }
+
     pub fn archive_chat(
         &self,
         chat_id: &ChatId,

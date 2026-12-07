@@ -2,11 +2,13 @@
 //! and a centralized root `OverlayHost`.
 
 mod cache_expiry;
+mod client_commands;
 mod completion_popup;
 mod composer_view;
 mod content_view;
 mod prompt_cards;
 mod quick_search_dialog;
+mod resume_session_dialog;
 mod settings_appearance;
 mod settings_dialog;
 mod settings_mcp;
@@ -48,6 +50,7 @@ use nmt_ui::{
 use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
 use self::quick_search_dialog::QuickSearchDialog;
+use self::resume_session_dialog::ResumeSessionDialog;
 use self::settings_dialog::SettingsDialog;
 use self::sidebar_view::SidebarView;
 use self::topbar_view::TopbarView;
@@ -103,6 +106,7 @@ enum ConfirmTarget {
 pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
     quick_search: AnimatedPresence<()>,
+    resume_session: AnimatedPresence<WorkspaceId>,
     settings: AnimatedPresence<()>,
     settings_provider_request: Option<(u64, ProviderId)>,
     settings_request_seq: u64,
@@ -119,6 +123,7 @@ impl ShellOverlayState {
         Self {
             add_workspace: AnimatedPresence::closed(),
             quick_search: AnimatedPresence::closed(),
+            resume_session: AnimatedPresence::closed(),
             settings: AnimatedPresence::closed(),
             settings_provider_request: None,
             settings_request_seq: 0,
@@ -135,6 +140,14 @@ impl ShellOverlayState {
 
     pub fn is_quick_search_open(&self) -> bool {
         self.quick_search.is_open()
+    }
+
+    pub fn is_resume_session_open(&self) -> bool {
+        self.resume_session.is_open()
+    }
+
+    pub fn resume_session_workspace_id(&self) -> Option<&WorkspaceId> {
+        self.resume_session.current().map(|(ws_id, _)| ws_id)
     }
 
     pub fn is_settings_open(&self) -> bool {
@@ -183,6 +196,7 @@ impl ShellOverlayState {
 
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
         self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
@@ -191,15 +205,26 @@ impl ShellOverlayState {
 
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.quick_search.open((), cx);
     }
 
+    pub fn open_resume_session(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.resume_session.open(workspace_id, cx);
+    }
+
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.settings.open((), cx);
@@ -208,6 +233,7 @@ impl ShellOverlayState {
     pub fn open_provider_settings(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -220,6 +246,7 @@ impl ShellOverlayState {
     pub fn open_image_lightbox(&mut self, request: ImageLightboxRequest, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -234,6 +261,7 @@ impl ShellOverlayState {
     ) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
         self.settings.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -402,6 +430,12 @@ impl ShellOverlayState {
             cx,
         );
 
+        self.resume_session.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.resume_session,
+            cx,
+        );
+
         self.settings.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.settings,
@@ -445,12 +479,14 @@ pub struct MainView {
     workspace_view: Entity<WorkspaceView>,
     preview_view: Entity<ContentView>,
     quick_search: Entity<QuickSearchDialog>,
+    resume_session: Entity<ResumeSessionDialog>,
     settings_dialog: Entity<SettingsDialog>,
     image_lightbox: Entity<ImageLightboxView>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
     add_workspace_was_open: bool,
     quick_search_was_open: bool,
+    resume_session_was_open: bool,
     settings_was_open: bool,
     image_lightbox_was_open: bool,
     image_lightbox_was_mounted: bool,
@@ -505,6 +541,9 @@ impl MainView {
         let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
 
+        let resume_session =
+            cx.new(|cx| ResumeSessionDialog::new(store.clone(), overlays.clone(), cx));
+
         let settings_dialog =
             cx.new(|cx| SettingsDialog::new(started_at, store.clone(), overlays.clone(), cx));
 
@@ -545,6 +584,8 @@ impl MainView {
             let (
                 add_ws_open,
                 search_open,
+                resume_open,
+                resume_ws,
                 settings_open,
                 lightbox_open,
                 lightbox_mounted,
@@ -555,6 +596,8 @@ impl MainView {
                 (
                     state.is_add_workspace_open(),
                     state.is_quick_search_open(),
+                    state.is_resume_session_open(),
+                    state.resume_session_workspace_id().cloned(),
                     state.is_settings_open(),
                     state.is_image_lightbox_open(),
                     state.is_image_lightbox_mounted(),
@@ -571,6 +614,15 @@ impl MainView {
             if search_open && !this.quick_search_was_open {
                 this.quick_search.update(cx, |dialog, cx| {
                     dialog.reset_and_focus(window, cx);
+                });
+            }
+
+            if resume_open
+                && !this.resume_session_was_open
+                && let Some(workspace_id) = resume_ws
+            {
+                this.resume_session.update(cx, |dialog, cx| {
+                    dialog.open_and_focus(workspace_id, window, cx);
                 });
             }
 
@@ -604,10 +656,12 @@ impl MainView {
 
             let any_was_open = this.add_workspace_was_open
                 || this.quick_search_was_open
+                || this.resume_session_was_open
                 || this.settings_was_open
                 || this.image_lightbox_was_open;
 
-            let any_is_open = add_ws_open || search_open || settings_open || lightbox_open;
+            let any_is_open =
+                add_ws_open || search_open || resume_open || settings_open || lightbox_open;
 
             if any_was_open && !any_is_open {
                 window.focus(&this.focus_handle, cx);
@@ -615,6 +669,7 @@ impl MainView {
 
             this.add_workspace_was_open = add_ws_open;
             this.quick_search_was_open = search_open;
+            this.resume_session_was_open = resume_open;
             this.settings_was_open = settings_open;
             this.image_lightbox_was_open = lightbox_open;
             this.image_lightbox_was_mounted = lightbox_mounted;
@@ -759,12 +814,14 @@ impl MainView {
             workspace_view,
             preview_view,
             quick_search,
+            resume_session,
             settings_dialog,
             image_lightbox,
             ws_path_input,
             ws_name_input,
             add_workspace_was_open: false,
             quick_search_was_open: false,
+            resume_session_was_open: false,
             settings_was_open: false,
             image_lightbox_was_open: false,
             image_lightbox_was_mounted: false,
@@ -847,6 +904,11 @@ impl MainView {
     #[cfg(test)]
     pub(crate) fn quick_search(&self) -> &Entity<QuickSearchDialog> {
         &self.quick_search
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resume_session_dialog(&self) -> &Entity<ResumeSessionDialog> {
+        &self.resume_session
     }
 
     #[cfg(test)]
@@ -973,6 +1035,7 @@ impl MainView {
         let overlays_ref = self.overlays.read(cx);
         let toasts = overlays_ref.toasts.clone();
         let quick_search_mounted = overlays_ref.quick_search.is_mounted();
+        let resume_session_mounted = overlays_ref.resume_session.is_mounted();
         let settings_mounted = overlays_ref.settings.is_mounted();
         let lightbox_mounted = overlays_ref.image_lightbox.is_mounted();
         let add_workspace = overlays_ref.add_workspace.current().map(|(_, open)| open);
@@ -986,6 +1049,8 @@ impl MainView {
 
         if quick_search_mounted {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
+        } else if resume_session_mounted {
+            host = host.mount(OverlayLayer::Dialog, self.resume_session.clone());
         } else if settings_mounted {
             host = host.mount(OverlayLayer::Dialog, self.settings_dialog.clone());
         } else if lightbox_mounted {

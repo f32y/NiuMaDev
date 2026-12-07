@@ -173,6 +173,14 @@ impl NavHistory {
         self.retain_entries(|entry| entry.chat_id.as_ref() != Some(chat_id));
     }
 
+    pub fn replace_chat(&mut self, old_chat_id: &ChatId, new_chat_id: &ChatId) {
+        for entry in &mut self.entries {
+            if entry.chat_id.as_ref() == Some(old_chat_id) {
+                entry.chat_id = Some(new_chat_id.clone());
+            }
+        }
+    }
+
     pub fn remove_workspace(&mut self, workspace_id: &WorkspaceId) {
         self.retain_entries(|entry| entry.workspace_id.as_ref() != Some(workspace_id));
     }
@@ -1266,6 +1274,92 @@ impl AppStore {
         });
 
         self.notify_if_visible(cx);
+    }
+
+    /// Resets a conversation in place inside the sidebar tab list, preserving tab order and provider.
+    pub fn reset_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<ChatSummary> {
+        let provider = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .and_then(|chat| self.provider_by_id(&chat.provider_id))
+            .or_else(|| self.default_provider())
+            .cloned()
+            .context("no provider configured")?;
+
+        let record = self.bridge.reset_local_chat(chat_id, &provider, cx)?;
+        let summary = ChatSummary::from(record);
+
+        if let Some(pos) = self.chats.iter().position(|chat| &chat.chat_id == chat_id) {
+            self.chats[pos] = summary.clone();
+        } else {
+            self.chats.insert(0, summary.clone());
+        }
+
+        self.background_views.remove(chat_id);
+        self.nav_history.replace_chat(chat_id, &summary.chat_id);
+
+        if self.active_chat_id.as_ref() == Some(chat_id) || self.active_chat_id.is_none() {
+            self.active_workspace_id = Some(summary.workspace_id.clone());
+            self.active_chat_id = Some(summary.chat_id.clone());
+            self.active_surface = ActiveSurface::Workspace;
+            self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
+    }
+
+    /// Activates an existing open chat or reopens a previously closed/archived conversation from SQLite.
+    pub fn resume_saved_chat(
+        &mut self,
+        chat_id: &ChatId,
+        cx: &mut Context<Self>,
+    ) -> Result<ChatSummary> {
+        if let Some(existing) = self
+            .chats
+            .iter()
+            .find(|chat| &chat.chat_id == chat_id)
+            .cloned()
+        {
+            self.resume_chat(chat_id, cx);
+
+            return Ok(existing);
+        }
+
+        let Some(record) = self.bridge.reopen_chat_record(chat_id)? else {
+            bail!("conversation not found");
+        };
+
+        let summary = ChatSummary::from(record);
+
+        self.chats.insert(0, summary.clone());
+        self.collapsed_workspaces.remove(&summary.workspace_id);
+
+        self.active_workspace_id = Some(summary.workspace_id.clone());
+        self.active_chat_id = Some(summary.chat_id.clone());
+        self.active_surface = ActiveSurface::Workspace;
+        self.last_evicted_chat_id = self.background_views.touch(summary.chat_id.clone());
+
+        self.nav_history.push(self.current_nav_target());
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(Some(summary.workspace_id.clone())),
+            active_chat_id: Some(Some(summary.chat_id.clone())),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+
+        Ok(summary)
     }
 
     pub fn delete_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> Result<()> {

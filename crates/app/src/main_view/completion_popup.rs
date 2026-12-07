@@ -11,6 +11,8 @@ use gpui::{
 use nmt_protocol::chat::{FileReference, FileReferenceKind, SlashCommand};
 use nmt_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, tr};
 
+use super::client_commands::MergedSlashCommand;
+
 pub(crate) const MAX_COMPLETION_ITEMS: usize = 12;
 
 pub(crate) type CompletionSelectFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -42,7 +44,10 @@ impl CompletionTrigger {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CompletionItem {
     File(FileReference),
-    Command(SlashCommand),
+    Command {
+        command: SlashCommand,
+        is_builtin: bool,
+    },
 }
 
 /// Live state for the currently open `@` or `/` completion popup.
@@ -177,7 +182,55 @@ pub(crate) fn format_mention_replacement(
     }
 }
 
+/// Filters and ranks merged built-in and agent slash commands by prefix, name, and description.
+pub(crate) fn filter_merged_slash_commands(
+    commands: &[MergedSlashCommand],
+    query: &str,
+    limit: usize,
+) -> Vec<MergedSlashCommand> {
+    let needle = query.trim().trim_start_matches('/').to_ascii_lowercase();
+
+    if needle.is_empty() {
+        return commands.iter().take(limit).cloned().collect();
+    }
+
+    let mut ranked: Vec<(u8, usize, &MergedSlashCommand)> = Vec::new();
+
+    for (idx, entry) in commands.iter().enumerate() {
+        let name = entry
+            .command
+            .name
+            .trim_start_matches('/')
+            .to_ascii_lowercase();
+
+        let desc = entry.command.description.to_ascii_lowercase();
+
+        let tier = if name == needle {
+            0
+        } else if name.starts_with(&needle) {
+            1
+        } else if name.contains(&needle) {
+            2
+        } else if desc.contains(&needle) {
+            3
+        } else {
+            continue;
+        };
+
+        ranked.push((tier, idx, entry));
+    }
+
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, entry)| entry.clone())
+        .collect()
+}
+
 /// Filters and ranks slash commands by prefix, name substring, and description substring.
+#[cfg(test)]
 pub(crate) fn filter_slash_commands(
     commands: &[SlashCommand],
     query: &str,
@@ -289,7 +342,10 @@ pub(crate) fn render_completion_popup(
 
             let row_content = match item {
                 CompletionItem::File(file_ref) => render_file_row(file_ref, selected, cx),
-                CompletionItem::Command(cmd) => render_command_row(cmd, selected, cx),
+                CompletionItem::Command {
+                    command,
+                    is_builtin,
+                } => render_command_row(command, *is_builtin, selected, cx),
             };
 
             let mut row = div()
@@ -414,9 +470,15 @@ fn render_file_row(file_ref: &FileReference, selected: bool, cx: &App) -> AnyEle
     row.into_any_element()
 }
 
-fn render_command_row(cmd: &SlashCommand, selected: bool, cx: &App) -> AnyElement {
+fn render_command_row(
+    cmd: &SlashCommand,
+    is_builtin: bool,
+    selected: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
-    let command_label = format!("/{}", cmd.name.trim_start_matches('/'));
+    let trimmed_name = cmd.name.trim_start_matches('/');
+    let command_label = format!("/{trimmed_name}");
 
     let mut row = div()
         .flex()
@@ -449,6 +511,26 @@ fn render_command_row(cmd: &SlashCommand, selected: bool, cx: &App) -> AnyElemen
                 .text_size(px(11.5))
                 .text_color(theme.fg_muted)
                 .child(cmd.description.clone()),
+        );
+    } else if is_builtin {
+        row = row.child(div().flex_1());
+    }
+
+    if is_builtin {
+        let badge_name = trimmed_name.to_ascii_lowercase();
+
+        row = row.child(
+            div()
+                .debug_selector(move || format!("completion-builtin-badge:{badge_name}"))
+                .flex_shrink_0()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(theme.accent_soft)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .child(tr!(cx, "composer.builtin_badge")),
         );
     }
 

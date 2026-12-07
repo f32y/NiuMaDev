@@ -1568,23 +1568,44 @@ impl ActiveChat {
         Ok(())
     }
 
+    pub fn transcript_item_count(&self) -> usize {
+        self.core.lock().publisher.items().len()
+    }
+
+    pub fn set_title(&self, title: String) {
+        let mut core = self.core.lock();
+
+        core.publisher.replace_slot(ViewSlotPatch::Title(title));
+        core.publisher.flush();
+    }
+
     /// Gracefully releases the underlying agent process while preserving persisted SQLite state.
     pub async fn hibernate(&self) {
-        self.teardown_client(ChatPhase::Idle, false).await;
+        self.teardown_client(ChatPhase::Idle, false, true).await;
     }
 
     /// Releases the current agent process while marking the chat as restarting so a fresh
     /// client with updated credentials or environment can attach without flickering to idle.
     pub async fn prepare_reconnect(&self) {
-        self.teardown_client(ChatPhase::Starting, false).await;
+        self.teardown_client(ChatPhase::Starting, false, true).await;
     }
 
     /// Permanently closes the active chat instance and releases all handles.
     pub async fn close(&self) {
-        self.teardown_client(ChatPhase::Closed, true).await;
+        self.teardown_client(ChatPhase::Closed, true, true).await;
     }
 
-    async fn teardown_client(&self, final_phase: ChatPhase, mark_closed: bool) {
+    /// Closes the active chat instance without writing a trailing SQLite checkpoint.
+    pub async fn close_without_checkpoint(&self) {
+        self.teardown_client(ChatPhase::Closed, true, false).await;
+    }
+
+    async fn teardown_client(
+        &self,
+        final_phase: ChatPhase,
+        mark_closed: bool,
+        persist_checkpoint: bool,
+    ) {
         if let Some(handle) = self.turn_task.lock().take() {
             handle.abort();
         }
@@ -1631,7 +1652,9 @@ impl ActiveChat {
             core.client.take()
         };
 
-        self.checkpoint_to_storage();
+        if persist_checkpoint {
+            self.checkpoint_to_storage();
+        }
 
         if let Some(client) = client {
             client.close().await;

@@ -2065,15 +2065,23 @@ impl AppRuntime {
     }
 
     pub async fn close_chat(&self, chat_id: &ChatId) {
+        self.close_chat_without_db(chat_id, true).await;
+
+        let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
+    }
+
+    pub async fn close_chat_without_db(&self, chat_id: &ChatId, persist_checkpoint: bool) {
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
 
         if let Some(active) = removed {
-            active.close().await;
+            if persist_checkpoint {
+                active.close().await;
+            } else {
+                active.close_without_checkpoint().await;
+            }
         }
-
-        let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
     }
 
     pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {

@@ -38,6 +38,7 @@ use nmt_ui::{
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
+use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
 use super::prompt_cards::{PendingTrustApproval, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
@@ -1446,6 +1447,9 @@ impl WorkspaceView {
                     );
                 });
             }
+            ComposerEvent::ExecuteClientCommand(command) => {
+                self.handle_client_slash_command(command, window, cx);
+            }
             ComposerEvent::AttachmentError { title, detail } => {
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(ToastTone::Warning, title.clone(), detail.clone(), cx);
@@ -1871,6 +1875,95 @@ impl WorkspaceView {
             window,
             cx,
         );
+    }
+
+    fn handle_client_slash_command(
+        &mut self,
+        command: &ClientSlashCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            ClientSlashCommand::Reset(_) => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                match self
+                    .store
+                    .update(cx, |store, cx| store.reset_chat(&chat_id, cx))
+                {
+                    Ok(_) => {
+                        self.cached_views.remove(&chat_id);
+                        self.auth_overrides.remove(&chat_id);
+                        self.reconnecting_auth_chats.remove(&chat_id);
+
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_draft(window, cx);
+                        });
+
+                        let focus_handle = self.composer.read(cx).input_focus_handle(cx);
+
+                        window.focus(&focus_handle, cx);
+                    }
+                    Err(err) => {
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "composer.reset_failed"),
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                }
+            }
+            ClientSlashCommand::Fork => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                match self
+                    .store
+                    .update(cx, |store, cx| store.fork_chat(&chat_id, cx))
+                {
+                    Ok(_) => {
+                        self.composer.update(cx, |composer, cx| {
+                            composer.clear_draft(window, cx);
+                        });
+
+                        let focus_handle = self.composer.read(cx).input_focus_handle(cx);
+
+                        window.focus(&focus_handle, cx);
+                    }
+                    Err(err) => {
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "composer.fork_failed"),
+                                Some(SharedString::from(err.to_string())),
+                                cx,
+                            );
+                        });
+                    }
+                }
+            }
+            ClientSlashCommand::Resume => {
+                let workspace_id = self
+                    .last_slice
+                    .active_workspace
+                    .as_ref()
+                    .map(|ws| ws.id.clone())
+                    .or_else(|| self.store.read(cx).active_workspace_id().cloned());
+
+                if let Some(workspace_id) = workspace_id {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.open_resume_session(workspace_id, cx);
+                    });
+                }
+            }
+            ClientSlashCommand::SideChat { .. } => {}
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

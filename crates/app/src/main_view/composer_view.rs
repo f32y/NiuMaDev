@@ -50,9 +50,13 @@ use super::cache_expiry::{
     CacheExpiryEvaluation, evaluate_cache_expiry, format_cache_minutes_label,
     format_elapsed_cache_duration, next_cache_timer_delay_ms,
 };
+use super::client_commands::{
+    ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, MergedSlashCommand,
+    is_immediate_builtin_command, merge_slash_commands, parse_client_command,
+};
 use super::completion_popup::{
     CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
-    detect_completion_trigger, filter_slash_commands, format_mention_replacement,
+    detect_completion_trigger, filter_merged_slash_commands, format_mention_replacement,
     render_completion_popup,
 };
 use super::prompt_cards::{
@@ -82,6 +86,7 @@ pub enum ComposerEvent {
         elapsed_ms: u64,
         ttl_minutes: u32,
     },
+    ExecuteClientCommand(ClientSlashCommand),
     AttachmentError {
         title: SharedString,
         detail: Option<SharedString>,
@@ -410,7 +415,10 @@ impl ComposerView {
                     this.move_completion_selection(1, cx);
                 }
                 TextAreaEvent::CompletionConfirm => {
-                    this.confirm_active_completion(window, cx);
+                    this.confirm_active_completion(true, window, cx);
+                }
+                TextAreaEvent::CompletionComplete => {
+                    this.confirm_active_completion(false, window, cx);
                 }
                 TextAreaEvent::CursorMoved(_) => {
                     this.refresh_completion_trigger(cx);
@@ -942,7 +950,16 @@ impl ComposerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.confirm_active_completion(window, cx);
+        self.confirm_active_completion(true, window, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_completion_for_test(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_active_completion(false, window, cx);
     }
 
     #[cfg(test)]
@@ -1222,6 +1239,26 @@ impl ComposerView {
         }
     }
 
+    fn client_command_capabilities(&self) -> ClientCommandCapabilities {
+        if self.editing_queued_id.is_some() || self.session.chat_id.is_none() {
+            return ClientCommandCapabilities::default();
+        }
+
+        ClientCommandCapabilities {
+            allow_reset: true,
+            allow_fork: true,
+            allow_resume: self.session.workspace.is_some(),
+            allow_side: false,
+        }
+    }
+
+    fn available_slash_commands(&self, cx: &App) -> Vec<MergedSlashCommand> {
+        let caps = self.client_command_capabilities();
+        let descriptions = ClientCommandDescriptions::localized(cx);
+
+        merge_slash_commands(&self.session.commands, caps, &descriptions)
+    }
+
     fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
         if self.suppress_next_completion_refresh {
             self.suppress_next_completion_refresh = false;
@@ -1243,16 +1280,21 @@ impl ComposerView {
 
         match trigger {
             CompletionTrigger::Slash { ref query, .. } => {
-                if self.session.commands.is_empty() {
+                let available = self.available_slash_commands(cx);
+
+                if available.is_empty() {
                     self.dismiss_completion(cx);
 
                     return;
                 }
 
                 let matches: Vec<CompletionItem> =
-                    filter_slash_commands(&self.session.commands, query, MAX_COMPLETION_ITEMS)
+                    filter_merged_slash_commands(&available, query, MAX_COMPLETION_ITEMS)
                         .into_iter()
-                        .map(CompletionItem::Command)
+                        .map(|entry| CompletionItem::Command {
+                            command: entry.command,
+                            is_builtin: entry.is_builtin,
+                        })
                         .collect();
 
                 let prev_selected = self
@@ -1345,15 +1387,26 @@ impl ComposerView {
         cx.notify();
     }
 
-    fn confirm_active_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_active_completion(
+        &mut self,
+        execute: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(idx) = self.completion.as_ref().map(|c| c.selected_index) else {
             return;
         };
 
-        self.confirm_completion_at(idx, window, cx);
+        self.confirm_completion_at(idx, execute, window, cx);
     }
 
-    fn confirm_completion_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_completion_at(
+        &mut self,
+        index: usize,
+        execute: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(popup) = self.completion.take() else {
             return;
         };
@@ -1385,14 +1438,41 @@ impl ComposerView {
 
                 self.push_file_reference(file_ref, cx);
             }
-            CompletionItem::Command(cmd) => {
-                let replacement = format!("/{} ", cmd.name.trim_start_matches('/'));
+            CompletionItem::Command {
+                command,
+                is_builtin,
+            } => {
+                let trimmed_name = command.name.trim_start_matches('/');
 
-                self.suppress_next_completion_refresh = true;
+                if is_builtin && is_immediate_builtin_command(trimmed_name) {
+                    if execute {
+                        let candidate = format!("/{trimmed_name}");
 
-                self.input.update(cx, |input, cx| {
-                    input.replace_byte_range(range, &replacement, window, cx);
-                });
+                        if let Some(parsed) =
+                            parse_client_command(&candidate, self.client_command_capabilities())
+                        {
+                            self.clear_draft(window, cx);
+
+                            cx.emit(ComposerEvent::ExecuteClientCommand(parsed));
+                        }
+                    } else {
+                        let replacement = format!("/{trimmed_name}");
+
+                        self.suppress_next_completion_refresh = true;
+
+                        self.input.update(cx, |input, cx| {
+                            input.replace_byte_range(range, &replacement, window, cx);
+                        });
+                    }
+                } else {
+                    let replacement = format!("/{trimmed_name} ");
+
+                    self.suppress_next_completion_refresh = true;
+
+                    self.input.update(cx, |input, cx| {
+                        input.replace_byte_range(range, &replacement, window, cx);
+                    });
+                }
             }
         }
 
@@ -2584,6 +2664,18 @@ impl ComposerView {
             return false;
         }
 
+        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
+            self.dismiss_completion(cx);
+
+            if let Some(window) = window {
+                self.clear_draft(window, cx);
+            }
+
+            cx.emit(ComposerEvent::ExecuteClientCommand(command));
+
+            return false;
+        }
+
         let trimmed = raw.trim();
 
         if trimmed.is_empty() && self.attachments.is_empty() && self.references.is_empty() {
@@ -2643,6 +2735,15 @@ impl ComposerView {
     fn handle_alternate_submit(&mut self, raw: &str, window: &Window, cx: &mut Context<Self>) {
         if self.editing_queued_id.is_some() {
             self.save_edit_queued_prompt(raw, Some(window), cx);
+
+            return;
+        }
+
+        if let Some(command) = parse_client_command(raw, self.client_command_capabilities()) {
+            self.dismiss_completion(cx);
+            self.clear_draft(window, cx);
+
+            cx.emit(ComposerEvent::ExecuteClientCommand(command));
 
             return;
         }
@@ -4665,8 +4766,16 @@ impl Render for ComposerView {
         } else {
             let accent_hover = theme.accent_hover;
 
+            let is_client_command = parse_client_command(
+                self.input.read(cx).text(),
+                self.client_command_capabilities(),
+            )
+            .is_some();
+
             let (tip, action_icon) = if is_editing_queued {
                 (tr!(cx, "composer.editing_queued_save"), IconName::Check)
+            } else if is_client_command {
+                (tr!(cx, "composer.run_command"), IconName::ArrowUp)
             } else if running {
                 if self.prefs.busy_submit_behavior == BusySubmitBehavior::Steer {
                     (tr!(cx, "composer.steer_send"), IconName::ArrowUp)
@@ -4858,7 +4967,7 @@ impl Render for ComposerView {
                 completion,
                 Rc::new(move |idx, window, cx| {
                     entity_select.update(cx, |this, cx| {
-                        this.confirm_completion_at(idx, window, cx);
+                        this.confirm_completion_at(idx, true, window, cx);
                     });
                 }),
                 Rc::new(move |idx, _window, cx| {
