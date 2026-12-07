@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode, VisualTestContext,
-    WindowAppearance, WindowVisibility, point, px,
+    AppContext, DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode,
+    VisualTestContext, WindowAppearance, WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{
@@ -53,7 +53,8 @@ use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::ChatRecord;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, set_system_font_catalog,
+    ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, ThemeContrast,
+    set_system_font_catalog,
 };
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -62,7 +63,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 
 use crate::app_store::{
-    ActiveSurface, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
+    ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH, display_chat_title,
 };
 use crate::main_view::MainView;
@@ -13563,5 +13564,165 @@ async fn codex_skill_completion_slash_merge_toggle_and_prestart_cache(cx: &mut T
             .debug_bounds("completion-skill-badge:review-pr")
             .is_some(),
         "fresh prestart tab must expose cached workspace skills before starting agent"
+    );
+}
+
+#[gpui::test]
+async fn theme_contrast_non_active_workspace_provider_and_shortcut_recording_pause_hotkeys(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_a_dir = TempDir::new().expect("ws a dir");
+    let ws_b_dir = TempDir::new().expect("ws b dir");
+
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    // 1. ThemeContrast persists in SQLite preferences and rehydrates into a fresh AppStore.
+    store.update(visual_cx, |store, cx| {
+        store.set_contrast(ThemeContrast::Strong, cx);
+    });
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.contrast()),
+        ThemeContrast::Strong
+    );
+
+    let hydrated = bridge.hydrate_initial_state().expect("hydrate state");
+
+    let rehydrated_store = visual_cx.update(|window, cx| {
+        cx.new(|cx| AppStore::hydrate(bridge.clone(), hydrated, window.appearance(), cx))
+    });
+
+    assert_eq!(
+        rehydrated_store.read_with(visual_cx, |s, _| s.contrast()),
+        ThemeContrast::Strong,
+        "ThemeContrast::Strong must survive store rehydration"
+    );
+
+    // 2. Creating a chat on a non-active workspace uses that workspace's default provider.
+    let provider_ids: Vec<ProviderId> = store.read_with(visual_cx, |s, _| {
+        s.providers()
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| p.id.clone())
+            .collect()
+    });
+
+    assert!(
+        provider_ids.len() >= 2,
+        "need at least two enabled providers"
+    );
+
+    let provider_a = provider_ids[0].clone();
+    let provider_b = provider_ids[1].clone();
+
+    let mut ws_a = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                ws_a_dir.path().to_string_lossy().to_string(),
+                Some("Workspace A".to_string()),
+                cx,
+            )
+            .expect("add workspace A")
+    });
+
+    let mut ws_b = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                ws_b_dir.path().to_string_lossy().to_string(),
+                Some("Workspace B".to_string()),
+                cx,
+            )
+            .expect("add workspace B")
+    });
+
+    ws_a.default_provider_id = Some(provider_a.clone());
+    ws_b.default_provider_id = Some(provider_b.clone());
+
+    store.update(visual_cx, |store, cx| {
+        store.update_workspace(ws_a.clone(), cx).expect("save ws A");
+        store.update_workspace(ws_b.clone(), cx).expect("save ws B");
+        store.select_workspace(&ws_a.id, cx);
+    });
+
+    let created_in_b = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws_b.id.clone()),
+                None,
+                Some("Inactive WS Chat".to_string()),
+                cx,
+            )
+            .expect("create chat in non-active workspace B")
+    });
+
+    assert_eq!(
+        created_in_b.provider_id, provider_b,
+        "non-active workspace + must inherit target workspace's default provider"
+    );
+
+    // 3. Shortcut recording intercepts already-bound global hotkeys without firing them.
+    let initial_sidebar_open = store.read_with(visual_cx, |s, _| s.sidebar_open());
+
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    visual_cx.run_until_parked();
+
+    let settings_dialog = view.read_with(visual_cx, |v, _| v.settings_dialog().clone());
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Shortcuts, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let record_btn = visual_cx
+        .debug_bounds("shortcut-record:nav.quickSearch")
+        .expect("shortcut record trigger");
+
+    visual_cx.simulate_click(record_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let toggle_sidebar_keystroke = visual_cx.update(|_window, cx| {
+        if cx.platform_info().os == OperatingSystem::Mac {
+            "cmd-b"
+        } else {
+            "ctrl-b"
+        }
+    });
+
+    visual_cx.simulate_keystrokes(toggle_sidebar_keystroke);
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.sidebar_open()),
+        initial_sidebar_open,
+        "pressing global ToggleSidebar shortcut during recording must not toggle sidebar"
+    );
+
+    let recorded_quick_search = store.read_with(visual_cx, |s, _| {
+        s.preferences()
+            .keybindings
+            .get(ACTION_NAV_QUICK_SEARCH)
+            .cloned()
+            .flatten()
+    });
+
+    assert_eq!(
+        recorded_quick_search.as_deref(),
+        Some("secondary-b"),
+        "already-bound global shortcut must be captured as the recorded binding"
     );
 }

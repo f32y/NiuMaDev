@@ -17,8 +17,8 @@ use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
     DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
     LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId,
-    ThemePreference, clamp_chat_font_size, normalize_font_family_preference,
-    normalize_status_bar_items,
+    ThemeContrastPreference, ThemePreference, clamp_chat_font_size,
+    normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
     CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
@@ -434,6 +434,8 @@ impl AppStore {
         let default_ui_font_family = resolve_default_ui_font_family(&installed_fonts);
         let default_mono_font_family = resolve_default_mono_font_family(&installed_fonts);
 
+        let initial_contrast = contrast_from_preference(preferences.theme_contrast);
+
         let store = Self {
             bridge,
             workspaces,
@@ -458,7 +460,7 @@ impl AppStore {
             mcp_servers,
             repo_script_trusts,
             system_appearance,
-            contrast: ThemeContrast::Default,
+            contrast: initial_contrast,
             default_ui_font_family,
             default_mono_font_family,
             runtime_ready: false,
@@ -617,8 +619,14 @@ impl AppStore {
     }
 
     pub fn default_provider(&self) -> Option<&ProviderConfig> {
-        let preferred_id = self
-            .active_workspace()
+        self.default_provider_for_workspace(self.active_workspace())
+    }
+
+    pub fn default_provider_for_workspace(
+        &self,
+        workspace: Option<&WorkspaceConfig>,
+    ) -> Option<&ProviderConfig> {
+        let preferred_id = workspace
             .and_then(|ws| ws.default_provider_id.as_ref())
             .unwrap_or(&self.preferences.default_provider_id);
 
@@ -1155,7 +1163,7 @@ impl AppStore {
         let provider = provider_id
             .as_ref()
             .and_then(|id| self.provider_by_id(id))
-            .or_else(|| self.default_provider())
+            .or_else(|| self.default_provider_for_workspace(Some(&workspace)))
             .cloned()
             .context("no provider configured")?;
 
@@ -1621,7 +1629,15 @@ impl AppStore {
             return;
         }
 
+        let pref = contrast_to_preference(contrast);
+
         self.contrast = contrast;
+        self.preferences.theme_contrast = pref;
+
+        self.persist_preferences(AppPreferencesPatch {
+            theme_contrast: Some(pref),
+            ..AppPreferencesPatch::default()
+        });
 
         self.apply_theme(cx);
         self.notify_if_visible(cx);
@@ -2674,5 +2690,19 @@ pub fn text_rendering_mode_for_antialiasing(mode: FontAntialiasing) -> TextRende
         FontAntialiasing::Subpixel => TextRenderingMode::Subpixel,
         FontAntialiasing::Grayscale => TextRenderingMode::Grayscale,
         FontAntialiasing::Off => TextRenderingMode::Aliased,
+    }
+}
+
+fn contrast_from_preference(pref: ThemeContrastPreference) -> ThemeContrast {
+    match pref {
+        ThemeContrastPreference::Default => ThemeContrast::Default,
+        ThemeContrastPreference::Strong => ThemeContrast::Strong,
+    }
+}
+
+fn contrast_to_preference(contrast: ThemeContrast) -> ThemeContrastPreference {
+    match contrast {
+        ThemeContrast::Default => ThemeContrastPreference::Default,
+        ThemeContrast::Strong => ThemeContrastPreference::Strong,
     }
 }

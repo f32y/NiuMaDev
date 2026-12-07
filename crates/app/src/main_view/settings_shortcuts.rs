@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use nmt_protocol::state::SendShortcut;
@@ -61,13 +61,29 @@ impl ShortcutsSettingsPanel {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
+        // Intercept keystrokes before GPUI's keymap runs so recording an already-bound global
+        // shortcut captures the combo instead of triggering the bound action.
+        let weak_panel = cx.weak_entity();
+
+        let keystroke_sub = cx.intercept_keystrokes(move |event, _window, cx| {
+            let handled = weak_panel
+                .update(cx, |panel, cx| {
+                    panel.handle_recorded_keystroke(&event.keystroke, cx)
+                })
+                .unwrap_or(false);
+
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
         Self {
             store,
             search_input,
             recorder_focus: cx.focus_handle(),
             filter: ShortcutFilter::All,
             recording_action: None,
-            _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub],
+            _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub, keystroke_sub],
         }
     }
 
@@ -109,31 +125,24 @@ impl ShortcutsSettingsPanel {
         cx.notify();
     }
 
-    fn handle_recorder_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_recorded_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let Some(action_id) = self.recording_action else {
-            return;
+            return false;
         };
 
-        cx.stop_propagation();
+        let key = keystroke.key.as_str();
 
-        let key = event.keystroke.key.as_str();
-
-        let no_mods = !event.keystroke.modifiers.platform
-            && !event.keystroke.modifiers.control
-            && !event.keystroke.modifiers.alt
-            && !event.keystroke.modifiers.shift;
+        let no_mods = !keystroke.modifiers.platform
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift;
 
         if key == "escape" && no_mods {
             self.recording_action = None;
 
             cx.notify();
 
-            return;
+            return true;
         }
 
         if matches!(key, "backspace" | "delete") && no_mods {
@@ -145,12 +154,12 @@ impl ShortcutsSettingsPanel {
 
             cx.notify();
 
-            return;
+            return true;
         }
 
         let os = cx.platform_info().os;
 
-        if let Some(spec) = keystroke_to_shortcut_spec(&event.keystroke, os) {
+        if let Some(spec) = keystroke_to_shortcut_spec(keystroke, os) {
             self.recording_action = None;
 
             self.store.update(cx, |store, cx| {
@@ -158,6 +167,19 @@ impl ShortcutsSettingsPanel {
             });
 
             cx.notify();
+        }
+
+        true
+    }
+
+    fn handle_recorder_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.handle_recorded_keystroke(&event.keystroke, cx) {
+            cx.stop_propagation();
         }
     }
 }

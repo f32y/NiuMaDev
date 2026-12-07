@@ -186,6 +186,14 @@ impl FrameRateLimit {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum ThemeContrastPreference {
+    #[default]
+    Default,
+    Strong,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ChatWidthPreference {
     #[default]
     Comfortable,
@@ -451,6 +459,8 @@ pub fn normalize_font_family_preference(raw: Option<&str>) -> Option<String> {
 pub struct AppPreferences {
     pub locale: LocalePreference,
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub theme_contrast: ThemeContrastPreference,
     pub light_theme_id: ThemeId,
     pub dark_theme_id: ThemeId,
     pub accent_color: Option<String>,
@@ -509,6 +519,7 @@ pub fn create_default_preferences() -> AppPreferences {
     AppPreferences {
         locale: LocalePreference::System,
         theme: ThemePreference::Light,
+        theme_contrast: ThemeContrastPreference::Default,
         light_theme_id: ThemeId::from(DEFAULT_THEME_ID),
         dark_theme_id: ThemeId::from(DEFAULT_THEME_ID),
         accent_color: None,
@@ -569,6 +580,8 @@ pub struct AppPreferencesPatch {
     pub locale: Option<LocalePreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemePreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_contrast: Option<ThemeContrastPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light_theme_id: Option<ThemeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -695,6 +708,10 @@ impl AppPreferences {
 
         if let Some(theme) = patch.theme {
             self.theme = theme;
+        }
+
+        if let Some(theme_contrast) = patch.theme_contrast {
+            self.theme_contrast = theme_contrast;
         }
 
         if let Some(light_theme_id) = patch.light_theme_id {
