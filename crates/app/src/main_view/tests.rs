@@ -78,6 +78,8 @@ use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
 };
+#[cfg(target_os = "windows")]
+use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
 
 fn init_test_app(cx: &mut TestAppContext) {
     cx.background_executor.allow_parking();
@@ -9410,4 +9412,51 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
         .expect("diagnostics snapshot after prune");
 
     assert_eq!(diag_after.blobs.count, 0);
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (_view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let viewport = visual_cx.update(|window, _cx| window.viewport_size());
+
+    let strip = visual_cx
+        .debug_bounds("topbar-window-controls")
+        .expect("Windows caption strip bounds");
+
+    let min_bounds = visual_cx
+        .debug_bounds("window-control-minimize")
+        .expect("Windows minimize button bounds");
+
+    let max_bounds = visual_cx
+        .debug_bounds("window-control-maximize")
+        .expect("Windows maximize button bounds");
+
+    let close_bounds = visual_cx
+        .debug_bounds("window-control-close")
+        .expect("Windows close button bounds");
+
+    assert_eq!(min_bounds.size.width, px(WINDOWS_CAPTION_BUTTON_WIDTH));
+    assert_eq!(max_bounds.size.width, px(WINDOWS_CAPTION_BUTTON_WIDTH));
+    assert_eq!(close_bounds.size.width, px(WINDOWS_CAPTION_BUTTON_WIDTH));
+    assert_eq!(strip.size.height, px(TITLEBAR_HEIGHT));
+    assert_eq!(min_bounds.size.height, px(TITLEBAR_HEIGHT));
+    assert_eq!(close_bounds.size.height, px(TITLEBAR_HEIGHT));
+    assert!(min_bounds.origin.x < max_bounds.origin.x);
+    assert!(max_bounds.origin.x < close_bounds.origin.x);
+    assert!(
+        (close_bounds.right() - viewport.width).abs() <= px(1.0),
+        "close button should sit flush against the window right edge"
+    );
+    assert_eq!(close_bounds.origin.y, px(0.0));
 }

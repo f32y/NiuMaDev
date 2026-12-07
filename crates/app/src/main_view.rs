@@ -426,7 +426,7 @@ impl MainView {
         let overlays = cx.new(ShellOverlayState::new);
         let layout_slice = store.read(cx).shell_layout_slice();
 
-        let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), cx));
+        let topbar = cx.new(|cx| TopbarView::new(store.clone(), overlays.clone(), window, cx));
         let sidebar = cx.new(|cx| SidebarView::new(store.clone(), overlays.clone(), cx));
 
         let workspace_view =

@@ -13,6 +13,8 @@ use gpui::{
     Pixels, Point, Render, SharedString, SpringAnimation, SpringPlayback,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
+#[cfg(target_os = "windows")]
+use gpui::{Hsla, Rgba, svg};
 use nmt_protocol::id::ChatId;
 use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
@@ -30,6 +32,8 @@ use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     shortcut_display_label,
 };
+#[cfg(target_os = "windows")]
+use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
 use crate::window::{MACOS_TITLEBAR_LEFT_INSET, TITLEBAR_HEIGHT};
 
 pub(crate) struct TopbarView {
@@ -40,14 +44,24 @@ pub(crate) struct TopbarView {
     rename_input: Entity<TextInputView>,
     more_menu: AnimatedPresence<Point<Pixels>>,
     animate_left_zone: bool,
+    #[cfg(target_os = "windows")]
+    is_maximized: bool,
+    #[cfg(target_os = "windows")]
+    is_fullscreen: bool,
+    #[cfg(target_os = "windows")]
+    is_window_active: bool,
+    #[cfg(target_os = "windows")]
+    windows_caption_font: Option<&'static str>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TopbarView {
+    #[allow(unused_variables)]
     pub fn new(
         store: Entity<AppStore>,
         overlays: Entity<ShellOverlayState>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let last_slice = store.read(cx).topbar_slice(cx);
@@ -95,6 +109,50 @@ impl TopbarView {
             }
         });
 
+        let mut subscriptions = vec![store_sub, theme_sub, locale_sub, rename_sub];
+
+        #[cfg(target_os = "windows")]
+        let (is_maximized, is_fullscreen, is_window_active, windows_caption_font) = {
+            let is_maximized = window.is_maximized();
+            let is_fullscreen = window.is_fullscreen();
+            let is_window_active = window.is_window_active();
+            let windows_caption_font = resolve_windows_caption_font(cx);
+
+            // TopbarView sits inside a cached PaneSlot, so notify only when caption chrome
+            // state flips to avoid unnecessary redraws during resize or streaming.
+            let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+                let next_maximized = window.is_maximized();
+                let next_fullscreen = window.is_fullscreen();
+
+                if this.is_maximized != next_maximized || this.is_fullscreen != next_fullscreen {
+                    this.is_maximized = next_maximized;
+                    this.is_fullscreen = next_fullscreen;
+
+                    cx.notify();
+                }
+            });
+
+            let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+                let next_active = window.is_window_active();
+
+                if this.is_window_active != next_active {
+                    this.is_window_active = next_active;
+
+                    cx.notify();
+                }
+            });
+
+            subscriptions.push(bounds_sub);
+            subscriptions.push(activation_sub);
+
+            (
+                is_maximized,
+                is_fullscreen,
+                is_window_active,
+                windows_caption_font,
+            )
+        };
+
         Self {
             store,
             overlays,
@@ -103,8 +161,16 @@ impl TopbarView {
             rename_input,
             more_menu: AnimatedPresence::closed(),
             animate_left_zone: false,
+            #[cfg(target_os = "windows")]
+            is_maximized,
+            #[cfg(target_os = "windows")]
+            is_fullscreen,
+            #[cfg(target_os = "windows")]
+            is_window_active,
+            #[cfg(target_os = "windows")]
+            windows_caption_font,
             render_count: Cell::new(0),
-            _subscriptions: vec![store_sub, theme_sub, locale_sub, rename_sub],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -330,12 +396,19 @@ impl TopbarView {
 }
 
 impl Render for TopbarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(unused_variables)]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
         let theme = cx.theme();
         let slice = self.last_slice.clone();
         let is_dark = theme.is_dark();
+
+        #[cfg(target_os = "windows")]
+        let show_windows_controls = !window.is_fullscreen();
+
+        #[cfg(not(target_os = "windows"))]
+        let show_windows_controls = false;
 
         let left_inset = if cfg!(target_os = "macos") {
             px(MACOS_TITLEBAR_LEFT_INSET + 6.0)
@@ -383,64 +456,72 @@ impl Render for TopbarView {
             .pr(px(8.0))
             .flex()
             .items_center()
-            .gap(px(2.0))
             .child(
-                IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .tooltip(tooltip_for_action(
-                        tr!(cx, "nav.toggle_sidebar"),
-                        ACTION_NAV_TOGGLE_SIDEBAR,
-                        cx,
-                    ))
-                    .on_click(move |_event, _window, cx| {
-                        store_sidebar.update(cx, |store, cx| {
-                            store.toggle_sidebar(cx);
-                        });
-                    }),
-            )
-            .child(
-                IconButton::new("topbar-nav-back", IconName::ArrowLeft)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .disabled(!slice.can_go_back)
-                    .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK, cx))
-                    .on_click(move |_event, _window, cx| {
-                        store_back.update(cx, |store, cx| {
-                            store.go_back(cx);
-                        });
-                    }),
-            )
-            .child(
-                IconButton::new("topbar-nav-forward", IconName::ArrowRight)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .disabled(!slice.can_go_forward)
-                    .tooltip(tooltip_for_action(
-                        tr!(cx, "nav.forward"),
-                        ACTION_NAV_FORWARD,
-                        cx,
-                    ))
-                    .on_click(move |_event, _window, cx| {
-                        store_forward.update(cx, |store, cx| {
-                            store.go_forward(cx);
-                        });
-                    }),
-            )
-            .child(
-                IconButton::new("topbar-quick-search", IconName::Search)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .tooltip(tooltip_for_action(
-                        tr!(cx, "nav.quick_search"),
-                        ACTION_NAV_QUICK_SEARCH,
-                        cx,
-                    ))
-                    .on_click(move |_event, _window, cx| {
-                        overlays_search.update(cx, |overlays, cx| {
-                            overlays.open_quick_search(cx);
-                        });
-                    }),
+                // Stop left mouse-down propagation on toolbar clusters so Windows HTCAPTION
+                // dragging does not swallow button clicks inside the drag region.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        IconButton::new("topbar-toggle-sidebar", IconName::PanelLeft)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.toggle_sidebar"),
+                                ACTION_NAV_TOGGLE_SIDEBAR,
+                                cx,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                store_sidebar.update(cx, |store, cx| {
+                                    store.toggle_sidebar(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-back", IconName::ArrowLeft)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!slice.can_go_back)
+                            .tooltip(tooltip_for_action(tr!(cx, "nav.back"), ACTION_NAV_BACK, cx))
+                            .on_click(move |_event, _window, cx| {
+                                store_back.update(cx, |store, cx| {
+                                    store.go_back(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-nav-forward", IconName::ArrowRight)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .disabled(!slice.can_go_forward)
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.forward"),
+                                ACTION_NAV_FORWARD,
+                                cx,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                store_forward.update(cx, |store, cx| {
+                                    store.go_forward(cx);
+                                });
+                            }),
+                    )
+                    .child(
+                        IconButton::new("topbar-quick-search", IconName::Search)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_for_action(
+                                tr!(cx, "nav.quick_search"),
+                                ACTION_NAV_QUICK_SEARCH,
+                                cx,
+                            ))
+                            .on_click(move |_event, _window, cx| {
+                                overlays_search.update(cx, |overlays, cx| {
+                                    overlays.open_quick_search(cx);
+                                });
+                            }),
+                    ),
             )
             .with_spring(
                 "topbar-left-zone-spring",
@@ -450,6 +531,12 @@ impl Render for TopbarView {
                     .playback(left_zone_playback),
                 |zone, current_width: Pixels| zone.w(current_width.max(px(0.0))),
             );
+
+        let middle_right_padding = if show_windows_controls {
+            px(8.0)
+        } else {
+            px(12.0)
+        };
 
         let mut root = div()
             .flex()
@@ -467,7 +554,7 @@ impl Render for TopbarView {
                     .justify_between()
                     .gap(px(12.0))
                     .pl(px(8.0))
-                    .pr(px(12.0))
+                    .pr(middle_right_padding)
                     .child(breadcrumb)
                     .child(
                         div()
@@ -475,6 +562,7 @@ impl Render for TopbarView {
                             .items_center()
                             .gap(px(4.0))
                             .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Button::new("topbar-toggle-locale", locale_label)
                                     .size(UiSize::Xs)
@@ -531,6 +619,11 @@ impl Render for TopbarView {
                             ),
                     ),
             );
+
+        #[cfg(target_os = "windows")]
+        if show_windows_controls {
+            root = root.child(self.render_windows_controls(window, cx));
+        }
 
         if let Some((&position, is_open)) = self.more_menu.current() {
             let store_gallery = self.store.clone();
@@ -665,6 +758,7 @@ impl TopbarView {
                         .cursor_pointer()
                         .text_color(theme.fg_muted)
                         .hover(move |style| style.text_color(fg_primary))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_event, _window, cx| {
                             store_home.update(cx, |store, cx| {
                                 store.set_surface(ActiveSurface::Workspace, cx);
@@ -709,6 +803,7 @@ impl TopbarView {
                     FontWeight::MEDIUM
                 })
                 .hover(move |style| style.text_color(fg_primary))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_event, _window, cx| {
                     if let Some(id) = &ws_id {
                         store_ws.update(cx, |store, cx| {
@@ -736,6 +831,7 @@ impl TopbarView {
             return container.child(
                 div()
                     .w(px(260.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
@@ -778,6 +874,201 @@ impl TopbarView {
                 .child(chat_title),
         )
     }
+
+    #[cfg(target_os = "windows")]
+    fn render_windows_controls(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let maximize_kind = if window.is_maximized() {
+            WindowsCaptionButtonKind::Restore
+        } else {
+            WindowsCaptionButtonKind::Maximize
+        };
+
+        let mut strip = div()
+            .id("topbar-window-controls")
+            .debug_selector(|| "topbar-window-controls".to_string())
+            .flex()
+            .items_stretch()
+            .flex_shrink_0()
+            .h_full();
+
+        if let Some(font_family) = self.windows_caption_font {
+            strip = strip.font_family(font_family);
+        }
+
+        strip
+            .child(self.render_windows_caption_button(
+                WindowsCaptionButtonKind::Minimize,
+                window,
+                cx,
+            ))
+            .child(self.render_windows_caption_button(maximize_kind, window, cx))
+            .child(self.render_windows_caption_button(WindowsCaptionButtonKind::Close, window, cx))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn render_windows_caption_button(
+        &self,
+        kind: WindowsCaptionButtonKind,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+
+        let enabled = match kind {
+            WindowsCaptionButtonKind::Minimize => window.is_minimizable(),
+            WindowsCaptionButtonKind::Maximize | WindowsCaptionButtonKind::Restore => {
+                window.is_resizable()
+            }
+            WindowsCaptionButtonKind::Close => true,
+        };
+
+        let base_fg = if !enabled {
+            theme.fg_muted.opacity(0.45)
+        } else if self.is_window_active {
+            theme.fg_secondary
+        } else {
+            theme.fg_muted
+        };
+
+        let (hover_bg, hover_fg, active_bg, active_fg) = match kind {
+            WindowsCaptionButtonKind::Close => {
+                let close_red: Hsla = Rgba {
+                    r: 232.0 / 255.0,
+                    g: 17.0 / 255.0,
+                    b: 35.0 / 255.0,
+                    a: 1.0,
+                }
+                .into();
+
+                (
+                    close_red,
+                    gpui::white(),
+                    close_red.opacity(0.85),
+                    gpui::white().opacity(0.9),
+                )
+            }
+            _ => (
+                theme.bg_control_hover,
+                theme.fg_primary,
+                theme.bg_control_active,
+                theme.fg_primary,
+            ),
+        };
+
+        let group_name = kind.id();
+
+        // Occlude the parent Drag hitbox so WM_NCHITTEST resolves HTMINBUTTON, HTMAXBUTTON
+        // (including Windows 11 Snap Layouts), and HTCLOSE directly.
+        let mut button = div()
+            .id(kind.id())
+            .group(group_name)
+            .debug_selector(move || kind.debug_selector().to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .w(px(WINDOWS_CAPTION_BUTTON_WIDTH))
+            .h_full()
+            .text_size(px(10.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(base_fg)
+            .window_control_area(kind.control_area());
+
+        if enabled {
+            button = button
+                .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+                .active(move |style| style.bg(active_bg).text_color(active_fg));
+        }
+
+        if self.windows_caption_font.is_some() {
+            button.child(kind.fluent_glyph())
+        } else {
+            let mut icon = svg()
+                .path(kind.fallback_icon().path())
+                .size(px(12.0))
+                .flex_shrink_0()
+                .text_color(base_fg);
+
+            if enabled {
+                icon = icon.group_hover(group_name, move |style| style.text_color(hover_fg));
+            }
+
+            button.child(icon)
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+const WINDOWS_CAPTION_FONT_CANDIDATES: &[&str] = &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+enum WindowsCaptionButtonKind {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsCaptionButtonKind {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Minimize => "topbar-window-minimize",
+            Self::Maximize => "topbar-window-maximize",
+            Self::Restore => "topbar-window-restore",
+            Self::Close => "topbar-window-close",
+        }
+    }
+
+    fn debug_selector(self) -> &'static str {
+        match self {
+            Self::Minimize => "window-control-minimize",
+            Self::Maximize => "window-control-maximize",
+            Self::Restore => "window-control-restore",
+            Self::Close => "window-control-close",
+        }
+    }
+
+    fn control_area(self) -> WindowControlArea {
+        match self {
+            Self::Minimize => WindowControlArea::Min,
+            Self::Maximize | Self::Restore => WindowControlArea::Max,
+            Self::Close => WindowControlArea::Close,
+        }
+    }
+
+    fn fluent_glyph(self) -> &'static str {
+        match self {
+            Self::Minimize => "\u{e921}",
+            Self::Maximize => "\u{e922}",
+            Self::Restore => "\u{e923}",
+            Self::Close => "\u{e8bb}",
+        }
+    }
+
+    fn fallback_icon(self) -> IconName {
+        match self {
+            Self::Minimize => IconName::Minus,
+            Self::Maximize => IconName::Square,
+            Self::Restore => IconName::Copy,
+            Self::Close => IconName::X,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_caption_font(cx: &App) -> Option<&'static str> {
+    let available = cx.text_system().all_font_names();
+
+    WINDOWS_CAPTION_FONT_CANDIDATES
+        .iter()
+        .copied()
+        .find(|candidate| {
+            available
+                .iter()
+                .any(|installed| installed.eq_ignore_ascii_case(candidate))
+        })
 }
 
 fn resolve_export_directory(workspace_root: Option<&str>, cwd: Option<&str>) -> PathBuf {

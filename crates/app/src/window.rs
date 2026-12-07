@@ -19,6 +19,7 @@ pub const TITLEBAR_HEIGHT: f32 = 44.0;
 pub const MACOS_TRAFFIC_LIGHT_X: f32 = 14.0;
 pub const MACOS_TRAFFIC_LIGHT_Y: f32 = 15.0;
 pub const MACOS_TITLEBAR_LEFT_INSET: f32 = 78.0;
+pub const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
 /// Builds the platform window options matching the desktop layout geometry.
 pub fn main_window_options(cx: &App) -> WindowOptions {
