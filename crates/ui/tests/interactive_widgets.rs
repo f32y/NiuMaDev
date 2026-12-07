@@ -1392,3 +1392,93 @@ fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion
         "reduce_motion close must unmount immediately"
     );
 }
+
+struct InlineInputTestView {
+    input: Entity<TextInputView>,
+}
+
+impl Render for InlineInputTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().flex().items_center().w(px(360.0)).h(px(44.0)).child(
+            div()
+                .debug_selector(|| "inline-input-slot".to_string())
+                .min_w_0()
+                .max_w_full()
+                .child(self.input.clone()),
+        )
+    }
+}
+
+#[gpui::test]
+fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
+    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let input = cx.new(|cx| TextInputView::new(cx).inline().value("Hi"));
+    let input_for_view = input.clone();
+
+    let window = cx.open_window(size(px(420.0), px(80.0)), |_window, _cx| {
+        InlineInputTestView {
+            input: input_for_view,
+        }
+    });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    let short_bounds = visual_cx
+        .debug_bounds("inline-input-slot")
+        .expect("inline input bounds for short text");
+
+    assert_eq!(short_bounds.size.height, px(26.0));
+    assert!(
+        short_bounds.size.width < px(140.0),
+        "short inline input should hug its text width, got {:?}",
+        short_bounds.size.width
+    );
+
+    input.update_in(&mut visual_cx, |view, window, cx| {
+        view.set_text("Windows UI Display Issues", window, cx);
+        view.select_all_text(window, cx);
+
+        assert_eq!(view.selected_text(), Some("Windows UI Display Issues"));
+    });
+
+    visual_cx.run_until_parked();
+
+    let medium_bounds = visual_cx
+        .debug_bounds("inline-input-slot")
+        .expect("inline input bounds for medium text");
+
+    assert!(
+        medium_bounds.size.width > short_bounds.size.width && medium_bounds.size.width < px(360.0),
+        "inline input should grow to fit medium text without filling parent: short={:?}, medium={:?}",
+        short_bounds.size.width,
+        medium_bounds.size.width
+    );
+
+    input.update_in(&mut visual_cx, |view, window, cx| {
+        view.replace_text_in_range(None, "Updated Title", window, cx);
+
+        assert_eq!(view.text(), "Updated Title");
+        assert_eq!(view.selected_text(), None);
+
+        view.set_text(
+            "A very long conversation title that exceeds the parent container width by far",
+            window,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let long_bounds = visual_cx
+        .debug_bounds("inline-input-slot")
+        .expect("inline input bounds for long text");
+
+    assert!(
+        long_bounds.size.width <= px(360.0),
+        "long inline input must clamp to parent width, got {:?}",
+        long_bounds.size.width
+    );
+}

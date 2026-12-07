@@ -742,6 +742,11 @@ impl MainView {
     }
 
     #[cfg(test)]
+    pub(crate) fn topbar(&self) -> &Entity<TopbarView> {
+        &self.topbar
+    }
+
+    #[cfg(test)]
     pub(crate) fn topbar_render_count(&self, cx: &App) -> usize {
         self.topbar.read(cx).render_count()
     }

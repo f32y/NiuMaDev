@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    DisplayId, Focusable, Keystroke, Modifiers, MouseButton, OperatingSystem, TestAppContext,
-    VisualTestContext, WindowAppearance, WindowVisibility, point, px,
+    DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, OperatingSystem, TestAppContext, VisualTestContext, WindowAppearance,
+    WindowVisibility, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{
@@ -9583,4 +9584,232 @@ async fn windows_topbar_renders_flush_right_window_control_buttons(cx: &mut Test
         "close button should sit flush against the window right edge"
     );
     assert_eq!(close_bounds.origin.y, px(0.0));
+}
+
+#[gpui::test]
+async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outside_click(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, topbar) = view.read_with(visual_cx, |v, _| (v.store().clone(), v.topbar().clone()));
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumaterm-repo".to_string(),
+                Some("NiumaTerm".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(
+                Some(ws.id),
+                None,
+                Some("Windows UI Display Issues".to_string()),
+                cx,
+            )
+            .expect("create named chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let title_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-title")
+        .expect("breadcrumb chat title bounds");
+
+    let title_text_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-title-text")
+        .expect("breadcrumb chat title text bounds");
+
+    visual_cx.simulate_event(MouseDownEvent {
+        position: title_bounds.center(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        position: title_bounds.center(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    let rename_input = topbar.read_with(visual_cx, |bar, _| {
+        assert!(bar.is_renaming(), "double-click should enter inline rename");
+
+        bar.rename_input().clone()
+    });
+
+    assert!(visual_cx.debug_bounds("breadcrumb-chat-title").is_none());
+
+    let rename_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-rename")
+        .expect("inline rename container bounds");
+
+    let rename_text_bounds = visual_cx
+        .debug_bounds("text-input-inline-slot")
+        .expect("inline rename text slot bounds");
+
+    assert_eq!(rename_bounds.size.height, px(26.0));
+    assert_eq!(title_bounds.size.height, px(26.0));
+    assert_eq!(
+        rename_bounds.origin, title_bounds.origin,
+        "inline rename chip origin must match display chip origin"
+    );
+    assert_eq!(
+        rename_text_bounds.origin, title_text_bounds.origin,
+        "entering inline rename must not shift title text horizontally or vertically"
+    );
+    assert_eq!(
+        rename_text_bounds.size.height, title_text_bounds.size.height,
+        "inline rename line height must match display title line height"
+    );
+    assert!(
+        rename_bounds.size.width < px(260.0),
+        "inline rename should hug the title instead of expanding to a wide pill, got {:?}",
+        rename_bounds.size.width
+    );
+
+    rename_input.update_in(visual_cx, |input, window, cx| {
+        assert_eq!(input.text(), "Windows UI Display Issues");
+        assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
+        assert!(input.focus_handle(cx).is_focused(window));
+
+        input.replace_text_in_range(None, "Unsaved Draft Title", window, cx);
+
+        assert_eq!(input.text(), "Unsaved Draft Title");
+    });
+
+    visual_cx.run_until_parked();
+
+    // Clicking inside the rename input keeps editing active.
+    let updated_rename_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-rename")
+        .expect("rename bounds after typing");
+
+    visual_cx.simulate_click(updated_rename_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        topbar.read_with(visual_cx, |bar, _| bar.is_renaming()),
+        "clicking inside the inline rename input must keep rename mode active"
+    );
+
+    // Clicking outside the rename input cancels editing and preserves the previous title.
+    let outside_point = point(
+        updated_rename_bounds.center().x,
+        updated_rename_bounds.bottom() + px(120.0),
+    );
+
+    visual_cx.simulate_click(outside_point, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        !topbar.read_with(visual_cx, |bar, _| bar.is_renaming()),
+        "clicking outside the inline rename input must cancel rename mode"
+    );
+    assert!(visual_cx.debug_bounds("breadcrumb-chat-rename").is_none());
+    assert!(visual_cx.debug_bounds("breadcrumb-chat-title").is_some());
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.active_chat().map(|entry| entry.title.clone())
+        }),
+        Some("Windows UI Display Issues".to_string())
+    );
+
+    // Entering rename via the overflow menu also pre-fills and selects the existing title,
+    // and pressing Enter commits the updated title.
+    let more_trigger = visual_cx
+        .debug_bounds("topbar-more-menu-trigger")
+        .expect("more menu trigger bounds");
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rename_menu_item = visual_cx
+        .debug_bounds("topbar-rename-chat")
+        .expect("rename menu item bounds");
+
+    visual_cx.simulate_click(rename_menu_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
+
+    rename_input.update_in(visual_cx, |input, window, cx| {
+        assert_eq!(input.text(), "Windows UI Display Issues");
+        assert_eq!(input.selected_text(), Some("Windows UI Display Issues"));
+
+        input.replace_text_in_range(None, "Committed Breadcrumb Title", window, cx);
+    });
+
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|entry| entry.chat_id == chat.chat_id)
+                .map(|entry| entry.title.clone())
+        }),
+        Some("Committed Breadcrumb Title".to_string())
+    );
+
+    // Default-titled chats must also keep and select the displayed fallback title on rename.
+    let ws_id = chat.workspace_id.clone();
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws_id), None, None, cx)
+            .expect("create default-titled chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let default_title_bounds = visual_cx
+        .debug_bounds("breadcrumb-chat-title")
+        .expect("default breadcrumb chat title bounds");
+
+    visual_cx.simulate_event(MouseDownEvent {
+        position: default_title_bounds.center(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+
+    visual_cx.simulate_event(MouseUpEvent {
+        position: default_title_bounds.center(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+
+    visual_cx.run_until_parked();
+
+    rename_input.read_with(visual_cx, |input, _| {
+        assert_eq!(input.text(), "New Chat");
+        assert_eq!(input.selected_text(), Some("New Chat"));
+    });
+
+    visual_cx.simulate_keystrokes("escape");
+    visual_cx.run_until_parked();
+
+    assert!(!topbar.read_with(visual_cx, |bar, _| bar.is_renaming()));
 }

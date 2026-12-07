@@ -2,12 +2,12 @@ use std::ops::Range;
 use std::panic::Location;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine,
-    SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection, Window, div, fill, point, px,
-    relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    FontWeight, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels,
+    Point, Render, ShapedLine, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection,
+    Window, div, fill, point, px, relative, size,
 };
 
 use crate::assets::IconName;
@@ -28,6 +28,7 @@ pub struct TextInputView {
     suffix: Option<SharedString>,
     height: Pixels,
     search_style: bool,
+    inline_style: bool,
     pill: bool,
     masked: bool,
     disabled: bool,
@@ -54,6 +55,7 @@ impl TextInputView {
             suffix: None,
             height: px(32.0),
             search_style: false,
+            inline_style: false,
             pill: true,
             masked: false,
             disabled: false,
@@ -88,7 +90,18 @@ impl TextInputView {
 
     pub fn search(mut self) -> Self {
         self.search_style = true;
+        self.inline_style = false;
         self.pill = true;
+
+        self
+    }
+
+    /// Configures a borderless, compact inline edit presentation that sizes to its text content.
+    pub fn inline(mut self) -> Self {
+        self.inline_style = true;
+        self.search_style = false;
+        self.pill = false;
+        self.height = px(26.0);
 
         self
     }
@@ -141,6 +154,17 @@ impl TextInputView {
 
     pub fn text(&self) -> &str {
         self.buffer.text()
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.buffer.selected_text()
+    }
+
+    pub fn select_all_text(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.buffer.select_all();
+        window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
     }
 
     pub fn set_value(&mut self, value: impl AsRef<str>, cx: &mut Context<Self>) {
@@ -629,10 +653,65 @@ impl Element for SingleLineTextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let line_height = window.line_height();
+
+        if self.input.read(cx).inline_style {
+            let input_entity = self.input.clone();
+            let text_style = window.text_style();
+            let font_size = text_style.font_size.to_pixels(window.rem_size());
+            let font = text_style.font();
+
+            // Measure content width so inline title edits hug short titles tightly while still
+            // clamping to the parent container's definite available width for horizontal scroll.
+            let layout_id = window.request_measured_layout(
+                Style::default(),
+                move |known_dimensions, available_space, window, cx| {
+                    let input = input_entity.read(cx);
+
+                    let display_text = if input.buffer.is_empty() {
+                        input.placeholder.clone()
+                    } else {
+                        input.display_content()
+                    };
+
+                    let run = TextRun {
+                        len: display_text.len(),
+                        font: font.clone(),
+                        color: cx.theme().fg_primary,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+
+                    let shaped =
+                        window
+                            .text_system()
+                            .shape_line(display_text, font_size, &[run], None);
+
+                    let natural_width = (shaped.width.ceil() + px(2.0)).max(px(48.0));
+
+                    let max_width = match available_space.width {
+                        AvailableSpace::Definite(limit) => limit.max(px(0.0)),
+                        _ => natural_width,
+                    };
+
+                    let width = known_dimensions
+                        .width
+                        .unwrap_or_else(|| natural_width.min(max_width));
+
+                    let height = known_dimensions.height.unwrap_or(line_height);
+
+                    size(width, height)
+                },
+            );
+
+            return (layout_id, ());
+        }
+
         let mut style = Style::default();
 
         style.size.width = relative(1.0).into();
-        style.size.height = window.line_height().into();
+        style.size.height = line_height.into();
 
         (window.request_layout(style, [], cx), ())
     }
@@ -802,7 +881,7 @@ impl Render for TextInputView {
         let is_focused = self.focus_handle.is_focused(window);
         let has_content = !self.buffer.is_empty();
 
-        let bg = if self.search_style {
+        let bg = if self.search_style || self.inline_style {
             theme.bg_control
         } else {
             theme.bg_panel
@@ -816,7 +895,9 @@ impl Render for TextInputView {
             theme.border_strong
         };
 
-        let horizontal_padding = if self.suffix.is_some() {
+        let horizontal_padding = if self.inline_style {
+            px(6.0)
+        } else if self.suffix.is_some() {
             px(9.0)
         } else {
             px(12.0)
@@ -832,12 +913,9 @@ impl Render for TextInputView {
             .flex()
             .items_center()
             .gap(inner_gap)
-            .w_full()
             .h(self.height)
             .px(horizontal_padding)
             .bg(bg)
-            .border_1()
-            .border_color(border)
             .text_size(px(13.0))
             .line_height(px(18.0))
             .key_context("NmtTextInput")
@@ -865,14 +943,24 @@ impl Render for TextInputView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move));
 
-        if self.pill {
-            container = container.rounded_full();
+        if self.inline_style {
+            container = container
+                .min_w_0()
+                .max_w_full()
+                .rounded(px(6.0))
+                .font_weight(FontWeight::MEDIUM);
         } else {
-            container = container.rounded(px(8.0));
-        }
+            container = container.w_full().border_1().border_color(border);
 
-        if is_focused {
-            container = container.shadow(theme.focus_ring());
+            if self.pill {
+                container = container.rounded_full();
+            } else {
+                container = container.rounded(px(8.0));
+            }
+
+            if is_focused {
+                container = container.shadow(theme.focus_ring());
+            }
         }
 
         if self.disabled {
@@ -887,13 +975,21 @@ impl Render for TextInputView {
             );
         }
 
-        container = container.child(
+        let text_slot = if self.inline_style {
+            div()
+                .debug_selector(|| "text-input-inline-slot".to_string())
+                .min_w_0()
+                .overflow_hidden()
+                .child(SingleLineTextElement { input: cx.entity() })
+        } else {
             div()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .child(SingleLineTextElement { input: cx.entity() }),
-        );
+                .child(SingleLineTextElement { input: cx.entity() })
+        };
+
+        container = container.child(text_slot);
 
         if let Some(suffix) = &self.suffix {
             container = container.child(

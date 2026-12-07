@@ -57,7 +57,6 @@ pub(crate) struct TopbarView {
 }
 
 impl TopbarView {
-    #[allow(unused_variables)]
     pub fn new(
         store: Entity<AppStore>,
         overlays: Entity<ShellOverlayState>,
@@ -66,8 +65,13 @@ impl TopbarView {
     ) -> Self {
         let last_slice = store.read(cx).topbar_slice(cx);
 
-        let rename_input =
-            cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "chat.title_placeholder")));
+        let rename_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .inline()
+                .placeholder(tr!(cx, "chat.title_placeholder"))
+        });
+
+        let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let next = store.read(cx).topbar_slice(cx);
@@ -101,15 +105,33 @@ impl TopbarView {
             cx.notify();
         });
 
-        let rename_sub = cx.subscribe(&rename_input, |this, input, event, cx| {
-            if matches!(event, TextInputEvent::Submit(_)) {
-                let value = input.read(cx).text().to_string();
+        let rename_sub = cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, input, event, window, cx| match event {
+                TextInputEvent::Submit(_) => {
+                    let value = input.read(cx).text().to_string();
 
-                this.commit_inline_rename(value, cx);
-            }
+                    this.commit_inline_rename(value, window, cx);
+                }
+                TextInputEvent::Escape => {
+                    this.cancel_inline_rename(window, cx);
+                }
+                TextInputEvent::Changed(_) => {}
+            },
+        );
+
+        let rename_blur_sub = cx.on_blur(&rename_focus, window, |this, window, cx| {
+            this.cancel_inline_rename(window, cx);
         });
 
-        let mut subscriptions = vec![store_sub, theme_sub, locale_sub, rename_sub];
+        let mut subscriptions = vec![
+            store_sub,
+            theme_sub,
+            locale_sub,
+            rename_sub,
+            rename_blur_sub,
+        ];
 
         #[cfg(target_os = "windows")]
         let (is_maximized, is_fullscreen, is_window_active, windows_caption_font) = {
@@ -179,6 +201,16 @@ impl TopbarView {
         self.render_count.get()
     }
 
+    #[cfg(test)]
+    pub(crate) fn rename_input(&self) -> &Entity<TextInputView> {
+        &self.rename_input
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_renaming(&self) -> bool {
+        self.rename_chat_id.is_some()
+    }
+
     fn begin_inline_rename(
         &mut self,
         chat_id: ChatId,
@@ -192,6 +224,7 @@ impl TopbarView {
 
         self.rename_input.update(cx, |input, cx| {
             input.set_text(title, window, cx);
+            input.select_all_text(window, cx);
 
             let handle = input.focus_handle(cx);
 
@@ -201,10 +234,19 @@ impl TopbarView {
         cx.notify();
     }
 
-    fn commit_inline_rename(&mut self, value: String, cx: &mut Context<Self>) {
+    fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat_id) = self.rename_chat_id.take() else {
             return;
         };
+
+        if self
+            .rename_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            window.blur(cx);
+        }
 
         let trimmed = value.trim().to_string();
 
@@ -228,8 +270,17 @@ impl TopbarView {
         cx.notify();
     }
 
-    fn cancel_inline_rename(&mut self, cx: &mut Context<Self>) {
+    fn cancel_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename_chat_id.take().is_some() {
+            if self
+                .rename_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                window.blur(cx);
+            }
+
             cx.notify();
         }
     }
@@ -664,12 +715,8 @@ impl Render for TopbarView {
 
                 let this_rename = cx.entity().clone();
 
-                let title_for_rename = slice
-                    .chat_title
-                    .as_deref()
-                    .map(str::trim)
-                    .unwrap_or("")
-                    .to_string();
+                let title_for_rename =
+                    display_chat_title(slice.chat_title.as_deref().unwrap_or(""), cx).to_string();
 
                 items.push(
                     ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
@@ -739,10 +786,12 @@ impl TopbarView {
 
         let mut container = div()
             .flex()
-            .items_center()
-            .gap(px(6.0))
+            .flex_1()
             .min_w_0()
-            .text_size(px(13.0));
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(13.0))
+            .line_height(px(18.0));
 
         if slice.active_surface != ActiveSurface::Workspace {
             let section_label = match slice.active_surface {
@@ -793,6 +842,7 @@ impl TopbarView {
         container = container.child(
             div()
                 .id("breadcrumb-workspace")
+                .flex_shrink_0()
                 .cursor_pointer()
                 .text_color(if slice.chat_id.is_some() {
                     theme.fg_muted
@@ -823,46 +873,67 @@ impl TopbarView {
         let raw_chat_title = slice.chat_title.as_deref().unwrap_or("");
         let chat_title = display_chat_title(raw_chat_title, cx);
 
-        container = container.child(div().text_color(theme.fg_muted).child("/"));
+        container = container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
 
         if self.rename_chat_id.as_ref() == Some(&chat_id) {
             let input = self.rename_input.clone();
 
+            // Occlude the parent Drag hitbox so clicking, dragging, or double-clicking
+            // inside the inline title input never falls through to window drag/maximize.
+            // Offset left by the 6px chip padding so the title text stays in place when
+            // switching between display and edit states while keeping `/` spacing balanced.
             return container.child(
                 div()
-                    .w(px(260.0))
+                    .id("breadcrumb-chat-rename")
+                    .debug_selector(|| "breadcrumb-chat-rename".to_string())
+                    .occlude()
+                    .min_w_0()
+                    .max_w_full()
+                    .ml(px(-6.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                    .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
+                        this.cancel_inline_rename(window, cx);
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key == "escape" {
                             cx.stop_propagation();
 
-                            this.cancel_inline_rename(cx);
+                            this.cancel_inline_rename(window, cx);
                         }
                     }))
                     .child(input),
             );
         }
 
-        let title_for_rename = raw_chat_title.trim().to_string();
+        let title_for_rename = chat_title.to_string();
         let chat_id_for_rename = chat_id.clone();
+        let hover_bg = theme.bg_control;
 
         container.child(
             div()
                 .id("breadcrumb-chat-title")
                 .debug_selector(|| "breadcrumb-chat-title".to_string())
+                .occlude()
+                .flex()
+                .items_center()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .max_w_full()
+                .h(px(26.0))
+                .ml(px(-6.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .line_height(px(18.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
                 .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        if event.click_count >= 2 {
-                            cx.stop_propagation();
+                        cx.stop_propagation();
 
+                        if event.click_count >= 2 {
                             this.begin_inline_rename(
                                 chat_id_for_rename.clone(),
                                 &title_for_rename,
@@ -872,7 +943,15 @@ impl TopbarView {
                         }
                     }),
                 )
-                .child(chat_title),
+                .child(
+                    div()
+                        .debug_selector(|| "breadcrumb-chat-title-text".to_string())
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(chat_title),
+                ),
         )
     }
 
