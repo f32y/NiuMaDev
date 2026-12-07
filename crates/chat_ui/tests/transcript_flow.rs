@@ -3037,3 +3037,142 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
             .is_some()
     );
 }
+
+#[gpui::test]
+fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAppContext) {
+    use nmt_ui::init as init_ui;
+
+    cx.update(|cx| {
+        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-diff-row-actions");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "Workspace",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let opened_files: Arc<Mutex<Vec<SharedString>>> = Arc::new(Mutex::new(Vec::new()));
+    let revealed_files: Arc<Mutex<Vec<SharedString>>> = Arc::new(Mutex::new(Vec::new()));
+    let opened_sub = Arc::clone(&opened_files);
+    let revealed_sub = Arc::clone(&revealed_files);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| match event {
+            ChatViewEvent::OpenFile(path) => opened_sub.lock().push(path.clone()),
+            ChatViewEvent::RevealFile(path) => revealed_sub.lock().push(path.clone()),
+            _ => {}
+        })
+        .detach();
+    });
+
+    let diffs = vec![
+        ToolDiff {
+            path: "src/app.rs".to_string(),
+            old_text: Some("fn a() {}\n".to_string()),
+            new_text: "fn a() -> usize { 1 }\n".to_string(),
+            change_kind: Some(ToolDiffChangeKind::Edited),
+            truncated: None,
+        },
+        ToolDiff {
+            path: "src/old.rs".to_string(),
+            old_text: Some("fn legacy() {}\n".to_string()),
+            new_text: String::new(),
+            change_kind: Some(ToolDiffChangeKind::Deleted),
+            truncated: None,
+        },
+    ];
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                items: vec![
+                    user_item("u1", 1, "Update app and delete old", 1_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Edit files",
+                        Some(diffs),
+                        2_000,
+                    ),
+                    assistant_item("a1", 1, "Done.", false, 3_000),
+                    turn_status_item("s1", 1, TurnOutcome::Completed, 4_000),
+                ],
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 4,
+                    total_items: 4,
+                },
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_diff_footer(SharedString::from("turn-footer-1"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+    visual_cx.run_until_parked();
+
+    let open_edited = visual_cx
+        .debug_bounds("diff-row-open:turn-footer-1-file-0")
+        .expect("edited file open button");
+
+    let reveal_edited = visual_cx
+        .debug_bounds("diff-row-reveal:turn-footer-1-file-0")
+        .expect("edited file reveal button");
+
+    assert!(
+        visual_cx
+            .debug_bounds("diff-row-open:turn-footer-1-file-1")
+            .is_none(),
+        "deleted file must hide open file action"
+    );
+
+    let reveal_deleted = visual_cx
+        .debug_bounds("diff-row-reveal:turn-footer-1-file-1")
+        .expect("deleted file reveal button");
+
+    visual_cx.simulate_click(open_edited.center(), Modifiers::none());
+    visual_cx.simulate_click(reveal_edited.center(), Modifiers::none());
+    visual_cx.simulate_click(reveal_deleted.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(*opened_files.lock(), vec![SharedString::from("src/app.rs")]);
+    assert_eq!(
+        *revealed_files.lock(),
+        vec![
+            SharedString::from("src/app.rs"),
+            SharedString::from("src/old.rs"),
+        ]
+    );
+
+    assert!(
+        visual_cx
+            .debug_bounds("diff-file-reveal:turn-footer-1-file-0")
+            .is_none(),
+        "clicking quick actions must not expand the file row"
+    );
+}

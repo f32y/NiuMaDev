@@ -6,9 +6,10 @@ use std::rc::Rc;
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
     AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
+    IntoElement, MouseButton, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
+use nmt_protocol::chat::ToolDiffChangeKind;
 use nmt_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Theme,
     render_rotating_chevron, tooltip_text, tr,
@@ -224,10 +225,53 @@ fn render_diff_summary_card(
 
             let toggle_key = file_key.clone();
             let row_selector_key = file_key.clone();
+            let row_group = SharedString::from(format!("{file_key}-hover-group"));
+            let can_open = file.change_kind != ToolDiffChangeKind::Deleted;
+
+            let mut quick_actions = div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .flex_shrink_0()
+                .opacity(0.0)
+                .group_hover(row_group.clone(), |s| s.opacity(1.0));
+
+            if can_open && let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
+                let path = file.path.clone();
+                let open_selector_key = file_key.clone();
+
+                quick_actions = quick_actions.child(render_file_row_action_btn(
+                    SharedString::from(format!("{file_key}-row-open")),
+                    move || format!("diff-row-open:{open_selector_key}"),
+                    IconName::ExternalLink,
+                    tr!(cx, "chat.open_file"),
+                    theme,
+                    move |_event, window, cx| {
+                        on_open(path.clone(), window, cx);
+                    },
+                ));
+            }
+
+            if let Some(on_reveal) = ctx.on_reveal_file.as_ref().map(Rc::clone) {
+                let path = file.path.clone();
+                let reveal_selector_key = file_key.clone();
+
+                quick_actions = quick_actions.child(render_file_row_action_btn(
+                    SharedString::from(format!("{file_key}-row-reveal")),
+                    move || format!("diff-row-reveal:{reveal_selector_key}"),
+                    IconName::Folder,
+                    tr!(cx, "chat.reveal_file"),
+                    theme,
+                    move |_event, window, cx| {
+                        on_reveal(path.clone(), window, cx);
+                    },
+                ));
+            }
 
             let mut file_header = div()
                 .id(SharedString::from(format!("{file_key}-row")))
                 .debug_selector(move || format!("diff-file-row:{row_selector_key}"))
+                .group(row_group)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -268,6 +312,7 @@ fn render_diff_summary_card(
                         .items_center()
                         .gap(px(6.0))
                         .flex_shrink_0()
+                        .child(quick_actions)
                         .child(
                             div()
                                 .flex()
@@ -389,6 +434,53 @@ fn render_diff_summary_card(
     }
 
     card.into_any_element()
+}
+
+fn render_file_row_action_btn<S, F>(
+    id: SharedString,
+    debug_selector: S,
+    icon: IconName,
+    tooltip: SharedString,
+    theme: &Theme,
+    on_click: F,
+) -> AnyElement
+where
+    S: Fn() -> String + 'static,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+    let btn_group = SharedString::from(format!("{id}-icon-group"));
+
+    div()
+        .id(id)
+        .debug_selector(debug_selector)
+        .group(btn_group.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        .tooltip(tooltip_text(tooltip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+
+            on_click(event, window, cx);
+        })
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(12.5))
+                .flex_shrink_0()
+                .text_color(theme.fg_muted)
+                .group_hover(btn_group, move |s| s.text_color(hover_fg)),
+        )
+        .into_any_element()
 }
 
 fn render_micro_action_row(
