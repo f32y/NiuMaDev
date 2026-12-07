@@ -472,6 +472,7 @@ impl SettingsDialog {
             BusySubmitBehavior::Steer => 1,
         };
 
+        let codex_merge_skills = prefs.codex_merge_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
         let reduce_motion = prefs.reduce_motion;
         let frame_rate_limit = prefs.frame_rate_limit;
@@ -500,6 +501,7 @@ impl SettingsDialog {
 
         let store_send = self.store.clone();
         let store_queued = self.store.clone();
+        let store_codex_merge = self.store.clone();
         let store_trust = self.store.clone();
         let store_motion = self.store.clone();
 
@@ -554,6 +556,27 @@ impl SettingsDialog {
                                 store.set_busy_submit_behavior(next, cx);
                             });
                         }),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.codex_merge_skills"))
+                    .description(tr!(cx, "settings.codex_merge_skills_desc"))
+                    .control(
+                        div()
+                            .debug_selector(|| "settings-codex-merge-skills".to_string())
+                            .child(
+                                ToggleSwitch::new(
+                                    "settings-codex-merge-skills",
+                                    codex_merge_skills,
+                                )
+                                .on_toggle(
+                                    move |&checked, _window, cx| {
+                                        store_codex_merge.update(cx, |store, cx| {
+                                            store.set_codex_merge_skills_in_slash(checked, cx);
+                                        });
+                                    },
+                                ),
+                            ),
                     ),
             )
             .row(

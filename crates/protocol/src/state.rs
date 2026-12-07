@@ -461,6 +461,8 @@ pub struct AppPreferences {
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
     #[serde(default)]
+    pub codex_merge_skills_in_slash: bool,
+    #[serde(default)]
     pub ui_font_family: Option<String>,
     #[serde(default)]
     pub mono_font_family: Option<String>,
@@ -516,6 +518,7 @@ pub fn create_default_preferences() -> AppPreferences {
         default_provider_id: ProviderId::from(DEFAULT_PROVIDER_ID),
         send_shortcut: SendShortcut::Enter,
         busy_submit_behavior: BusySubmitBehavior::Queue,
+        codex_merge_skills_in_slash: false,
         ui_font_family: None,
         mono_font_family: None,
         font_antialiasing: FontAntialiasing::Subpixel,
@@ -588,6 +591,8 @@ pub struct AppPreferencesPatch {
     pub send_shortcut: Option<SendShortcut>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy_submit_behavior: Option<BusySubmitBehavior>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_merge_skills_in_slash: Option<bool>,
     #[serde(
         default,
         deserialize_with = "deserialize_double_option",
@@ -726,6 +731,10 @@ impl AppPreferences {
 
         if let Some(busy_submit_behavior) = patch.busy_submit_behavior {
             self.busy_submit_behavior = busy_submit_behavior;
+        }
+
+        if let Some(codex_merge_skills_in_slash) = patch.codex_merge_skills_in_slash {
+            self.codex_merge_skills_in_slash = codex_merge_skills_in_slash;
         }
 
         if let Some(ui_font_family) = patch.ui_font_family {
@@ -1007,7 +1016,36 @@ pub struct PersistedAppState {
 mod tests {
     use std::time::Duration;
 
-    use super::{FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS};
+    use super::{
+        AppPreferences, AppPreferencesPatch, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS,
+    };
+
+    #[test]
+    fn codex_merge_skills_preference_defaults_false_and_patches() {
+        let mut prefs = AppPreferences::default();
+
+        assert!(!prefs.codex_merge_skills_in_slash);
+
+        prefs.apply_patch(AppPreferencesPatch {
+            codex_merge_skills_in_slash: Some(true),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert!(prefs.codex_merge_skills_in_slash);
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("codexMergeSkillsInSlash");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert!(!legacy.codex_merge_skills_in_slash);
+    }
 
     #[test]
     fn frame_rate_limit_intervals_and_coalesce_cover_display_rates_and_hidden_state() {

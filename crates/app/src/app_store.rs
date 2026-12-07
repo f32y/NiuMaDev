@@ -319,6 +319,7 @@ pub struct ActiveContentSlice {
 pub struct ComposerPrefsSlice {
     pub send_shortcut: SendShortcut,
     pub busy_submit_behavior: BusySubmitBehavior,
+    pub codex_merge_skills_in_slash: bool,
     pub chat_width: ChatWidthPreference,
     pub providers: Vec<ProviderConfig>,
 }
@@ -710,6 +711,7 @@ impl AppStore {
         ComposerPrefsSlice {
             send_shortcut: self.preferences.send_shortcut,
             busy_submit_behavior: self.preferences.busy_submit_behavior,
+            codex_merge_skills_in_slash: self.preferences.codex_merge_skills_in_slash,
             chat_width: self.preferences.chat_width,
             providers: self.providers.clone(),
         }
@@ -1631,6 +1633,21 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             busy_submit_behavior: Some(behavior),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_codex_merge_skills_in_slash(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.codex_merge_skills_in_slash == enabled {
+            return;
+        }
+
+        self.preferences.codex_merge_skills_in_slash = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            codex_merge_skills_in_slash: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

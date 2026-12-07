@@ -132,10 +132,7 @@ pub(crate) fn merge_slash_commands(
 
         if seen.insert(key) {
             merged.push(MergedSlashCommand {
-                command: SlashCommand {
-                    name: name.to_string(),
-                    description: description.to_string(),
-                },
+                command: SlashCommand::command(name, description),
                 is_builtin: true,
             });
         }
@@ -270,14 +267,8 @@ mod tests {
         };
 
         let agent = vec![
-            SlashCommand {
-                name: "clear".to_string(),
-                description: "Agent clear".to_string(),
-            },
-            SlashCommand {
-                name: "compact".to_string(),
-                description: "Compact context".to_string(),
-            },
+            SlashCommand::command("clear", "Agent clear"),
+            SlashCommand::command("compact", "Compact context"),
         ];
 
         let merged = merge_slash_commands(&agent, caps, &descriptions);

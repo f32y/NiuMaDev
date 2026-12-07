@@ -845,10 +845,7 @@ fn normalize_commands(raw: Option<&Value>) -> Vec<SlashCommand> {
                 .unwrap_or("")
                 .to_string();
 
-            Some(SlashCommand {
-                name: name.to_string(),
-                description,
-            })
+            Some(SlashCommand::command(name, description))
         })
         .collect()
 }

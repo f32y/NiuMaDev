@@ -814,11 +814,57 @@ pub struct PlanStep {
     pub priority: Option<PlanStepPriority>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SlashCommandKind {
+    #[default]
+    Command,
+    Skill,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlashCommand {
     pub name: String,
     pub description: String,
+    #[serde(default)]
+    pub kind: SlashCommandKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl SlashCommand {
+    pub fn command(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            kind: SlashCommandKind::Command,
+            argument_hint: None,
+            path: None,
+        }
+    }
+
+    pub fn skill(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        path: Option<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            kind: SlashCommandKind::Skill,
+            argument_hint: None,
+            path,
+        }
+    }
+
+    pub fn with_argument_hint(mut self, argument_hint: Option<String>) -> Self {
+        self.argument_hint = argument_hint;
+
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1548,4 +1594,40 @@ pub fn extract_html_render_ref_from_tool_output(output_text: &str) -> Option<Htm
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SlashCommand, SlashCommandKind};
+
+    #[test]
+    fn slash_command_serde_roundtrip_and_legacy_defaults() {
+        let legacy: SlashCommand =
+            serde_json::from_str(r#"{"name":"compact","description":"Summarize conversation"}"#)
+                .expect("deserialize legacy slash command");
+
+        assert_eq!(legacy.name, "compact");
+        assert_eq!(legacy.description, "Summarize conversation");
+        assert_eq!(legacy.kind, SlashCommandKind::Command);
+        assert_eq!(legacy.argument_hint, None);
+        assert_eq!(legacy.path, None);
+
+        let skill = SlashCommand::skill(
+            "review-pr",
+            "Review pull request",
+            Some("/skills/review-pr/SKILL.md".to_string()),
+        )
+        .with_argument_hint(Some("<pr-number>".to_string()));
+
+        let encoded = serde_json::to_value(&skill).expect("serialize skill");
+
+        assert_eq!(encoded["kind"], "skill");
+        assert_eq!(encoded["argumentHint"], "<pr-number>");
+        assert_eq!(encoded["path"], "/skills/review-pr/SKILL.md");
+
+        let decoded: SlashCommand =
+            serde_json::from_value(encoded).expect("deserialize skill roundtrip");
+
+        assert_eq!(decoded, skill);
+    }
 }

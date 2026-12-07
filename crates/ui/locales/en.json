@@ -362,6 +362,8 @@
     "queued_messages_desc": "Choose how messages submitted while a turn is running are delivered.",
     "queue_option": "Queue",
     "steer_option": "Send Immediately",
+    "codex_merge_skills": "Merge Codex skills into / menu",
+    "codex_merge_skills_desc": "Show Codex skills alongside slash commands when typing /. Native $ skill completion remains available.",
     "auto_pre_trust": "Auto pre-trust workspaces",
     "auto_pre_trust_desc": "Trust added project folders automatically for agent commands.",
     "reduce_motion": "Reduce motion",

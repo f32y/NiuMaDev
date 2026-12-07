@@ -362,6 +362,8 @@
     "queued_messages_desc": "选择当前轮次运行期间提交新消息时的处理方式。",
     "queue_option": "排队发送",
     "steer_option": "立即插队",
+    "codex_merge_skills": "允许 Codex 使用 / 合并命令与 Skill",
+    "codex_merge_skills_desc": "输入 / 时将 Codex 的命令与 Skill 合并显示；原生 $ 补全方式仍保持可用。",
     "auto_pre_trust": "自动预信任工作区",
     "auto_pre_trust_desc": "添加本地项目目录后自动允许 Agent 在目录内执行命令。",
     "reduce_motion": "减弱动态效果",

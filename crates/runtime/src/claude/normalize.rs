@@ -1622,10 +1622,9 @@ pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
     entries
         .iter()
         .filter_map(|entry| match entry {
-            Value::String(name) if !name.trim().is_empty() => Some(SlashCommand {
-                name: name.trim().to_string(),
-                description: String::new(),
-            }),
+            Value::String(name) if !name.trim().is_empty() => {
+                Some(SlashCommand::command(name.trim(), ""))
+            }
             Value::Object(obj) => {
                 let name = obj.get("name").and_then(Value::as_str)?.trim();
 
@@ -1639,10 +1638,7 @@ pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
                     .unwrap_or("")
                     .to_string();
 
-                Some(SlashCommand {
-                    name: name.to_string(),
-                    description,
-                })
+                Some(SlashCommand::command(name, description))
             }
             _ => None,
         })

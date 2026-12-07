@@ -717,6 +717,12 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         f32::from(modal_bounds.size.height) >= 520.0,
         "settings modal should render at full modal height, got {modal_bounds:?}"
     );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-codex-merge-skills")
+            .is_some(),
+        "Codex slash skill merge toggle should render under General"
+    );
 
     settings_dialog.update(visual_cx, |dialog, cx| {
         dialog.set_section_for_test(SettingsSection::Appearance, cx);
@@ -766,6 +772,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     store.update(visual_cx, |store, cx| {
         store.set_auto_pre_trust_workspaces(false, cx);
+        store.set_codex_merge_skills_in_slash(true, cx);
         store.set_notify_on_turn_complete(true, cx);
         store.set_notify_on_approval(false, cx);
         store.set_reduce_motion(true, cx);
@@ -785,6 +792,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
     let prefs = hydrated.persisted_app_state.preferences;
 
     assert!(!prefs.auto_pre_trust_workspaces);
+    assert!(prefs.codex_merge_skills_in_slash);
     assert!(prefs.notify_on_turn_complete);
     assert!(!prefs.notify_on_approval);
     assert!(prefs.reduce_motion);
@@ -2439,18 +2447,9 @@ fn completion_trigger_detection_and_slash_filtering_handle_boundaries() {
     );
 
     let commands = vec![
-        SlashCommand {
-            name: "compact".to_string(),
-            description: "Compress conversation history".to_string(),
-        },
-        SlashCommand {
-            name: "review".to_string(),
-            description: "Review git diff changes".to_string(),
-        },
-        SlashCommand {
-            name: "context-review".to_string(),
-            description: "Inspect context".to_string(),
-        },
+        SlashCommand::command("compact", "Compress conversation history"),
+        SlashCommand::command("review", "Review git diff changes"),
+        SlashCommand::command("context-review", "Inspect context"),
     ];
 
     let filtered = filter_slash_commands(&commands, "rev", 8);
@@ -2489,14 +2488,8 @@ impl AgentClient for MockCaptureClient {
                 external_chat_id: ExternalChatId::from("ext-capture-1"),
                 config_options: Vec::new(),
                 commands: vec![
-                    SlashCommand {
-                        name: "review".to_string(),
-                        description: "Review current changes".to_string(),
-                    },
-                    SlashCommand {
-                        name: "compact".to_string(),
-                        description: "Summarize conversation context".to_string(),
-                    },
+                    SlashCommand::command("review", "Review current changes"),
+                    SlashCommand::command("compact", "Summarize conversation context"),
                 ],
             })
         })
@@ -2732,14 +2725,8 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
                 to_revision: 1,
                 ops: vec![ViewOp::ReplaceSlot {
                     slot: ViewSlotPatch::Commands(vec![
-                        SlashCommand {
-                            name: "review".to_string(),
-                            description: "Review current changes".to_string(),
-                        },
-                        SlashCommand {
-                            name: "compact".to_string(),
-                            description: "Summarize conversation context".to_string(),
-                        },
+                        SlashCommand::command("review", "Review current changes"),
+                        SlashCommand::command("compact", "Summarize conversation context"),
                     ]),
                 }],
             }],

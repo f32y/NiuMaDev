@@ -1606,10 +1606,7 @@ pub fn normalize_dsh_commands_and_skills(
                 .unwrap_or("")
                 .to_string();
 
-            out.push(SlashCommand {
-                name: name.to_string(),
-                description,
-            });
+            out.push(SlashCommand::command(name, description));
         }
     }
 
