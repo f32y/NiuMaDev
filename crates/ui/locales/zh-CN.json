@@ -162,6 +162,8 @@
     "options": "选项",
     "favorites_group": "已收藏",
     "all_models_group": "全部模型",
+    "model_search_placeholder": "搜索模型...",
+    "model_search_empty": "未找到匹配的模型",
     "custom_badge": "自定义",
     "mode_locked_working": "工作中不能修改权限",
     "model_loading_hint": "启动该提供方或在设置中刷新模型后将显示可选模型",

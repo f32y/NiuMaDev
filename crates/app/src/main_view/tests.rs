@@ -69,7 +69,7 @@ use crate::main_view::completion_popup::{
     CompletionTrigger, detect_completion_trigger, filter_slash_commands,
 };
 use crate::main_view::composer_view::{
-    ComposerEvent, ComposerSessionState, compute_composer_height,
+    ComposerEvent, ComposerSessionState, compute_composer_height, filter_model_options,
 };
 use crate::main_view::prompt_cards::resolve_auth_required_guidance;
 use crate::main_view::settings_dialog::SettingsSection;
@@ -12284,4 +12284,276 @@ async fn composer_supports_images_false_blocks_images_but_allows_file_references
 
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].relative_path, "notes.rs");
+}
+
+#[gpui::test]
+async fn composer_model_picker_search_keyboard_nav_and_descriptions(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("ModelPickerTest".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let _chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Model Search".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let provider_id = store.read_with(visual_cx, |s, _| {
+        s.providers().first().expect("provider").id.clone()
+    });
+
+    let config_events: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let config_events_clone = Arc::clone(&config_events);
+
+    let _sub = visual_cx.update(|_window, cx| {
+        cx.subscribe(&composer, move |_composer, event, _cx| {
+            if let ComposerEvent::SetConfigOption { config_id, value } = event {
+                config_events_clone
+                    .lock()
+                    .push((config_id.clone(), value.clone()));
+            }
+        })
+    });
+
+    let seven_models = vec![
+        ConfigSelectOption {
+            value: "claude-opus-4".to_string(),
+            name: "Claude Opus 4".to_string(),
+            description: Some("Deep reasoning flagship".to_string()),
+            is_custom: None,
+            is_favorite: Some(true),
+        },
+        ConfigSelectOption {
+            value: "claude-sonnet-4".to_string(),
+            name: "Claude Sonnet 4".to_string(),
+            description: Some("Balanced coding workhorse".to_string()),
+            is_custom: None,
+            is_favorite: Some(true),
+        },
+        ConfigSelectOption {
+            value: "claude-haiku-4".to_string(),
+            name: "Claude Haiku 4".to_string(),
+            description: Some("Fast low-latency triage".to_string()),
+            is_custom: None,
+            is_favorite: Some(false),
+        },
+        ConfigSelectOption {
+            value: "gpt-5-codex".to_string(),
+            name: "GPT-5 Codex".to_string(),
+            description: Some("Autonomous repo refactoring".to_string()),
+            is_custom: None,
+            is_favorite: Some(false),
+        },
+        ConfigSelectOption {
+            value: "gemini-2-5-pro".to_string(),
+            name: "Gemini 2.5 Pro".to_string(),
+            description: Some("Long context analysis".to_string()),
+            is_custom: None,
+            is_favorite: Some(false),
+        },
+        ConfigSelectOption {
+            value: "gemini-2-5-flash".to_string(),
+            name: "Gemini 2.5 Flash".to_string(),
+            description: Some("Speed-optimized edits".to_string()),
+            is_custom: None,
+            is_favorite: Some(false),
+        },
+        ConfigSelectOption {
+            value: "custom-local-qwen".to_string(),
+            name: "Local Qwen Coder".to_string(),
+            description: Some("Offline quantized endpoint".to_string()),
+            is_custom: Some(true),
+            is_favorite: Some(false),
+        },
+    ];
+
+    assert_eq!(
+        filter_model_options(&seven_models, "offline qwen")
+            .iter()
+            .map(|opt| opt.value.as_str())
+            .collect::<Vec<_>>(),
+        vec!["custom-local-qwen"]
+    );
+
+    let slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            description: None,
+            category: Some("model".to_string()),
+            option_type: ChatConfigOptionType::Select,
+            current_value: "claude-opus-4".to_string(),
+            options: seven_models.clone(),
+        }],
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws.clone()),
+                provider_id.clone(),
+                ProviderKind::Claude,
+                true,
+                &slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let trigger_bounds = visual_cx
+        .debug_bounds("composer-model-select")
+        .expect("model picker trigger");
+
+    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
+    assert!(visual_cx.debug_bounds("composer-model-search").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-desc:claude-opus-4")
+            .is_some(),
+        "model description must render inside picker rows"
+    );
+
+    // Multi-term filter matching name + description narrows visible list.
+    composer.update(visual_cx, |composer, cx| {
+        composer.set_model_search_query_for_test("gemini flash", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-opt:gemini-2-5-flash")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-opt:claude-opus-4")
+            .is_none()
+    );
+
+    // Unmatched query renders empty state.
+    composer.update(visual_cx, |composer, cx| {
+        composer.set_model_search_query_for_test("nonexistent-xyz", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("composer-model-search-empty")
+            .is_some()
+    );
+
+    // Clear filter and use ArrowDown + Enter to pick the second model (Claude Sonnet 4).
+    composer.update(visual_cx, |composer, cx| {
+        composer.set_model_search_query_for_test("", cx);
+    });
+
+    visual_cx.run_until_parked();
+    visual_cx.simulate_keystrokes("down");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.model_highlight_index_for_test()),
+        1
+    );
+
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        config_events.lock().as_slice(),
+        &[("model".to_string(), "claude-sonnet-4".to_string())]
+    );
+    assert!(!composer.read_with(visual_cx, |c, _| c.is_model_dropdown_open_for_test()));
+
+    // With <= 5 models, search input stays hidden while keyboard Up/Down/Enter still works.
+    let short_slots = ViewSlots {
+        phase: ChatPhase::Ready,
+        config_options: vec![ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            description: None,
+            category: Some("model".to_string()),
+            option_type: ChatConfigOptionType::Select,
+            current_value: "claude-opus-4".to_string(),
+            options: seven_models[..3].to_vec(),
+        }],
+        ..ViewSlots::default()
+    };
+
+    composer.update(visual_cx, |composer, cx| {
+        composer.sync_session(
+            ComposerSessionState::from_slots(
+                Some(ws),
+                provider_id,
+                ProviderKind::Claude,
+                true,
+                &short_slots,
+                false,
+            ),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let trigger_bounds = visual_cx
+        .debug_bounds("composer-model-select")
+        .expect("model picker trigger");
+
+    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-model-popover").is_some());
+    assert!(visual_cx.debug_bounds("composer-model-search").is_none());
+
+    visual_cx.simulate_keystrokes("down down enter");
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        config_events.lock().as_slice(),
+        &[
+            ("model".to_string(), "claude-sonnet-4".to_string()),
+            ("model".to_string(), "claude-haiku-4".to_string()),
+        ]
+    );
+    assert!(!composer.read_with(visual_cx, |c, _| c.is_model_dropdown_open_for_test()));
 }

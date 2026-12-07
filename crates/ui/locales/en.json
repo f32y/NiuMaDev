@@ -162,6 +162,8 @@
     "options": "Options",
     "favorites_group": "Favorites",
     "all_models_group": "All models",
+    "model_search_placeholder": "Search models...",
+    "model_search_empty": "No matching models",
     "custom_badge": "custom",
     "mode_locked_working": "Permissions cannot be changed while the agent is working",
     "model_loading_hint": "Models will appear after starting this provider or refreshing models in Settings",
