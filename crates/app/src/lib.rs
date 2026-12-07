@@ -9,6 +9,9 @@ pub use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
 pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
+pub use crate::notifications::{
+    DesktopNotification, DesktopNotificationKind, DesktopNotificationSink, deliver_os_notification,
+};
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
 pub use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, ACTION_APP_QUIT, ACTION_CHAT_NEW, ACTION_NAV_BACK,
@@ -32,6 +35,7 @@ mod main_view;
 mod markdown_export;
 mod memory;
 mod menus;
+mod notifications;
 mod runtime_bridge;
 mod shortcuts;
 mod window;

@@ -410,6 +410,100 @@ async fn background_chat_phase_update_isolates_topbar_and_active_workspace_view(
     );
 }
 
+#[gpui::test]
+async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_complete(
+    cx: &mut TestAppContext,
+) {
+    use crate::notifications::{DesktopNotification, DesktopNotificationKind};
+
+    init_test_app(cx);
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
+    let sink = Arc::clone(&captured);
+
+    let (bg_chat, active_chat) = store.update(visual_cx, |store, cx| {
+        store.set_notification_sink_for_test(Some(Arc::new(move |note| {
+            sink.lock().push(note);
+        })));
+
+        store.set_window_visible(true, cx);
+        store.set_window_active(true);
+        store.set_notify_on_approval(true, cx);
+        store.set_notify_on_turn_complete(true, cx);
+
+        let ws = store
+            .add_workspace(
+                "/tmp/notify-ws".to_string(),
+                Some("NotifyWS".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let bg = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Background Job".to_string()),
+                cx,
+            )
+            .expect("create bg chat");
+
+        let active = store
+            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .expect("create active chat");
+
+        (bg, active)
+    });
+
+    visual_cx.run_until_parked();
+
+    // Foreground active chat in active window must stay silent.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+    });
+
+    assert!(captured.lock().is_empty());
+
+    // Background chat waiting for approval must emit ApprovalNeeded.
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::AwaitingPermission, cx);
+    });
+
+    {
+        let notes = captured.lock();
+
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+        assert!(notes[0].body.contains("Background Job"));
+    }
+
+    // Active chat finishing while the window is unfocused must emit TurnComplete.
+    store.update(visual_cx, |store, cx| {
+        store.set_window_active(false);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+    });
+
+    {
+        let notes = captured.lock();
+
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1].kind, DesktopNotificationKind::TurnComplete);
+        assert!(notes[1].body.contains("Foreground Chat"));
+    }
+}
+
 #[test]
 fn background_view_lru_evicts_oldest_beyond_capacity() {
     let mut lru = BackgroundViewLru::new(MAX_CACHED_BACKGROUND_VIEWS);

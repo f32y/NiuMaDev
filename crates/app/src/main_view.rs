@@ -516,6 +516,7 @@ impl MainView {
     ) -> Self {
         let appearance = window.appearance();
         let initial_visible = window.is_visible();
+        let initial_active = window.is_window_active();
         let initial_refresh_interval = window.refresh_interval(cx);
 
         let hydrated = bridge
@@ -527,6 +528,7 @@ impl MainView {
         store.update(cx, |store, cx| {
             store.set_display_refresh_interval(initial_refresh_interval, cx);
             store.set_window_visible(initial_visible, cx);
+            store.set_window_active(initial_active);
         });
 
         let overlays = cx.new(ShellOverlayState::new);
@@ -794,6 +796,10 @@ impl MainView {
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
+
+            this.store.update(cx, |store, _cx| {
+                store.set_window_active(active);
+            });
 
             this.workspace_view.update(cx, |pane, cx| {
                 pane.set_window_active(active, cx);

@@ -36,6 +36,12 @@ use nmt_ui::{
 use uuid::Uuid;
 
 use crate::menus::refresh_app_menus;
+#[cfg(not(test))]
+use crate::notifications::deliver_os_notification;
+use crate::notifications::{
+    DesktopNotification, DesktopNotificationKind, DesktopNotificationSink, PhaseNotificationInput,
+    evaluate_phase_notification,
+};
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 
@@ -362,7 +368,9 @@ pub struct AppStore {
     runtime_ready: bool,
     runtime_error: Option<String>,
     window_visible: bool,
+    window_active: bool,
     display_refresh_interval: Option<Duration>,
+    notification_sink: Option<DesktopNotificationSink>,
 }
 
 impl AppStore {
@@ -456,7 +464,9 @@ impl AppStore {
             runtime_ready: false,
             runtime_error: None,
             window_visible: true,
+            window_active: true,
             display_refresh_interval: None,
+            notification_sink: None,
         };
 
         store.apply_theme(cx);
@@ -751,6 +761,15 @@ impl AppStore {
         if visible {
             cx.notify();
         }
+    }
+
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+    }
+
+    #[cfg(test)]
+    pub fn set_notification_sink_for_test(&mut self, sink: Option<DesktopNotificationSink>) {
+        self.notification_sink = sink;
     }
 
     pub fn set_display_refresh_interval(
@@ -1429,9 +1448,63 @@ impl AppStore {
             return;
         }
 
+        let prev_phase = chat.phase;
+        let raw_title = chat.title.clone();
+
         chat.phase = phase;
 
+        let is_foreground_chat = self.window_visible
+            && self.window_active
+            && self.active_chat_id.as_ref() == Some(chat_id);
+
+        if let Some(kind) = evaluate_phase_notification(PhaseNotificationInput {
+            prev_phase,
+            next_phase: phase,
+            is_foreground_chat,
+            notify_on_turn_complete: self.preferences.notify_on_turn_complete,
+            notify_on_approval: self.preferences.notify_on_approval,
+        }) {
+            let chat_title = display_chat_title(&raw_title, cx);
+
+            let (title, body) = match kind {
+                DesktopNotificationKind::TurnComplete => (
+                    tr!(cx, "settings.notify_turn_complete_title").to_string(),
+                    tr!(cx, "settings.notify_turn_complete_body", chat = chat_title).to_string(),
+                ),
+                DesktopNotificationKind::ApprovalNeeded => (
+                    tr!(cx, "settings.notify_approval_title").to_string(),
+                    tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string(),
+                ),
+            };
+
+            self.dispatch_desktop_notification(DesktopNotification { kind, title, body }, cx);
+        }
+
         self.notify_if_visible(cx);
+    }
+
+    fn dispatch_desktop_notification(
+        &self,
+        notification: DesktopNotification,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(sink) = self.notification_sink.clone() {
+            sink(notification);
+
+            return;
+        }
+
+        #[cfg(not(test))]
+        {
+            cx.background_executor()
+                .spawn(async move {
+                    deliver_os_notification(&notification);
+                })
+                .detach();
+        }
+
+        #[cfg(test)]
+        let _ = (notification, cx);
     }
 
     pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {

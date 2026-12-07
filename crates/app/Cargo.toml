@@ -28,6 +28,7 @@ nmt_protocol.workspace = true
 nmt_runtime.workspace = true
 nmt_storage.workspace = true
 nmt_ui.workspace = true
+notify-rust.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
