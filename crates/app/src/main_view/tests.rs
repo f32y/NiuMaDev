@@ -2839,7 +2839,51 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     }
 
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
-    assert!(visual_cx.debug_bounds("composer-att-thumb:0").is_some());
+
+    let thumb_bounds = visual_cx
+        .debug_bounds("composer-att-thumb:0")
+        .expect("composer attachment thumbnail");
+
+    // Clicking the draft thumbnail must open the image lightbox preview.
+    visual_cx.simulate_click(thumb_bounds.center(), Modifiers::none());
+
+    let lightbox = view.read_with(visual_cx, |v, _| v.image_lightbox().clone());
+
+    for _ in 0..60 {
+        visual_cx.run_until_parked();
+
+        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("image-lightbox-dialog").is_some(),
+        "clicking composer attachment thumbnail must open lightbox"
+    );
+    assert_eq!(lightbox.read_with(visual_cx, |lb, _| lb.image_count()), 1);
+
+    visual_cx.simulate_keystrokes("escape");
+
+    for _ in 0..30 {
+        visual_cx.run_until_parked();
+
+        let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+
+        if !overlays.read_with(visual_cx, |o, _| o.is_image_lightbox_mounted()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(20))
+            .await;
+    }
 
     let remove_btn = visual_cx
         .debug_bounds("composer-remove-att:0")
@@ -2849,6 +2893,12 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     visual_cx.run_until_parked();
 
     assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert!(
+        !view
+            .read_with(visual_cx, |v, _| v.overlays().clone())
+            .read_with(visual_cx, |o, _| o.is_image_lightbox_open()),
+        "clicking remove button must not reopen lightbox"
+    );
 
     // Re-attach PNG bytes directly and submit the prompt.
     composer.update_in(visual_cx, |composer, window, cx| {

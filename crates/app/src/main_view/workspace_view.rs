@@ -1806,6 +1806,13 @@ impl WorkspaceView {
                     overlays.push_toast(ToastTone::Success, tr!(cx, "chat.copied"), None, cx);
                 });
             }
+            ComposerEvent::OpenImageLightbox(request) => {
+                let request = request.clone();
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.open_image_lightbox(request, cx);
+                });
+            }
         }
     }
 

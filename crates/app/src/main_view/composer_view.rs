@@ -18,7 +18,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, anchored, deferred, div,
     img, point, px,
 };
-use nmt_chat_ui::format_quote_block;
+use nmt_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ContextUsage, FileReference,
     FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
@@ -116,6 +116,7 @@ pub enum ComposerEvent {
     OpenProviderSettings(ProviderId),
     CopyAuthCommand(String),
     CopySnippet(SharedString),
+    OpenImageLightbox(ImageLightboxRequest),
     HeightChanged(Pixels),
 }
 
@@ -1094,6 +1095,27 @@ impl ComposerView {
         }
     }
 
+    fn open_attachment_lightbox(&self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.attachments.len() {
+            return;
+        }
+
+        let images = self
+            .attachments
+            .iter()
+            .map(|attachment| {
+                let alt = (!attachment.label.trim().is_empty()).then(|| attachment.label.clone());
+
+                ImageGalleryItem::from_source(ImageSourceRef::from_blob_ref(&attachment.blob), alt)
+            })
+            .collect();
+
+        cx.emit(ComposerEvent::OpenImageLightbox(ImageLightboxRequest {
+            images,
+            initial_index: index,
+        }));
+    }
+
     fn open_attachment_picker(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -1292,6 +1314,7 @@ impl ComposerView {
 
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
+        let hover_border = theme.border_strong;
 
         let mut strip = div()
             .debug_selector(|| "composer-attachment-strip".to_string())
@@ -1318,7 +1341,14 @@ impl ComposerView {
                     .border_color(theme.border_subtle)
                     .bg(theme.bg_control)
                     .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(move |s| s.border_color(hover_border))
                     .tooltip(tooltip_text(thumb_label))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+
+                        this.open_attachment_lightbox(idx, cx);
+                    }))
                     .child(if let Some(preview) = attachment.preview.as_ref() {
                         img(Arc::clone(preview))
                             .size_full()
@@ -1354,6 +1384,9 @@ impl ComposerView {
                             .bg(theme.bg_popover.opacity(0.9))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                                 cx.stop_propagation();
 
