@@ -1067,6 +1067,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "collections"
+version = "0.1.0"
+dependencies = [
+ "gpui_util",
+ "indexmap 2.14.2",
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2306,6 +2315,7 @@ dependencies = [
  "bench_metrics",
  "bitflags 2.13.2",
  "chrono",
+ "collections",
  "derive_more",
  "embed-resource",
  "etagere",
@@ -2371,6 +2381,7 @@ dependencies = [
  "async-task",
  "block2 0.6.2",
  "cbindgen",
+ "collections",
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
@@ -2432,6 +2443,7 @@ dependencies = [
  "bytemuck",
  "calloop",
  "calloop-wayland-source",
+ "collections",
  "filedescriptor",
  "futures",
  "gpui",
@@ -2470,6 +2482,7 @@ dependencies = [
  "accesskit_macos",
  "anyhow",
  "block2 0.6.2",
+ "collections",
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
@@ -2549,7 +2562,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "log",
- "rustc-hash 2.1.4",
  "which",
 ]
 
@@ -2562,7 +2574,6 @@ dependencies = [
  "console_error_panic_hook",
  "futures",
  "gpui",
- "gpui_util",
  "gpui_wgpu",
  "http_client",
  "js-sys",
@@ -2588,6 +2599,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "collections",
  "cosmic-text",
  "etagere",
  "gpui",
@@ -2614,6 +2626,7 @@ dependencies = [
  "accesskit",
  "accesskit_windows",
  "anyhow",
+ "collections",
  "dunce",
  "etagere",
  "futures",
@@ -6327,6 +6340,8 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "rayon",
+ "tracing",
+ "ztracing",
 ]
 
 [[package]]
@@ -8473,6 +8488,18 @@ dependencies = [
  "socket2",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "ztracing"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "ztracing_macro",
+]
+
+[[package]]
+name = "ztracing_macro"
+version = "0.1.0"
 
 [[package]]
 name = "zune-core"
