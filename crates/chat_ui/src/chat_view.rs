@@ -116,82 +116,6 @@ pub enum ChatViewEvent {
     },
 }
 
-#[derive(Default)]
-struct TurnMetricsTracker {
-    turn: u32,
-    turn_started_at_ms: Option<u64>,
-    first_token_at_ms: Option<u64>,
-    streamed_chars: usize,
-    latest: Option<ChatTurnMetrics>,
-}
-
-impl TurnMetricsTracker {
-    fn on_turn_start(&mut self, turn: u32, started_at_ms: u64) {
-        self.turn = turn;
-        self.turn_started_at_ms = Some(started_at_ms);
-        self.first_token_at_ms = None;
-        self.streamed_chars = 0;
-    }
-
-    fn on_stream_delta(&mut self, delta_len: usize, now_ms: u64) {
-        if self.turn_started_at_ms.is_none() {
-            return;
-        }
-
-        if self.first_token_at_ms.is_none() && delta_len > 0 {
-            self.first_token_at_ms = Some(now_ms);
-        }
-
-        self.streamed_chars = self.streamed_chars.saturating_add(delta_len);
-    }
-
-    fn finish_turn(&mut self, ended_at_ms: u64) -> Option<ChatTurnMetrics> {
-        let started_at_ms = self.turn_started_at_ms.take()?;
-
-        let ttft_ms = self
-            .first_token_at_ms
-            .map(|first| first.saturating_sub(started_at_ms));
-
-        let generation_ms = self
-            .first_token_at_ms
-            .map(|first| ended_at_ms.saturating_sub(first))
-            .filter(|ms| *ms > 0);
-
-        let estimated_tokens = (self.streamed_chars as f64 / 4.0).round() as u64;
-
-        let tokens_per_sec = match (generation_ms, estimated_tokens) {
-            (Some(ms), tokens) if tokens > 0 => Some((tokens as f64) / (ms as f64 / 1000.0)),
-            _ => None,
-        };
-
-        let metrics = ChatTurnMetrics {
-            turn: self.turn,
-            ttft_ms,
-            api_ttft_ms: None,
-            cache_hit_rate: None,
-            cached_read_tokens: None,
-            cache_write_tokens: None,
-            total_input_tokens: None,
-            output_tokens: (estimated_tokens > 0).then_some(estimated_tokens),
-            generation_ms,
-            tokens_per_sec,
-            tokens_per_sec_estimated: true,
-            streaming: false,
-            updated_at_ms: ended_at_ms,
-        };
-
-        self.first_token_at_ms = None;
-        self.streamed_chars = 0;
-        self.latest = Some(metrics.clone());
-
-        Some(metrics)
-    }
-
-    fn latest(&self) -> Option<&ChatTurnMetrics> {
-        self.latest.as_ref()
-    }
-}
-
 /// Identifies which message currently owns the single visible bottom quick-action bar.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MessageActionTarget {
@@ -260,7 +184,6 @@ pub struct ChatView {
     auto_scroll_pointer: Rc<Cell<Option<Point<Pixels>>>>,
     auto_scroll_task: Option<Task<()>>,
     loading_older_history: bool,
-    metrics_tracker: TurnMetricsTracker,
     elapsed_ticker: Option<Task<()>>,
     render_window: Option<AnyWindowHandle>,
     window_visible: bool,
@@ -407,7 +330,6 @@ impl ChatView {
             auto_scroll_pointer: Rc::new(Cell::new(None)),
             auto_scroll_task: None,
             loading_older_history: false,
-            metrics_tracker: TurnMetricsTracker::default(),
             elapsed_ticker: None,
             render_window: None,
             window_visible: true,
@@ -1347,7 +1269,7 @@ impl ChatView {
     }
 
     pub fn latest_metrics(&self) -> Option<&ChatTurnMetrics> {
-        self.metrics_tracker.latest()
+        self.slots.turn_metrics.as_ref()
     }
 
     pub fn render_count(&self) -> usize {
@@ -1729,6 +1651,7 @@ impl ChatView {
     pub fn apply_snapshot(&mut self, snapshot: ChatSnapshot, cx: &mut Context<Self>) {
         let prev_phase = self.slots.phase;
         let prev_title = self.slots.title.clone();
+        let prev_metrics = self.slots.turn_metrics.clone();
 
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
@@ -1765,12 +1688,6 @@ impl ChatView {
                 }
                 _ => {}
             }
-        }
-
-        if let Some(started) = self.slots.active_turn_started_at_ms {
-            let latest_turn = self.items.last().map_or(1, TranscriptItem::turn);
-
-            self.metrics_tracker.on_turn_start(latest_turn, started);
         }
 
         if !self.pending_user_messages.is_empty() {
@@ -1825,6 +1742,13 @@ impl ChatView {
             composer_slots_changed: true,
         });
 
+        if prev_metrics != self.slots.turn_metrics {
+            cx.emit(ChatViewEvent::MetricsChanged {
+                chat_id: self.chat_id.clone(),
+                metrics: self.slots.turn_metrics.clone(),
+            });
+        }
+
         cx.notify();
     }
 
@@ -1835,10 +1759,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> PatchApplySummary {
         let mut summary = PatchApplySummary::default();
-        let mut turn_settled_at: Option<u64> = None;
+        let mut turn_settled = false;
+        let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
 
-        let now = now_ms();
         let fade_now = cx.background_executor().now();
 
         let fade_duration_ms = if !self.window_visible || cx.reduce_motion() {
@@ -1890,16 +1814,12 @@ impl ChatView {
                                     {
                                         minimap_turns_dirty = true;
                                     }
-
-                                    self.metrics_tracker.on_stream_delta(delta.len(), now);
                                 }
                                 TranscriptItem::Thought(thought) => {
                                     thought.text.push_str(delta);
 
                                     summary.items_changed = true;
                                     appended_stream = true;
-
-                                    self.metrics_tracker.on_stream_delta(delta.len(), now);
                                 }
                                 _ => {}
                             }
@@ -1962,8 +1882,8 @@ impl ChatView {
 
                             for incoming in items {
                                 match incoming {
-                                    TranscriptItem::TurnStatus(status) => {
-                                        turn_settled_at = Some(status.ended_at_ms);
+                                    TranscriptItem::TurnStatus(_) => {
+                                        turn_settled = true;
                                         self.pending_status_label = None;
                                         self.optimistic_turn_started_at_ms = None;
 
@@ -2038,7 +1958,7 @@ impl ChatView {
                         }
                     }
                     ViewOp::ReplaceSlot { slot } => {
-                        self.apply_slot_patch(slot, &mut summary, &mut turn_settled_at, now);
+                        self.apply_slot_patch(slot, &mut summary, &mut metrics_changed);
                     }
                 }
             }
@@ -2055,12 +1975,10 @@ impl ChatView {
             });
         }
 
-        if let Some(ended_at_ms) = turn_settled_at
-            && let Some(metrics) = self.metrics_tracker.finish_turn(ended_at_ms)
-        {
+        if metrics_changed {
             cx.emit(ChatViewEvent::MetricsChanged {
                 chat_id: self.chat_id.clone(),
-                metrics: Some(metrics),
+                metrics: self.slots.turn_metrics.clone(),
             });
         }
 
@@ -2087,7 +2005,7 @@ impl ChatView {
         let is_urgent = summary.phase_changed
             || summary.title_changed
             || summary.composer_slots_changed
-            || turn_settled_at.is_some();
+            || turn_settled;
 
         if needs_row_reconcile {
             self.deferred_rows_dirty = true;
@@ -2237,26 +2155,11 @@ impl ChatView {
         &mut self,
         slot: &ViewSlotPatch,
         summary: &mut PatchApplySummary,
-        turn_settled_at: &mut Option<u64>,
-        now_ms: u64,
+        metrics_changed: &mut bool,
     ) {
         match slot {
             ViewSlotPatch::Phase(next_phase) => {
                 if self.slots.phase != *next_phase {
-                    let was_prompting = matches!(
-                        self.slots.phase,
-                        ChatPhase::Prompting
-                            | ChatPhase::AwaitingPermission
-                            | ChatPhase::Cancelling
-                    );
-
-                    let still_prompting = matches!(
-                        *next_phase,
-                        ChatPhase::Prompting
-                            | ChatPhase::AwaitingPermission
-                            | ChatPhase::Cancelling
-                    );
-
                     self.slots.phase = *next_phase;
                     summary.phase_changed = true;
                     summary.composer_slots_changed = true;
@@ -2273,10 +2176,6 @@ impl ChatView {
                     if is_terminal_phase || is_idle_after_ack {
                         self.pending_status_label = None;
                         self.optimistic_turn_started_at_ms = None;
-                    }
-
-                    if was_prompting && !still_prompting {
-                        turn_settled_at.get_or_insert(now_ms);
                     }
                 }
             }
@@ -2336,6 +2235,12 @@ impl ChatView {
                     summary.composer_slots_changed = true;
                 }
             }
+            ViewSlotPatch::TurnMetrics(metrics) => {
+                if self.slots.turn_metrics != *metrics {
+                    self.slots.turn_metrics = metrics.clone();
+                    *metrics_changed = true;
+                }
+            }
             ViewSlotPatch::LastError(err) => {
                 if self.slots.last_error != *err {
                     self.slots.last_error = err.clone();
@@ -2366,12 +2271,6 @@ impl ChatView {
             }
             ViewSlotPatch::ActiveTurnStartedAtMs(started_at) => {
                 self.slots.active_turn_started_at_ms = *started_at;
-
-                if let Some(started) = started_at {
-                    let latest_turn = self.items.last().map_or(1, TranscriptItem::turn);
-
-                    self.metrics_tracker.on_turn_start(latest_turn, *started);
-                }
             }
             ViewSlotPatch::LastModelActivityAtMs(ts) => {
                 if self.slots.last_model_activity_at_ms != *ts {

@@ -20,8 +20,9 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
-    build_url_elicitation_response, normalize_config_options_json, normalize_elicitation_request,
-    normalize_permission_request, normalize_session_setup_config, normalize_session_update_params,
+    build_url_elicitation_response, extract_acp_prompt_usage_metrics,
+    normalize_config_options_json, normalize_elicitation_request, normalize_permission_request,
+    normalize_session_setup_config, normalize_session_update_params,
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
@@ -65,6 +66,7 @@ struct NegotiatedState {
 /// Covers Antigravity and all generic ACP CLI presets over stdio or in-memory streams.
 pub struct AcpClient {
     connection: ConnectionTo<Agent>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
     dialect: AcpDialect,
     mcp_bridge_binary: Option<String>,
     negotiated: Mutex<NegotiatedState>,
@@ -142,6 +144,7 @@ impl AcpClient {
         let perm_tx = events_tx.clone();
         let elicit_tx = events_tx.clone();
         let notif_tx = events_tx.clone();
+        let client_events_tx = events_tx.clone();
         let close_tx = events_tx;
 
         let driver_task = tokio::spawn(async move {
@@ -273,6 +276,7 @@ impl AcpClient {
         Ok((
             Arc::new(Self {
                 connection,
+                events_tx: client_events_tx,
                 dialect,
                 mcp_bridge_binary,
                 negotiated: Mutex::new(NegotiatedState::default()),
@@ -626,6 +630,14 @@ impl AgentClient for AcpClient {
                 acp::StopReason::Refusal => PromptStopReason::Refusal,
                 _ => PromptStopReason::Other,
             };
+
+            if let Ok(raw_response) = serde_json::to_value(&response)
+                && let Some(sample) = raw_response
+                    .get("usage")
+                    .and_then(extract_acp_prompt_usage_metrics)
+            {
+                let _ = self.events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+            }
 
             // ACP `PromptResponse.usage` reports per-turn token totals without a context window
             // size; session context usage comes solely from `usage_update` notifications.

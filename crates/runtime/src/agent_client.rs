@@ -331,6 +331,25 @@ pub struct ToolCallUpdateData {
     pub exit_code: Option<i32>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TurnUsageMetricsScope {
+    #[default]
+    Step,
+    Turn,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnUsageMetricsSample {
+    pub scope: TurnUsageMetricsScope,
+    pub call_id: Option<String>,
+    pub total_input_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cumulative_output_tokens: Option<u64>,
+    pub api_ttft_ms: Option<u64>,
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -356,6 +375,7 @@ pub enum ClientEvent {
         mode_id: String,
     },
     UsageUpdated(ContextUsage),
+    TurnUsageMetrics(TurnUsageMetricsSample),
     SubagentUpserted(SubagentSummary),
     BackgroundTaskUpserted(BackgroundTask),
     PermissionRequested {

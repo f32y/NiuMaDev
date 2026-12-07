@@ -15,7 +15,8 @@ use uuid::Uuid;
 use crate::active_chat::now_ms;
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, QuestionDecision, ToolCallUpdateData,
-    UrlDecision, extract_inline_image_from_block, extract_inline_images_from_value,
+    TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_image_from_block,
+    extract_inline_images_from_value,
 };
 
 const MAX_DIFF_TEXT_CHARS: usize = 96_000;
@@ -961,6 +962,101 @@ fn collect_select_options(entry: &Value, out: &mut Vec<ConfigSelectOption>) {
         is_custom: None,
         is_favorite: None,
     });
+}
+
+/// Extracts turn token and prompt-cache counts from an ACP `PromptResponse.usage` JSON object,
+/// handling agents where `inputTokens` either includes or excludes cached tokens by cross-checking
+/// `totalTokens`.
+pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetricsSample> {
+    let obj = usage.as_object()?;
+
+    let raw_input = acp_u64(obj.get("inputTokens").or_else(|| obj.get("input_tokens")));
+    let raw_output = acp_u64(obj.get("outputTokens").or_else(|| obj.get("output_tokens")));
+
+    let thought_tokens = acp_u64(
+        obj.get("thoughtTokens")
+            .or_else(|| obj.get("thought_tokens")),
+    );
+
+    let cached_read = acp_u64(
+        obj.get("cachedReadTokens")
+            .or_else(|| obj.get("cached_read_tokens")),
+    );
+
+    let cached_write = acp_u64(
+        obj.get("cachedWriteTokens")
+            .or_else(|| obj.get("cached_write_tokens")),
+    );
+
+    let total_tokens = acp_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
+
+    let mut output_tokens = raw_output;
+
+    if let (Some(raw_out), Some(thought), Some(total), Some(raw_in)) =
+        (raw_output, thought_tokens, total_tokens, raw_input)
+        && thought > 0
+        && raw_in.saturating_add(raw_out).saturating_add(thought) <= total.saturating_add(2)
+        && raw_in
+            .saturating_add(raw_out)
+            .saturating_add(cached_read.unwrap_or(0))
+            .saturating_add(cached_write.unwrap_or(0))
+            < total
+    {
+        output_tokens = Some(raw_out.saturating_add(thought));
+    }
+
+    let mut total_input_tokens = raw_input;
+
+    if let Some(raw_in) = raw_input
+        && (cached_read.is_some() || cached_write.is_some())
+    {
+        let cache_sum = cached_read
+            .unwrap_or(0)
+            .saturating_add(cached_write.unwrap_or(0));
+
+        let additive_input = raw_in.saturating_add(cache_sum);
+
+        let additive_fits_total = match (total_tokens, output_tokens) {
+            (Some(total), Some(out)) => {
+                additive_input.saturating_add(out) <= total.saturating_add(2)
+                    && raw_in.saturating_add(out) < total
+            }
+            _ => false,
+        };
+
+        total_input_tokens = Some(if additive_fits_total {
+            additive_input
+        } else {
+            raw_in.max(cache_sum)
+        });
+    }
+
+    if total_input_tokens.is_none() && output_tokens.is_none() && cached_read.is_none() {
+        return None;
+    }
+
+    Some(TurnUsageMetricsSample {
+        scope: TurnUsageMetricsScope::Turn,
+        call_id: None,
+        total_input_tokens,
+        cached_read_tokens: cached_read,
+        cache_write_tokens: cached_write,
+        output_tokens,
+        cumulative_output_tokens: None,
+        api_ttft_ms: None,
+    })
+}
+
+fn acp_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = value?;
+
+    if let Some(int) = raw.as_u64() {
+        return Some(int);
+    }
+
+    raw.as_f64()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| val.round() as u64)
 }
 
 fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {

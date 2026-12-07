@@ -22,8 +22,8 @@ use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
     CodexNormalizedServerRequest, build_codex_approval_response, build_codex_config_options,
     build_codex_mcp_question_response, build_codex_mcp_url_response, build_codex_sandbox_policy,
-    build_codex_user_input_response, extract_codex_context_usage, extract_reasoning_item_text,
-    get_codex_mode_preset, infer_codex_mode_id, is_codex_auth_error,
+    build_codex_user_input_response, extract_codex_context_usage, extract_codex_turn_usage_metrics,
+    extract_reasoning_item_text, get_codex_mode_preset, infer_codex_mode_id, is_codex_auth_error,
     map_mcp_servers_to_codex_config, map_prompt_to_codex_inputs, normalize_codex_item_completed,
     normalize_codex_item_started, normalize_codex_plan_steps, normalize_codex_server_request,
 };
@@ -1400,13 +1400,16 @@ fn handle_notification(
             let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
         }
         "thread/tokenUsage/updated" => {
-            if let Some(usage) = params
-                .get("tokenUsage")
-                .and_then(extract_codex_context_usage)
-            {
+            let token_usage = params.get("tokenUsage");
+
+            if let Some(usage) = token_usage.and_then(extract_codex_context_usage) {
                 state.lock().last_turn_usage = Some(usage);
 
                 let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+            }
+
+            if let Some(sample) = token_usage.and_then(extract_codex_turn_usage_metrics) {
+                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
         }
         "serverRequest/resolved" => {

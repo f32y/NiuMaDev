@@ -41,6 +41,7 @@ use nmt_runtime::app_runtime::{
 };
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::login_env::LoginShellEnv;
+use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::provider_ops::{
     PendingChatOptions, is_provider_runtime_equal,
     verify_provider_draft as run_verify_provider_draft,
@@ -1269,6 +1270,7 @@ impl RuntimeBridge {
         let end_index = page.start_index + page.items.len();
 
         let last_model_activity_at_ms = derive_last_model_activity_at_ms(&page.items);
+        let turn_metrics = parse_cached_turn_metrics(&record.backend_meta);
 
         let snapshot = ChatSnapshot {
             chat_id: record.chat_id,
@@ -1284,6 +1286,7 @@ impl RuntimeBridge {
                 title: record.title,
                 plan: record.plan,
                 usage: record.usage,
+                turn_metrics,
                 last_model_activity_at_ms,
                 rewind_capabilities: Some(RewindCapabilities::for_provider_kind(
                     record.provider_kind,

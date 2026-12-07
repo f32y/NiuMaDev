@@ -41,11 +41,13 @@ use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, SharedAgentClient, ToolCallUpdateData, UrlDecision,
+    QuestionDecision, SharedAgentClient, ToolCallUpdateData, TurnUsageMetricsSample,
+    TurnUsageMetricsScope, UrlDecision,
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
+use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::ChatRecord;
@@ -11741,4 +11743,397 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
             .is_cache_expired_banner_visible_for_test()),
         "completing a fresh turn must update last_model_activity_at_ms and clear expired banner"
     );
+}
+
+#[gpui::test]
+async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mut TestAppContext) {
+    use mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    struct MetricsStreamClient {
+        events_tx: UnboundedSender<ClientEvent>,
+        release_rx: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl AgentClient for MetricsStreamClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities::default(),
+                    agent_name: Some("Metrics Test Agent".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-metrics-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: source_external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+            let release_rx = self.release_rx.lock().take();
+
+            Box::pin(async move {
+                if let Some(rx) = release_rx {
+                    let _ = rx.await;
+                }
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "Streaming first token ".to_string(),
+                });
+
+                sleep(Duration::from_millis(60)).await;
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "and remaining response content.".to_string(),
+                });
+
+                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
+                    scope: TurnUsageMetricsScope::Turn,
+                    call_id: None,
+                    total_input_tokens: Some(10_000),
+                    cached_read_tokens: Some(8_500),
+                    cache_write_tokens: Some(500),
+                    output_tokens: Some(120),
+                    cumulative_output_tokens: None,
+                    api_ttft_ms: Some(340),
+                }));
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct MetricsStreamFactory {
+        release_rx: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl AgentClientFactory for MetricsStreamFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<(SharedAgentClient, UnboundedReceiver<ClientEvent>), RuntimeError>>
+        {
+            let release_rx = self.release_rx.lock().take();
+
+            Box::pin(async move {
+                let (tx, rx) = unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(MetricsStreamClient {
+                    events_tx: tx,
+                    release_rx: Mutex::new(release_rx),
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let ws_dir = TempDir::new().expect("ws dir");
+    let (release_tx, release_rx) = oneshot::channel();
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(MetricsStreamFactory {
+        release_rx: Mutex::new(Some(release_rx)),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |s, cx| {
+        s.add_workspace(
+            ws_dir.path().to_string_lossy().to_string(),
+            Some("Metrics Lab".to_string()),
+            cx,
+        )
+        .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |s, cx| {
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(ProviderId::from("claude")),
+            Some("Metrics Chat".to_string()),
+            cx,
+        )
+        .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_view, composer, status_bar) = view.read_with(visual_cx, |v, cx| {
+        let ws_view = v.workspace_view().read(cx);
+
+        (
+            ws_view.active_chat_view().expect("active chat view"),
+            ws_view.composer_view().clone(),
+            ws_view.status_bar().clone(),
+        )
+    });
+
+    // 1. Idle chat renders placeholder entries for all visible status bar items without pulsing.
+    let initial_displays =
+        status_bar.read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx));
+
+    let initial_ttft = initial_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::Ttft)
+        .map(|(_, d)| d.clone())
+        .expect("ttft entry");
+
+    let initial_cache = initial_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::CacheHitRate)
+        .map(|(_, d)| d.clone())
+        .expect("cache entry");
+
+    let initial_tps = initial_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::TokensPerSec)
+        .map(|(_, d)| d.clone())
+        .expect("tps entry");
+
+    assert_eq!(initial_ttft.label.as_ref(), "TTFT --");
+    assert!(initial_ttft.is_placeholder);
+    assert!(!initial_ttft.pulse);
+    assert_eq!(initial_cache.label.as_ref(), "Cache --");
+    assert!(initial_cache.is_placeholder);
+    assert_eq!(initial_tps.label.as_ref(), "-- tok/s");
+    assert!(initial_tps.is_placeholder);
+
+    // 2. Submitting starts the turn; before first token arrives, TTFT enters pulsing waiting state.
+    composer.update_in(visual_cx, |c, window, cx| {
+        c.set_draft_text("Measure latency", window, cx);
+        c.submit_current(window, cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let waiting = status_bar.read_with(visual_cx, |bar, cx| {
+            bar.item_displays_for_test(cx)
+                .into_iter()
+                .find(|(id, _)| *id == StatusBarItemId::Ttft)
+                .is_some_and(|(_, d)| d.pulse)
+        });
+
+        if waiting {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let waiting_ttft = status_bar
+        .read_with(visual_cx, |bar, cx| {
+            bar.item_displays_for_test(cx)
+                .into_iter()
+                .find(|(id, _)| *id == StatusBarItemId::Ttft)
+                .map(|(_, d)| d)
+        })
+        .expect("waiting ttft");
+
+    assert_eq!(waiting_ttft.label.as_ref(), "TTFT --");
+    assert!(waiting_ttft.pulse);
+
+    // 3. Release stream and usage sample; settled StatusBar reflects TTFT, Cache %, exact tok/s.
+    let _ = release_tx.send(());
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        let settled = chat_view.read_with(visual_cx, |pane, _| {
+            pane.slots().phase == ChatPhase::Ready
+                && pane
+                    .slots()
+                    .turn_metrics
+                    .as_ref()
+                    .is_some_and(|m| !m.streaming && m.cache_hit_rate.is_some())
+        });
+
+        if settled {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let settled_displays =
+        status_bar.read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx));
+
+    let settled_ttft = settled_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::Ttft)
+        .map(|(_, d)| d.clone())
+        .expect("settled ttft");
+
+    let settled_cache = settled_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::CacheHitRate)
+        .map(|(_, d)| d.clone())
+        .expect("settled cache");
+
+    let settled_tps = settled_displays
+        .iter()
+        .find(|(id, _)| *id == StatusBarItemId::TokensPerSec)
+        .map(|(_, d)| d.clone())
+        .expect("settled tps");
+
+    assert!(!settled_ttft.is_placeholder);
+    assert!(!settled_ttft.pulse);
+    assert!(settled_ttft.tooltip.contains("API: 340ms"));
+
+    assert_eq!(settled_cache.label.as_ref(), "Cache 85%");
+    assert!(!settled_cache.is_placeholder);
+    assert!(settled_cache.tooltip.contains("8,500 / 10,000"));
+    assert!(settled_cache.tooltip.contains("500 written"));
+
+    assert!(!settled_tps.is_placeholder);
+    assert!(!settled_tps.label.starts_with('~'));
+    assert!(settled_tps.tooltip.contains("120 tokens"));
+
+    let settled_metrics = status_bar
+        .read_with(visual_cx, |bar, _| bar.metrics_for_test().cloned())
+        .expect("settled status bar metrics");
+
+    assert!(!settled_metrics.streaming);
+    assert_eq!(settled_metrics.api_ttft_ms, Some(340));
+    assert_eq!(settled_metrics.cache_hit_rate, Some(0.85));
+    assert_eq!(settled_metrics.output_tokens, Some(120));
+    assert!(!settled_metrics.tokens_per_sec_estimated);
+
+    // 4. Persisted metrics survive reload from SQLite backend_meta.
+    let reloaded = bridge
+        .hydrate_initial_state()
+        .expect("hydrate initial state")
+        .chats
+        .into_iter()
+        .find(|record| record.chat_id == chat.chat_id)
+        .expect("persisted chat record");
+
+    let cached_metrics = parse_cached_turn_metrics(&reloaded.backend_meta)
+        .expect("persisted lastTurnMetrics in backend_meta");
+
+    assert_eq!(cached_metrics.cache_hit_rate, Some(0.85));
+    assert_eq!(cached_metrics.output_tokens, Some(120));
+    assert_eq!(cached_metrics.api_ttft_ms, Some(340));
+    assert!(!cached_metrics.streaming);
 }

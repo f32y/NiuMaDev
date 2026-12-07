@@ -44,6 +44,9 @@ use crate::agent_client::{
     SharedAgentClient, ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
 };
 use crate::error::RuntimeError;
+use crate::metrics_tracker::{
+    MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics, write_cached_turn_metrics,
+};
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
@@ -126,6 +129,8 @@ struct ChatCore {
     pending_handoff_text: Option<String>,
     handoff_in_flight: Option<String>,
     turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
+    metrics_tracker: SessionMetricsTracker,
+    metrics_emit_scheduled: bool,
     driver_has_native_full_access: bool,
     full_access_active: bool,
     flush_scheduled: bool,
@@ -358,6 +363,11 @@ impl ActiveChat {
         }
 
         let turn_checkpoints = parse_turn_checkpoints(&record.backend_meta);
+        let initial_metrics = parse_cached_turn_metrics(&record.backend_meta);
+
+        if initial_slots.turn_metrics.is_none() {
+            initial_slots.turn_metrics = initial_metrics.clone();
+        }
 
         let publisher = ViewPublisher::new(
             record.chat_id.clone(),
@@ -393,6 +403,8 @@ impl ActiveChat {
             pending_handoff_text: record.pending_handoff_text.clone(),
             handoff_in_flight: None,
             turn_checkpoints,
+            metrics_tracker: SessionMetricsTracker::new(initial_metrics),
+            metrics_emit_scheduled: false,
             driver_has_native_full_access,
             full_access_active,
             flush_scheduled: false,
@@ -920,6 +932,16 @@ impl ActiveChat {
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
+
+                if core.publisher.items().is_empty()
+                    && let MetricsUpdate::EmitNow(metrics) =
+                        core.metrics_tracker.clear_settled_metrics()
+                {
+                    core.metrics_emit_scheduled = false;
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                }
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
@@ -1588,6 +1610,16 @@ impl ActiveChat {
 
             core.active_turn_started_at_ms = None;
 
+            if let MetricsUpdate::EmitNow(metrics) = core
+                .metrics_tracker
+                .settle_turn(TurnOutcome::Cancelled, now_ms())
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
+
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
@@ -1654,6 +1686,15 @@ impl ActiveChat {
                 .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
 
             core.active_turn_started_at_ms = Some(started_at_ms);
+
+            if let MetricsUpdate::EmitNow(metrics) =
+                core.metrics_tracker.begin_turn(turn, started_at_ms)
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
 
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(started_at_ms)));
@@ -1816,6 +1857,15 @@ impl ActiveChat {
 
             let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
 
+            if let MetricsUpdate::EmitNow(metrics) =
+                core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
+            {
+                core.metrics_emit_scheduled = false;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+            }
+
             core.publisher
                 .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
 
@@ -1926,9 +1976,27 @@ impl ActiveChat {
         *self.pump_task.lock() = Some(EventPump { task, sync_tx });
     }
 
+    fn flush_throttled_metrics(&self) {
+        let mut core = self.core.lock();
+
+        core.metrics_emit_scheduled = false;
+
+        if core.closed {
+            return;
+        }
+
+        if let MetricsUpdate::EmitNow(metrics) = core.metrics_tracker.flush_scheduled(now_ms()) {
+            core.publisher
+                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+
+            core.publisher.flush();
+        }
+    }
+
     fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
         let mut flush_immediately = false;
         let mut schedule_coalesced_flush = false;
+        let mut schedule_metrics_delay_ms: Option<u64> = None;
         let mut checkpoint_needed = false;
 
         let persisted_assistant_image = match &event {
@@ -1967,6 +2035,15 @@ impl ActiveChat {
 
             match event {
                 ClientEvent::AssistantTextDelta { delta } => {
+                    let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
+
+                    apply_metrics_update(
+                        &mut core,
+                        metrics_update,
+                        &mut flush_immediately,
+                        &mut schedule_metrics_delay_ms,
+                    );
+
                     if let Some(thought) = core.active_thought.take() {
                         core.publisher
                             .set_streaming(thought.index, &thought.item_id, false);
@@ -2042,6 +2119,15 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::ThoughtTextDelta { delta } => {
+                    let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
+
+                    apply_metrics_update(
+                        &mut core,
+                        metrics_update,
+                        &mut flush_immediately,
+                        &mut schedule_metrics_delay_ms,
+                    );
+
                     if let Some(assistant) = core.active_assistant.take() {
                         core.publisher
                             .set_streaming(assistant.index, &assistant.item_id, false);
@@ -2080,6 +2166,15 @@ impl ActiveChat {
                     status,
                     locations,
                 } => {
+                    let metrics_update = core.metrics_tracker.record_tool_call_activity(now);
+
+                    apply_metrics_update(
+                        &mut core,
+                        metrics_update,
+                        &mut flush_immediately,
+                        &mut schedule_metrics_delay_ms,
+                    );
+
                     core.finish_streaming_blocks();
 
                     if let Some(&existing_index) = core.tool_indices.get(&tool_call_id)
@@ -2200,6 +2295,16 @@ impl ActiveChat {
 
                     schedule_coalesced_flush = true;
                 }
+                ClientEvent::TurnUsageMetrics(sample) => {
+                    let metrics_update = core.metrics_tracker.record_usage_sample(&sample, now);
+
+                    apply_metrics_update(
+                        &mut core,
+                        metrics_update,
+                        &mut flush_immediately,
+                        &mut schedule_metrics_delay_ms,
+                    );
+                }
                 ClientEvent::SubagentUpserted(summary) => {
                     upsert_subagent(&mut core, summary, now);
 
@@ -2227,6 +2332,8 @@ impl ActiveChat {
                             option_id: allow_opt.option_id.clone(),
                         });
                     } else {
+                        core.metrics_tracker.pause_generation(now);
+
                         core.pending_permissions
                             .push(PendingPermission { prompt, responder });
 
@@ -2236,6 +2343,8 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::QuestionRequested { prompt, responder } => {
+                    core.metrics_tracker.pause_generation(now);
+
                     core.pending_questions
                         .push(PendingQuestion { prompt, responder });
 
@@ -2244,6 +2353,8 @@ impl ActiveChat {
                     flush_immediately = true;
                 }
                 ClientEvent::UrlRequested { prompt, responder } => {
+                    core.metrics_tracker.pause_generation(now);
+
                     core.pending_urls.push(PendingUrl { prompt, responder });
                     core.sync_pending_slots();
 
@@ -2289,6 +2400,15 @@ impl ActiveChat {
                     core.cancel_all_pending_interactions();
                     core.finish_streaming_blocks();
 
+                    if let MetricsUpdate::EmitNow(metrics) =
+                        core.metrics_tracker.settle_turn(TurnOutcome::Error, now)
+                    {
+                        core.metrics_emit_scheduled = false;
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                    }
+
                     core.client = None;
 
                     if core.publisher.slots().phase != ChatPhase::Closed {
@@ -2313,6 +2433,20 @@ impl ActiveChat {
                     flush_immediately = true;
                     checkpoint_needed = true;
                 }
+            }
+
+            if let Some(wait_ms) = schedule_metrics_delay_ms
+                && !core.metrics_emit_scheduled
+            {
+                core.metrics_emit_scheduled = true;
+
+                let active = Arc::clone(self);
+
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(wait_ms)).await;
+
+                    active.flush_throttled_metrics();
+                });
             }
 
             if flush_immediately {
@@ -2344,7 +2478,7 @@ impl ActiveChat {
     }
 
     pub fn checkpoint_to_storage(&self) {
-        let (chat_id, items, title, usage, plan, turn_checkpoints) = {
+        let (chat_id, items, title, usage, plan, turn_checkpoints, last_turn_metrics) = {
             let core = self.core.lock();
 
             (
@@ -2354,26 +2488,26 @@ impl ActiveChat {
                 core.publisher.slots().usage,
                 core.publisher.slots().plan.clone(),
                 core.turn_checkpoints.clone(),
+                core.metrics_tracker.last_settled_metrics().cloned(),
             )
         };
 
         let db = self.db.lock();
         let _ = db.replace_transcript(&chat_id, &items);
 
-        let backend_meta = if turn_checkpoints.is_empty() {
-            None
-        } else {
-            let mut meta = db
-                .get_chat(&chat_id)
-                .ok()
-                .flatten()
-                .map(|record| record.backend_meta)
-                .unwrap_or_default();
+        let existing_meta = db
+            .get_chat(&chat_id)
+            .ok()
+            .flatten()
+            .map(|record| record.backend_meta)
+            .unwrap_or_default();
 
-            write_turn_checkpoints(&mut meta, &turn_checkpoints);
+        let mut next_meta = existing_meta.clone();
 
-            Some(meta)
-        };
+        write_turn_checkpoints(&mut next_meta, &turn_checkpoints);
+        write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
+
+        let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
         let patch = ChatRecordPatch {
             title: (!title.is_empty()).then_some(title),
@@ -2385,6 +2519,28 @@ impl ActiveChat {
         };
 
         let _ = db.update_chat(&chat_id, &patch);
+    }
+}
+
+fn apply_metrics_update(
+    core: &mut ChatCore,
+    update: MetricsUpdate,
+    flush_immediately: &mut bool,
+    schedule_metrics_delay_ms: &mut Option<u64>,
+) {
+    match update {
+        MetricsUpdate::None => {}
+        MetricsUpdate::EmitNow(metrics) => {
+            core.metrics_emit_scheduled = false;
+
+            core.publisher
+                .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+
+            *flush_immediately = true;
+        }
+        MetricsUpdate::ScheduleAfterMs(delay_ms) => {
+            *schedule_metrics_delay_ms = Some(delay_ms);
+        }
     }
 }
 

@@ -405,6 +405,7 @@ fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) -> bool {
             update_field(&mut slots.pending_url_elicitations, Some(value.clone()))
         }
         ViewSlotPatch::Usage(value) => update_field(&mut slots.usage, *value),
+        ViewSlotPatch::TurnMetrics(value) => update_field(&mut slots.turn_metrics, value.clone()),
         ViewSlotPatch::LastError(value) => update_field(&mut slots.last_error, value.clone()),
         ViewSlotPatch::SupportsImages(value) => {
             update_field(&mut slots.supports_images, Some(*value))
@@ -511,6 +512,7 @@ fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
         ViewSlotPatch::QueuedPrompts(items) => items.iter().map(|q| 96 + q.text.len()).sum(),
         ViewSlotPatch::Subagents(items) => items.len() * 192,
         ViewSlotPatch::BackgroundTasks(items) => items.len() * 192,
+        ViewSlotPatch::TurnMetrics(_) => 128,
         _ => 32,
     }
 }

@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
-    extract_inline_image_from_block,
+    TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
 };
 use crate::provider_ops::parse_shell_args;
 
@@ -1444,6 +1444,73 @@ pub fn extract_dsh_tool_result_patch(
         images,
         exit_code,
     })
+}
+
+pub fn extract_dsh_assistant_usage_metrics(data: &Value) -> Option<TurnUsageMetricsSample> {
+    let record = data.as_object()?;
+
+    if let Some(sample) = record.get("usage").and_then(parse_dsh_token_usage_sample) {
+        return Some(sample);
+    }
+
+    let stream = record.get("stream").and_then(Value::as_array)?;
+
+    for item in stream.iter().rev() {
+        let Some(item_obj) = item.as_object() else {
+            continue;
+        };
+
+        if item_obj.get("type").and_then(Value::as_str) != Some("chunk") {
+            continue;
+        }
+
+        let Some(chunk) = item_obj.get("chunk").and_then(Value::as_object) else {
+            continue;
+        };
+
+        if chunk.get("type").and_then(Value::as_str) == Some("usage")
+            && let Some(sample) = chunk.get("usage").and_then(parse_dsh_token_usage_sample)
+        {
+            return Some(sample);
+        }
+    }
+
+    None
+}
+
+fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
+    let obj = raw.as_object()?;
+    let input_tokens = dsh_u64(obj.get("inputTokens"))?;
+    let output_tokens = dsh_u64(obj.get("outputTokens"))?;
+    let cached_read_tokens = dsh_u64(obj.get("cacheReadTokens"));
+    let cache_write_tokens = dsh_u64(obj.get("cacheWriteTokens"));
+
+    let total_input_tokens = input_tokens
+        .saturating_add(cached_read_tokens.unwrap_or(0))
+        .saturating_add(cache_write_tokens.unwrap_or(0));
+
+    Some(TurnUsageMetricsSample {
+        scope: TurnUsageMetricsScope::Step,
+        call_id: None,
+        total_input_tokens: Some(total_input_tokens),
+        cached_read_tokens,
+        cache_write_tokens,
+        output_tokens: Some(output_tokens),
+        cumulative_output_tokens: None,
+        api_ttft_ms: None,
+    })
+}
+
+fn dsh_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = value?;
+
+    if let Some(int) = raw.as_u64() {
+        return Some(int);
+    }
+
+    raw.as_f64()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| val.round() as u64)
 }
 
 pub fn normalize_dsh_context_pressure(raw: &Value) -> Option<ContextUsage> {

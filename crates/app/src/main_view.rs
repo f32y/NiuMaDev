@@ -738,11 +738,11 @@ impl MainView {
         });
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                this.workspace_view.update(cx, |pane, cx| {
-                    pane.refresh_active_git_branch(cx);
-                });
-            }
+            let active = window.is_window_active();
+
+            this.workspace_view.update(cx, |pane, cx| {
+                pane.set_window_active(active, cx);
+            });
         });
 
         let focus_handle = cx.focus_handle();

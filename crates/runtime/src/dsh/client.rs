@@ -25,12 +25,12 @@ use crate::dsh::normalize::{
     DSH_PLAN_MODE_ID, DshConfigSnapshot, DshNormalizedWaterfall, DshPlanProjection,
     ParsedDshToolCall, build_dsh_approval_outcome, build_dsh_config_options,
     build_dsh_user_question_outcome, decode_dsh_model_slug, encode_dsh_model_slug,
-    extract_assistant_stream_record_updates, extract_dsh_session_title,
-    extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch, is_dsh_auth_error,
-    map_prompt_to_dsh_content, normalize_dsh_commands_and_skills, normalize_dsh_context_pressure,
-    normalize_dsh_job_view, normalize_dsh_todos_to_plan, normalize_dsh_tool_call,
-    normalize_dsh_waterfall_request, parse_dsh_model_selection, parse_dsh_permission_select,
-    parse_dsh_plan_projection, resolve_effective_dsh_mode_id,
+    extract_assistant_stream_record_updates, extract_dsh_assistant_usage_metrics,
+    extract_dsh_session_title, extract_dsh_tool_result_call_id, extract_dsh_tool_result_patch,
+    is_dsh_auth_error, map_prompt_to_dsh_content, normalize_dsh_commands_and_skills,
+    normalize_dsh_context_pressure, normalize_dsh_job_view, normalize_dsh_todos_to_plan,
+    normalize_dsh_tool_call, normalize_dsh_waterfall_request, parse_dsh_model_selection,
+    parse_dsh_permission_select, parse_dsh_plan_projection, resolve_effective_dsh_mode_id,
 };
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::{DshRpcError, DshStreamEvent, DshStreamHandle};
@@ -1638,6 +1638,10 @@ fn handle_session_event(
                         }
                     }
                 }
+            }
+
+            if let Some(sample) = data.and_then(extract_dsh_assistant_usage_metrics) {
+                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
         }
         "tool/call" => {

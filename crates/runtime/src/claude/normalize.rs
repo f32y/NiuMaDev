@@ -12,8 +12,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::agent_client::{
-    InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision, UrlDecision,
-    extract_inline_images_from_value,
+    InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
+    TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
@@ -747,6 +747,60 @@ pub fn extract_claude_context_usage(
         used_tokens,
         window_tokens,
     })
+}
+
+pub fn extract_claude_turn_usage_metrics(
+    scope: TurnUsageMetricsScope,
+    call_id: Option<&str>,
+    usage: Option<&Value>,
+    api_ttft_ms: Option<u64>,
+) -> Option<TurnUsageMetricsSample> {
+    let usage_obj = usage.and_then(Value::as_object);
+    let raw_input = usage_obj.and_then(|obj| json_non_negative_u64(obj.get("input_tokens")));
+
+    let cache_write =
+        usage_obj.and_then(|obj| json_non_negative_u64(obj.get("cache_creation_input_tokens")));
+
+    let cache_read =
+        usage_obj.and_then(|obj| json_non_negative_u64(obj.get("cache_read_input_tokens")));
+
+    let output_tokens = usage_obj.and_then(|obj| json_non_negative_u64(obj.get("output_tokens")));
+
+    let has_input_breakdown = raw_input.is_some() || cache_write.is_some() || cache_read.is_some();
+
+    let total_input_tokens = has_input_breakdown.then(|| {
+        raw_input
+            .unwrap_or(0)
+            .saturating_add(cache_write.unwrap_or(0))
+            .saturating_add(cache_read.unwrap_or(0))
+    });
+
+    if total_input_tokens.is_none() && output_tokens.is_none() && api_ttft_ms.is_none() {
+        return None;
+    }
+
+    Some(TurnUsageMetricsSample {
+        scope,
+        call_id: call_id.filter(|id| !id.is_empty()).map(ToString::to_string),
+        total_input_tokens,
+        cached_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+        output_tokens,
+        cumulative_output_tokens: None,
+        api_ttft_ms,
+    })
+}
+
+fn json_non_negative_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = value?;
+
+    if let Some(int) = raw.as_u64() {
+        return Some(int);
+    }
+
+    raw.as_f64()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| val.round() as u64)
 }
 
 pub fn build_claude_permission_prompt(

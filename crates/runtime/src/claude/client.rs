@@ -22,7 +22,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
-    UrlDecision, extract_inline_image_from_block,
+    TurnUsageMetricsScope, UrlDecision, extract_inline_image_from_block,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -33,10 +33,10 @@ use crate::claude::normalize::{
     build_claude_url_elicitation_response, build_claude_user_message, build_control_response_error,
     build_control_response_success, classify_claude_tool_kind, extract_claude_context_usage,
     extract_claude_plan_steps, extract_claude_tool_locations, extract_claude_tool_output,
-    format_claude_tool_title, is_claude_auth_error, is_claude_subagent_tool_name,
-    is_valid_effort_level, map_claude_mode_to_ui, map_ui_mode_to_claude,
-    parse_ask_user_question_prompt, parse_claude_elicitation_request, parse_commands_list,
-    parse_discovered_models,
+    extract_claude_turn_usage_metrics, format_claude_tool_title, is_claude_auth_error,
+    is_claude_subagent_tool_name, is_valid_effort_level, map_claude_mode_to_ui,
+    map_ui_mode_to_claude, parse_ask_user_question_prompt, parse_claude_elicitation_request,
+    parse_commands_list, parse_discovered_models,
 };
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
@@ -1710,6 +1710,15 @@ fn handle_stream_event(
                 .and_then(Value::as_str)
                 .map(str::to_string);
 
+            let msg_usage = msg_obj.and_then(|obj| obj.get("usage"));
+
+            let metrics_sample = extract_claude_turn_usage_metrics(
+                TurnUsageMetricsScope::Step,
+                msg_id.as_deref(),
+                msg_usage,
+                None,
+            );
+
             let usage = {
                 let mut guard = core.lock();
 
@@ -1718,7 +1727,7 @@ fn handle_stream_event(
                 let fallback = guard.stream_tracker.known_window_tokens;
 
                 extract_claude_context_usage(
-                    msg_obj.and_then(|obj| obj.get("usage")),
+                    msg_usage,
                     None,
                     guard.config.current_model.as_deref(),
                     fallback,
@@ -1727,6 +1736,10 @@ fn handle_stream_event(
 
             if let Some(usage) = usage {
                 let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+            }
+
+            if let Some(sample) = metrics_sample {
+                let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
         }
         "content_block_start" => {
@@ -1911,6 +1924,15 @@ fn handle_assistant_message(
 
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+    }
+
+    if let Some(sample) = extract_claude_turn_usage_metrics(
+        TurnUsageMetricsScope::Step,
+        Some(msg_id),
+        inner.get("usage"),
+        None,
+    ) {
+        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
 
     let Some(content) = inner.get("content").and_then(Value::as_array) else {
@@ -2140,6 +2162,28 @@ fn handle_result_message(
 
     if let Some(usage) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(usage));
+    }
+
+    let api_ttft_ms = (subtype == "success").then(|| {
+        message
+            .get("ttft_ms")
+            .or_else(|| message.get("ttft_stream_ms"))
+            .and_then(|raw| {
+                raw.as_u64().or_else(|| {
+                    raw.as_f64()
+                        .filter(|val| val.is_finite() && *val >= 0.0)
+                        .map(|val| val.round() as u64)
+                })
+            })
+    });
+
+    if let Some(sample) = extract_claude_turn_usage_metrics(
+        TurnUsageMetricsScope::Turn,
+        None,
+        message.get("usage"),
+        api_ttft_ms.flatten(),
+    ) {
+        let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
     }
 
     let Some(mut turn) = active_turn else {

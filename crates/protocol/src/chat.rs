@@ -941,7 +941,7 @@ pub enum ChatPhase {
     Closed,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewSlots {
     pub phase: ChatPhase,
@@ -959,6 +959,8 @@ pub struct ViewSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_url_elicitations: Option<Vec<UrlPrompt>>,
     pub usage: Option<ContextUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_metrics: Option<ChatTurnMetrics>,
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
@@ -991,7 +993,7 @@ pub struct ViewCursor {
     pub total_items: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSnapshot {
     #[serde(rename = "sessionId")]
@@ -1001,7 +1003,7 @@ pub struct ChatSnapshot {
     pub slots: ViewSlots,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "key", content = "value", rename_all = "camelCase")]
 pub enum ViewSlotPatch {
     Phase(ChatPhase),
@@ -1013,6 +1015,7 @@ pub enum ViewSlotPatch {
     PendingQuestions(Vec<QuestionPrompt>),
     PendingUrlElicitations(Vec<UrlPrompt>),
     Usage(Option<ContextUsage>),
+    TurnMetrics(Option<ChatTurnMetrics>),
     LastError(Option<String>),
     SupportsImages(bool),
     QueuedPrompts(Vec<QueuedPromptItem>),
@@ -1026,7 +1029,7 @@ pub enum ViewSlotPatch {
     RewindCapabilities(RewindCapabilities),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ViewOp {
     #[serde(rename_all = "camelCase")]
@@ -1050,7 +1053,7 @@ pub enum ViewOp {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatPatch {
     #[serde(rename = "sessionId")]
@@ -1071,7 +1074,7 @@ pub struct SubagentSnapshot {
     pub summary: SubagentSummary,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentPatch {
     #[serde(rename = "sessionId")]

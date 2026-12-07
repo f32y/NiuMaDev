@@ -15,7 +15,8 @@ use uuid::Uuid;
 use crate::active_chat::now_ms;
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
-    ToolCallUpdateData, UrlDecision, extract_inline_images_from_value,
+    ToolCallUpdateData, TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
+    extract_inline_images_from_value,
 };
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
@@ -569,6 +570,79 @@ pub fn extract_codex_context_usage(token_usage: &Value) -> Option<ContextUsage> 
         used_tokens: used,
         window_tokens: window,
     })
+}
+
+pub fn extract_codex_turn_usage_metrics(token_usage: &Value) -> Option<TurnUsageMetricsSample> {
+    let obj = token_usage.as_object()?;
+    let last = obj.get("last").and_then(Value::as_object);
+    let total = obj.get("total").and_then(Value::as_object);
+
+    let last_input = last.and_then(|entry| codex_u64(entry.get("inputTokens")));
+    let last_cached_read = last.and_then(|entry| codex_u64(entry.get("cachedInputTokens")));
+    let last_cache_write = last.and_then(|entry| codex_u64(entry.get("cacheWriteInputTokens")));
+    let raw_last_output = last.and_then(|entry| codex_u64(entry.get("outputTokens")));
+
+    let last_reasoning_output =
+        last.and_then(|entry| codex_u64(entry.get("reasoningOutputTokens")));
+
+    let last_output = match (raw_last_output, last_reasoning_output) {
+        (Some(val), _) if val > 0 => Some(val),
+        (_, Some(reasoning)) if reasoning > 0 => Some(reasoning),
+        (raw, _) => raw,
+    };
+
+    let total_output = total.and_then(|entry| codex_u64(entry.get("outputTokens")));
+
+    let total_reasoning_output =
+        total.and_then(|entry| codex_u64(entry.get("reasoningOutputTokens")));
+
+    let cumulative_output_tokens = match (total_output, total_reasoning_output) {
+        (Some(val), _) if val > 0 => Some(val),
+        (_, Some(reasoning)) if reasoning > 0 => Some(reasoning),
+        (raw, _) => raw,
+    };
+
+    // OpenAI/Codex `inputTokens` includes cached input tokens; guard defensively in case a
+    // compatible endpoint reports them separately.
+    let total_input_tokens =
+        if last_input.is_some() || last_cached_read.is_some() || last_cache_write.is_some() {
+            Some(
+                last_input.unwrap_or(0).max(
+                    last_cached_read
+                        .unwrap_or(0)
+                        .saturating_add(last_cache_write.unwrap_or(0)),
+                ),
+            )
+        } else {
+            None
+        };
+
+    if total_input_tokens.is_none() && last_output.is_none() && cumulative_output_tokens.is_none() {
+        return None;
+    }
+
+    Some(TurnUsageMetricsSample {
+        scope: TurnUsageMetricsScope::Step,
+        call_id: None,
+        total_input_tokens,
+        cached_read_tokens: last_cached_read,
+        cache_write_tokens: last_cache_write,
+        output_tokens: last_output,
+        cumulative_output_tokens,
+        api_ttft_ms: None,
+    })
+}
+
+fn codex_u64(value: Option<&Value>) -> Option<u64> {
+    let raw = value?;
+
+    if let Some(int) = raw.as_u64() {
+        return Some(int);
+    }
+
+    raw.as_f64()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| val.trunc() as u64)
 }
 
 pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientEvent> {

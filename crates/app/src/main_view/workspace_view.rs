@@ -21,6 +21,7 @@ use nmt_chat_ui::{
 use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference, ViewSlots};
 use nmt_protocol::id::{ChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
+use nmt_protocol::state::StatusBarItemId;
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
@@ -45,6 +46,7 @@ use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, display_chat_t
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
+const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
 
 struct CachedChatEntry {
     pane: Entity<ChatView>,
@@ -81,8 +83,10 @@ pub(crate) struct WorkspaceView {
     reconnecting_auth_chats: HashSet<ChatId>,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
+    git_poll_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     window_visible: bool,
+    window_active: bool,
     display_refresh_interval: Option<Duration>,
     pending_trust: AnimatedPresence<PendingTrustApproval>,
     render_count: Cell<usize>,
@@ -100,10 +104,11 @@ impl WorkspaceView {
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
         let window_handle = window.window_handle();
         let window_visible = window.is_visible();
+        let window_active = window.is_window_active();
         let display_refresh_interval = window.refresh_interval(cx);
         let minimap = cx.new(MinimapView::new);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
-        let status_bar = cx.new(|cx| StatusBar::new(store.clone(), cx));
+        let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
         let composer_height = composer.read(cx).desired_height(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
@@ -132,6 +137,8 @@ impl WorkspaceView {
                     cx.notify();
                 }
             }
+
+            this.sync_git_branch_polling(cx);
         });
 
         let minimap_sub = cx.subscribe(&minimap, |this, _minimap, event, cx| {
@@ -161,8 +168,10 @@ impl WorkspaceView {
             reconnecting_auth_chats: HashSet::new(),
             active_chat_id: None,
             last_git_cwd: None,
+            git_poll_task: None,
             window_handle,
             window_visible,
+            window_active,
             display_refresh_interval,
             pending_trust: AnimatedPresence::closed(),
             render_count: Cell::new(0),
@@ -175,9 +184,25 @@ impl WorkspaceView {
     }
 
     pub fn refresh_active_git_branch(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.last_slice.active_chat.clone() {
+        if let Some(chat) = self.last_slice.active_chat.clone()
+            && !chat.hibernated
+        {
             self.fetch_git_branch(chat.cwd, cx);
         }
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+
+        self.window_active = active;
+
+        if active && self.window_visible {
+            self.refresh_active_git_branch(cx);
+        }
+
+        self.sync_git_branch_polling(cx);
     }
 
     pub fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -189,6 +214,10 @@ impl WorkspaceView {
 
         self.composer.update(cx, |composer, cx| {
             composer.set_window_visible(visible, cx);
+        });
+
+        self.status_bar.update(cx, |bar, cx| {
+            bar.set_window_visible(visible, cx);
         });
 
         let panes: Vec<Entity<ChatView>> = self
@@ -208,6 +237,82 @@ impl WorkspaceView {
             self.sync_status_bar_metrics_for_active_chat(cx);
             self.refresh_active_git_branch(cx);
         }
+
+        self.sync_git_branch_polling(cx);
+    }
+
+    fn should_poll_git_branch(&self, cx: &App) -> bool {
+        if !self.window_visible || !self.window_active {
+            return false;
+        }
+
+        let Some(chat) = self.last_slice.active_chat.as_ref() else {
+            return false;
+        };
+
+        if chat.hibernated {
+            return false;
+        }
+
+        let show_git_branch = self
+            .store
+            .read(cx)
+            .status_bar_prefs_slice()
+            .items
+            .iter()
+            .any(|item| item.id == StatusBarItemId::GitBranch && item.visible);
+
+        if !show_git_branch {
+            return false;
+        }
+
+        let phase = self
+            .cached_views
+            .get(&chat.chat_id)
+            .map_or(chat.phase, |entry| entry.pane.read(cx).slots().phase);
+
+        matches!(
+            phase,
+            ChatPhase::Prompting | ChatPhase::AwaitingPermission | ChatPhase::Cancelling
+        )
+    }
+
+    fn sync_git_branch_polling(&mut self, cx: &mut Context<Self>) {
+        if !self.should_poll_git_branch(cx) {
+            self.git_poll_task = None;
+
+            return;
+        }
+
+        if self.git_poll_task.is_some() {
+            return;
+        }
+
+        self.git_poll_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(BUSY_GIT_BRANCH_POLL_INTERVAL)
+                    .await;
+
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if !this.should_poll_git_branch(cx) {
+                            this.git_poll_task = None;
+
+                            return false;
+                        }
+
+                        this.refresh_active_git_branch(cx);
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn set_display_refresh_interval(
@@ -259,9 +364,14 @@ impl WorkspaceView {
             return;
         };
 
-        let metrics = entry.pane.read(cx).latest_metrics().cloned();
+        let (metrics, phase) = {
+            let pane_ref = entry.pane.read(cx);
+
+            (pane_ref.latest_metrics().cloned(), pane_ref.slots().phase)
+        };
 
         self.status_bar.update(cx, |bar, cx| {
+            bar.set_phase(phase, cx);
             bar.set_metrics(metrics, cx);
         });
     }
@@ -340,9 +450,13 @@ impl WorkspaceView {
             });
 
             self.status_bar.update(cx, |bar, cx| {
+                bar.set_has_workspace(false, cx);
+                bar.set_phase(ChatPhase::Idle, cx);
                 bar.set_git_branch(None, cx);
                 bar.set_metrics(None, cx);
             });
+
+            self.git_poll_task = None;
 
             return;
         };
@@ -350,6 +464,7 @@ impl WorkspaceView {
         if chat.hibernated {
             self.active_chat_id = None;
             self.minimap_jump_task = None;
+            self.git_poll_task = None;
 
             self.overlays.update(cx, |overlays, cx| {
                 overlays.dismiss_cache_expired_confirm_if_chat_mismatch(None, cx);
@@ -357,6 +472,11 @@ impl WorkspaceView {
 
             self.minimap.update(cx, |minimap, cx| {
                 minimap.clear(cx);
+            });
+
+            self.status_bar.update(cx, |bar, cx| {
+                bar.set_phase(ChatPhase::Idle, cx);
+                bar.set_metrics(None, cx);
             });
 
             return;
@@ -391,7 +511,7 @@ impl WorkspaceView {
                 pane.set_fork_info(fork_info, cx);
             });
 
-            let (composer_state, metrics, minimap_state) = {
+            let (composer_state, metrics, phase, minimap_state) = {
                 let pane_ref = pane.read(cx);
                 let slots = pane_ref.slots();
                 let is_live = self.store.read(cx).bridge().is_chat_live(&chat_id);
@@ -405,9 +525,12 @@ impl WorkspaceView {
                         cx,
                     ),
                     pane_ref.latest_metrics().cloned(),
+                    slots.phase,
                     pane_ref.minimap_sync_state(),
                 )
             };
+
+            let has_workspace = self.last_slice.active_workspace.is_some();
 
             self.minimap.update(cx, |minimap, cx| {
                 minimap.sync_state(minimap_state, cx);
@@ -418,6 +541,8 @@ impl WorkspaceView {
             });
 
             self.status_bar.update(cx, |bar, cx| {
+                bar.set_has_workspace(has_workspace, cx);
+                bar.set_phase(phase, cx);
                 bar.set_metrics(metrics, cx);
             });
         }
@@ -425,8 +550,14 @@ impl WorkspaceView {
         if self.last_git_cwd.as_deref() != Some(chat.cwd.as_str()) {
             self.last_git_cwd = Some(chat.cwd.clone());
 
+            self.status_bar.update(cx, |bar, cx| {
+                bar.set_git_branch(None, cx);
+            });
+
             self.fetch_git_branch(chat.cwd, cx);
         }
+
+        self.sync_git_branch_polling(cx);
     }
 
     fn build_composer_session_state(
@@ -1093,6 +1224,14 @@ impl WorkspaceView {
                     self.store.update(cx, |store, cx| {
                         store.update_chat_phase(chat_id, phase, cx);
                     });
+
+                    if self.active_chat_id.as_ref() == Some(chat_id) {
+                        self.status_bar.update(cx, |bar, cx| {
+                            bar.set_phase(phase, cx);
+                        });
+
+                        self.sync_git_branch_polling(cx);
+                    }
 
                     if phase == ChatPhase::Ready
                         && self.active_chat_id.as_ref() == Some(chat_id)
@@ -2262,9 +2401,21 @@ impl WorkspaceView {
 
     fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {
         let bridge = self.store.read(cx).bridge().clone();
+        let target_cwd = cwd.clone();
+        let weak_self = cx.weak_entity();
         let status_bar = self.status_bar.downgrade();
 
         bridge.read_git_branch(PathBuf::from(cwd), cx, move |branch, async_cx| {
+            let matches_active_cwd = weak_self
+                .read_with(async_cx, |this, _| {
+                    this.last_git_cwd.as_deref() == Some(target_cwd.as_str())
+                })
+                .unwrap_or(false);
+
+            if !matches_active_cwd {
+                return;
+            }
+
             let _ = status_bar.update(async_cx, |bar, cx| {
                 bar.set_git_branch(Some(branch), cx);
             });
