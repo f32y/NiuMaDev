@@ -12,7 +12,6 @@ use nmt_protocol::id::{ChatId, McpServerId};
 use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
-use rmcp::ErrorData as McpError;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -20,6 +19,8 @@ use rmcp::model::{
     ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
+use rmcp::transport::io::stdio;
+use rmcp::{ErrorData as McpError, ServiceExt};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -35,6 +36,8 @@ pub const HTML_RENDER_MAX_SOURCE_BYTES: usize = 512 * 1024;
 pub const MAX_MCP_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 pub const MCP_BRIDGE_URL_ENV: &str = "NMT_MCP_URL";
 pub const MCP_BRIDGE_TOKEN_ENV: &str = "NMT_MCP_TOKEN";
+pub const MCP_BRIDGE_BIN_ENV: &str = "NMT_MCP_BRIDGE_BIN";
+pub const MCP_BRIDGE_BINARY_NAME: &str = "nmt-mcp-bridge";
 
 const MCP_PATH: &str = "/mcp";
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -295,6 +298,135 @@ impl BuiltinMcpServer {
             let _ = task.await;
         }
     }
+}
+
+/// Parses `--url <endpoint>` or `--url=<endpoint>` from CLI arguments for the stdio MCP bridge.
+pub fn parse_mcp_bridge_url_arg<I, S>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+
+    while let Some(arg) = iter.next() {
+        let token = arg.as_ref();
+
+        if token == "--url" {
+            return iter
+                .next()
+                .map(|val| val.as_ref().trim().to_string())
+                .filter(|val| !val.is_empty());
+        }
+
+        if let Some(inline) = token.strip_prefix("--url=") {
+            let trimmed = inline.trim();
+
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+/// Runs the built-in loopback MCP stdio bridge until the client closes stdin.
+pub async fn run_mcp_stdio_bridge(
+    endpoint_url: String,
+    bearer_token: String,
+) -> Result<(), RuntimeError> {
+    let handler = McpBridgeHandler::new(endpoint_url, bearer_token)?;
+
+    let running = handler.serve(stdio()).await.map_err(|error| {
+        RuntimeError::internal(format!("Failed starting MCP stdio bridge: {error}"))
+    })?;
+
+    running.waiting().await.map_err(|error| {
+        RuntimeError::internal(format!("MCP stdio bridge exited with error: {error}"))
+    })?;
+
+    Ok(())
+}
+
+/// Returns whether `url` targets a loopback HTTP endpoint accepted by `McpBridgeHandler`.
+pub fn is_loopback_http_url(url: &str) -> bool {
+    parse_loopback_http_url(url).is_ok()
+}
+
+/// Resolves the stdio MCP bridge executable from override env, sibling binary, `PATH`, or the
+/// `NiumaTerm` app binary itself (which supports `--url` + `NMT_MCP_TOKEN` bridge mode inline).
+pub fn resolve_mcp_bridge_binary(
+    current_exe: Option<&Path>,
+    env_override: Option<&str>,
+    path_env: Option<&str>,
+) -> Option<String> {
+    if let Some(override_path) = env_override.map(str::trim).filter(|path| !path.is_empty())
+        && Path::new(override_path).is_file()
+    {
+        return Some(override_path.to_string());
+    }
+
+    let binary_filename = if cfg!(windows) {
+        format!("{MCP_BRIDGE_BINARY_NAME}.exe")
+    } else {
+        MCP_BRIDGE_BINARY_NAME.to_string()
+    };
+
+    if let Some(exe) = current_exe
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(&binary_filename);
+
+        if sibling.is_file() {
+            return Some(sibling.to_string_lossy().into_owned());
+        }
+
+        // Cargo integration test binaries live in `target/<profile>/deps/`, one level below `target/<profile>/`.
+        if dir.file_name().and_then(|name| name.to_str()) == Some("deps")
+            && let Some(profile_dir) = dir.parent()
+        {
+            let parent_sibling = profile_dir.join(&binary_filename);
+
+            if parent_sibling.is_file() {
+                return Some(parent_sibling.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    if let Some(raw_path) = path_env {
+        for dir in env::split_paths(raw_path) {
+            let candidate = dir.join(&binary_filename);
+
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    if let Some(exe) = current_exe
+        && exe.is_file()
+        && exe
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("niumaterm"))
+    {
+        return Some(exe.to_string_lossy().into_owned());
+    }
+
+    None
+}
+
+/// Discovers the stdio MCP bridge binary for the running process.
+pub fn discover_mcp_bridge_binary() -> Option<String> {
+    let current_exe = env::current_exe().ok();
+    let env_override = env::var(MCP_BRIDGE_BIN_ENV).ok();
+    let path_env = env::var("PATH").ok();
+
+    resolve_mcp_bridge_binary(
+        current_exe.as_deref(),
+        env_override.as_deref(),
+        path_env.as_deref(),
+    )
 }
 
 /// Official `rmcp` stdio `ServerHandler` used by the `nmt-mcp-bridge` helper binary to expose
@@ -1273,4 +1405,79 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 
 fn find_crlf(buf: &[u8]) -> Option<usize> {
     buf.windows(2).position(|window| window == b"\r\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn parse_mcp_bridge_url_arg_handles_split_and_inline_forms() {
+        assert_eq!(
+            parse_mcp_bridge_url_arg(["--url", "http://127.0.0.1:4000/mcp"]),
+            Some("http://127.0.0.1:4000/mcp".to_string())
+        );
+        assert_eq!(
+            parse_mcp_bridge_url_arg(["--other", "--url=http://localhost:5100/mcp"]),
+            Some("http://localhost:5100/mcp".to_string())
+        );
+        assert_eq!(parse_mcp_bridge_url_arg(["--url", "   "]), None);
+        assert_eq!(parse_mcp_bridge_url_arg(["--flag"]), None);
+    }
+
+    #[test]
+    fn resolve_mcp_bridge_binary_prefers_override_then_sibling_then_app_fallback() {
+        let dir = TempDir::new().expect("temp dir");
+
+        let app_name = if cfg!(windows) {
+            "NiumaTerm.exe"
+        } else {
+            "NiumaTerm"
+        };
+
+        let bridge_name = if cfg!(windows) {
+            "nmt-mcp-bridge.exe"
+        } else {
+            "nmt-mcp-bridge"
+        };
+
+        let app_exe = dir.path().join(app_name);
+        let override_exe = dir.path().join("custom-bridge.exe");
+
+        fs::write(&app_exe, b"").expect("write fake app");
+        fs::write(&override_exe, b"").expect("write fake override");
+
+        // Without sibling or override, NiumaTerm executable serves the stdio bridge itself.
+        let fallback = resolve_mcp_bridge_binary(Some(&app_exe), None, None);
+
+        assert_eq!(fallback, Some(app_exe.to_string_lossy().into_owned()));
+
+        // Non-NiumaTerm executables (such as cargo test runners) must not self-fallback.
+        let test_exe = dir.path().join("nmt_app-deadbeef.exe");
+
+        fs::write(&test_exe, b"").expect("write fake test runner");
+
+        assert_eq!(resolve_mcp_bridge_binary(Some(&test_exe), None, None), None);
+
+        // Once sibling nmt-mcp-bridge exists, it takes priority over the app binary fallback.
+        let sibling_bridge = dir.path().join(bridge_name);
+
+        fs::write(&sibling_bridge, b"").expect("write fake sibling bridge");
+
+        assert_eq!(
+            resolve_mcp_bridge_binary(Some(&app_exe), None, None),
+            Some(sibling_bridge.to_string_lossy().into_owned())
+        );
+
+        // Explicit NMT_MCP_BRIDGE_BIN override wins over sibling binary.
+        assert_eq!(
+            resolve_mcp_bridge_binary(Some(&app_exe), Some(&override_exe.to_string_lossy()), None),
+            Some(override_exe.to_string_lossy().into_owned())
+        );
+
+        assert!(is_loopback_http_url("http://127.0.0.1:4321/mcp"));
+        assert!(!is_loopback_http_url("https://mcp.example.com/mcp"));
+    }
 }

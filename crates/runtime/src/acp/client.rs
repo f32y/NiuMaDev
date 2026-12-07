@@ -29,7 +29,7 @@ use crate::agent_client::{
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, UrlDecision,
 };
-use crate::builtin_mcp::MCP_BRIDGE_TOKEN_ENV;
+use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
@@ -333,6 +333,7 @@ impl AcpClient {
                                 .headers(acp_headers),
                         ));
                     } else if let Some(bridge) = &self.mcp_bridge_binary
+                        && is_loopback_http_url(url)
                         && let Some(token) = extract_bearer_token(headers)
                     {
                         mapped.push(acp::McpServer::Stdio(

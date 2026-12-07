@@ -39,6 +39,7 @@ use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
     default_builtin_providers, fork_local_chat_in_db,
 };
+use nmt_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
@@ -418,6 +419,7 @@ impl RuntimeBridge {
         config.cipher = Arc::clone(&self.inner.cipher);
         config.client_factory = self.inner.client_factory.clone();
         config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
+        config.mcp_bridge_binary = discover_mcp_bridge_binary();
 
         let tokio_task =
             gpui_tokio::Tokio::spawn(cx, async move { AppRuntime::start(config).await });
