@@ -26,6 +26,7 @@ use nmt_protocol::provider::{
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
+    PersistedWindowBounds,
 };
 use nmt_protocol::theme::CustomThemeFile;
 use nmt_protocol::trust::{
@@ -504,6 +505,15 @@ impl RuntimeBridge {
             mcp_servers,
             repo_script_trusts,
         })
+    }
+
+    pub fn load_saved_window_bounds(&self) -> Option<PersistedWindowBounds> {
+        self.inner
+            .db
+            .lock()
+            .get_persisted_app_state()
+            .ok()
+            .and_then(|state| state.desktop_ui.window_bounds)
     }
 
     pub fn themes_dir(&self) -> PathBuf {

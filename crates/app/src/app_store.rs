@@ -16,8 +16,8 @@ use nmt_protocol::provider::{
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
     DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
-    LocalePreference, ResolvedLocale, SendShortcut, StatusBarItemConfig, StatusBarItemId,
-    ThemeContrastPreference, ThemePreference, clamp_chat_font_size,
+    LocalePreference, PersistedWindowBounds, ResolvedLocale, SendShortcut, StatusBarItemConfig,
+    StatusBarItemId, ThemeContrastPreference, ThemePreference, clamp_chat_font_size,
     normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
@@ -379,6 +379,7 @@ pub struct AppStore {
     mcp_servers: Vec<McpServerConfig>,
     repo_script_trusts: Vec<RepoScriptTrustRecord>,
     system_appearance: WindowAppearance,
+    window_bounds: Option<PersistedWindowBounds>,
     contrast: ThemeContrast,
     default_ui_font_family: SharedString,
     default_mono_font_family: SharedString,
@@ -414,6 +415,7 @@ impl AppStore {
         let sidebar_open = !ui_state.sidebar_collapsed;
 
         let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
+        let window_bounds = ui_state.window_bounds;
 
         let collapsed_workspaces: HashSet<WorkspaceId> =
             ui_state.collapsed_workspace_ids.into_iter().collect();
@@ -489,6 +491,7 @@ impl AppStore {
             mcp_servers,
             repo_script_trusts,
             system_appearance,
+            window_bounds,
             contrast: initial_contrast,
             default_ui_font_family,
             default_mono_font_family,
@@ -921,6 +924,23 @@ impl AppStore {
             LocalePreference::En | LocalePreference::System => ResolvedLocale::En,
             LocalePreference::ZhCn => ResolvedLocale::ZhCn,
         }
+    }
+
+    pub fn busy_chat_count(&self) -> usize {
+        self.chats.iter().filter(|chat| is_chat_busy(chat)).count()
+    }
+
+    pub fn set_window_bounds(&mut self, bounds: PersistedWindowBounds) {
+        if self.window_bounds == Some(bounds) {
+            return;
+        }
+
+        self.window_bounds = Some(bounds);
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            window_bounds: Some(Some(bounds)),
+            ..DesktopUiStatePatch::default()
+        });
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -1732,6 +1752,21 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             confirm_before_close_tab: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_confirm_before_close_window(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.confirm_before_close_window == enabled {
+            return;
+        }
+
+        self.preferences.confirm_before_close_window = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            confirm_before_close_window: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

@@ -24,15 +24,17 @@ mod workspace_view;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::env;
-use std::time::Instant;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnimationExt, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels,
-    Render, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, KeyDownEvent, OperatingSystem, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 use nmt_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
@@ -63,10 +65,10 @@ use crate::app_store::{
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
-    AddWorkspace, NavigateBack, NavigateForward, NewChat, OpenSettings, QuickSearch,
-    ToggleAppearance, ToggleSidebar,
+    AddWorkspace, CloseWindow, NavigateBack, NavigateForward, NewChat, OpenSettings, QuickSearch,
+    Quit, ToggleAppearance, ToggleSidebar,
 };
-use crate::window::TITLEBAR_HEIGHT;
+use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
 
 pub(crate) const INSET_MARGIN: f32 = 8.0;
 pub(crate) const SIDEBAR_SPRING: SpringConfig = SpringConfig::new(900.0, 60.0, 1.0);
@@ -104,6 +106,10 @@ enum ConfirmTarget {
         name: String,
         tab_count: usize,
         busy_count: usize,
+    },
+    CloseWindow {
+        busy_count: usize,
+        quit_app: bool,
     },
     ForkTurn {
         chat_id: ChatId,
@@ -486,6 +492,26 @@ impl ShellOverlayState {
         );
     }
 
+    pub fn confirm_close_window(
+        &mut self,
+        busy_count: usize,
+        quit_app: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_dont_ask_again = false;
+
+        self.confirm_delete.open(
+            ConfirmTarget::CloseWindow {
+                busy_count,
+                quit_app,
+            },
+            cx,
+        );
+    }
+
     pub fn confirm_fork_turn(
         &mut self,
         chat_id: ChatId,
@@ -691,6 +717,8 @@ pub struct MainView {
     image_lightbox_was_mounted: bool,
     confirm_was_open: bool,
     animate_sidebar: bool,
+    allow_window_close: Rc<Cell<bool>>,
+    window_bounds_save_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1037,6 +1065,60 @@ impl MainView {
             });
         });
 
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            let Some(bounds) = capture_window_bounds(window) else {
+                return;
+            };
+
+            let store = this.store.downgrade();
+
+            this.window_bounds_save_task = Some(cx.spawn(async move |_this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+
+                let _ = store.update(cx, |store, _| {
+                    store.set_window_bounds(bounds);
+                });
+            }));
+        });
+
+        let allow_window_close = Rc::new(Cell::new(false));
+        let allow_close_hook = Rc::clone(&allow_window_close);
+        let store_for_close = store.clone();
+        let overlays_for_close = overlays.clone();
+
+        window.on_window_should_close(cx, move |window, cx| {
+            if let Some(bounds) = capture_window_bounds(window) {
+                store_for_close.update(cx, |store, _| {
+                    store.set_window_bounds(bounds);
+                });
+            }
+
+            if allow_close_hook.get() {
+                return true;
+            }
+
+            let (busy_count, confirm_pref) = {
+                let state = store_for_close.read(cx);
+
+                (
+                    state.busy_chat_count(),
+                    state.preferences().confirm_before_close_window,
+                )
+            };
+
+            if busy_count == 0 && !confirm_pref {
+                return true;
+            }
+
+            overlays_for_close.update(cx, |overlays, cx| {
+                overlays.confirm_close_window(busy_count, false, cx);
+            });
+
+            false
+        });
+
         let focus_handle = cx.focus_handle();
         let confirm_focus_handle = cx.focus_handle();
 
@@ -1068,6 +1150,8 @@ impl MainView {
             image_lightbox_was_mounted: false,
             confirm_was_open: false,
             animate_sidebar: false,
+            allow_window_close,
+            window_bounds_save_task: None,
             _subscriptions: vec![
                 store_sub,
                 overlay_sub,
@@ -1079,7 +1163,70 @@ impl MainView {
                 visibility_sub,
                 display_sub,
                 activation_sub,
+                bounds_sub,
             ],
+        }
+    }
+
+    /// Prompts for confirmation when active tasks are running or `confirm_before_close_window`
+    /// is enabled; otherwise saves window bounds and closes the window or quits the app.
+    pub fn request_window_close(
+        &mut self,
+        quit_app: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_window_bounds(window, cx);
+
+        let (busy_count, confirm_pref) = {
+            let state = self.store.read(cx);
+
+            (
+                state.busy_chat_count(),
+                state.preferences().confirm_before_close_window,
+            )
+        };
+
+        if busy_count > 0 || confirm_pref {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_close_window(busy_count, quit_app, cx);
+            });
+
+            return;
+        }
+
+        self.perform_confirmed_window_close(quit_app, window, cx);
+    }
+
+    fn flush_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.window_bounds_save_task = None;
+
+        if let Some(bounds) = capture_window_bounds(window) {
+            self.store.update(cx, |store, _| {
+                store.set_window_bounds(bounds);
+            });
+        }
+    }
+
+    fn perform_confirmed_window_close(
+        &mut self,
+        quit_app: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_window_bounds(window, cx);
+        self.allow_window_close.set(true);
+
+        if quit_app {
+            cx.quit();
+
+            return;
+        }
+
+        window.remove_window();
+
+        if cx.platform_info().os != OperatingSystem::Mac && cx.windows().is_empty() {
+            cx.quit();
         }
     }
 
@@ -1787,6 +1934,92 @@ impl MainView {
 
                     host = host.mount(OverlayLayer::Confirm, confirm);
                 }
+                ConfirmTarget::CloseWindow {
+                    busy_count,
+                    quit_app,
+                } => {
+                    let this_close = cx.entity().clone();
+                    let store_close = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let overlays_check = self.overlays.clone();
+
+                    let (title, message, confirm_label) = if quit_app {
+                        let msg = if busy_count > 0 {
+                            tr!(cx, "confirm.quit_app_busy_message", count = busy_count)
+                        } else {
+                            tr!(cx, "confirm.quit_app_message")
+                        };
+
+                        (
+                            tr!(cx, "confirm.quit_app_title"),
+                            msg,
+                            tr!(cx, "confirm.quit_app_confirm"),
+                        )
+                    } else {
+                        let msg = if busy_count > 0 {
+                            tr!(cx, "confirm.close_window_busy_message", count = busy_count)
+                        } else {
+                            tr!(cx, "confirm.close_window_message")
+                        };
+
+                        (
+                            tr!(cx, "confirm.close_window_title"),
+                            msg,
+                            tr!(cx, "confirm.close_window_confirm"),
+                        )
+                    };
+
+                    let mut confirm = ConfirmDialog::new("confirm-close-window", title, message)
+                        .open(is_open)
+                        .confirm_label(confirm_label)
+                        .cancel_label(tr!(cx, "common.cancel"))
+                        .tone(if busy_count > 0 {
+                            ConfirmTone::Warning
+                        } else {
+                            ConfirmTone::Neutral
+                        })
+                        .focus_handle(confirm_focus);
+
+                    if busy_count == 0 {
+                        confirm = confirm.checkbox(
+                            tr!(cx, "confirm.dont_ask_again"),
+                            dont_ask_again,
+                            move |&checked, _window, cx| {
+                                overlays_check.update(cx, |overlays, cx| {
+                                    overlays.set_confirm_dont_ask_again(checked, cx);
+                                });
+                            },
+                        );
+                    }
+
+                    confirm = confirm
+                        .on_confirm(move |window, cx| {
+                            let skip_future =
+                                busy_count == 0 && overlays_ok.read(cx).confirm_dont_ask_again();
+
+                            if skip_future {
+                                store_close.update(cx, |store, cx| {
+                                    store.set_confirm_before_close_window(false, cx);
+                                });
+                            }
+
+                            overlays_ok.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+                            });
+
+                            this_close.update(cx, |this, cx| {
+                                this.perform_confirmed_window_close(quit_app, window, cx);
+                            });
+                        })
+                        .on_cancel(move |_window, cx| {
+                            overlays_cancel.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+                            });
+                        });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
                 ConfirmTarget::ForkTurn {
                     chat_id,
                     turn,
@@ -2240,6 +2473,12 @@ impl Render for MainView {
                 this.store.update(cx, |store, cx| {
                     store.go_forward(cx);
                 });
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                this.request_window_close(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.request_window_close(true, window, cx);
             }))
             .child(PaneSlot::height(self.topbar.clone(), px(TITLEBAR_HEIGHT)))
             .child(body)

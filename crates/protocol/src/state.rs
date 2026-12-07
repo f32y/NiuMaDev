@@ -886,6 +886,17 @@ impl AppPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUiState {
@@ -904,6 +915,8 @@ pub struct DesktopUiState {
     #[serde(rename = "terminalDrawersBySession", default)]
     pub terminal_drawers_by_chat: BTreeMap<ChatId, PersistedTerminalDrawer>,
     pub terminal_drawer_height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<PersistedWindowBounds>,
 }
 
 impl Default for DesktopUiState {
@@ -924,6 +937,7 @@ pub fn create_default_desktop_ui_state() -> DesktopUiState {
         active_terminal_tab_id: None,
         terminal_drawers_by_chat: BTreeMap::new(),
         terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
+        window_bounds: None,
     }
 }
 
@@ -967,6 +981,12 @@ pub struct DesktopUiStatePatch {
     pub terminal_drawers_by_chat: Option<BTreeMap<ChatId, PersistedTerminalDrawer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_drawer_height: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub window_bounds: Option<Option<PersistedWindowBounds>>,
 }
 
 impl DesktopUiState {
@@ -1010,6 +1030,10 @@ impl DesktopUiState {
         if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
             self.terminal_drawer_height = terminal_drawer_height
                 .clamp(MIN_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT);
+        }
+
+        if let Some(window_bounds) = patch.window_bounds {
+            self.window_bounds = window_bounds;
         }
     }
 }

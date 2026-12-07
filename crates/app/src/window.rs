@@ -1,15 +1,18 @@
-//! Main window geometry, titlebar layout, and platform chrome configuration.
+//! Main window geometry, bounds persistence, titlebar layout, and platform chrome configuration.
 
+use std::env;
 use std::time::Instant;
 
 use anyhow::Result;
 use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowOptions, point, px, size,
+    App, AppContext, Bounds, Pixels, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
+use nmt_protocol::state::PersistedWindowBounds;
 use nmt_ui::Theme;
 
 use crate::main_view::MainView;
+use crate::runtime_bridge::RuntimeBridge;
 
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
@@ -21,16 +24,113 @@ pub const MACOS_TRAFFIC_LIGHT_Y: f32 = 15.0;
 pub const MACOS_TITLEBAR_LEFT_INSET: f32 = 78.0;
 pub const WINDOWS_CAPTION_BUTTON_WIDTH: f32 = 46.0;
 
-/// Builds the platform window options matching the desktop layout geometry.
+const MIN_VISIBLE_OVERLAP_WIDTH: f32 = 120.0;
+const MIN_VISIBLE_OVERLAP_HEIGHT: f32 = 60.0;
+const TITLEBAR_TOP_MARGIN: f32 = 16.0;
+const TITLEBAR_BOTTOM_MARGIN: f32 = 48.0;
+
+/// Resolves persisted window bounds against active display rectangles, falling back to `fallback`
+/// when the saved rectangle no longer sits visibly on any connected monitor.
+pub fn resolve_window_bounds(
+    saved: Option<PersistedWindowBounds>,
+    displays: &[Bounds<Pixels>],
+    fallback: Bounds<Pixels>,
+) -> WindowBounds {
+    let Some(saved) = saved else {
+        return WindowBounds::Windowed(fallback);
+    };
+
+    let width = (saved.width as f32).max(MIN_WINDOW_WIDTH);
+    let height = (saved.height as f32).max(MIN_WINDOW_HEIGHT);
+
+    let candidate = Bounds::new(
+        point(px(saved.x as f32), px(saved.y as f32)),
+        size(px(width), px(height)),
+    );
+
+    let on_screen = displays.is_empty()
+        || displays
+            .iter()
+            .any(|display| is_bounds_visible_on_display(candidate, *display));
+
+    if !on_screen {
+        return WindowBounds::Windowed(fallback);
+    }
+
+    if saved.maximized {
+        WindowBounds::Maximized(candidate)
+    } else {
+        WindowBounds::Windowed(candidate)
+    }
+}
+
+fn is_bounds_visible_on_display(candidate: Bounds<Pixels>, display: Bounds<Pixels>) -> bool {
+    let overlap_left = candidate.left().max(display.left());
+    let overlap_right = candidate.right().min(display.right());
+    let overlap_top = candidate.top().max(display.top());
+    let overlap_bottom = candidate.bottom().min(display.bottom());
+
+    let overlap_w = overlap_right - overlap_left;
+    let overlap_h = overlap_bottom - overlap_top;
+
+    let titlebar_reachable = candidate.top() >= display.top() - px(TITLEBAR_TOP_MARGIN)
+        && candidate.top() <= display.bottom() - px(TITLEBAR_BOTTOM_MARGIN);
+
+    overlap_w >= px(MIN_VISIBLE_OVERLAP_WIDTH)
+        && overlap_h >= px(MIN_VISIBLE_OVERLAP_HEIGHT)
+        && titlebar_reachable
+}
+
+/// Captures the current window bounds for persistence, skipping fullscreen transitions.
+pub fn capture_window_bounds(window: &Window) -> Option<PersistedWindowBounds> {
+    if window.is_fullscreen() {
+        return None;
+    }
+
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, false),
+        WindowBounds::Maximized(bounds) => (bounds, true),
+        WindowBounds::Fullscreen(_) => return None,
+    };
+
+    let width = f32::from(bounds.size.width).round().max(MIN_WINDOW_WIDTH) as u32;
+    let height = f32::from(bounds.size.height).round().max(MIN_WINDOW_HEIGHT) as u32;
+
+    Some(PersistedWindowBounds {
+        x: f32::from(bounds.origin.x).round() as i32,
+        y: f32::from(bounds.origin.y).round() as i32,
+        width,
+        height,
+        maximized,
+    })
+}
+
+/// Builds default platform window options matching the centered desktop geometry.
 pub fn main_window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(
+    main_window_options_with_saved_bounds(None, cx)
+}
+
+/// Builds platform window options restoring `saved` bounds when visible on an active display.
+pub fn main_window_options_with_saved_bounds(
+    saved: Option<PersistedWindowBounds>,
+    cx: &App,
+) -> WindowOptions {
+    let fallback = Bounds::centered(
         None,
         size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
         cx,
     );
 
+    let display_bounds: Vec<Bounds<Pixels>> = cx
+        .displays()
+        .into_iter()
+        .map(|display| display.bounds())
+        .collect();
+
+    let window_bounds = resolve_window_bounds(saved, &display_bounds, fallback);
+
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
             title: Some("NiumaTerm".into()),
             appears_transparent: true,
@@ -46,13 +146,20 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
     }
 }
 
-/// Opens the primary application window and constructs the root view.
+/// Opens the primary application window, restoring persisted geometry and constructing the root view.
 pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandle<MainView>> {
-    let options = main_window_options(cx);
+    let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
+        let fallback = env::temp_dir().join("niumaterm-fallback");
+
+        RuntimeBridge::open_in_memory(&fallback).expect("in-memory fallback storage should open")
+    });
+
+    let saved_bounds = bridge.load_saved_window_bounds();
+    let options = main_window_options_with_saved_bounds(saved_bounds, cx);
 
     cx.open_window(options, move |window, cx| {
         Theme::init(cx, window.appearance());
 
-        cx.new(|cx| MainView::new(started_at, window, cx))
+        cx.new(|cx| MainView::new_with_bridge(started_at, bridge, window, cx))
     })
 }

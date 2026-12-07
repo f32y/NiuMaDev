@@ -27,7 +27,8 @@ pub use crate::shortcuts::{
 pub use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TITLEBAR_LEFT_INSET, MACOS_TRAFFIC_LIGHT_X,
     MACOS_TRAFFIC_LIGHT_Y, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, TITLEBAR_HEIGHT,
-    WINDOWS_CAPTION_BUTTON_WIDTH, main_window_options, open_main_window,
+    WINDOWS_CAPTION_BUTTON_WIDTH, capture_window_bounds, main_window_options,
+    main_window_options_with_saved_bounds, open_main_window, resolve_window_bounds,
 };
 
 mod app_store;

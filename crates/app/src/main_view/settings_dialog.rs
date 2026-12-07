@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use gpui::point;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
@@ -370,6 +372,14 @@ impl SettingsDialog {
         self.frame_rate_select_open
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_to_bottom_for_test(&self, cx: &mut Context<Self>) {
+        self.scroll_handle
+            .set_offset(point(px(0.0), -self.scroll_handle.max_offset().y));
+
+        cx.notify();
+    }
+
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 
@@ -499,6 +509,8 @@ impl SettingsDialog {
 
         let codex_merge_skills = prefs.codex_merge_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
+        let confirm_close_tab = prefs.confirm_before_close_tab;
+        let confirm_close_window = prefs.confirm_before_close_window;
         let reduce_motion = prefs.reduce_motion;
         let frame_rate_limit = prefs.frame_rate_limit;
         let refresh_interval = store_ref.display_refresh_interval();
@@ -528,6 +540,8 @@ impl SettingsDialog {
         let store_queued = self.store.clone();
         let store_codex_merge = self.store.clone();
         let store_trust = self.store.clone();
+        let store_close_tab = self.store.clone();
+        let store_close_window = self.store.clone();
         let store_motion = self.store.clone();
 
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
@@ -615,6 +629,30 @@ impl SettingsDialog {
                                 });
                             },
                         ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.confirm_close_tab"))
+                    .description(tr!(cx, "settings.confirm_close_tab_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-confirm-close-tab", confirm_close_tab)
+                            .on_toggle(move |&checked, _window, cx| {
+                                store_close_tab.update(cx, |store, cx| {
+                                    store.set_confirm_before_close_tab(checked, cx);
+                                });
+                            }),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.confirm_close_window"))
+                    .description(tr!(cx, "settings.confirm_close_window_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-confirm-close-window", confirm_close_window)
+                            .on_toggle(move |&checked, _window, cx| {
+                                store_close_window.update(cx, |store, cx| {
+                                    store.set_confirm_before_close_window(checked, cx);
+                                });
+                            }),
                     ),
             )
             .row(

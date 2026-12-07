@@ -3,6 +3,7 @@
 use gpui::{App, Menu, MenuItem, OperatingSystem, OsAction, SystemMenuType};
 use nmt_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr};
 
+use crate::main_view::MainView;
 use crate::shortcuts::{
     AddWorkspace, CloseWindow, Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat,
     OpenSettings, QuickSearch, Quit, ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar,
@@ -13,6 +14,23 @@ use crate::shortcuts::{
 /// regardless of focus state.
 pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| {
+        let target = cx
+            .active_window()
+            .and_then(|handle| handle.downcast::<MainView>())
+            .or_else(|| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|handle| handle.downcast::<MainView>())
+            });
+
+        if let Some(handle) = target {
+            let _ = handle.update(cx, |main_view, window, cx| {
+                main_view.request_window_close(true, window, cx);
+            });
+
+            return;
+        }
+
         cx.quit();
     });
 
@@ -30,6 +48,14 @@ pub fn register_app_actions(cx: &mut App) {
 
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(window) = cx.active_window() {
+            if let Some(handle) = window.downcast::<MainView>() {
+                let _ = handle.update(cx, |main_view, window, cx| {
+                    main_view.request_window_close(false, window, cx);
+                });
+
+                return;
+            }
+
             let _ = window.update(cx, |_, window, _| {
                 window.remove_window();
             });

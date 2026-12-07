@@ -364,7 +364,15 @@
     "close_all_message": "确定关闭 %{count} 个打开中的标签页？你可以随时在项目历史中重新打开它们。",
     "close_all_busy_message": "确定关闭 %{count} 个打开中的标签页（其中 %{busy} 个正在运行）？运行中的轮次将被中断，对话仍保留在项目历史中。",
     "close_all_confirm": "全部关闭",
-    "dont_ask_again": "不再询问"
+    "dont_ask_again": "不再询问",
+    "close_window_title": "关闭窗口？",
+    "close_window_message": "确定要关闭 NiumaTerm 窗口吗？",
+    "close_window_busy_message": "当前有 %{count} 个对话正在运行，关闭窗口将中断进行中的轮次。",
+    "close_window_confirm": "关闭窗口",
+    "quit_app_title": "退出 NiumaTerm？",
+    "quit_app_message": "确定要退出 NiumaTerm 并停止后台 Agent 进程吗？",
+    "quit_app_busy_message": "当前有 %{count} 个对话正在运行，退出 NiumaTerm 将中断进行中的轮次。",
+    "quit_app_confirm": "退出"
   },
   "history": {
     "title": "项目历史",
@@ -426,6 +434,10 @@
     "codex_merge_skills_desc": "输入 / 时将 Codex 的命令与 Skill 合并显示；原生 $ 补全方式仍保持可用。",
     "auto_pre_trust": "自动预信任工作区",
     "auto_pre_trust_desc": "添加本地项目目录后自动允许 Agent 在目录内执行命令。",
+    "confirm_close_tab": "关闭标签页前确认",
+    "confirm_close_tab_desc": "关闭对话标签页前弹出确认对话框。",
+    "confirm_close_window": "关闭窗口前确认",
+    "confirm_close_window_desc": "关闭主窗口或退出应用前弹出确认对话框。",
     "reduce_motion": "减弱动态效果",
     "reduce_motion_desc": "关闭弹簧过渡与装饰性动画效果。",
     "frame_rate_limit": "流式刷新帧率",

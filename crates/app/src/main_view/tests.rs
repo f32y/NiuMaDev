@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode,
-    VisualTestContext, WindowAppearance, WindowVisibility, point, px,
+    AppContext, Bounds, DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode,
+    VisualTestContext, WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
 };
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{
@@ -33,8 +33,8 @@ use nmt_protocol::provider::{
 };
 use nmt_protocol::state::{
     BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
-    HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, ResolvedLocale, StatusBarItemConfig,
-    StatusBarItemId, ThemePreference,
+    HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
+    StatusBarItemConfig, StatusBarItemId, ThemePreference,
 };
 use nmt_protocol::theme::DiffPalettePreference;
 use nmt_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
@@ -86,7 +86,7 @@ use crate::shortcuts::{
 };
 use crate::window::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MACOS_TRAFFIC_LIGHT_X, MACOS_TRAFFIC_LIGHT_Y,
-    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, main_window_options, resolve_window_bounds,
 };
 #[cfg(target_os = "windows")]
 use crate::window::{TITLEBAR_HEIGHT, WINDOWS_CAPTION_BUTTON_WIDTH};
@@ -8939,6 +8939,12 @@ async fn frame_rate_limit_setting_and_display_refresh_update_coalescing(cx: &mut
 
     visual_cx.run_until_parked();
 
+    settings_dialog.update(visual_cx, |dialog, cx| {
+        dialog.scroll_to_bottom_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
     let select_trigger = visual_cx
         .debug_bounds("settings-frame-rate-select")
         .expect("settings frame rate dropdown trigger");
@@ -15002,4 +15008,207 @@ async fn workspace_trust_modal_switches_file_tabs_copies_full_preview_and_shows_
         "full script content over 320 chars must be preserved and copyable"
     );
     assert_ne!(copied_first, copied_second);
+}
+
+#[gpui::test]
+async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    // 1. Window bounds resolution clamps minimums, preserves maximized state, and rejects off-screen rects.
+    let display = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+    let fallback = Bounds::new(point(px(370.0), px(160.0)), size(px(1180.0), px(760.0)));
+
+    let restored = resolve_window_bounds(
+        Some(PersistedWindowBounds {
+            x: 120,
+            y: 80,
+            width: 1400,
+            height: 900,
+            maximized: true,
+        }),
+        &[display],
+        fallback,
+    );
+
+    assert_eq!(
+        restored,
+        WindowBounds::Maximized(Bounds::new(
+            point(px(120.0), px(80.0)),
+            size(px(1400.0), px(900.0)),
+        ))
+    );
+
+    let clamped = resolve_window_bounds(
+        Some(PersistedWindowBounds {
+            x: 40,
+            y: 40,
+            width: 300,
+            height: 200,
+            maximized: false,
+        }),
+        &[display],
+        fallback,
+    );
+
+    assert_eq!(
+        clamped,
+        WindowBounds::Windowed(Bounds::new(
+            point(px(40.0), px(40.0)),
+            size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+        ))
+    );
+
+    let offscreen = resolve_window_bounds(
+        Some(PersistedWindowBounds {
+            x: 4200,
+            y: 120,
+            width: 1200,
+            height: 800,
+            maximized: false,
+        }),
+        &[display],
+        fallback,
+    );
+
+    assert_eq!(offscreen, WindowBounds::Windowed(fallback));
+
+    // 2. Persistent window bounds, "Don't ask again", and window close guard.
+    let temp_dir = TempDir::new().expect("sys integration data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays) =
+        view.read_with(visual_cx, |v, _| (v.store().clone(), v.overlays().clone()));
+
+    let saved = PersistedWindowBounds {
+        x: 160,
+        y: 90,
+        width: 1320,
+        height: 840,
+        maximized: false,
+    };
+
+    store.update(visual_cx, |s, _| {
+        s.set_window_bounds(saved);
+    });
+
+    let reopened = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("reopen bridge");
+
+    assert_eq!(reopened.load_saved_window_bounds(), Some(saved));
+
+    let chat = store.update(visual_cx, |s, cx| {
+        let ws = s
+            .add_workspace(
+                "/tmp/niumaterm-close-guard".to_string(),
+                Some("GuardWs".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        s.create_chat(Some(ws.id), None, Some("Guarded".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    // Busy chat blocks window close/quit with a Warning confirm dialog and no "Don't ask again" checkbox.
+    store.update(visual_cx, |s, cx| {
+        s.update_chat_phase(&chat.chat_id, ChatPhase::Prompting, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |main_view, window, cx| {
+        main_view.request_window_close(true, window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(overlays.read_with(visual_cx, |o, _| o.is_confirm_open()));
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-tone-icon:confirm-close-window")
+            .is_some()
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-checkbox:confirm-close-window")
+            .is_none(),
+        "busy close-window prompt must not offer Don't ask again"
+    );
+
+    let cancel_win = visual_cx
+        .debug_bounds("confirm-cancel:confirm-close-window")
+        .expect("cancel close window");
+
+    visual_cx.simulate_click(cancel_win.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Idle chat with confirm_before_close_window enabled offers "Don't ask again".
+    store.update(visual_cx, |s, cx| {
+        s.update_chat_phase(&chat.chat_id, ChatPhase::Ready, cx);
+        s.set_confirm_before_close_window(true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update_in(visual_cx, |main_view, window, cx| {
+        main_view.request_window_close(false, window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("confirm-checkbox:confirm-close-window")
+            .is_some(),
+        "idle close-window prompt must offer Don't ask again"
+    );
+
+    let cancel_idle_win = visual_cx
+        .debug_bounds("confirm-cancel:confirm-close-window")
+        .expect("cancel idle close window");
+
+    visual_cx.simulate_click(cancel_idle_win.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    // Close Tab with "Don't ask again" checked disables confirm_before_close_tab upon confirmation.
+    store.update(visual_cx, |s, cx| {
+        s.set_confirm_before_close_tab(true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    overlays.update(visual_cx, |o, cx| {
+        o.confirm_close_chat(chat.chat_id.clone(), "Guarded".to_string(), false, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let dont_ask_box = visual_cx
+        .debug_bounds("confirm-checkbox:confirm-close-chat")
+        .expect("close tab dont ask again checkbox");
+
+    visual_cx.simulate_click(dont_ask_box.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let ok_close_tab = visual_cx
+        .debug_bounds("confirm-ok:confirm-close-chat")
+        .expect("confirm close tab button");
+
+    visual_cx.simulate_click(ok_close_tab.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |s, _| {
+        assert!(s.chats().is_empty());
+        assert!(
+            !s.preferences().confirm_before_close_tab,
+            "checking Don't ask again on Close Tab must disable future tab close prompts"
+        );
+    });
 }

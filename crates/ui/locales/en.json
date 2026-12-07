@@ -364,7 +364,15 @@
     "close_all_message": "Close %{count} open tab(s)? You can reopen them anytime from Project History.",
     "close_all_busy_message": "Close %{count} open tab(s) (%{busy} currently active)? Running turns will be interrupted; conversations remain in Project History.",
     "close_all_confirm": "Close All",
-    "dont_ask_again": "Don't ask again"
+    "dont_ask_again": "Don't ask again",
+    "close_window_title": "Close window?",
+    "close_window_message": "Close the NiumaTerm window?",
+    "close_window_busy_message": "%{count} conversation(s) are currently running. Closing the window will interrupt active turns.",
+    "close_window_confirm": "Close Window",
+    "quit_app_title": "Quit NiumaTerm?",
+    "quit_app_message": "Quit NiumaTerm and stop background agent processes?",
+    "quit_app_busy_message": "%{count} conversation(s) are currently running. Quitting NiumaTerm will interrupt active turns.",
+    "quit_app_confirm": "Quit"
   },
   "history": {
     "title": "Project History",
@@ -426,6 +434,10 @@
     "codex_merge_skills_desc": "Show Codex skills alongside slash commands when typing /. Native $ skill completion remains available.",
     "auto_pre_trust": "Auto pre-trust workspaces",
     "auto_pre_trust_desc": "Trust added project folders automatically for agent commands.",
+    "confirm_close_tab": "Confirm before closing tabs",
+    "confirm_close_tab_desc": "Show a confirmation dialog before closing conversation tabs.",
+    "confirm_close_window": "Confirm before closing window",
+    "confirm_close_window_desc": "Ask for confirmation before closing the window or quitting the app.",
     "reduce_motion": "Reduce motion",
     "reduce_motion_desc": "Disable spring transitions and decorative animations.",
     "frame_rate_limit": "Streaming frame rate",
