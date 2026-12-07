@@ -52,7 +52,8 @@ use super::cache_expiry::{
 };
 use super::completion_popup::{
     CompletionItem, CompletionPopupState, CompletionTrigger, MAX_COMPLETION_ITEMS,
-    detect_completion_trigger, filter_slash_commands, render_completion_popup,
+    detect_completion_trigger, filter_slash_commands, format_mention_replacement,
+    render_completion_popup,
 };
 use super::prompt_cards::{
     AuthRequiredCardHandlers, QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState,
@@ -243,6 +244,7 @@ pub(crate) struct ComposerView {
     show_all_queued: bool,
     completion: Option<CompletionPopupState>,
     mention_search_gen: u64,
+    suppress_next_completion_refresh: bool,
     dropdown: AnimatedPresence<ActiveDropdown>,
     question_draft: Option<QuestionDraftState>,
     question_disclosure: AnimatedDisclosureSet,
@@ -393,6 +395,7 @@ impl ComposerView {
             show_all_queued: false,
             completion: None,
             mention_search_gen: 0,
+            suppress_next_completion_refresh: false,
             dropdown: AnimatedPresence::closed(),
             question_draft: None,
             question_disclosure: AnimatedDisclosureSet::default_open(),
@@ -769,6 +772,8 @@ impl ComposerView {
 
     #[cfg(test)]
     pub(crate) fn set_draft_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.suppress_next_completion_refresh = false;
+
         self.input.update(cx, |input, cx| {
             input.set_text(text, window, cx);
         });
@@ -829,6 +834,8 @@ impl ComposerView {
     }
 
     pub fn clear_draft(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.suppress_next_completion_refresh = false;
+
         self.input.update(cx, |input, cx| {
             input.clear(window, cx);
         });
@@ -1048,6 +1055,12 @@ impl ComposerView {
     }
 
     fn refresh_completion_trigger(&mut self, cx: &mut Context<Self>) {
+        if self.suppress_next_completion_refresh {
+            self.suppress_next_completion_refresh = false;
+
+            return;
+        }
+
         let (text, cursor) = {
             let input = self.input.read(cx);
 
@@ -1191,14 +1204,23 @@ impl ComposerView {
 
         match item {
             CompletionItem::File(file_ref) => {
+                let current_text = self.input.read(cx).text().to_string();
+
+                let (replace_range, replacement) =
+                    format_mention_replacement(&current_text, range, &file_ref.relative_path);
+
+                self.suppress_next_completion_refresh = true;
+
                 self.input.update(cx, |input, cx| {
-                    input.replace_byte_range(range, "", window, cx);
+                    input.replace_byte_range(replace_range, &replacement, window, cx);
                 });
 
                 self.push_file_reference(file_ref, cx);
             }
             CompletionItem::Command(cmd) => {
                 let replacement = format!("/{} ", cmd.name.trim_start_matches('/'));
+
+                self.suppress_next_completion_refresh = true;
 
                 self.input.update(cx, |input, cx| {
                     input.replace_byte_range(range, &replacement, window, cx);

@@ -2813,7 +2813,13 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
 
     assert_eq!(
         composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
-        "inspect "
+        "inspect @src/alpha.rs "
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("composer-completion-popup")
+            .is_none(),
+        "confirming @mention must keep inline path without reopening completion popup"
     );
     assert!(visual_cx.debug_bounds("composer-ref-chip:0").is_some());
 
@@ -2924,7 +2930,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     let submissions = captured.lock().clone();
 
     assert_eq!(submissions.len(), 1);
-    assert_eq!(submissions[0].text, "inspect");
+    assert_eq!(submissions[0].text, "inspect @src/alpha.rs");
     assert_eq!(submissions[0].images.len(), 1);
     assert_eq!(submissions[0].images[0].media_type, "image/png");
     assert!(!submissions[0].images[0].base64_data.is_empty());

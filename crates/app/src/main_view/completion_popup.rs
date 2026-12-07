@@ -145,6 +145,38 @@ pub(crate) fn detect_completion_trigger(
     })
 }
 
+/// Formats a workspace-relative path as an inline `@mention` token, quoting paths with whitespace.
+pub(crate) fn format_mention_token(relative_path: &str) -> String {
+    if relative_path.chars().any(char::is_whitespace) {
+        format!("@\"{relative_path}\"")
+    } else {
+        format!("@{relative_path}")
+    }
+}
+
+/// Computes the byte range and replacement string for confirming an `@` file mention.
+///
+/// Preserves the inline `@path` token followed by a single space without duplicating an
+/// immediately following space.
+pub(crate) fn format_mention_replacement(
+    text: &str,
+    range: Range<usize>,
+    relative_path: &str,
+) -> (Range<usize>, String) {
+    let start = clamp_char_boundary(text, range.start);
+    let end = clamp_char_boundary(text, range.end).max(start);
+    let token = format_mention_token(relative_path);
+    let trailing = &text[end..];
+
+    if trailing.starts_with(' ') {
+        (start..(end + 1), format!("{token} "))
+    } else if trailing.is_empty() || !trailing.starts_with(char::is_whitespace) {
+        (start..end, format!("{token} "))
+    } else {
+        (start..end, token)
+    }
+}
+
 /// Filters and ranks slash commands by prefix, name substring, and description substring.
 pub(crate) fn filter_slash_commands(
     commands: &[SlashCommand],
@@ -478,4 +510,63 @@ fn clamp_char_boundary(text: &str, offset: usize) -> usize {
     }
 
     index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_completion_trigger, format_mention_replacement, format_mention_token};
+
+    #[test]
+    fn format_mention_token_quotes_paths_with_whitespace() {
+        assert_eq!(format_mention_token("src/main.rs"), "@src/main.rs");
+        assert_eq!(
+            format_mention_token("docs/design notes.md"),
+            "@\"docs/design notes.md\""
+        );
+    }
+
+    #[test]
+    fn format_mention_replacement_preserves_inline_token_and_avoids_double_space() {
+        let end_text = "inspect @alp";
+        let (range, replacement) = format_mention_replacement(end_text, 8..12, "src/alpha.rs");
+
+        let mut updated = end_text.to_string();
+
+        updated.replace_range(range, &replacement);
+
+        assert_eq!(updated, "inspect @src/alpha.rs ");
+        assert!(detect_completion_trigger(&updated, updated.len()).is_none());
+
+        let middle_text = "Compare @alp and @bet";
+        let (range, replacement) = format_mention_replacement(middle_text, 8..12, "src/alpha.rs");
+        let cursor_after = range.start + replacement.len();
+
+        let mut updated_middle = middle_text.to_string();
+
+        updated_middle.replace_range(range, &replacement);
+
+        assert_eq!(updated_middle, "Compare @src/alpha.rs and @bet");
+        assert!(detect_completion_trigger(&updated_middle, cursor_after).is_none());
+
+        let spaced_path_text = "Read @des";
+
+        let (range, replacement) =
+            format_mention_replacement(spaced_path_text, 5..9, "docs/design notes.md");
+
+        let mut updated_spaced = spaced_path_text.to_string();
+
+        updated_spaced.replace_range(range, &replacement);
+
+        assert_eq!(updated_spaced, "Read @\"docs/design notes.md\" ");
+        assert!(detect_completion_trigger(&updated_spaced, updated_spaced.len()).is_none());
+
+        let newline_text = "Check @alp\nnext";
+        let (range, replacement) = format_mention_replacement(newline_text, 6..10, "src/alpha.rs");
+
+        let mut updated_newline = newline_text.to_string();
+
+        updated_newline.replace_range(range, &replacement);
+
+        assert_eq!(updated_newline, "Check @src/alpha.rs\nnext");
+    }
 }
