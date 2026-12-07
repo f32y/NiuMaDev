@@ -1,7 +1,7 @@
 //! Streaming-tolerant GFM Markdown block parser and GPUI block renderer.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::Range;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use gpui::{
     transparent_black,
 };
 use nmt_ui::{ActiveTheme, Icon, IconName, Spinner, Theme, tooltip_text, tr};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{HighlightRequest, peek_or_queue_code_highlight};
 use crate::image_cache::{
@@ -38,6 +38,21 @@ pub enum InlineSpanKind {
     Code,
     Strikethrough,
     Link(SharedString),
+    FootnoteRef,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FootnoteItem {
+    pub label: SharedString,
+    pub blocks: Vec<MarkdownBlock>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,13 +106,16 @@ pub enum MarkdownBlock {
     },
     BlockQuote(Vec<MarkdownBlock>),
     Table {
+        alignments: Vec<TableAlignment>,
         headers: Vec<StyledSpans>,
         rows: Vec<Vec<StyledSpans>>,
     },
     Image {
         alt: SharedString,
         src: SharedString,
+        href: Option<SharedString>,
     },
+    Footnotes(Vec<FootnoteItem>),
     ThematicBreak,
 }
 
@@ -261,67 +279,395 @@ fn split_unclosed_trailing_fence(source: &str) -> Option<UnclosedFenceSplit<'_>>
 }
 
 fn close_dangling_inline_syntax(source: &str) -> Cow<'_, str> {
-    let tail_start = source.rfind("\n\n").map_or(0, |idx| idx + 2);
+    let tail_start = find_active_inline_tail_start(source);
     let tail = &source[tail_start..];
+    let rewritten_tail = rewrite_dangling_link_or_image(tail);
+    let suffix = compute_dangling_delimiter_suffix(&rewritten_tail);
 
-    let mut backticks = 0usize;
-    let mut double_stars = 0usize;
-    let mut double_tildes = 0usize;
+    if matches!(rewritten_tail, Cow::Borrowed(_)) && suffix.is_empty() {
+        return Cow::Borrowed(source);
+    }
 
+    let mut owned = String::with_capacity(tail_start + rewritten_tail.len() + suffix.len());
+
+    owned.push_str(&source[..tail_start]);
+    owned.push_str(&rewritten_tail);
+    owned.push_str(&suffix);
+
+    Cow::Owned(owned)
+}
+
+fn find_active_inline_tail_start(source: &str) -> usize {
+    let mut in_fence = false;
+    let mut fence_char = '\0';
+    let mut fence_len = 0usize;
+    let mut tail_start = 0usize;
+    let mut offset = 0usize;
+
+    for raw_line in source.split_inclusive('\n') {
+        let line_end = offset + raw_line.len();
+        let trimmed = raw_line.trim();
+
+        if let Some((ch, count, rest)) = detect_fence_marker(trimmed) {
+            if !in_fence {
+                in_fence = true;
+                fence_char = ch;
+                fence_len = count;
+            } else if ch == fence_char && count >= fence_len && rest.trim().is_empty() {
+                in_fence = false;
+                fence_char = '\0';
+                fence_len = 0;
+                tail_start = line_end;
+            }
+        } else if !in_fence && trimmed.is_empty() {
+            tail_start = line_end;
+        }
+
+        offset = line_end;
+    }
+
+    tail_start
+}
+
+fn rewrite_dangling_link_or_image(tail: &str) -> Cow<'_, str> {
     let bytes = tail.as_bytes();
+    let len = bytes.len();
 
     let mut idx = 0usize;
+    let mut open_backticks: Option<usize> = None;
 
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'`' => {
-                backticks += 1;
+    while idx < len {
+        if let Some(expected) = open_backticks {
+            if bytes[idx] == b'`' {
+                let run = count_byte_run(bytes, idx, b'`');
+
+                if run == expected {
+                    open_backticks = None;
+                }
+
+                idx += run;
+            } else {
                 idx += 1;
             }
-            b'*' if backticks.is_multiple_of(2)
-                && idx + 1 < bytes.len()
-                && bytes[idx + 1] == b'*' =>
-            {
-                double_stars += 1;
-                idx += 2;
+
+            continue;
+        }
+
+        if bytes[idx] == b'\\' && idx + 1 < len {
+            idx += 2;
+
+            continue;
+        }
+
+        if bytes[idx] == b'`' {
+            let run = count_byte_run(bytes, idx, b'`');
+
+            open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        let is_image = bytes[idx] == b'!' && idx + 1 < len && bytes[idx + 1] == b'[';
+        let is_link = bytes[idx] == b'[';
+
+        if !is_image && !is_link {
+            idx += 1;
+
+            continue;
+        }
+
+        let bracket_open = if is_image { idx + 1 } else { idx };
+
+        let Some(bracket_close) = find_matching_bracket(bytes, bracket_open) else {
+            idx = bracket_open + 1;
+
+            continue;
+        };
+
+        if bracket_close + 1 >= len || bytes[bracket_close + 1] != b'(' {
+            idx = bracket_open + 1;
+
+            continue;
+        }
+
+        match scan_link_destination_end(bytes, bracket_close + 1) {
+            LinkDestScan::Closed(close_paren) => {
+                idx = close_paren + 1;
             }
-            b'~' if backticks.is_multiple_of(2)
-                && idx + 1 < bytes.len()
-                && bytes[idx + 1] == b'~' =>
-            {
-                double_tildes += 1;
-                idx += 2;
+            LinkDestScan::UnclosedAtEof => {
+                let mut out = String::with_capacity(tail.len());
+
+                out.push_str(&tail[..idx]);
+
+                if !is_image {
+                    out.push_str(&tail[bracket_open + 1..bracket_close]);
+                }
+
+                return Cow::Owned(out);
             }
-            _ => {
-                idx += 1;
+            LinkDestScan::BrokenAtNewline => {
+                idx = bracket_close + 2;
             }
         }
     }
 
-    if backticks.is_multiple_of(2)
-        && double_stars.is_multiple_of(2)
-        && double_tildes.is_multiple_of(2)
-    {
-        return Cow::Borrowed(source);
+    Cow::Borrowed(tail)
+}
+
+enum LinkDestScan {
+    Closed(usize),
+    UnclosedAtEof,
+    BrokenAtNewline,
+}
+
+fn find_matching_bracket(bytes: &[u8], open_idx: usize) -> Option<usize> {
+    let mut idx = open_idx + 1;
+    let mut depth = 1usize;
+    let mut open_backticks: Option<usize> = None;
+
+    while idx < bytes.len() {
+        if let Some(expected) = open_backticks {
+            if bytes[idx] == b'`' {
+                let run = count_byte_run(bytes, idx, b'`');
+
+                if run == expected {
+                    open_backticks = None;
+                }
+
+                idx += run;
+            } else {
+                idx += 1;
+            }
+
+            continue;
+        }
+
+        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+            idx += 2;
+
+            continue;
+        }
+
+        if bytes[idx] == b'`' {
+            let run = count_byte_run(bytes, idx, b'`');
+
+            open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        match bytes[idx] {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            b'\n' => return None,
+            _ => {}
+        }
+
+        idx += 1;
     }
 
-    let mut owned = String::with_capacity(source.len() + 6);
+    None
+}
 
-    owned.push_str(source);
+fn scan_link_destination_end(bytes: &[u8], open_paren: usize) -> LinkDestScan {
+    let mut idx = open_paren + 1;
+    let mut depth = 1usize;
 
-    if !backticks.is_multiple_of(2) {
-        owned.push('`');
+    while idx < bytes.len() {
+        if bytes[idx] == b'\\' && idx + 1 < bytes.len() {
+            idx += 2;
+
+            continue;
+        }
+
+        match bytes[idx] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+
+                if depth == 0 {
+                    return LinkDestScan::Closed(idx);
+                }
+            }
+            b'\n' => return LinkDestScan::BrokenAtNewline,
+            _ => {}
+        }
+
+        idx += 1;
     }
 
-    if !double_stars.is_multiple_of(2) {
-        owned.push_str("**");
+    LinkDestScan::UnclosedAtEof
+}
+
+fn compute_dangling_delimiter_suffix(tail: &str) -> String {
+    let bytes = tail.as_bytes();
+    let len = bytes.len();
+
+    let mut open_backticks: Option<usize> = None;
+    let mut open_delims: Vec<&'static str> = Vec::new();
+    let mut idx = 0usize;
+    let mut line_start = 0usize;
+
+    while idx < len {
+        if idx == line_start && open_backticks.is_none() {
+            let line_end = tail[line_start..]
+                .find('\n')
+                .map_or(len, |rel| line_start + rel);
+
+            if is_star_thematic_break(&tail[line_start..line_end]) {
+                idx = (line_end + 1).min(len);
+                line_start = idx;
+
+                continue;
+            }
+        }
+
+        if bytes[idx] == b'\n' {
+            idx += 1;
+            line_start = idx;
+
+            continue;
+        }
+
+        if let Some(expected) = open_backticks {
+            if bytes[idx] == b'`' {
+                let run = count_byte_run(bytes, idx, b'`');
+
+                if run == expected {
+                    open_backticks = None;
+                }
+
+                idx += run;
+            } else {
+                idx += 1;
+            }
+
+            continue;
+        }
+
+        if bytes[idx] == b'\\' && idx + 1 < len {
+            idx += 2;
+
+            continue;
+        }
+
+        if bytes[idx] == b'`' {
+            let run = count_byte_run(bytes, idx, b'`');
+
+            open_backticks = Some(run);
+            idx += run;
+
+            continue;
+        }
+
+        if bytes[idx..].starts_with(b"**") {
+            let next_byte = bytes.get(idx + 2).copied();
+            let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
+            if let Some(pos) = open_delims.iter().rposition(|&d| d == "**") {
+                if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
+                    open_delims.remove(pos);
+                }
+            } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
+                open_delims.push("**");
+            }
+
+            idx += 2;
+
+            continue;
+        }
+
+        if bytes[idx] == b'*' {
+            let is_bullet = bytes[line_start..idx]
+                .iter()
+                .all(|&b| b == b' ' || b == b'\t')
+                && bytes.get(idx + 1).is_some_and(|&b| b == b' ' || b == b'\t');
+
+            if !is_bullet {
+                let next_byte = bytes.get(idx + 1).copied();
+                let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
+                if let Some(pos) = open_delims.iter().rposition(|&d| d == "*") {
+                    if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
+                        open_delims.remove(pos);
+                    }
+                } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
+                    open_delims.push("*");
+                }
+            }
+
+            idx += 1;
+
+            continue;
+        }
+
+        if bytes[idx..].starts_with(b"~~") {
+            let next_byte = bytes.get(idx + 2).copied();
+            let prev_byte = idx.checked_sub(1).and_then(|p| bytes.get(p).copied());
+
+            if let Some(pos) = open_delims.iter().rposition(|&d| d == "~~") {
+                if !prev_byte.is_some_and(|b| b.is_ascii_whitespace()) {
+                    open_delims.remove(pos);
+                }
+            } else if next_byte.is_some_and(|b| !b.is_ascii_whitespace()) {
+                open_delims.push("~~");
+            }
+
+            idx += 2;
+
+            continue;
+        }
+
+        idx += 1;
     }
 
-    if !double_tildes.is_multiple_of(2) {
-        owned.push_str("~~");
+    let mut suffix = String::new();
+
+    if let Some(run) = open_backticks {
+        for _ in 0..run {
+            suffix.push('`');
+        }
     }
 
-    Cow::Owned(owned)
+    for delim in open_delims.into_iter().rev() {
+        suffix.push_str(delim);
+    }
+
+    suffix
+}
+
+fn count_byte_run(bytes: &[u8], start: usize, target: u8) -> usize {
+    let mut end = start;
+
+    while end < bytes.len() && bytes[end] == target {
+        end += 1;
+    }
+
+    end - start
+}
+
+fn is_star_thematic_break(line: &str) -> bool {
+    let trimmed = line.trim();
+
+    let mut star_count = 0usize;
+
+    for ch in trimmed.chars() {
+        if ch == '*' {
+            star_count += 1;
+        } else if !ch.is_whitespace() {
+            return false;
+        }
+    }
+
+    star_count >= 3
 }
 
 fn count_code_lines(code: &str) -> usize {
@@ -412,14 +758,273 @@ impl InlineBuilder {
             range: start..end,
             kind: InlineSpanKind::Code,
         });
-    }
 
-    fn finish(self) -> StyledSpans {
-        StyledSpans {
-            text: SharedString::from(self.text),
-            runs: self.runs,
+        if let Some(url) = self.link_stack.last() {
+            self.runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Link(url.clone()),
+            });
         }
     }
+
+    fn push_footnote_ref(&mut self, marker: &str) {
+        if marker.is_empty() {
+            return;
+        }
+
+        let start = self.text.len();
+
+        self.text.push_str(marker);
+
+        let end = self.text.len();
+
+        self.runs.push(InlineStyleRun {
+            range: start..end,
+            kind: InlineSpanKind::FootnoteRef,
+        });
+    }
+
+    fn push_linked_label(&mut self, label: &str, href: SharedString) {
+        if label.is_empty() {
+            return;
+        }
+
+        let start = self.text.len();
+
+        self.text.push_str(label);
+
+        let end = self.text.len();
+
+        self.runs.push(InlineStyleRun {
+            range: start..end,
+            kind: InlineSpanKind::Link(href),
+        });
+    }
+
+    fn take_spans(&mut self) -> StyledSpans {
+        let mut runs = mem::take(&mut self.runs);
+
+        let text = mem::take(&mut self.text);
+
+        append_bare_url_autolinks(&text, &mut runs);
+
+        StyledSpans {
+            text: SharedString::from(text),
+            runs,
+        }
+    }
+
+    fn finish(mut self) -> StyledSpans {
+        self.take_spans()
+    }
+}
+
+fn append_bare_url_autolinks(text: &str, runs: &mut Vec<InlineStyleRun>) {
+    if !text.contains("http://") && !text.contains("https://") && !text.contains("www.") {
+        return;
+    }
+
+    let excluded: Vec<Range<usize>> = runs
+        .iter()
+        .filter(|run| {
+            matches!(
+                run.kind,
+                InlineSpanKind::Code | InlineSpanKind::Link(_) | InlineSpanKind::FootnoteRef
+            )
+        })
+        .map(|run| run.range.clone())
+        .collect();
+
+    let mut search_from = 0usize;
+
+    while search_from < text.len() {
+        let Some((rel_start, is_www)) = find_next_autolink_prefix(&text[search_from..]) else {
+            break;
+        };
+
+        let start = search_from + rel_start;
+
+        if excluded
+            .iter()
+            .any(|range| start >= range.start && start < range.end)
+        {
+            search_from = start + 4;
+
+            continue;
+        }
+
+        if let Some(prev_char) = text[..start].chars().next_back()
+            && !is_valid_autolink_boundary(prev_char)
+        {
+            search_from = start + 4;
+
+            continue;
+        }
+
+        let mut end = start;
+
+        for (rel, ch) in text[start..].char_indices() {
+            if is_autolink_terminator(ch) {
+                break;
+            }
+
+            let char_end = start + rel + ch.len_utf8();
+
+            if excluded
+                .iter()
+                .any(|range| start < range.end && char_end > range.start)
+            {
+                break;
+            }
+
+            end = char_end;
+        }
+
+        end = trim_autolink_trailing(text, start, end);
+
+        let candidate = &text[start..end];
+
+        if is_valid_autolink_candidate(candidate, is_www) {
+            let href = if is_www {
+                SharedString::from(format!("https://{candidate}"))
+            } else {
+                SharedString::from(candidate.to_string())
+            };
+
+            runs.push(InlineStyleRun {
+                range: start..end,
+                kind: InlineSpanKind::Link(href),
+            });
+
+            search_from = end;
+        } else {
+            search_from = start + 4;
+        }
+    }
+}
+
+fn find_next_autolink_prefix(slice: &str) -> Option<(usize, bool)> {
+    let https = slice.find("https://").map(|pos| (pos, false));
+    let http = slice.find("http://").map(|pos| (pos, false));
+    let www = slice.find("www.").map(|pos| (pos, true));
+
+    [https, http, www]
+        .into_iter()
+        .flatten()
+        .min_by_key(|&(pos, _)| pos)
+}
+
+fn is_valid_autolink_boundary(ch: char) -> bool {
+    !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '/' | '.' | ':'))
+}
+
+fn is_autolink_terminator(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '<' | '>'
+                | '"'
+                | '\''
+                | '，'
+                | '。'
+                | '、'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '【'
+                | '】'
+                | '《'
+                | '》'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+        )
+}
+
+fn trim_autolink_trailing(text: &str, start: usize, mut end: usize) -> usize {
+    while end > start {
+        let candidate = &text[start..end];
+
+        let Some(last) = candidate.chars().next_back() else {
+            break;
+        };
+
+        let should_trim = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '*' | '~' | '_' => true,
+            ')' => {
+                candidate.chars().filter(|&c| c == ')').count()
+                    > candidate.chars().filter(|&c| c == '(').count()
+            }
+            ']' => {
+                candidate.chars().filter(|&c| c == ']').count()
+                    > candidate.chars().filter(|&c| c == '[').count()
+            }
+            '}' => {
+                candidate.chars().filter(|&c| c == '}').count()
+                    > candidate.chars().filter(|&c| c == '{').count()
+            }
+            _ => false,
+        };
+
+        if !should_trim {
+            break;
+        }
+
+        end -= last.len_utf8();
+    }
+
+    end
+}
+
+fn is_valid_autolink_candidate(candidate: &str, is_www: bool) -> bool {
+    let after_scheme = if is_www {
+        candidate
+    } else if let Some(rest) = candidate.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = candidate.strip_prefix("http://") {
+        rest
+    } else {
+        return false;
+    };
+
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+
+    let host = authority.split(':').next().unwrap_or_default();
+
+    if host.is_empty() {
+        return false;
+    }
+
+    if host.eq_ignore_ascii_case("localhost") {
+        return !is_www;
+    }
+
+    let mut labels = host.split('.');
+
+    let first = labels.next().unwrap_or_default();
+
+    let mut count = 1usize;
+
+    if first.is_empty() {
+        return false;
+    }
+
+    for label in labels {
+        if label.is_empty() {
+            return false;
+        }
+
+        count += 1;
+    }
+
+    count >= 2
 }
 
 enum ContainerFrame {
@@ -444,6 +1049,7 @@ enum ContainerFrame {
         children: Vec<MarkdownBlock>,
     },
     Table {
+        alignments: Vec<TableAlignment>,
         headers: Vec<StyledSpans>,
         rows: Vec<Vec<StyledSpans>>,
         in_head: bool,
@@ -453,16 +1059,45 @@ enum ContainerFrame {
     Image {
         src: SharedString,
         alt: String,
+        href: Option<SharedString>,
+    },
+    FootnoteDefinition {
+        ordinal: usize,
+        label: SharedString,
+        blocks: Vec<MarkdownBlock>,
     },
 }
 
+fn resolve_footnote_ordinal(
+    ordinals: &mut HashMap<String, usize>,
+    next_ordinal: &mut usize,
+    raw_label: &str,
+) -> usize {
+    if let Some(&existing) = ordinals.get(raw_label) {
+        return existing;
+    }
+
+    let assigned = *next_ordinal;
+
+    *next_ordinal += 1;
+
+    ordinals.insert(raw_label.to_string(), assigned);
+
+    assigned
+}
+
 fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
 
     let parser = Parser::new_ext(source, options);
 
     let mut stack: Vec<ContainerFrame> = vec![ContainerFrame::Root(Vec::new())];
+    let mut footnote_ordinals: HashMap<String, usize> = HashMap::new();
+    let mut next_footnote_ordinal = 1usize;
+    let mut footnotes: Vec<(usize, FootnoteItem)> = Vec::new();
 
     for event in parser {
         match event {
@@ -513,8 +1148,18 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         children: Vec::new(),
                     });
                 }
-                Tag::Table(_) => {
+                Tag::Table(aligns) => {
+                    let alignments = aligns
+                        .into_iter()
+                        .map(|align| match align {
+                            Alignment::Center => TableAlignment::Center,
+                            Alignment::Right => TableAlignment::Right,
+                            Alignment::Left | Alignment::None => TableAlignment::Left,
+                        })
+                        .collect();
+
                     stack.push(ContainerFrame::Table {
+                        alignments,
                         headers: Vec::new(),
                         rows: Vec::new(),
                         in_head: false,
@@ -567,9 +1212,26 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     }
                 }
                 Tag::Image { dest_url, .. } => {
+                    let href = active_inline_mut(&mut stack)
+                        .and_then(|inline| inline.link_stack.last().cloned());
+
                     stack.push(ContainerFrame::Image {
                         src: SharedString::from(dest_url.to_string()),
                         alt: String::new(),
+                        href,
+                    });
+                }
+                Tag::FootnoteDefinition(label) => {
+                    let ordinal = resolve_footnote_ordinal(
+                        &mut footnote_ordinals,
+                        &mut next_footnote_ordinal,
+                        label.as_ref(),
+                    );
+
+                    stack.push(ContainerFrame::FootnoteDefinition {
+                        ordinal,
+                        label: SharedString::from(ordinal.to_string()),
+                        blocks: Vec::new(),
                     });
                 }
                 _ => {}
@@ -699,10 +1361,39 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     }
                 }
                 TagEnd::Table => {
-                    if let Some(ContainerFrame::Table { headers, rows, .. }) = stack.pop()
+                    if let Some(ContainerFrame::Table {
+                        mut alignments,
+                        mut headers,
+                        mut rows,
+                        ..
+                    }) = stack.pop()
                         && (!headers.is_empty() || !rows.is_empty())
                     {
-                        push_block(&mut stack, MarkdownBlock::Table { headers, rows });
+                        let col_count = headers
+                            .len()
+                            .max(alignments.len())
+                            .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+
+                        if col_count > 0 {
+                            alignments.resize(col_count, TableAlignment::Left);
+
+                            if !headers.is_empty() {
+                                headers.resize_with(col_count, StyledSpans::default);
+                            }
+
+                            for row in &mut rows {
+                                row.resize_with(col_count, StyledSpans::default);
+                            }
+                        }
+
+                        push_block(
+                            &mut stack,
+                            MarkdownBlock::Table {
+                                alignments,
+                                headers,
+                                rows,
+                            },
+                        );
                     }
                 }
                 TagEnd::Strong => {
@@ -726,13 +1417,33 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     }
                 }
                 TagEnd::Image => {
-                    if let Some(ContainerFrame::Image { src, alt }) = stack.pop()
+                    if let Some(ContainerFrame::Image { src, alt, href }) = stack.pop()
                         && !src.trim().is_empty()
                     {
+                        if let Some(ContainerFrame::Table {
+                            current_cell: Some(inline),
+                            ..
+                        }) = stack.last_mut()
+                        {
+                            let trimmed_alt = alt.trim();
+
+                            let label = if trimmed_alt.is_empty() {
+                                src.as_ref()
+                            } else {
+                                trimmed_alt
+                            };
+
+                            let target = href.unwrap_or_else(|| src.clone());
+
+                            inline.push_linked_label(label, target);
+
+                            continue;
+                        }
+
                         if let Some(ContainerFrame::Paragraph(inline)) = stack.last_mut()
                             && !inline.text.is_empty()
                         {
-                            let preceding = mem::take(inline).finish();
+                            let preceding = inline.take_spans();
 
                             if !preceding.is_empty() {
                                 let paragraph = stack.pop();
@@ -748,6 +1459,7 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         let block = MarkdownBlock::Image {
                             alt: SharedString::from(alt.trim().to_string()),
                             src,
+                            href,
                         };
 
                         if matches!(stack.last(), Some(ContainerFrame::Paragraph(_))) {
@@ -761,6 +1473,17 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                         } else {
                             push_block(&mut stack, block);
                         }
+                    }
+                }
+                TagEnd::FootnoteDefinition => {
+                    if let Some(ContainerFrame::FootnoteDefinition {
+                        ordinal,
+                        label,
+                        blocks,
+                    }) = stack.pop()
+                        && !blocks.is_empty()
+                    {
+                        footnotes.push((ordinal, FootnoteItem { label, blocks }));
                     }
                 }
                 _ => {}
@@ -797,6 +1520,17 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
             Event::TaskListMarker(is_checked) => {
                 if let Some(ContainerFrame::ListItem { checked, .. }) = stack.last_mut() {
                     *checked = Some(is_checked);
+                }
+            }
+            Event::FootnoteReference(label) => {
+                let ordinal = resolve_footnote_ordinal(
+                    &mut footnote_ordinals,
+                    &mut next_footnote_ordinal,
+                    label.as_ref(),
+                );
+
+                if let Some(inline) = active_inline_mut(&mut stack) {
+                    inline.push_footnote_ref(&format!("[{ordinal}]"));
                 }
             }
             _ => {}
@@ -851,14 +1585,31 @@ fn parse_complete_gfm(source: &str) -> Vec<MarkdownBlock> {
                     },
                 );
             }
+            ContainerFrame::FootnoteDefinition {
+                ordinal,
+                label,
+                blocks,
+            } if !blocks.is_empty() => {
+                footnotes.push((ordinal, FootnoteItem { label, blocks }));
+            }
             _ => {}
         }
     }
 
-    match stack.pop() {
+    let mut root_blocks = match stack.pop() {
         Some(ContainerFrame::Root(blocks)) => blocks,
         _ => Vec::new(),
+    };
+
+    if !footnotes.is_empty() {
+        footnotes.sort_by_key(|(ordinal, _)| *ordinal);
+
+        root_blocks.push(MarkdownBlock::Footnotes(
+            footnotes.into_iter().map(|(_, item)| item).collect(),
+        ));
     }
+
+    root_blocks
 }
 
 fn active_inline_mut(stack: &mut [ContainerFrame]) -> Option<&mut InlineBuilder> {
@@ -873,7 +1624,9 @@ fn active_inline_mut(stack: &mut [ContainerFrame]) -> Option<&mut InlineBuilder>
 
 fn push_block(stack: &mut [ContainerFrame], block: MarkdownBlock) {
     match stack.last_mut() {
-        Some(ContainerFrame::Root(blocks)) | Some(ContainerFrame::BlockQuote(blocks)) => {
+        Some(ContainerFrame::Root(blocks))
+        | Some(ContainerFrame::BlockQuote(blocks))
+        | Some(ContainerFrame::FootnoteDefinition { blocks, .. }) => {
             blocks.push(block);
         }
         Some(ContainerFrame::ListItem { children, .. }) => {
@@ -1112,9 +1865,23 @@ fn render_markdown_block(
 
             inner.into_any_element()
         }
-        MarkdownBlock::Table { headers, rows } => render_table(headers, rows, fade, ctx, theme),
-        MarkdownBlock::Image { alt, src } => {
-            render_markdown_image(alt, src, block_idx, ctx, theme, pending.images, cx)
+        MarkdownBlock::Table {
+            alignments,
+            headers,
+            rows,
+        } => render_table(alignments, headers, rows, block_idx, fade, ctx, theme),
+        MarkdownBlock::Image { alt, src, href } => render_markdown_image(
+            alt,
+            src,
+            href.as_ref(),
+            block_idx,
+            ctx,
+            theme,
+            pending.images,
+            cx,
+        ),
+        MarkdownBlock::Footnotes(items) => {
+            render_footnotes(items, block_idx, fade, ctx, theme, pending, cx)
         }
         MarkdownBlock::ThematicBreak => div()
             .w_full()
@@ -1125,9 +1892,11 @@ fn render_markdown_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_markdown_image(
     alt: &SharedString,
     src: &SharedString,
+    href: Option<&SharedString>,
     block_idx: usize,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
@@ -1140,7 +1909,7 @@ fn render_markdown_image(
             let items = [ImageGalleryItem::from_source(source, alt_opt)];
             let prefix = format!("{}-md-img-{block_idx}", ctx.row_key);
 
-            render_inline_image_gallery(
+            let gallery = render_inline_image_gallery(
                 &prefix,
                 &items,
                 520.0,
@@ -1148,9 +1917,62 @@ fn render_markdown_image(
                 pending_images,
                 ctx.on_open_image.as_ref(),
                 cx,
-            )
+            );
+
+            let Some(link_href) = href.filter(|url| !url.trim().is_empty()) else {
+                return gallery;
+            };
+
+            let link_id = SharedString::from(format!("{}-img-link-{block_idx}", ctx.row_key));
+            let debug_id = link_id.clone();
+            let target_url = link_href.clone();
+            let hover_bg = theme.accent_soft;
+
+            let mut link_chip = div()
+                .id(link_id)
+                .debug_selector(move || debug_id.to_string())
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .max_w(px(520.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(theme.accent)
+                .hover(move |s| s.bg(hover_bg))
+                .child(
+                    Icon::new(IconName::ExternalLink)
+                        .size(px(11.5))
+                        .color(theme.accent),
+                )
+                .child(div().min_w_0().truncate().child(target_url.clone()));
+
+            if let Some(on_open_url) = ctx.on_open_url.as_ref().map(Rc::clone) {
+                link_chip = link_chip.on_click(move |_event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+
+                    on_open_url(target_url.clone(), window, cx);
+                });
+            }
+
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(4.0))
+                .w_full()
+                .child(gallery)
+                .child(link_chip)
+                .into_any_element()
         }
-        Some(MarkdownImageTarget::ExternalUrl(url)) => {
+        Some(MarkdownImageTarget::ExternalUrl(img_url)) => {
+            let target_url = href
+                .filter(|url| !url.trim().is_empty())
+                .cloned()
+                .unwrap_or(img_url);
+
             let hover_bg = theme.bg_control_hover;
             let card_id = SharedString::from(format!("{}-ext-img-{block_idx}", ctx.row_key));
             let debug_id = card_id.clone();
@@ -1159,6 +1981,12 @@ fn render_markdown_image(
                 tr!(cx, "lightbox.external_image")
             } else {
                 alt.clone()
+            };
+
+            let action_label = if href.is_some() {
+                tr!(cx, "chat.open_link")
+            } else {
+                tr!(cx, "lightbox.open_external")
             };
 
             let mut card = div()
@@ -1209,7 +2037,7 @@ fn render_markdown_image(
                                         .text_size(px(11.0))
                                         .text_color(theme.fg_muted)
                                         .truncate()
-                                        .child(url.clone()),
+                                        .child(target_url.clone()),
                                 ),
                         ),
                 )
@@ -1221,7 +2049,7 @@ fn render_markdown_image(
                         .flex_shrink_0()
                         .text_size(px(11.5))
                         .text_color(theme.fg_secondary)
-                        .child(tr!(cx, "lightbox.open_external"))
+                        .child(action_label)
                         .child(
                             Icon::new(IconName::ExternalLink)
                                 .size(px(12.0))
@@ -1233,7 +2061,7 @@ fn render_markdown_image(
                 card = card.on_click(move |_event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
 
-                    on_open_url(url.clone(), window, cx);
+                    on_open_url(target_url.clone(), window, cx);
                 });
             }
 
@@ -1285,56 +2113,150 @@ fn build_span_highlights(
     spans: &StyledSpans,
     theme: &Theme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    if spans.runs.is_empty() {
+    let text_len = spans.text.len();
+
+    if spans.runs.is_empty() || text_len == 0 {
         return Vec::new();
     }
 
-    spans
-        .runs
-        .iter()
-        .map(|run| {
-            let style = match &run.kind {
-                InlineSpanKind::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..HighlightStyle::default()
-                },
-                InlineSpanKind::Italic => HighlightStyle {
-                    font_style: Some(FontStyle::Italic),
-                    ..HighlightStyle::default()
-                },
-                InlineSpanKind::BoldItalic => HighlightStyle {
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    font_style: Some(FontStyle::Italic),
-                    ..HighlightStyle::default()
-                },
-                InlineSpanKind::Code => HighlightStyle {
-                    color: Some(theme.fg_primary),
-                    background_color: Some(theme.bg_inline_code),
-                    ..HighlightStyle::default()
-                },
-                InlineSpanKind::Strikethrough => HighlightStyle {
-                    color: Some(theme.fg_muted),
-                    strikethrough: Some(StrikethroughStyle {
-                        thickness: px(1.0),
-                        color: Some(theme.fg_muted),
-                    }),
-                    ..HighlightStyle::default()
-                },
-                InlineSpanKind::Link(_) => HighlightStyle {
-                    color: Some(theme.accent),
-                    underline: Some(UnderlineStyle {
-                        thickness: px(1.0),
-                        color: Some(theme.accent.opacity(0.6)),
-                        wavy: false,
-                        dashed: false,
-                    }),
-                    ..HighlightStyle::default()
-                },
-            };
+    let mut styled_runs: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(spans.runs.len());
+    let mut boundaries: Vec<usize> = Vec::with_capacity(spans.runs.len() * 2);
 
-            (run.range.clone(), style)
-        })
-        .collect()
+    for run in &spans.runs {
+        let start = run.range.start.min(text_len);
+        let end = run.range.end.min(text_len);
+
+        if start >= end || !spans.text.is_char_boundary(start) || !spans.text.is_char_boundary(end)
+        {
+            continue;
+        }
+
+        let style = style_for_inline_span(&run.kind, theme);
+
+        boundaries.push(start);
+        boundaries.push(end);
+        styled_runs.push((start..end, style));
+    }
+
+    if styled_runs.is_empty() {
+        return Vec::new();
+    }
+
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(boundaries.len());
+
+    for pair in boundaries.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+
+        if start >= end {
+            continue;
+        }
+
+        let mut combined: Option<HighlightStyle> = None;
+
+        for (range, style) in &styled_runs {
+            if range.start <= start && range.end >= end {
+                combined = Some(match combined {
+                    None => *style,
+                    Some(prev) => merge_highlight_style(prev, *style),
+                });
+            }
+        }
+
+        if let Some(style) = combined {
+            if let Some((last_range, last_style)) = merged.last_mut()
+                && last_range.end == start
+                && *last_style == style
+            {
+                last_range.end = end;
+            } else {
+                merged.push((start..end, style));
+            }
+        }
+    }
+
+    merged
+}
+
+fn style_for_inline_span(kind: &InlineSpanKind, theme: &Theme) -> HighlightStyle {
+    match kind {
+        InlineSpanKind::Bold => HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::Italic => HighlightStyle {
+            font_style: Some(FontStyle::Italic),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::BoldItalic => HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            font_style: Some(FontStyle::Italic),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::Code => HighlightStyle {
+            color: Some(theme.fg_primary),
+            background_color: Some(theme.bg_inline_code),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::Strikethrough => HighlightStyle {
+            color: Some(theme.fg_muted),
+            strikethrough: Some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(theme.fg_muted),
+            }),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::Link(_) => HighlightStyle {
+            color: Some(theme.accent),
+            underline: Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.accent.opacity(0.6)),
+                wavy: false,
+                dashed: false,
+            }),
+            ..HighlightStyle::default()
+        },
+        InlineSpanKind::FootnoteRef => HighlightStyle {
+            color: Some(theme.accent),
+            font_weight: Some(FontWeight::MEDIUM),
+            ..HighlightStyle::default()
+        },
+    }
+}
+
+fn merge_highlight_style(mut base: HighlightStyle, overlay: HighlightStyle) -> HighlightStyle {
+    if overlay.color.is_some() {
+        base.color = overlay.color;
+    }
+
+    if overlay.font_weight.is_some() {
+        base.font_weight = overlay.font_weight;
+    }
+
+    if overlay.font_style.is_some() {
+        base.font_style = overlay.font_style;
+    }
+
+    if overlay.background_color.is_some() {
+        base.background_color = overlay.background_color;
+    }
+
+    if overlay.underline.is_some() {
+        base.underline = overlay.underline;
+    }
+
+    if overlay.strikethrough.is_some() {
+        base.strikethrough = overlay.strikethrough;
+    }
+
+    if overlay.fade_out.is_some() {
+        base.fade_out = overlay.fade_out;
+    }
+
+    base
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1466,14 +2388,22 @@ fn render_code_block(
         )
         .child(
             div()
+                .id(SharedString::from(format!("{block_key}-scroll")))
                 .w_full()
-                .px(px(12.0))
-                .py(px(10.0))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(code_font_size))
-                .line_height(px(code_font_size * 1.55))
-                .text_color(theme.fg_primary)
-                .child(code_body_el),
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .child(
+                    div()
+                        .min_w_full()
+                        .whitespace_nowrap()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(px(code_font_size))
+                        .line_height(px(code_font_size * 1.55))
+                        .text_color(theme.fg_primary)
+                        .child(code_body_el),
+                ),
         );
 
     if hidden_lines > 0 || (is_closed && is_expanded && line_count > INITIAL_VISIBLE_CODE_LINES) {
@@ -1492,6 +2422,7 @@ fn render_code_block(
             .items_center()
             .justify_center()
             .h(px(30.0))
+            .rounded_b(px(9.0))
             .border_t_1()
             .border_color(theme.border_subtle)
             .text_size(px(12.0))
@@ -2034,14 +2965,24 @@ fn render_code_body_section(
     };
 
     let body = div()
+        .id(SharedString::from(format!(
+            "{block_key}-mermaid-code-scroll"
+        )))
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(code_font_size))
-        .line_height(px(code_font_size * 1.55))
-        .text_color(theme.fg_primary)
-        .child(code_body_el)
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(
+            div()
+                .min_w_full()
+                .whitespace_nowrap()
+                .px(px(12.0))
+                .py(px(10.0))
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(code_font_size))
+                .line_height(px(code_font_size * 1.55))
+                .text_color(theme.fg_primary)
+                .child(code_body_el),
+        )
         .into_any_element();
 
     let footer = if hidden_lines > 0
@@ -2085,21 +3026,56 @@ fn render_code_body_section(
     CodeBodySection { body, footer }
 }
 
-fn render_table(
+fn estimate_cell_display_units(text: &str) -> f32 {
+    text.chars()
+        .map(|ch| if ch.is_ascii() { 1.0 } else { 1.8 })
+        .sum()
+}
+
+fn compute_table_column_min_widths(
+    col_count: usize,
     headers: &[StyledSpans],
     rows: &[Vec<StyledSpans>],
+) -> Vec<f32> {
+    let mut widths = vec![88.0f32; col_count];
+
+    for (col_idx, slot) in widths.iter_mut().enumerate() {
+        let mut max_units = headers
+            .get(col_idx)
+            .map_or(0.0, |cell| estimate_cell_display_units(cell.text.as_ref()));
+
+        for row in rows {
+            if let Some(cell) = row.get(col_idx) {
+                max_units = max_units.max(estimate_cell_display_units(cell.text.as_ref()));
+            }
+        }
+
+        *slot = (max_units.clamp(6.0, 28.0) * 8.2 + 24.0).clamp(88.0, 250.0);
+    }
+
+    widths
+}
+
+fn render_table(
+    alignments: &[TableAlignment],
+    headers: &[StyledSpans],
+    rows: &[Vec<StyledSpans>],
+    block_idx: usize,
     fade: Option<StreamFadeParams>,
     ctx: &MarkdownRenderContext<'_>,
     theme: &Theme,
 ) -> AnyElement {
-    let mut table = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .overflow_hidden();
+    let col_count = headers
+        .len()
+        .max(alignments.len())
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+
+    let col_min_widths = compute_table_column_min_widths(col_count, headers, rows);
+    let total_min_w: f32 = col_min_widths.iter().sum();
+    let table_id = SharedString::from(format!("{}-table-scroll-{block_idx}", ctx.row_key));
+    let debug_id = SharedString::from(format!("{}-table-{block_idx}", ctx.row_key));
+
+    let mut inner = div().flex().flex_col().w_full().min_w(px(total_min_w));
 
     if !headers.is_empty() {
         let mut header_row = div()
@@ -2109,21 +3085,36 @@ fn render_table(
             .border_b_1()
             .border_color(theme.border_subtle);
 
-        for cell in headers {
-            header_row = header_row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.fg_primary)
-                    .child(render_selectable_spans(cell, fade, ctx, theme)),
-            );
+        for (col_idx, cell) in headers.iter().enumerate() {
+            let align = alignments.get(col_idx).copied().unwrap_or_default();
+            let min_w = col_min_widths.get(col_idx).copied().unwrap_or(88.0);
+
+            let mut cell_el = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(min_w))
+                .px(px(10.0))
+                .py(px(7.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary);
+
+            if col_idx > 0 {
+                cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
+            }
+
+            cell_el = match align {
+                TableAlignment::Left => cell_el.items_start().text_left(),
+                TableAlignment::Center => cell_el.items_center().text_center(),
+                TableAlignment::Right => cell_el.items_end().text_right(),
+            };
+
+            header_row =
+                header_row.child(cell_el.child(render_selectable_spans(cell, fade, ctx, theme)));
         }
 
-        table = table.child(header_row);
+        inner = inner.child(header_row);
     }
 
     for (row_idx, row) in rows.iter().enumerate() {
@@ -2133,23 +3124,125 @@ fn render_table(
             row_el = row_el.border_t_1().border_color(theme.border_subtle);
         }
 
-        for cell in row {
-            row_el = row_el.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .text_size(px(13.0))
-                    .text_color(theme.fg_primary)
-                    .child(render_selectable_spans(cell, fade, ctx, theme)),
-            );
+        if row_idx % 2 == 1 {
+            row_el = row_el.bg(theme.bg_control.opacity(0.35));
         }
 
-        table = table.child(row_el);
+        for (col_idx, cell) in row.iter().enumerate() {
+            let align = alignments.get(col_idx).copied().unwrap_or_default();
+            let min_w = col_min_widths.get(col_idx).copied().unwrap_or(88.0);
+
+            let mut cell_el = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(min_w))
+                .px(px(10.0))
+                .py(px(7.0))
+                .text_size(px(13.0))
+                .text_color(theme.fg_primary);
+
+            if col_idx > 0 {
+                cell_el = cell_el.border_l_1().border_color(theme.border_subtle);
+            }
+
+            cell_el = match align {
+                TableAlignment::Left => cell_el.items_start().text_left(),
+                TableAlignment::Center => cell_el.items_center().text_center(),
+                TableAlignment::Right => cell_el.items_end().text_right(),
+            };
+
+            row_el = row_el.child(cell_el.child(render_selectable_spans(cell, fade, ctx, theme)));
+        }
+
+        inner = inner.child(row_el);
     }
 
-    table.into_any_element()
+    div()
+        .id(table_id)
+        .debug_selector(move || debug_id.to_string())
+        .w_full()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
+        .overflow_x_scroll()
+        .restrict_scroll_to_axis()
+        .child(inner)
+        .into_any_element()
+}
+
+fn render_footnotes(
+    items: &[FootnoteItem],
+    block_idx: usize,
+    fade: Option<StreamFadeParams>,
+    ctx: &MarkdownRenderContext<'_>,
+    theme: &Theme,
+    pending: &mut MarkdownPendingRequests<'_>,
+    cx: &App,
+) -> AnyElement {
+    let footnote_size = (theme.typography.chat_font_size - 1.5).max(11.5);
+    let footnote_line_height = px(footnote_size * theme.typography.chat_line_height);
+    let debug_id = SharedString::from(format!("{}-footnotes-{block_idx}", ctx.row_key));
+
+    let mut container = div()
+        .debug_selector(move || debug_id.to_string())
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .w_full()
+        .mt(px(4.0))
+        .pt(px(8.0))
+        .border_t_1()
+        .border_color(theme.border_subtle);
+
+    for (item_idx, item) in items.iter().enumerate() {
+        let mut body = div().flex().flex_col().gap(px(4.0)).flex_1().min_w_0();
+
+        for (child_idx, child) in item.blocks.iter().enumerate() {
+            let child_el = match child {
+                MarkdownBlock::Paragraph(spans) => div()
+                    .w_full()
+                    .text_size(px(footnote_size))
+                    .line_height(footnote_line_height)
+                    .text_color(theme.fg_secondary)
+                    .child(render_selectable_spans(spans, fade, ctx, theme))
+                    .into_any_element(),
+                other => render_markdown_block(
+                    other,
+                    block_idx * 41 + item_idx * 11 + child_idx + 1,
+                    fade,
+                    ctx,
+                    theme,
+                    pending,
+                    cx,
+                ),
+            };
+
+            body = body.child(child_el);
+        }
+
+        container = container.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.0))
+                .w_full()
+                .child(
+                    div()
+                        .min_w(px(20.0))
+                        .flex_shrink_0()
+                        .text_size(px(footnote_size))
+                        .line_height(footnote_line_height)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(format!("{}.", item.label)),
+                )
+                .child(body),
+        );
+    }
+
+    container.into_any_element()
 }
 
 #[cfg(test)]
@@ -2163,13 +3256,13 @@ mod tests {
 
         assert!(blocks.iter().any(|b| matches!(
             b,
-            MarkdownBlock::Image { alt, src }
+            MarkdownBlock::Image { alt, src, href: None }
                 if alt.as_ref() == "Architecture" && src.as_ref() == "./docs/arch.png"
         )));
 
         assert!(blocks.iter().any(|b| matches!(
             b,
-            MarkdownBlock::Image { alt, src }
+            MarkdownBlock::Image { alt, src, href: None }
                 if alt.as_ref() == "Remote" && src.as_ref() == "https://example.com/pic.png"
         )));
 
@@ -2177,5 +3270,262 @@ mod tests {
             b,
             MarkdownBlock::Paragraph(spans) if spans.text.contains("Before")
         )));
+    }
+
+    #[test]
+    fn linked_inline_code_and_overlapping_highlights_merge_without_overlap() {
+        let source =
+            "Open [`chat_view.rs`](file:///repo/chat_view.rs) and **[docs](https://example.com)**";
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        let code_range = spans
+            .runs
+            .iter()
+            .find_map(|run| matches!(run.kind, InlineSpanKind::Code).then(|| run.range.clone()))
+            .expect("inline code run");
+
+        assert_eq!(&spans.text[code_range.clone()], "chat_view.rs");
+
+        assert!(spans.runs.iter().any(|run| {
+            run.range == code_range
+                && matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "file:///repo/chat_view.rs")
+        }));
+
+        let theme = Theme::default_dark();
+        let highlights = build_span_highlights(spans, &theme);
+
+        for pair in highlights.windows(2) {
+            assert!(
+                pair[0].0.end <= pair[1].0.start,
+                "merged highlights must stay strictly non-overlapping"
+            );
+        }
+
+        let merged_code = highlights
+            .iter()
+            .find(|(range, _)| *range == code_range)
+            .map(|(_, style)| *style)
+            .expect("merged style for linked code");
+
+        assert_eq!(merged_code.background_color, Some(theme.bg_inline_code));
+        assert_eq!(merged_code.color, Some(theme.accent));
+        assert!(merged_code.underline.is_some());
+    }
+
+    #[test]
+    fn table_preserves_alignments_pads_short_rows_and_converts_cell_images() {
+        let source = "| Name | Status | Count |\n| :--- | :---: | ---: |\n| Alpha | [![CI](https://img.example.com/ci.svg)](https://ci.example.com) | 42 |\n| Beta |";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Table {
+            alignments,
+            headers,
+            rows,
+        } = &blocks[0]
+        else {
+            panic!("expected table");
+        };
+
+        assert_eq!(
+            alignments,
+            &vec![
+                TableAlignment::Left,
+                TableAlignment::Center,
+                TableAlignment::Right,
+            ]
+        );
+        assert_eq!(headers.len(), 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].len(), 3);
+        assert_eq!(rows[0][1].text.as_ref(), "CI");
+        assert!(rows[0][1].runs.iter().any(|run| {
+            matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://ci.example.com")
+        }));
+    }
+
+    #[test]
+    fn streaming_closes_dangling_links_images_emphasis_and_backticks() {
+        let partial_link = parse_markdown_blocks("See [API docs](https://docs.rs/gpui", true);
+
+        let MarkdownBlock::Paragraph(spans) = &partial_link[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(spans.text.as_ref(), "See API docs");
+        assert!(
+            !spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Link(_)))
+        );
+
+        let partial_code_link =
+            parse_markdown_blocks("Open [`markdown.rs`](file:///c:/Workspace", true);
+
+        let MarkdownBlock::Paragraph(code_spans) = &partial_code_link[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(code_spans.text.as_ref(), "Open markdown.rs");
+        assert!(
+            code_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+        );
+
+        let partial_img = parse_markdown_blocks("Before ![arch](./docs/ar", true);
+
+        assert!(
+            !partial_img
+                .iter()
+                .any(|b| matches!(b, MarkdownBlock::Image { .. }))
+        );
+
+        let nested_delim = parse_markdown_blocks("Try **bold and *italic", true);
+
+        let MarkdownBlock::Paragraph(nested_spans) = &nested_delim[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(nested_spans.text.as_ref(), "Try bold and italic");
+        assert!(
+            nested_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::BoldItalic))
+        );
+
+        let multi_tick = parse_markdown_blocks("Use ``code with `tick", true);
+
+        let MarkdownBlock::Paragraph(tick_spans) = &multi_tick[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert!(
+            tick_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Code))
+        );
+
+        let escaped = parse_markdown_blocks("Keep \\*literal and 2 * 3 = 6", true);
+
+        let MarkdownBlock::Paragraph(escaped_spans) = &escaped[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert!(
+            !escaped_spans
+                .runs
+                .iter()
+                .any(|run| matches!(run.kind, InlineSpanKind::Italic))
+        );
+    }
+
+    #[test]
+    fn linked_images_preserve_href_and_surrounding_link_text() {
+        let source = "[![Diagram](./docs/arch.png)](https://example.com/spec)\n\n[See ![Pic](https://example.com/p.png) details](https://example.com/post)";
+        let blocks = parse_markdown_blocks(source, false);
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { alt, src, href }
+                if alt.as_ref() == "Diagram"
+                    && src.as_ref() == "./docs/arch.png"
+                    && href.as_deref() == Some("https://example.com/spec")
+        )));
+
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            MarkdownBlock::Image { src, href, .. }
+                if src.as_ref() == "https://example.com/p.png"
+                    && href.as_deref() == Some("https://example.com/post")
+        )));
+
+        assert!(blocks.iter().any(|b| match b {
+            MarkdownBlock::Paragraph(spans) if spans.text.contains("details") => {
+                spans.runs.iter().any(|run| {
+                    matches!(&run.kind, InlineSpanKind::Link(url) if url.as_ref() == "https://example.com/post")
+                })
+            }
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn gfm_autolinks_bare_urls_and_skips_code_and_existing_links() {
+        let source = "Visit https://example.com/a, (https://en.wikipedia.org/wiki/Rust_(lang))! Also www.rust-lang.org/learn，以及 http://localhost:8080/api；跳过 `https://skip.me`。";
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        let links: Vec<(&str, &str)> = spans
+            .runs
+            .iter()
+            .filter_map(|run| match &run.kind {
+                InlineSpanKind::Link(href) => Some((&spans.text[run.range.clone()], href.as_ref())),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            links,
+            vec![
+                ("https://example.com/a", "https://example.com/a"),
+                (
+                    "https://en.wikipedia.org/wiki/Rust_(lang)",
+                    "https://en.wikipedia.org/wiki/Rust_(lang)"
+                ),
+                ("www.rust-lang.org/learn", "https://www.rust-lang.org/learn"),
+                ("http://localhost:8080/api", "http://localhost:8080/api"),
+            ]
+        );
+    }
+
+    #[test]
+    fn footnotes_assign_consistent_ordinals_and_collect_definitions() {
+        let source =
+            "Claim one[^alpha] and two[^beta].\n\n[^beta]: Second note.\n[^alpha]: First note.";
+
+        let blocks = parse_markdown_blocks(source, false);
+
+        let MarkdownBlock::Paragraph(spans) = &blocks[0] else {
+            panic!("expected paragraph");
+        };
+
+        assert_eq!(spans.text.as_ref(), "Claim one[1] and two[2].");
+        assert_eq!(
+            spans
+                .runs
+                .iter()
+                .filter(|run| matches!(run.kind, InlineSpanKind::FootnoteRef))
+                .count(),
+            2
+        );
+
+        let MarkdownBlock::Footnotes(items) = blocks.last().expect("footnotes block") else {
+            panic!("expected footnotes block");
+        };
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label.as_ref(), "1");
+        assert_eq!(items[1].label.as_ref(), "2");
+
+        assert!(matches!(
+            &items[0].blocks[0],
+            MarkdownBlock::Paragraph(s) if s.text.as_ref() == "First note."
+        ));
+        assert!(matches!(
+            &items[1].blocks[0],
+            MarkdownBlock::Paragraph(s) if s.text.as_ref() == "Second note."
+        ));
     }
 }

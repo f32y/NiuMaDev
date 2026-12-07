@@ -2827,3 +2827,101 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
     assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
     assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
 }
+
+#[gpui::test]
+fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_scroll(
+    cx: &mut TestAppContext,
+) {
+    use nmt_ui::init as init_ui;
+
+    cx.update(|cx| {
+        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-markdown-upgrades");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "Workspace",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let opened_urls: Arc<Mutex<Vec<SharedString>>> = Arc::new(Mutex::new(Vec::new()));
+    let urls_for_sub = Arc::clone(&opened_urls);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenUrl(url) = event {
+                urls_for_sub.lock().push(url.clone());
+            }
+        })
+        .detach();
+    });
+
+    let tiny_png_data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+    let long_code = format!("const LONG_LINE: &str = \"{}\";", "x".repeat(220));
+
+    let markdown = format!(
+        "See [`chat_view.rs`](https://example.com/chat) and **[bold](https://example.com/bold)** or https://rust-lang.org[^ref].\n\n\
+        | ColA | ColB | ColC | ColD | ColE | ColF |\n\
+        | :--- | :---: | ---: | :--- | :---: | ---: |\n\
+        | one | two | 3 | four | five | 6 |\n\n\
+        [![Banner](https://example.com/banner.png)](https://example.com/banner-target)\n\n\
+        [![Local]({tiny_png_data})](https://example.com/local-target)\n\n\
+        ```rust\n{long_code}\n```\n\n\
+        [^ref]: Verified footnote explanation."
+    );
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                items: vec![
+                    user_item("u1", 1, "Show rich markdown", 1_000),
+                    assistant_item("a1", 1, &markdown, false, 2_000),
+                ],
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("assistant-a1-table-1").is_some());
+    assert!(visual_cx.debug_bounds("assistant-a1-footnotes-5").is_some());
+
+    let ext_img_bounds = visual_cx
+        .debug_bounds("assistant-a1-ext-img-2")
+        .expect("linked external image card");
+
+    visual_cx.simulate_click(ext_img_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let local_img_link_bounds = visual_cx
+        .debug_bounds("assistant-a1-img-link-3")
+        .expect("linked local image chip");
+
+    visual_cx.simulate_click(local_img_link_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        *opened_urls.lock(),
+        vec![
+            SharedString::from("https://example.com/banner-target"),
+            SharedString::from("https://example.com/local-target"),
+        ]
+    );
+}

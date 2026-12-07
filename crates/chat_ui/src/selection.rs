@@ -1148,7 +1148,7 @@ fn collect_markdown_block_pieces(
                 );
             }
         }
-        MarkdownBlock::Table { headers, rows } => {
+        MarkdownBlock::Table { headers, rows, .. } => {
             for (col_idx, header) in headers.iter().enumerate() {
                 out.push(RowTextPiece {
                     text: header.text.clone(),
@@ -1162,6 +1162,19 @@ fn collect_markdown_block_pieces(
                         text: cell.text.clone(),
                         join_before: if col_idx == 0 { "\n" } else { "\t" },
                     });
+                }
+            }
+        }
+        MarkdownBlock::Footnotes(items) => {
+            for (item_idx, item) in items.iter().enumerate() {
+                for (child_idx, child) in item.blocks.iter().enumerate() {
+                    collect_markdown_block_pieces(
+                        child,
+                        block_idx * 41 + item_idx * 11 + child_idx + 1,
+                        row_key,
+                        expanded_code_blocks,
+                        out,
+                    );
                 }
             }
         }

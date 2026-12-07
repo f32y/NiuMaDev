@@ -41,9 +41,9 @@ pub use crate::lightbox::{
     MERMAID_LIGHTBOX_MAX_SCALE, compute_cursor_centered_offset, desired_mermaid_raster_tier,
 };
 pub use crate::markdown::{
-    INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock, MarkdownBlock,
-    MarkdownPendingRequests, MarkdownRenderContext, StyledSpans, find_stable_markdown_split,
-    parse_markdown_blocks, render_markdown_blocks,
+    FootnoteItem, INITIAL_VISIBLE_CODE_LINES, InlineSpanKind, InlineStyleRun, ListItemBlock,
+    MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, StyledSpans, TableAlignment,
+    find_stable_markdown_split, parse_markdown_blocks, render_markdown_blocks,
 };
 pub use crate::mermaid::{
     MAX_CONCURRENT_MERMAID_JOBS, MAX_MERMAID_CACHE_BYTES, MAX_MERMAID_CACHE_ENTRIES,
