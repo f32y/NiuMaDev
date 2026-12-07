@@ -65,7 +65,57 @@ fn read_platform_resident_bytes() -> Option<u64> {
     resident_pages.checked_mul(page_size as u64)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+fn read_platform_resident_bytes() -> Option<u64> {
+    use std::ffi::c_void;
+    use std::mem::{MaybeUninit, size_of};
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        PageFaultCount: u32,
+        PeakWorkingSetSize: usize,
+        WorkingSetSize: usize,
+        QuotaPeakPagedPoolUsage: usize,
+        QuotaPagedPoolUsage: usize,
+        QuotaPeakNonPagedPoolUsage: usize,
+        QuotaNonPagedPoolUsage: usize,
+        PagefileUsage: usize,
+        PeakPagefileUsage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+
+    let size = u32::try_from(size_of::<ProcessMemoryCounters>()).ok()?;
+
+    let mut counters = MaybeUninit::<ProcessMemoryCounters>::zeroed();
+
+    unsafe {
+        (*counters.as_mut_ptr()).cb = size;
+    }
+
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), counters.as_mut_ptr(), size) };
+
+    if ok == 0 {
+        return None;
+    }
+
+    let counters = unsafe { counters.assume_init() };
+
+    u64::try_from(counters.WorkingSetSize).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn read_platform_resident_bytes() -> Option<u64> {
     None
 }
