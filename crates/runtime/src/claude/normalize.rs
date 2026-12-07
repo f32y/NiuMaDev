@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nmt_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    ToolCallKind, ToolDiff, ToolDiffChangeKind, ToolLocation, UrlPrompt,
+    SlashCommandKind, ToolCallKind, ToolDiff, ToolDiffChangeKind, ToolLocation, UrlPrompt,
 };
 use nmt_protocol::id::ToolCallId;
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -1615,6 +1615,13 @@ pub enum ClaudeStartMode<'a> {
 }
 
 pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
+    parse_commands_list_with_kind(raw, SlashCommandKind::Command)
+}
+
+pub fn parse_commands_list_with_kind(
+    raw: Option<&Value>,
+    default_kind: SlashCommandKind,
+) -> Vec<SlashCommand> {
     let Some(entries) = raw.and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -1622,11 +1629,24 @@ pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
     entries
         .iter()
         .filter_map(|entry| match entry {
-            Value::String(name) if !name.trim().is_empty() => {
-                Some(SlashCommand::command(name.trim(), ""))
+            Value::String(raw_name) => {
+                let name = raw_name.trim().trim_start_matches('/').trim();
+
+                if name.is_empty() {
+                    return None;
+                }
+
+                Some(SlashCommand {
+                    name: name.to_string(),
+                    description: String::new(),
+                    kind: default_kind,
+                    argument_hint: None,
+                    path: None,
+                })
             }
             Value::Object(obj) => {
-                let name = obj.get("name").and_then(Value::as_str)?.trim();
+                let raw_name = obj.get("name").and_then(Value::as_str)?;
+                let name = raw_name.trim().trim_start_matches('/').trim();
 
                 if name.is_empty() {
                     return None;
@@ -1635,14 +1655,156 @@ pub fn parse_commands_list(raw: Option<&Value>) -> Vec<SlashCommand> {
                 let description = obj
                     .get("description")
                     .and_then(Value::as_str)
+                    .map(str::trim)
                     .unwrap_or("")
                     .to_string();
 
-                Some(SlashCommand::command(name, description))
+                let argument_hint = obj
+                    .get("argumentHint")
+                    .or_else(|| obj.get("argument_hint"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .map(str::to_string);
+
+                let kind = match obj
+                    .get("kind")
+                    .or_else(|| obj.get("type"))
+                    .and_then(Value::as_str)
+                {
+                    Some("skill") => SlashCommandKind::Skill,
+                    Some("command") => SlashCommandKind::Command,
+                    _ => default_kind,
+                };
+
+                let path = obj
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .map(str::to_string);
+
+                Some(SlashCommand {
+                    name: name.to_string(),
+                    description,
+                    kind,
+                    argument_hint,
+                    path,
+                })
             }
             _ => None,
         })
         .collect()
+}
+
+/// Merges newly announced Claude commands or skills into the cached list without dropping
+/// existing descriptions or argument hints when `system/init` sends name-only entries.
+pub fn merge_claude_commands(
+    existing: &[SlashCommand],
+    incoming: &[SlashCommand],
+) -> Vec<SlashCommand> {
+    let mut merged = Vec::with_capacity(existing.len() + incoming.len());
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+
+    for cmd in existing {
+        let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
+
+        if key.is_empty() || index_by_key.contains_key(&key) {
+            continue;
+        }
+
+        index_by_key.insert(key, merged.len());
+        merged.push(cmd.clone());
+    }
+
+    for cmd in incoming {
+        let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
+
+        if key.is_empty() {
+            continue;
+        }
+
+        if let Some(&idx) = index_by_key.get(&key) {
+            let slot = &mut merged[idx];
+
+            if !cmd.description.trim().is_empty() {
+                slot.description = cmd.description.clone();
+            }
+
+            if cmd.argument_hint.is_some() {
+                slot.argument_hint = cmd.argument_hint.clone();
+            }
+
+            if cmd.path.is_some() {
+                slot.path = cmd.path.clone();
+            }
+
+            if cmd.kind == SlashCommandKind::Skill {
+                slot.kind = SlashCommandKind::Skill;
+            }
+        } else {
+            index_by_key.insert(key, merged.len());
+            merged.push(cmd.clone());
+        }
+    }
+
+    merged
+}
+
+/// Replaces the cached Claude command list on `commands_changed`, preserving previously known
+/// metadata when a retained entry arrives without description or argument hint.
+pub fn replace_claude_commands(
+    existing: &[SlashCommand],
+    incoming: &[SlashCommand],
+) -> Vec<SlashCommand> {
+    let existing_by_key: HashMap<String, &SlashCommand> = existing
+        .iter()
+        .filter_map(|cmd| {
+            let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
+
+            (!key.is_empty()).then_some((key, cmd))
+        })
+        .collect();
+
+    let mut replaced = Vec::with_capacity(incoming.len());
+    let mut index_by_key: HashMap<String, usize> = HashMap::new();
+
+    for cmd in incoming {
+        let key = cmd.name.trim().trim_start_matches('/').to_ascii_lowercase();
+
+        if key.is_empty() {
+            continue;
+        }
+
+        let mut next = cmd.clone();
+
+        if let Some(prev) = existing_by_key.get(&key) {
+            if next.description.trim().is_empty() && !prev.description.trim().is_empty() {
+                next.description = prev.description.clone();
+            }
+
+            if next.argument_hint.is_none() {
+                next.argument_hint = prev.argument_hint.clone();
+            }
+
+            if next.path.is_none() {
+                next.path = prev.path.clone();
+            }
+
+            if next.kind == SlashCommandKind::Command && prev.kind == SlashCommandKind::Skill {
+                next.kind = SlashCommandKind::Skill;
+            }
+        }
+
+        if let Some(&idx) = index_by_key.get(&key) {
+            replaced[idx] = next;
+        } else {
+            index_by_key.insert(key, replaced.len());
+            replaced.push(next);
+        }
+    }
+
+    replaced
 }
 
 pub fn apply_env_overrides(
@@ -1661,5 +1823,83 @@ pub fn apply_env_overrides(
 
     if let Some(dir) = config_dir.map(str::trim).filter(|val| !val.is_empty()) {
         base.insert("CLAUDE_CONFIG_DIR".to_string(), dir.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::chat::SlashCommandKind;
+    use serde_json::json;
+
+    use super::{
+        merge_claude_commands, parse_commands_list, parse_commands_list_with_kind,
+        replace_claude_commands,
+    };
+
+    #[test]
+    fn parse_and_merge_claude_commands_preserves_descriptions_hints_and_skill_kinds() {
+        let init_raw = json!([
+            {
+                "name": "/compact",
+                "description": "Compact conversation history",
+                "argumentHint": "[instructions]"
+            },
+            {
+                "name": "commit",
+                "description": "Create a conventional commit",
+                "argument_hint": "[scope]"
+            }
+        ]);
+
+        let init_commands = parse_commands_list(Some(&init_raw));
+
+        assert_eq!(init_commands.len(), 2);
+        assert_eq!(init_commands[0].name, "compact");
+        assert_eq!(
+            init_commands[0].argument_hint.as_deref(),
+            Some("[instructions]")
+        );
+        assert_eq!(init_commands[1].argument_hint.as_deref(), Some("[scope]"));
+
+        let system_init_cmds = parse_commands_list(Some(&json!(["compact", "review"])));
+
+        let system_init_skills = parse_commands_list_with_kind(
+            Some(&json!(["commit", "deploy"])),
+            SlashCommandKind::Skill,
+        );
+
+        let merged = merge_claude_commands(&init_commands, &system_init_cmds);
+        let merged = merge_claude_commands(&merged, &system_init_skills);
+
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].name, "compact");
+        assert_eq!(merged[0].description, "Compact conversation history");
+        assert_eq!(merged[0].argument_hint.as_deref(), Some("[instructions]"));
+        assert_eq!(merged[0].kind, SlashCommandKind::Command);
+
+        assert_eq!(merged[1].name, "commit");
+        assert_eq!(merged[1].description, "Create a conventional commit");
+        assert_eq!(merged[1].argument_hint.as_deref(), Some("[scope]"));
+        assert_eq!(merged[1].kind, SlashCommandKind::Skill);
+
+        assert_eq!(merged[2].name, "review");
+        assert_eq!(merged[2].kind, SlashCommandKind::Command);
+
+        assert_eq!(merged[3].name, "deploy");
+        assert_eq!(merged[3].kind, SlashCommandKind::Skill);
+
+        let refreshed = replace_claude_commands(
+            &merged,
+            &parse_commands_list(Some(
+                &json!(["commit", { "name": "cost", "description": "Show cost" }]),
+            )),
+        );
+
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(refreshed[0].name, "commit");
+        assert_eq!(refreshed[0].description, "Create a conventional commit");
+        assert_eq!(refreshed[0].kind, SlashCommandKind::Skill);
+        assert_eq!(refreshed[1].name, "cost");
+        assert_eq!(refreshed[1].description, "Show cost");
     }
 }

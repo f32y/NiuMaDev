@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, SlashCommand,
-    SteeringMode, SubagentStatus, SubagentSummary, ToolCallStatus,
+    SlashCommandKind, SteeringMode, SubagentStatus, SubagentSummary, ToolCallStatus,
 };
 use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
@@ -35,8 +35,9 @@ use crate::claude::normalize::{
     extract_claude_plan_steps, extract_claude_tool_locations, extract_claude_tool_output,
     extract_claude_turn_usage_metrics, format_claude_tool_title, is_claude_auth_error,
     is_claude_subagent_tool_name, is_valid_effort_level, map_claude_mode_to_ui,
-    map_ui_mode_to_claude, parse_ask_user_question_prompt, parse_claude_elicitation_request,
-    parse_commands_list, parse_discovered_models,
+    map_ui_mode_to_claude, merge_claude_commands, parse_ask_user_question_prompt,
+    parse_claude_elicitation_request, parse_commands_list, parse_commands_list_with_kind,
+    parse_discovered_models, replace_claude_commands,
 };
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
@@ -211,6 +212,7 @@ struct ClaudeClientCore {
     transport: Option<Arc<StdioLineTransport>>,
     process: Option<ManagedProcess>,
     config: ClaudeConfigSnapshot,
+    known_commands: Vec<SlashCommand>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, RuntimeError>>>,
     incoming_control_cancels: HashMap<String, oneshot::Sender<()>>,
     active_turn: Option<ActiveTurnState>,
@@ -258,6 +260,7 @@ impl ClaudeClient {
                 thinking_enabled: true,
                 allow_bypass_permissions,
             },
+            known_commands: Vec::new(),
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: HashMap::new(),
             active_turn: None,
@@ -373,6 +376,7 @@ impl ClaudeClient {
             core.process = connected.process;
 
             core.stream_tracker.reset_turn();
+            core.known_commands.clear();
 
             (prev_t, prev_p)
         };
@@ -395,11 +399,21 @@ impl ClaudeClient {
             .send_control_request(json!({ "subtype": "initialize" }))
             .await?;
 
-        let commands = parse_commands_list(init_response.get("commands"));
         let models = parse_discovered_models(init_response.get("models"));
 
-        let (session_id, config_options) = {
+        let (session_id, config_options, commands) = {
             let mut core = self.core.lock();
+
+            let init_commands = parse_commands_list(init_response.get("commands"));
+
+            let init_skills =
+                parse_commands_list_with_kind(init_response.get("skills"), SlashCommandKind::Skill);
+
+            if !init_commands.is_empty() || !init_skills.is_empty() {
+                let with_cmds = merge_claude_commands(&core.known_commands, &init_commands);
+
+                core.known_commands = merge_claude_commands(&with_cmds, &init_skills);
+            }
 
             if !models.is_empty() {
                 if core.config.current_model.is_none() {
@@ -429,8 +443,9 @@ impl ClaudeClient {
             };
 
             let options = build_claude_config_options(&core.config);
+            let known_commands = core.known_commands.clone();
 
-            (resolved_sid, options)
+            (resolved_sid, options, known_commands)
         };
 
         Ok(ChatSessionStart {
@@ -1096,6 +1111,21 @@ fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, message: &Value)
     } else {
         let body = resp.get("response").cloned().unwrap_or(Value::Null);
 
+        let init_commands = parse_commands_list(body.get("commands"));
+
+        let init_skills =
+            parse_commands_list_with_kind(body.get("skills"), SlashCommandKind::Skill);
+
+        // Cache initialize command metadata in the pump loop before reading the next stdout
+        // line so a back-to-back `system/init` frame cannot race ahead with name-only entries.
+        if !init_commands.is_empty() || !init_skills.is_empty() {
+            let mut guard = core.lock();
+
+            let with_cmds = merge_claude_commands(&guard.known_commands, &init_commands);
+
+            guard.known_commands = merge_claude_commands(&with_cmds, &init_skills);
+        }
+
         let _ = waiter.send(Ok(body));
     }
 }
@@ -1432,9 +1462,14 @@ fn handle_system_message(
         "init" => {
             let mut config_changed = false;
 
-            let commands: Vec<SlashCommand> = parse_commands_list(message.get("slash_commands"));
+            let slash_commands = parse_commands_list(message.get("slash_commands"));
 
-            let updated_options = {
+            let skills =
+                parse_commands_list_with_kind(message.get("skills"), SlashCommandKind::Skill);
+
+            let has_command_update = !slash_commands.is_empty() || !skills.is_empty();
+
+            let (updated_options, merged_commands) = {
                 let mut guard = core.lock();
 
                 if let Some(sid) = message
@@ -1475,14 +1510,30 @@ fn handle_system_message(
                     config_changed = true;
                 }
 
-                config_changed.then(|| build_claude_config_options(&guard.config))
+                let merged = if has_command_update {
+                    let with_cmds = merge_claude_commands(&guard.known_commands, &slash_commands);
+                    let with_skills = merge_claude_commands(&with_cmds, &skills);
+
+                    guard.known_commands = with_skills.clone();
+
+                    Some(with_skills)
+                } else {
+                    None
+                };
+
+                (
+                    config_changed.then(|| build_claude_config_options(&guard.config)),
+                    merged,
+                )
             };
 
             if let Some(options) = updated_options {
                 let _ = events_tx.send(ClientEvent::ConfigOptionsUpdated(options));
             }
 
-            if !commands.is_empty() {
+            if let Some(commands) = merged_commands
+                && !commands.is_empty()
+            {
                 let _ = events_tx.send(ClientEvent::CommandsUpdated(commands));
             }
         }
@@ -1512,9 +1563,24 @@ fn handle_system_message(
             }
         }
         "commands_changed" => {
-            let commands = parse_commands_list(message.get("commands"));
+            let incoming_cmds = parse_commands_list(message.get("commands"));
 
-            let _ = events_tx.send(ClientEvent::CommandsUpdated(commands));
+            let incoming_skills =
+                parse_commands_list_with_kind(message.get("skills"), SlashCommandKind::Skill);
+
+            let combined = merge_claude_commands(&incoming_cmds, &incoming_skills);
+
+            let updated = {
+                let mut guard = core.lock();
+
+                let next = replace_claude_commands(&guard.known_commands, &combined);
+
+                guard.known_commands = next.clone();
+
+                next
+            };
+
+            let _ = events_tx.send(ClientEvent::CommandsUpdated(updated));
         }
         "permission_denied" => {
             if let Some(tool_id) = message
@@ -2356,6 +2422,7 @@ mod error_dedup_tests {
                 thinking_enabled: true,
                 allow_bypass_permissions: false,
             },
+            known_commands: Vec::new(),
             pending_control_requests: HashMap::new(),
             incoming_control_cancels: HashMap::new(),
             active_turn: None,

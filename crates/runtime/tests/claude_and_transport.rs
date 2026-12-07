@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
-    RewindScope, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
+    RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ProviderId, WorkspaceId};
@@ -14,7 +14,8 @@ use nmt_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOpti
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::active_chat::ActiveChat;
 use nmt_runtime::agent_client::{
-    BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient, UrlDecision,
+    AgentClient, BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
+    UrlDecision,
 };
 use nmt_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
@@ -49,6 +50,9 @@ struct FakeClaudeState {
     permission_waiters: BTreeMap<String, oneshot::Sender<Value>>,
     next_message_seq: usize,
     rewind_file_requests: Vec<String>,
+    init_commands_override: Option<Value>,
+    system_init_slash_commands: Option<Value>,
+    system_init_skills: Option<Value>,
 }
 
 impl FakeClaudeState {
@@ -66,6 +70,9 @@ impl FakeClaudeState {
             permission_waiters: BTreeMap::new(),
             next_message_seq: 1,
             rewind_file_requests: Vec::new(),
+            init_commands_override: None,
+            system_init_slash_commands: None,
+            system_init_skills: None,
         }
     }
 }
@@ -234,6 +241,20 @@ fn spawn_fake_claude_cli<R, W>(
 
                 match subtype {
                     "initialize" => {
+                        let (init_commands, sys_slash_commands, sys_skills) = {
+                            let guard = state.lock();
+
+                            (
+                                guard.init_commands_override.clone().unwrap_or_else(|| {
+                                    json!([
+                                        { "name": "compact", "description": "Compact context" }
+                                    ])
+                                }),
+                                guard.system_init_slash_commands.clone(),
+                                guard.system_init_skills.clone(),
+                            )
+                        };
+
                         let _ = out_tx.send(json!({
                             "type": "control_response",
                             "response": {
@@ -241,9 +262,7 @@ fn spawn_fake_claude_cli<R, W>(
                                 "request_id": req_id,
                                 "response": {
                                     "session_id": active_session_id,
-                                    "commands": [
-                                        { "name": "compact", "description": "Compact context" }
-                                    ],
+                                    "commands": init_commands,
                                     "models": [
                                         {
                                             "value": "claude-sonnet-4-6",
@@ -262,13 +281,23 @@ fn spawn_fake_claude_cli<R, W>(
                             }
                         }));
 
-                        let _ = out_tx.send(json!({
+                        let mut init_msg = json!({
                             "type": "system",
                             "subtype": "init",
                             "session_id": active_session_id,
                             "model": "claude-sonnet-4-6",
                             "permissionMode": "auto"
-                        }));
+                        });
+
+                        if let Some(slash_cmds) = sys_slash_commands {
+                            init_msg["slash_commands"] = slash_cmds;
+                        }
+
+                        if let Some(skills) = sys_skills {
+                            init_msg["skills"] = skills;
+                        }
+
+                        let _ = out_tx.send(init_msg);
                     }
                     "set_permission_mode" => {
                         let mode = msg["request"]["mode"].as_str().unwrap_or("auto");
@@ -1719,4 +1748,80 @@ async fn claude_native_rewind_supports_files_only_and_conversation_plus_files() 
     assert!(persisted_tail.items.iter().all(|item| item.turn() < 2));
 
     harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
+    let state = Arc::new(Mutex::new(FakeClaudeState::new()));
+
+    {
+        let mut guard = state.lock();
+
+        guard.init_commands_override = Some(json!([
+            {
+                "name": "compact",
+                "description": "Compact conversation history",
+                "argumentHint": "[instructions]"
+            },
+            {
+                "name": "commit",
+                "description": "Create a commit"
+            }
+        ]));
+
+        guard.system_init_slash_commands = Some(json!(["compact", "review"]));
+        guard.system_init_skills = Some(json!(["commit", "deploy"]));
+    }
+
+    let connector: Arc<dyn ClaudeStreamConnector> = Arc::new(InMemoryClaudeConnector { state });
+
+    let (client, mut events_rx) = ClaudeClient::with_connector(connector, true, Vec::new());
+
+    client.initialize().await.expect("initialize claude");
+
+    let started = client
+        .start_chat("/repo".to_string(), Vec::new())
+        .await
+        .expect("start claude chat");
+
+    assert!(started.commands.len() >= 2);
+    assert_eq!(started.commands[0].name, "compact");
+    assert_eq!(
+        started.commands[0].description,
+        "Compact conversation history"
+    );
+    assert_eq!(
+        started.commands[0].argument_hint.as_deref(),
+        Some("[instructions]")
+    );
+
+    let updated = timeout(Duration::from_secs(3), async {
+        while let Some(event) = events_rx.recv().await {
+            if let ClientEvent::CommandsUpdated(commands) = event {
+                return commands;
+            }
+        }
+
+        panic!("expected CommandsUpdated from system/init");
+    })
+    .await
+    .expect("timed out waiting for CommandsUpdated");
+
+    assert_eq!(updated.len(), 4);
+    assert_eq!(updated[0].name, "compact");
+    assert_eq!(updated[0].description, "Compact conversation history");
+    assert_eq!(updated[0].argument_hint.as_deref(), Some("[instructions]"));
+    assert_eq!(updated[0].kind, SlashCommandKind::Command);
+
+    assert_eq!(updated[1].name, "commit");
+    assert_eq!(updated[1].description, "Create a commit");
+    assert_eq!(updated[1].kind, SlashCommandKind::Skill);
+
+    assert_eq!(updated[2].name, "review");
+    assert_eq!(updated[2].kind, SlashCommandKind::Command);
+
+    assert_eq!(updated[3].name, "deploy");
+    assert_eq!(updated[3].kind, SlashCommandKind::Skill);
+
+    client.close().await;
 }
