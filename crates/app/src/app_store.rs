@@ -30,8 +30,8 @@ use nmt_runtime::workspace::{
 };
 use nmt_storage::records::{ChatRecord, RepoScriptTrustRecord};
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale,
-    is_dark_window, resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
+    MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale, is_dark_window,
+    resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
 };
 use uuid::Uuid;
 
@@ -270,8 +270,6 @@ pub struct TopbarSlice {
     pub active_surface: ActiveSurface,
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    pub is_dark: bool,
-    pub locale: ResolvedLocale,
 }
 
 /// Narrow projection observed by `SidebarView`.
@@ -628,7 +626,7 @@ impl AppStore {
         }
     }
 
-    pub fn topbar_slice(&self, cx: &App) -> TopbarSlice {
+    pub fn topbar_slice(&self) -> TopbarSlice {
         let workspace_name = self.active_workspace().map(|ws| ws.name.clone());
         let active_chat = self.active_chat();
 
@@ -642,8 +640,6 @@ impl AppStore {
             active_surface: self.active_surface,
             can_go_back: self.nav_history.can_go_back(),
             can_go_forward: self.nav_history.can_go_forward(),
-            is_dark: cx.theme().is_dark(),
-            locale: cx.ui_locale(),
         }
     }
 

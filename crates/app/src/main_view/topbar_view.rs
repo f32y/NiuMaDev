@@ -16,11 +16,10 @@ use gpui::{
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
 use nmt_protocol::id::ChatId;
-use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, Button, ContextMenu, ContextMenuItem, Disableable, IconButton,
-    IconName, OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView,
-    UiLocale, UiSize, tooltip_text, tr,
+    ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Disableable, IconButton, IconName,
+    OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize,
+    tooltip_text, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
@@ -63,7 +62,7 @@ impl TopbarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let last_slice = store.read(cx).topbar_slice(cx);
+        let last_slice = store.read(cx).topbar_slice();
 
         let rename_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -74,7 +73,7 @@ impl TopbarView {
         let rename_focus = rename_input.read(cx).focus_handle(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).topbar_slice(cx);
+            let next = store.read(cx).topbar_slice();
 
             if this.last_slice != next {
                 if next.sidebar_open != this.last_slice.sidebar_open {
@@ -93,17 +92,8 @@ impl TopbarView {
             }
         });
 
-        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
-            this.last_slice = this.store.read(cx).topbar_slice(cx);
-
-            cx.notify();
-        });
-
-        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
-            this.last_slice = this.store.read(cx).topbar_slice(cx);
-
-            cx.notify();
-        });
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
         let rename_sub = cx.subscribe_in(
             &rename_input,
@@ -453,7 +443,6 @@ impl Render for TopbarView {
 
         let theme = cx.theme();
         let slice = self.last_slice.clone();
-        let is_dark = theme.is_dark();
 
         #[cfg(target_os = "windows")]
         let show_windows_controls = !window.is_fullscreen();
@@ -475,22 +464,9 @@ impl Render for TopbarView {
             px(128.0)
         };
 
-        let locale_label = match slice.locale {
-            ResolvedLocale::En => "中文",
-            ResolvedLocale::ZhCn => "EN",
-        };
-
-        let appearance_icon = if is_dark {
-            IconName::Sun
-        } else {
-            IconName::Moon
-        };
-
         let store_sidebar = self.store.clone();
         let store_back = self.store.clone();
         let store_forward = self.store.clone();
-        let store_theme = self.store.clone();
-        let store_locale = self.store.clone();
         let overlays_search = self.overlays.clone();
 
         let breadcrumb = self.render_breadcrumb(&slice, cx);
@@ -614,28 +590,6 @@ impl Render for TopbarView {
                             .gap(px(4.0))
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                Button::new("topbar-toggle-locale", locale_label)
-                                    .size(UiSize::Xs)
-                                    .ghost()
-                                    .pill()
-                                    .on_click(move |_event, _window, cx| {
-                                        store_locale.update(cx, |store, cx| {
-                                            store.toggle_locale(cx);
-                                        });
-                                    }),
-                            )
-                            .child(
-                                IconButton::new("topbar-toggle-theme", appearance_icon)
-                                    .size(UiSize::Sm)
-                                    .ghost()
-                                    .tooltip(tooltip_text(tr!(cx, "nav.toggle_appearance")))
-                                    .on_click(move |_event, _window, cx| {
-                                        store_theme.update(cx, |store, cx| {
-                                            store.toggle_quick_appearance(cx);
-                                        });
-                                    }),
-                            )
                             .child(
                                 div()
                                     .id("topbar-more-menu-trigger")

@@ -219,11 +219,11 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
         assert!(store.go_back(cx));
         assert_eq!(store.active_chat_id(), Some(&chat_1.chat_id));
         assert_eq!(
-            store.topbar_slice(cx).chat_title.as_deref(),
+            store.topbar_slice().chat_title.as_deref(),
             Some("Renamed Alpha Task")
         );
         assert_eq!(
-            store.topbar_slice(cx).workspace_name.as_deref(),
+            store.topbar_slice().workspace_name.as_deref(),
             Some("Alpha")
         );
 
