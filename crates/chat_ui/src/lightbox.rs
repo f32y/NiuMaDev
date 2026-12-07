@@ -861,17 +861,14 @@ impl Render for ImageLightboxView {
         }
 
         controls = controls.child(
-            div()
-                .id("lightbox-close-wrap")
-                .tooltip(tooltip_text(tr!(cx, "lightbox.close")))
-                .child(
-                    IconButton::new("lightbox-close-btn", IconName::X)
-                        .size(UiSize::Sm)
-                        .ghost()
-                        .on_click(cx.listener(|_this, _event, _window, cx| {
-                            cx.emit(ImageLightboxEvent::Close);
-                        })),
-                ),
+            div().id("lightbox-close-wrap").child(
+                IconButton::new("lightbox-close-btn", IconName::X)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .on_click(cx.listener(|_this, _event, _window, cx| {
+                        cx.emit(ImageLightboxEvent::Close);
+                    })),
+            ),
         );
 
         let header = div()
@@ -1045,7 +1042,6 @@ impl Render for ImageLightboxView {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "lightbox.prev_image")))
                         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                             cx.stop_propagation();
                         })
@@ -1080,7 +1076,6 @@ impl Render for ImageLightboxView {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "lightbox.next_image")))
                         .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
                             cx.stop_propagation();
                         })

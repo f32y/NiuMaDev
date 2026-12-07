@@ -1263,8 +1263,6 @@ impl ComposerView {
 
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
-        let remove_att_tip = tr!(cx, "composer.remove_attachment");
-        let remove_ref_tip = tr!(cx, "composer.remove_reference");
 
         let mut strip = div()
             .debug_selector(|| "composer-attachment-strip".to_string())
@@ -1278,7 +1276,6 @@ impl ComposerView {
             .pb(px(2.0));
 
         for (idx, attachment) in self.attachments.iter().enumerate() {
-            let tip = remove_att_tip.clone();
             let thumb_label = attachment.label.clone();
 
             strip = strip.child(
@@ -1328,7 +1325,6 @@ impl ComposerView {
                             .bg(theme.bg_popover.opacity(0.9))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .tooltip(tooltip_text(tip))
                             .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                                 cx.stop_propagation();
 
@@ -1348,8 +1344,6 @@ impl ComposerView {
                 FileReferenceKind::Directory => IconName::Folder,
                 FileReferenceKind::File => IconName::FileCode,
             };
-
-            let tip = remove_ref_tip.clone();
 
             strip = strip.child(
                 div()
@@ -1389,7 +1383,6 @@ impl ComposerView {
                             .rounded_full()
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .tooltip(tooltip_text(tip))
                             .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                                 cx.stop_propagation();
 
@@ -2452,11 +2445,6 @@ impl ComposerView {
 
         let secondary_summary = (!secondary_parts.is_empty()).then(|| secondary_parts.join(" · "));
 
-        let tooltip_label = match &secondary_summary {
-            Some(summary) => SharedString::from(format!("{primary_label} · {summary}")),
-            None => primary_label.clone(),
-        };
-
         let hover_bg = theme.bg_control;
 
         let trigger_bg = if open {
@@ -2478,8 +2466,7 @@ impl ComposerView {
             .bg(trigger_bg)
             .text_size(px(12.0))
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            .tooltip(tooltip_text(tooltip_label));
+            .hover(move |s| s.bg(hover_bg));
 
         if model_opt.is_none() {
             trigger = trigger.child(

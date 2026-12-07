@@ -486,7 +486,6 @@ impl SidebarView {
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(action_hover_bg))
-                .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
                 .child(
                     svg()
                         .path(IconName::EllipsisVertical.path())
@@ -819,7 +818,6 @@ impl SidebarView {
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .hover(move |style| style.bg(action_hover_bg))
-                .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
                 .child(
                     svg()
                         .path(IconName::EllipsisVertical.path())

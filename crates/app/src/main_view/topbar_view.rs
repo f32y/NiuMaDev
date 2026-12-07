@@ -18,7 +18,7 @@ use gpui::{Hsla, Rgba, svg};
 use nmt_protocol::id::ChatId;
 use nmt_ui::{
     ActiveTheme, ContextMenuItem, Disableable, IconButton, IconName, PopoverMenu, TextInputEvent,
-    TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize, tooltip_text, tr,
+    TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
@@ -569,8 +569,7 @@ impl Render for TopbarView {
                     .child(
                         IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
                             .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_text(tr!(cx, "nav.more_options"))),
+                            .ghost(),
                     ),
             )
             .items(move |_window, cx| {
