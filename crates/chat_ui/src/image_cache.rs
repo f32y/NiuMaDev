@@ -14,7 +14,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
-use std::{fs, mem};
+use std::{env, fs, mem};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE as BASE64_URL_SAFE};
@@ -562,6 +562,16 @@ pub fn classify_markdown_image_src(
     raw_src: &str,
     workspace_root: Option<&str>,
 ) -> Option<MarkdownImageTarget> {
+    let home = resolve_home_dir();
+
+    classify_markdown_image_src_with_home(raw_src, workspace_root, home.as_deref())
+}
+
+fn classify_markdown_image_src_with_home(
+    raw_src: &str,
+    workspace_root: Option<&str>,
+    home_dir: Option<&str>,
+) -> Option<MarkdownImageTarget> {
     let trimmed = raw_src.trim();
 
     if trimmed.is_empty() {
@@ -582,17 +592,48 @@ pub fn classify_markdown_image_src(
         }));
     }
 
-    if let Some(file_path) = parse_file_url_to_path(trimmed) {
+    if lower.starts_with("file://") {
+        let file_path = parse_file_url_to_path(trimmed)?;
+
         return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
             path: SharedString::from(file_path),
         }));
     }
 
-    let candidate = Path::new(trimmed);
+    let clean = strip_query_and_fragment(trimmed).trim();
 
-    if candidate.is_absolute() {
+    if clean.is_empty() || has_non_drive_uri_scheme(clean) {
+        return None;
+    }
+
+    if clean == "~" {
+        return None;
+    }
+
+    if let Some(rel_home) = clean
+        .strip_prefix("~/")
+        .or_else(|| clean.strip_prefix("~\\"))
+    {
+        if rel_home.is_empty() {
+            return None;
+        }
+
+        let home = home_dir?.trim();
+
+        if home.is_empty() {
+            return None;
+        }
+
+        let joined = join_local_path(home, rel_home);
+
         return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
-            path: SharedString::from(trimmed.to_string()),
+            path: SharedString::from(joined),
+        }));
+    }
+
+    if is_absolute_local_path(clean) {
+        return Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+            path: SharedString::from(clean.to_string()),
         }));
     }
 
@@ -602,11 +643,101 @@ pub fn classify_markdown_image_src(
         return None;
     }
 
-    let joined = PathBuf::from(root).join(candidate);
+    let joined = join_local_path(root, clean);
 
     Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
-        path: SharedString::from(joined.to_string_lossy().to_string()),
+        path: SharedString::from(joined),
     }))
+}
+
+fn resolve_home_dir() -> Option<String> {
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(home.to_string_lossy().into_owned());
+    }
+
+    if let Some(profile) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+        return Some(profile.to_string_lossy().into_owned());
+    }
+
+    let drive = env::var_os("HOMEDRIVE").filter(|v| !v.is_empty())?;
+    let path = env::var_os("HOMEPATH").filter(|v| !v.is_empty())?;
+
+    Some(format!(
+        "{}{}",
+        drive.to_string_lossy(),
+        path.to_string_lossy()
+    ))
+}
+
+fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn is_absolute_local_path(path: &str) -> bool {
+    path.starts_with('/') || is_windows_drive_path(path) || Path::new(path).is_absolute()
+}
+
+fn has_non_drive_uri_scheme(input: &str) -> bool {
+    let Some(colon) = input.find(':') else {
+        return false;
+    };
+
+    if colon == 1 && is_windows_drive_path(input) {
+        return false;
+    }
+
+    let prefix = &input[..colon];
+
+    !prefix.is_empty()
+        && prefix.as_bytes()[0].is_ascii_alphabetic()
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+}
+
+fn join_local_path(root: &str, relative: &str) -> String {
+    let use_backslash = root.contains('\\') && !root.contains('/');
+
+    let sep = if use_backslash { '\\' } else { '/' };
+
+    let mut rel = relative;
+
+    while let Some(stripped) = rel.strip_prefix("./").or_else(|| rel.strip_prefix(".\\")) {
+        rel = stripped;
+    }
+
+    let normalized_rel = if use_backslash {
+        rel.replace('/', "\\")
+    } else {
+        rel.replace('\\', "/")
+    };
+
+    let root_is_bare_root = root == "/"
+        || (root.len() == 3
+            && root.as_bytes()[0].is_ascii_alphabetic()
+            && root.as_bytes()[1] == b':'
+            && matches!(root.as_bytes()[2], b'/' | b'\\'));
+
+    let trimmed_root = if root_is_bare_root {
+        root
+    } else {
+        root.trim_end_matches(['/', '\\'])
+    };
+
+    if normalized_rel.is_empty() {
+        return trimmed_root.to_string();
+    }
+
+    if trimmed_root.ends_with(['/', '\\']) {
+        format!("{trimmed_root}{normalized_rel}")
+    } else {
+        format!("{trimmed_root}{sep}{normalized_rel}")
+    }
 }
 
 /// Default local-file reader used by `nmt_app` when constructing its `ImageByteLoader`.
@@ -888,13 +1019,40 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
 }
 
 fn parse_file_url_to_path(raw: &str) -> Option<String> {
-    let rest = raw
-        .strip_prefix("file://")
-        .or_else(|| raw.strip_prefix("FILE://"))?;
+    let clean = strip_query_and_fragment(raw.trim());
 
-    let without_host = rest.strip_prefix("localhost").unwrap_or(rest);
+    if clean.len() < 7 || !clean[..7].eq_ignore_ascii_case("file://") {
+        return None;
+    }
 
-    let decoded = String::from_utf8(percent_decode_bytes(without_host)).ok()?;
+    let rest = &clean[7..];
+
+    let without_host = if rest.len() >= 9
+        && rest[..9].eq_ignore_ascii_case("localhost")
+        && rest.as_bytes().get(9).is_none_or(|b| *b == b'/')
+    {
+        &rest[9..]
+    } else {
+        rest
+    };
+
+    if !without_host.starts_with('/') && !is_windows_drive_path(without_host) {
+        return None;
+    }
+
+    let mut decoded = String::from_utf8(percent_decode_bytes(without_host)).ok()?;
+
+    // Strip the leading slash before a Windows drive letter (`file:///C:/foo.png`).
+    let bytes = decoded.as_bytes();
+
+    if bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && bytes.get(3).is_none_or(|b| matches!(*b, b'/' | b'\\'))
+    {
+        decoded = decoded[1..].to_string();
+    }
 
     if decoded.is_empty() {
         return None;
@@ -1379,15 +1537,73 @@ mod tests {
         assert_eq!(
             classify_markdown_image_src("./docs/arch.png", Some("/repo")),
             Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
-                path: SharedString::from("/repo/./docs/arch.png")
+                path: SharedString::from("/repo/docs/arch.png")
             }))
         );
 
         assert_eq!(
-            classify_markdown_image_src("file:///tmp/my%20shot.png", None),
+            classify_markdown_image_src("./docs/arch.png?v=2#dark", Some("C:\\Workspace\\App")),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("C:\\Workspace\\App\\docs\\arch.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("file:///tmp/my%20shot.png?raw=1#preview", None),
             Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
                 path: SharedString::from("/tmp/my shot.png")
             }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("file:///C:/Users/demo/my%20shot.png?v=1#top", None),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("C:/Users/demo/my shot.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("FILE://localhost/C%3A/Users/demo/pic.png", None),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("C:/Users/demo/pic.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("file://remote.example/share/pic.png", None),
+            None
+        );
+
+        assert_eq!(
+            classify_markdown_image_src_with_home(
+                "~/Pictures/shot.png?cache=1#crop",
+                Some("/repo"),
+                Some("/Users/demo"),
+            ),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("/Users/demo/Pictures/shot.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src_with_home(
+                "~\\Pictures\\shot.png#zoom",
+                None,
+                Some("C:\\Users\\demo"),
+            ),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("C:\\Users\\demo\\Pictures\\shot.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src_with_home("~", Some("/repo"), Some("/Users/demo")),
+            None
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("javascript:alert(1)", Some("/repo")),
+            None
         );
 
         let png = make_png_bytes(16, 16);
