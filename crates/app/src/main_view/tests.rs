@@ -5388,6 +5388,18 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
         "multi-image gallery must show counter"
     );
     assert!(
+        visual_cx.debug_bounds("lightbox-open-file").is_some(),
+        "lightbox header must show open source file button"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-reveal-file").is_some(),
+        "lightbox header must show reveal file button"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-controls-hint").is_some(),
+        "lightbox must render bottom keyboard shortcut hint bar"
+    );
+    assert!(
         lightbox.read_with(visual_cx, |lb, _| lb.is_ready() && lb.image_count() == 2),
         "lightbox must decode full image for 2-item gallery"
     );

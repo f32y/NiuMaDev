@@ -589,6 +589,9 @@
     "image_copied": "图片已复制",
     "image_copy_failed": "复制图片失败",
     "reveal_file": "在访达中显示",
+    "open_file": "打开源文件",
+    "controls_hint": "滚轮缩放 · 拖动平移 · 双击重置 · Esc 关闭",
+    "controls_hint_gallery": "滚轮缩放 · 拖动平移 · 双击重置 · ←/→ 切换 · Esc 关闭",
     "close": "关闭",
     "copy_source": "复制源码",
     "source_copied": "已复制 Mermaid 源码"

@@ -589,6 +589,9 @@
     "image_copied": "Image copied",
     "image_copy_failed": "Could not copy image",
     "reveal_file": "Reveal in Finder",
+    "open_file": "Open source file",
+    "controls_hint": "Scroll to zoom · Drag to pan · Double-click to reset · Esc to close",
+    "controls_hint_gallery": "Scroll to zoom · Drag to pan · Double-click to reset · ←/→ to switch · Esc to close",
     "close": "Close",
     "copy_source": "Copy source",
     "source_copied": "Mermaid source copied"

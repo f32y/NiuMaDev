@@ -3217,3 +3217,151 @@ fn split_display_file_path_strips_workspace_root_and_separates_dir() {
     assert_eq!(dot_base.as_ref(), "readme.md");
     assert_eq!(dot_dir.as_deref(), Some("docs"));
 }
+
+#[gpui::test]
+async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
+    cx: &mut TestAppContext,
+) {
+    use std::path::PathBuf;
+
+    use nmt_chat_ui::{
+        ImageByteLoader, ImageGalleryItem, ImageLightboxEvent, ImageLightboxRequest,
+        ImageLightboxView, ImageSourceRef, LightboxPayload, LoadedImageBytes,
+    };
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let expected_path = PathBuf::from("/tmp/sample-preview.png");
+    let loader_path = expected_path.clone();
+
+    let loader: ImageByteLoader = Arc::new(move |_source| {
+        Ok(LoadedImageBytes {
+            bytes: TINY_PNG.to_vec(),
+            media_type: Some("image/png".to_string()),
+            reveal_path: Some(loader_path.clone()),
+        })
+    });
+
+    let (lightbox, visual_cx) =
+        cx.add_window_view(|_window, cx| ImageLightboxView::new(Some(loader), cx));
+
+    let opened_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let revealed_paths = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let opened_sink = Arc::clone(&opened_paths);
+    let revealed_sink = Arc::clone(&revealed_paths);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&lightbox, move |_lb, event, _cx| match event {
+            ImageLightboxEvent::OpenFile(path) => opened_sink.lock().push(path.clone()),
+            ImageLightboxEvent::RevealFile(path) => revealed_sink.lock().push(path.clone()),
+            _ => {}
+        })
+        .detach();
+    });
+
+    lightbox.update(visual_cx, |lb, cx| {
+        lb.open_payload(
+            LightboxPayload::Images(ImageLightboxRequest {
+                images: vec![ImageGalleryItem::from_source(
+                    ImageSourceRef::LocalFile {
+                        path: SharedString::from("/tmp/sample-preview.png"),
+                    },
+                    Some(SharedString::from("sample-preview.png")),
+                )],
+                initial_index: 0,
+            }),
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        lightbox.read_with(visual_cx, |lb, _| lb.is_ready()),
+        "lightbox must decode local image"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-controls-hint").is_some(),
+        "lightbox must render bottom keyboard hint bar"
+    );
+
+    let open_bounds = visual_cx
+        .debug_bounds("lightbox-open-file")
+        .expect("open source file button");
+
+    let reveal_bounds = visual_cx
+        .debug_bounds("lightbox-reveal-file")
+        .expect("reveal source file button");
+
+    visual_cx.simulate_click(open_bounds.center(), Modifiers::none());
+    visual_cx.simulate_click(reveal_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(*opened_paths.lock(), vec![expected_path.clone()]);
+    assert_eq!(*revealed_paths.lock(), vec![expected_path]);
+
+    // Data URI images without a backing file must hide source-file actions while keeping the hint bar.
+    lightbox.update(visual_cx, |lb, cx| {
+        lb.open_payload(
+            LightboxPayload::Images(ImageLightboxRequest {
+                images: vec![ImageGalleryItem::from_source(
+                    ImageSourceRef::DataUri {
+                        uri: SharedString::from(
+                            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgAAIAAAUAAQ2p9AAAAABJRU5ErkJggg==",
+                        ),
+                    },
+                    Some(SharedString::from("inline.png")),
+                )],
+                initial_index: 0,
+            }),
+            cx,
+        );
+    });
+
+    for _ in 0..40 {
+        visual_cx.run_until_parked();
+
+        if lightbox.read_with(visual_cx, |lb, _| lb.is_ready()) {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("lightbox-open-file").is_none(),
+        "data URI image must not show open source file button"
+    );
+    assert!(
+        visual_cx.debug_bounds("lightbox-controls-hint").is_some(),
+        "data URI image must still render bottom hint bar"
+    );
+}

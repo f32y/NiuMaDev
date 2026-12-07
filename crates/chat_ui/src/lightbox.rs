@@ -59,6 +59,7 @@ pub enum ImageLightboxEvent {
     CopySuccess,
     SourceCopied,
     CopyFailed(SharedString),
+    OpenFile(PathBuf),
     RevealFile(PathBuf),
 }
 
@@ -665,6 +666,14 @@ impl ImageLightboxView {
         .detach();
     }
 
+    fn open_current_file(&self, cx: &mut Context<Self>) {
+        if let LightboxLoadState::Ready(asset) = &self.loaded
+            && let Some(path) = asset.reveal_path.clone()
+        {
+            cx.emit(ImageLightboxEvent::OpenFile(path));
+        }
+    }
+
     fn reveal_current_file(&self, cx: &mut Context<Self>) {
         if let LightboxLoadState::Ready(asset) = &self.loaded
             && let Some(path) = asset.reveal_path.clone()
@@ -845,19 +854,35 @@ impl Render for ImageLightboxView {
         );
 
         if reveal_available {
-            controls = controls.child(
-                div()
-                    .id("lightbox-reveal-wrap")
-                    .tooltip(tooltip_text(tr!(cx, "lightbox.reveal_file")))
-                    .child(
-                        IconButton::new("lightbox-reveal-file", IconName::FolderOpen)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.reveal_current_file(cx);
-                            })),
-                    ),
-            );
+            controls = controls
+                .child(
+                    div()
+                        .id("lightbox-open-wrap")
+                        .debug_selector(|| "lightbox-open-file".to_string())
+                        .tooltip(tooltip_text(tr!(cx, "lightbox.open_file")))
+                        .child(
+                            IconButton::new("lightbox-open-file", IconName::ExternalLink)
+                                .size(UiSize::Sm)
+                                .ghost()
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.open_current_file(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("lightbox-reveal-wrap")
+                        .debug_selector(|| "lightbox-reveal-file".to_string())
+                        .tooltip(tooltip_text(tr!(cx, "lightbox.reveal_file")))
+                        .child(
+                            IconButton::new("lightbox-reveal-file", IconName::FolderOpen)
+                                .size(UiSize::Sm)
+                                .ghost()
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.reveal_current_file(cx);
+                                })),
+                        ),
+                );
         }
 
         controls = controls.child(
@@ -885,7 +910,7 @@ impl Render for ImageLightboxView {
             .child(controls);
 
         let stage_w = (dialog_w - 32.0).max(240.0);
-        let stage_h = (dialog_h - 46.0 - 32.0).max(200.0);
+        let stage_h = (dialog_h - 46.0 - 30.0 - 32.0).max(200.0);
         let bounds_tracker = Rc::clone(&self.viewport_bounds);
 
         let measured = self.viewport_bounds.get().size;
@@ -1092,6 +1117,31 @@ impl Render for ImageLightboxView {
             }
         }
 
+        let hint_text = if total_images > 1 {
+            tr!(cx, "lightbox.controls_hint_gallery")
+        } else {
+            tr!(cx, "lightbox.controls_hint")
+        };
+
+        let footer = div()
+            .debug_selector(|| "lightbox-controls-hint".to_string())
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(30.0))
+            .px(px(14.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(hint_text),
+            );
+
         let surface = div()
             .id("image-lightbox-dialog")
             .debug_selector(|| "image-lightbox-dialog".to_string())
@@ -1113,7 +1163,8 @@ impl Render for ImageLightboxView {
                 this.handle_key_down(event, cx);
             }))
             .child(header)
-            .child(stage);
+            .child(stage)
+            .child(footer);
 
         let animated_surface = overlay_surface_transition(
             "image-lightbox-card-motion",

@@ -596,6 +596,9 @@ impl MainView {
                     );
                 });
             }
+            ImageLightboxEvent::OpenFile(path) => {
+                cx.open_with_system(path);
+            }
             ImageLightboxEvent::RevealFile(path) => {
                 cx.reveal_path(path);
             }
