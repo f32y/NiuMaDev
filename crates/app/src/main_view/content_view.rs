@@ -1,18 +1,18 @@
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
+    Anchor, AnyElement, AppContext, Bounds, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
 use nmt_protocol::state::SendShortcut;
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable,
-    IconButton, IconName, InsetCanvas, Kbd, ModalDialog, OverlayMotion, ProgressBar, ProviderIcon,
-    ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign,
-    SelectOption, SettingGroup, SettingRow, Slider, Spinner, StatusDot, SubmitShortcut,
-    TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue, ToastTone, ToastViewport,
-    ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut, tr,
+    IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
+    ProviderIcon, ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select,
+    SelectAlign, SelectOption, SettingGroup, SettingRow, Slider, Spinner, StatusDot,
+    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue, ToastTone,
+    ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut, tr,
 };
 
 use super::INSET_MARGIN;
@@ -37,6 +37,12 @@ enum ActiveDialog {
     DeleteConfirm,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum GalleryMenuAnchor {
+    Cursor(Point<Pixels>),
+    Button(Bounds<Pixels>),
+}
+
 pub(crate) struct ContentView {
     scroll_handle: ScrollHandle,
     toasts: Entity<ToastQueue>,
@@ -47,7 +53,7 @@ pub(crate) struct ContentView {
     tokio_ready: bool,
     open_select: AnimatedPresence<ActiveSelect>,
     open_dialog: AnimatedPresence<ActiveDialog>,
-    context_menu: AnimatedPresence<Point<Pixels>>,
+    context_menu: AnimatedPresence<GalleryMenuAnchor>,
     toast_cycle: usize,
     volume_percent: f32,
     gallery_select_index: usize,
@@ -389,41 +395,54 @@ impl ContentView {
                                         this.push_demo_toast(cx);
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id("gallery-context-menu-zone")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .h(px(32.0))
-                                    .px(px(12.0))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .bg(theme.bg_panel)
-                                    .text_size(px(12.5))
-                                    .text_color(theme.fg_secondary)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                            cx.stop_propagation();
+                            .child({
+                                let this_menu = cx.entity().clone();
 
-                                            this.open_select.close_immediately(cx);
-                                            this.context_menu.open(event.position, cx);
-                                        }),
-                                    )
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                            cx.stop_propagation();
+                                MenuTrigger::new(
+                                    div()
+                                        .id("gallery-context-menu-zone")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(theme.border_strong)
+                                        .bg(theme.bg_panel)
+                                        .text_size(px(12.5))
+                                        .text_color(theme.fg_secondary)
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                |this, event: &MouseDownEvent, _window, cx| {
+                                                    cx.stop_propagation();
 
-                                            this.open_select.close_immediately(cx);
-                                            this.context_menu.open(event.position, cx);
-                                        }),
-                                    )
-                                    .child("Click / Right-click Menu"),
-                            ),
+                                                    this.open_select.close_immediately(cx);
+
+                                                    this.context_menu.open(
+                                                        GalleryMenuAnchor::Cursor(
+                                                            event.position
+                                                                + point(px(2.0), px(2.0)),
+                                                        ),
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                        .child("Click / Right-click Menu"),
+                                )
+                                .open(self.context_menu.is_open())
+                                .on_open(move |bounds, _window, cx| {
+                                    this_menu.update(cx, |this, cx| {
+                                        this.open_select.close_immediately(cx);
+
+                                        this.context_menu
+                                            .open(GalleryMenuAnchor::Button(bounds), cx);
+                                    });
+                                })
+                            }),
                     )
                     .child(
                         div()
@@ -837,54 +856,64 @@ impl ContentView {
     }
 
     fn render_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (&pos, is_open) = self.context_menu.current()?;
+        let (&anchor, is_open) = self.context_menu.current()?;
         let entity_copy = cx.entity();
         let entity_rename = cx.entity();
         let entity_delete = cx.entity();
         let entity_dismiss = cx.entity();
 
-        Some(
-            ContextMenu::new(
-                "gallery-context-menu",
-                pos,
-                vec![
-                    ContextMenuItem::section("Chat Actions"),
-                    ContextMenuItem::action("Rename Chat", move |_window, cx| {
-                        entity_rename.update(cx, |this, cx| {
-                            this.push_toast(ToastTone::Info, "Rename triggered", None, cx);
-                        });
-                    })
-                    .with_icon(IconName::Pencil)
-                    .with_shortcut("F2"),
-                    ContextMenuItem::action("Copy Link", move |_window, cx| {
-                        entity_copy.update(cx, |this, cx| {
-                            this.push_toast(ToastTone::Success, "Copied to clipboard", None, cx);
-                        });
-                    })
-                    .with_icon(IconName::Copy)
-                    .with_shortcut("Cmd+C"),
-                    ContextMenuItem::Separator,
-                    ContextMenuItem::action("Delete Chat", move |_window, cx| {
-                        entity_delete.update(cx, |this, cx| {
-                            this.open_dialog.open(ActiveDialog::DeleteConfirm, cx);
-                        });
-                    })
-                    .with_icon(IconName::Trash)
-                    .with_shortcut("Cmd+Del")
-                    .danger(),
-                ],
-            )
-            .open(is_open)
-            .on_dismiss(move |_window, cx| {
-                entity_dismiss.update(cx, |this, cx| {
-                    this.context_menu.close(
-                        OverlayMotion::POPOVER_EXIT_DURATION,
-                        |this| &mut this.context_menu,
-                        cx,
-                    );
+        let items = vec![
+            ContextMenuItem::section("Chat Actions"),
+            ContextMenuItem::action("Rename Chat", move |_window, cx| {
+                entity_rename.update(cx, |this, cx| {
+                    this.push_toast(ToastTone::Info, "Rename triggered", None, cx);
                 });
             })
-            .into_any_element(),
+            .with_icon(IconName::Pencil)
+            .with_shortcut("F2"),
+            ContextMenuItem::action("Copy Link", move |_window, cx| {
+                entity_copy.update(cx, |this, cx| {
+                    this.push_toast(ToastTone::Success, "Copied to clipboard", None, cx);
+                });
+            })
+            .with_icon(IconName::Copy)
+            .with_shortcut("Cmd+C"),
+            ContextMenuItem::Separator,
+            ContextMenuItem::action("Delete Chat", move |_window, cx| {
+                entity_delete.update(cx, |this, cx| {
+                    this.open_dialog.open(ActiveDialog::DeleteConfirm, cx);
+                });
+            })
+            .with_icon(IconName::Trash)
+            .with_shortcut("Cmd+Del")
+            .danger(),
+        ];
+
+        let menu = match anchor {
+            GalleryMenuAnchor::Cursor(pos) => ContextMenu::new("gallery-context-menu", pos, items),
+            GalleryMenuAnchor::Button(bounds) => ContextMenu::attached(
+                "gallery-context-menu",
+                bounds,
+                Anchor::BottomLeft,
+                Anchor::TopLeft,
+                point(px(0.0), px(4.0)),
+                items,
+            ),
+        };
+
+        Some(
+            menu.open(is_open)
+                .transition_key(self.context_menu.open_epoch())
+                .on_dismiss(move |_window, cx| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.context_menu.close(
+                            OverlayMotion::POPOVER_EXIT_DURATION,
+                            |this| &mut this.context_menu,
+                            cx,
+                        );
+                    });
+                })
+                .into_any_element(),
         )
     }
 }

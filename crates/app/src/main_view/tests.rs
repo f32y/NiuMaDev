@@ -10115,3 +10115,244 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_workspaces_section_collapsed()));
     assert!(visual_cx.debug_bounds(ws_header_sel).is_none());
 }
+
+#[gpui::test]
+async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, sidebar) =
+        view.read_with(visual_cx, |v, _| (v.store().clone(), v.sidebar().clone()));
+
+    let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/niumaterm-menus".to_string(),
+                Some("Menus".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Session Alpha".to_string()),
+                cx,
+            )
+            .expect("create chat a");
+
+        let chat_b = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Session Beta".to_string()),
+                cx,
+            )
+            .expect("create chat b");
+
+        (ws, chat_a, chat_b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let flush_popover_exit = |visual_cx: &mut VisualTestContext| {
+        visual_cx
+            .background_executor
+            .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    };
+
+    // 1. Topbar PopoverMenu: 1st click opens below trigger, 2nd click dismisses, 3rd re-opens.
+    let more_trigger = visual_cx
+        .debug_bounds("topbar-more-menu-trigger")
+        .expect("topbar more menu trigger");
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rename_item = visual_cx
+        .debug_bounds("topbar-rename-chat")
+        .expect("topbar menu must open on 1st click");
+
+    assert!(
+        rename_item.top() >= more_trigger.bottom(),
+        "topbar menu must open below its trigger without overlapping it"
+    );
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+
+    flush_popover_exit(visual_cx);
+
+    assert!(
+        visual_cx.debug_bounds("topbar-rename-chat").is_none(),
+        "2nd click on topbar more button must dismiss the open menu"
+    );
+
+    visual_cx.simulate_click(more_trigger.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("topbar-rename-chat").is_some(),
+        "3rd click on topbar more button must re-open the menu"
+    );
+
+    // 2. Clicking a sidebar menu button while topbar menu is open switches directly to the new menu.
+    let ws_more_sel: &'static str =
+        Box::leak(format!("ws-more:{}", ws.id.as_str()).into_boxed_str());
+
+    let ws_more_bounds = visual_cx
+        .debug_bounds(ws_more_sel)
+        .expect("workspace more button bounds");
+
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+
+    flush_popover_exit(visual_cx);
+
+    assert!(
+        visual_cx.debug_bounds("topbar-rename-chat").is_none(),
+        "opening sidebar menu must dismiss the open topbar menu"
+    );
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_workspace_menu_id()),
+        Some(ws.id.clone())
+    );
+    assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
+
+    // 3. Clicking the same workspace more button a 2nd time closes it without collapsing the workspace.
+    visual_cx.simulate_click(ws_more_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    assert!(!store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)));
+
+    // 4. Switching directly between two sidebar chat menu buttons advances open_epoch cleanly.
+    let chat_a_more_sel: &'static str =
+        Box::leak(format!("chat-row-more:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let chat_b_more_sel: &'static str =
+        Box::leak(format!("chat-row-more:{}", chat_b.chat_id.as_str()).into_boxed_str());
+
+    let chat_a_more = visual_cx
+        .debug_bounds(chat_a_more_sel)
+        .expect("chat A more button bounds");
+
+    let chat_b_more = visual_cx
+        .debug_bounds(chat_b_more_sel)
+        .expect("chat B more button bounds");
+
+    visual_cx.simulate_click(chat_a_more.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        Some(chat_a.chat_id.clone())
+    );
+
+    let sidebar_epoch_a = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    visual_cx.simulate_click(chat_b_more.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        Some(chat_b.chat_id.clone())
+    );
+
+    let sidebar_epoch_b = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    assert!(
+        sidebar_epoch_b > sidebar_epoch_a,
+        "switching between chat menus must advance open_epoch for a fresh enter transition"
+    );
+
+    // Clicking the same chat B more button a 2nd time closes its menu.
+    visual_cx.simulate_click(chat_b_more.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(!sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+
+    // 5. Right-clicking re-pops a fresh menu with a new open_epoch even on the exact same pixel.
+    let chat_a_row_sel: &'static str =
+        Box::leak(format!("chat-row:{}", chat_a.chat_id.as_str()).into_boxed_str());
+
+    let chat_a_row = visual_cx
+        .debug_bounds(chat_a_row_sel)
+        .expect("chat A row bounds");
+
+    visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rc_epoch_1 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    assert_eq!(
+        sidebar.read_with(visual_cx, |s, _| s.test_open_chat_menu_id()),
+        Some(chat_a.chat_id.clone())
+    );
+
+    visual_cx.simulate_mouse_down(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(chat_a_row.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rc_epoch_2 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    assert!(rc_epoch_2 > rc_epoch_1);
+
+    let shifted = point(chat_a_row.origin.x + px(40.0), chat_a_row.center().y);
+
+    visual_cx.simulate_mouse_down(shifted, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(shifted, MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let rc_epoch_3 = sidebar.read_with(visual_cx, |s, _| s.context_menu_open_epoch());
+
+    assert!(sidebar.read_with(visual_cx, |s, _| s.is_context_menu_open()));
+    assert!(rc_epoch_3 > rc_epoch_2);
+
+    // 6. Status bar PopoverMenu toggles open -> closed -> open cleanly above the gear button.
+    let gear = visual_cx
+        .debug_bounds("status-bar-settings-trigger")
+        .expect("status bar gear trigger bounds");
+
+    visual_cx.simulate_click(gear.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let popover_bounds = visual_cx
+        .debug_bounds("status-bar-popover")
+        .expect("status bar popover must open on 1st click");
+
+    assert!(
+        popover_bounds.bottom() <= gear.top(),
+        "status bar popover must attach above the gear trigger"
+    );
+
+    visual_cx.simulate_click(gear.center(), Modifiers::none());
+
+    flush_popover_exit(visual_cx);
+
+    assert!(
+        visual_cx.debug_bounds("status-bar-popover").is_none(),
+        "2nd click on status bar gear button must dismiss the popover"
+    );
+
+    visual_cx.simulate_click(gear.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("status-bar-popover").is_some(),
+        "3rd click on status bar gear button must re-open the popover"
+    );
+}

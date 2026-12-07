@@ -5,8 +5,8 @@ use std::cell::Cell;
 
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, point, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, point, px,
 };
 use nmt_protocol::chat::ChatTurnMetrics;
 use nmt_protocol::state::{
@@ -14,8 +14,8 @@ use nmt_protocol::state::{
 };
 use nmt_protocol::workspace::WorkspaceGitBranch;
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER,
-    OverlayMotion, Theme, UiLocale, overlay_surface_transition, tr,
+    ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme, UiLocale,
+    tr,
 };
 
 use crate::app_store::{AppStore, StatusBarPrefsSlice};
@@ -26,7 +26,6 @@ pub(crate) struct StatusBar {
     prefs: StatusBarPrefsSlice,
     git_branch: Option<WorkspaceGitBranch>,
     metrics: Option<ChatTurnMetrics>,
-    popover: AnimatedPresence<()>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -53,7 +52,6 @@ impl StatusBar {
             prefs,
             git_branch: None,
             metrics: None,
-            popover: AnimatedPresence::closed(),
             render_count: Cell::new(0),
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
         }
@@ -81,26 +79,6 @@ impl StatusBar {
 
             cx.notify();
         }
-    }
-
-    fn toggle_popover(&mut self, cx: &mut Context<Self>) {
-        if self.popover.is_open() {
-            self.popover.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.popover,
-                cx,
-            );
-        } else {
-            self.popover.open((), cx);
-        }
-    }
-
-    fn close_popover(&mut self, cx: &mut Context<Self>) {
-        self.popover.close(
-            OverlayMotion::POPOVER_EXIT_DURATION,
-            |this| &mut this.popover,
-            cx,
-        );
     }
 
     fn format_visible_items(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -167,102 +145,101 @@ impl StatusBar {
         rendered
     }
 
-    fn render_config_popover(&self, open: bool, cx: &Context<Self>) -> AnyElement {
+    fn render_config_popover(&self, cx: &Context<Self>) -> impl IntoElement {
+        let items = self.prefs.items.clone();
+        let store = self.store.clone();
         let theme = cx.theme();
-        let row_hover = theme.bg_control;
+        let hover_fg = theme.fg_primary;
+        let muted_fg = theme.fg_muted;
 
-        let mut sheet = div()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .w(px(230.0))
-            .p(px(6.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
-            .child(
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "status_bar.configure")),
-            );
+        PopoverMenu::new("status-bar-popover")
+            .attach(Anchor::TopRight)
+            .anchor(Anchor::BottomRight)
+            .offset(point(px(0.0), px(-6.0)))
+            .priority(OVERLAY_PRIORITY_POPOVER)
+            .trigger_with_open(move |popover_open, _window, _cx| {
+                let mut gear_btn = div()
+                    .id("status-bar-settings-trigger")
+                    .debug_selector(|| "status-bar-settings-trigger".to_string())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .text_color(muted_fg)
+                    .hover(move |s| s.text_color(hover_fg))
+                    .child(Icon::new(IconName::Settings).size(px(12.5)).color(muted_fg));
 
-        if open {
-            sheet = sheet
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
-                    cx.stop_propagation();
-                })
-                .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
-                    this.close_popover(cx);
-                }));
-        }
+                if !popover_open {
+                    gear_btn = gear_btn
+                        .opacity(0.0)
+                        .group_hover("status-bar-strip", |s| s.opacity(1.0));
+                }
 
-        for item in &self.prefs.items {
-            let label = match item.id {
-                StatusBarItemId::GitBranch => tr!(cx, "status_bar.git_branch"),
-                StatusBarItemId::Ttft => tr!(cx, "status_bar.ttft"),
-                StatusBarItemId::CacheHitRate => tr!(cx, "status_bar.cache_hit_rate"),
-                StatusBarItemId::TokensPerSec => tr!(cx, "status_bar.tokens_per_sec"),
-            };
+                gear_btn
+            })
+            .content_with_debug_selector("status-bar-popover", move |_window, cx| {
+                let theme = cx.theme();
+                let row_hover = theme.bg_control;
 
-            let item_id = item.id;
-            let store = self.store.clone();
-            let toggle_id = SharedString::from(format!("status-bar-item-{item_id:?}"));
+                let mut sheet = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .w(px(230.0))
+                    .p(px(6.0))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "status_bar.configure")),
+                    );
 
-            let row = div()
-                .id(SharedString::from(format!("status-bar-row-{item_id:?}")))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .w_full()
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(row_hover))
-                .on_click(move |_event: &ClickEvent, _window, cx| {
-                    store.update(cx, |store, cx| {
-                        store.toggle_status_bar_item(item_id, cx);
-                    });
-                })
-                .child(Checkbox::new(toggle_id, item.visible))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_primary)
-                        .child(label),
-                );
+                for item in &items {
+                    let label = match item.id {
+                        StatusBarItemId::GitBranch => tr!(cx, "status_bar.git_branch"),
+                        StatusBarItemId::Ttft => tr!(cx, "status_bar.ttft"),
+                        StatusBarItemId::CacheHitRate => tr!(cx, "status_bar.cache_hit_rate"),
+                        StatusBarItemId::TokensPerSec => tr!(cx, "status_bar.tokens_per_sec"),
+                    };
 
-            sheet = sheet.child(row);
-        }
+                    let item_id = item.id;
+                    let store = store.clone();
+                    let toggle_id = SharedString::from(format!("status-bar-item-{item_id:?}"));
 
-        let animated = overlay_surface_transition(
-            "status-bar-popover",
-            open,
-            OverlayMotion::popover(point(1.0, 1.0), px(4.0)),
-            sheet,
-        );
+                    let row = div()
+                        .id(SharedString::from(format!("status-bar-row-{item_id:?}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(row_hover))
+                        .on_click(move |_event: &ClickEvent, _window, cx| {
+                            store.update(cx, |store, cx| {
+                                store.toggle_status_bar_item(item_id, cx);
+                            });
+                        })
+                        .child(Checkbox::new(toggle_id, item.visible))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme.fg_primary)
+                                .child(label),
+                        );
 
-        div()
-            .relative()
-            .size_0()
-            .child(
-                deferred(
-                    anchored()
-                        .anchor(Anchor::BottomRight)
-                        .offset(point(px(0.0), px(-24.0)))
-                        .snap_to_window_with_margin(px(8.0))
-                        .child(animated),
-                )
-                .with_priority(OVERLAY_PRIORITY_POPOVER),
-            )
-            .into_any_element()
+                    sheet = sheet.child(row);
+                }
+
+                sheet
+            })
     }
 }
 
@@ -271,10 +248,6 @@ impl Render for StatusBar {
         self.render_count.set(self.render_count.get() + 1);
 
         let theme = cx.theme();
-        let hover_fg = theme.fg_primary;
-        let popover_open = self.popover.is_open();
-        let popover_mounted = self.popover.is_mounted();
-
         let entries = self.format_visible_items(cx);
 
         let mut left = div()
@@ -295,37 +268,6 @@ impl Render for StatusBar {
             left = left.child(entry);
         }
 
-        let mut gear_btn = div()
-            .id("status-bar-settings-trigger")
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(18.0))
-            .rounded(px(5.0))
-            .cursor_pointer()
-            .text_color(theme.fg_muted)
-            .hover(move |s| s.text_color(hover_fg))
-            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                this.toggle_popover(cx);
-            }))
-            .child(
-                Icon::new(IconName::Settings)
-                    .size(px(12.5))
-                    .color(theme.fg_muted),
-            );
-
-        if !popover_open {
-            gear_btn = gear_btn
-                .opacity(0.0)
-                .group_hover("status-bar-strip", |s| s.opacity(1.0));
-        }
-
-        let mut right = div().flex().items_end().flex_col().child(gear_btn);
-
-        if popover_mounted {
-            right = right.child(self.render_config_popover(popover_open, cx));
-        }
-
         let mut inner = div()
             .group("status-bar-strip")
             .flex()
@@ -337,7 +279,7 @@ impl Render for StatusBar {
             .h(px(20.0))
             .px(px(8.0))
             .child(left)
-            .child(right);
+            .child(self.render_config_popover(cx));
 
         match self.prefs.chat_width {
             ChatWidthPreference::Comfortable => {

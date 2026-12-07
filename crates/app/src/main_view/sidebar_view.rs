@@ -5,18 +5,18 @@
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    hsla, linear_color_stop, linear_gradient, px, svg,
+    Anchor, AnyElement, AppContext, Bounds, Context, Entity, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, hsla, linear_color_stop, linear_gradient, point, px, svg,
 };
 use nmt_protocol::chat::ChatPhase;
 use nmt_protocol::id::{ChatId, WorkspaceId};
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
-    OverlayMotion, Scrollbar, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale,
-    UiSize, blend_hsla, hex_hsla, tooltip_text, tr,
+    MenuTrigger, OverlayMotion, Scrollbar, Spinner, TextInputEvent, TextInputView, Theme,
+    ToastTone, UiLocale, UiSize, blend_hsla, hex_hsla, tooltip_text, tr,
 };
 
 use super::ShellOverlayState;
@@ -25,18 +25,24 @@ use crate::app_store::{
 };
 use crate::runtime_bridge::now_ms;
 
+#[derive(Clone, Copy, Debug)]
+enum SidebarMenuAnchor {
+    Cursor(Point<Pixels>),
+    Button(Bounds<Pixels>),
+}
+
 #[derive(Clone, Debug)]
 enum SidebarContextMenu {
     Chat {
         chat_id: ChatId,
         display_title: String,
         hibernated: bool,
-        position: Point<Pixels>,
+        anchor: SidebarMenuAnchor,
     },
     Workspace {
         workspace_id: WorkspaceId,
         name: String,
-        position: Point<Pixels>,
+        anchor: SidebarMenuAnchor,
     },
 }
 
@@ -172,6 +178,26 @@ impl SidebarView {
     #[cfg(test)]
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {
         self.workspaces_section_collapsed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_context_menu_open(&self) -> bool {
+        self.context_menu.is_open()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn context_menu_open_epoch(&self) -> u64 {
+        self.context_menu.open_epoch()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_open_chat_menu_id(&self) -> Option<ChatId> {
+        self.open_chat_menu_id().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_open_workspace_menu_id(&self) -> Option<WorkspaceId> {
+        self.open_workspace_menu_id().cloned()
     }
 
     fn open_workspace_menu_id(&self) -> Option<&WorkspaceId> {
@@ -439,6 +465,54 @@ impl SidebarView {
         let more_btn_group = SharedString::from(format!("ws-more-btn-{}", workspace.id.as_str()));
         let add_btn_group = SharedString::from(format!("ws-add-btn-{}", workspace.id.as_str()));
 
+        let this_ws_more = cx.entity().clone();
+
+        let ws_more_btn = MenuTrigger::new(
+            div()
+                .id(SharedString::from(format!(
+                    "ws-more-{}",
+                    workspace.id.as_str()
+                )))
+                .debug_selector({
+                    let ws_id = workspace.id.clone();
+
+                    move || format!("ws-more:{}", ws_id.as_str())
+                })
+                .group(more_btn_group.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(action_hover_bg))
+                .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
+                .child(
+                    svg()
+                        .path(IconName::EllipsisVertical.path())
+                        .size(px(13.0))
+                        .flex_shrink_0()
+                        .text_color(base_fg)
+                        .group_hover(more_btn_group, move |style| style.text_color(primary_fg)),
+                ),
+        )
+        .open(is_ws_menu_open)
+        .on_open(move |bounds, _window, cx| {
+            let ws_id = ws_id_more.clone();
+            let ws_name = ws_name_more.clone();
+
+            this_ws_more.update(cx, |this, cx| {
+                this.context_menu.open(
+                    SidebarContextMenu::Workspace {
+                        workspace_id: ws_id,
+                        name: ws_name,
+                        anchor: SidebarMenuAnchor::Button(bounds),
+                    },
+                    cx,
+                );
+            });
+        });
+
         let ws_header = div()
             .id(SharedString::from(format!(
                 "ws-header-{}",
@@ -473,7 +547,9 @@ impl SidebarView {
                         SidebarContextMenu::Workspace {
                             workspace_id: ws_id_menu.clone(),
                             name: ws_name_menu.clone(),
-                            position: event.position,
+                            anchor: SidebarMenuAnchor::Cursor(
+                                event.position + point(px(2.0), px(2.0)),
+                            ),
                         },
                         cx,
                     );
@@ -543,52 +619,7 @@ impl SidebarView {
                     .opacity(if is_ws_menu_open { 1.0 } else { 0.0 })
                     .group_hover(ws_group, |style| style.opacity(1.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "ws-more-{}",
-                                workspace.id.as_str()
-                            )))
-                            .debug_selector({
-                                let ws_id = workspace.id.clone();
-
-                                move || format!("ws-more:{}", ws_id.as_str())
-                            })
-                            .group(more_btn_group.clone())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(action_hover_bg))
-                            .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                                    cx.stop_propagation();
-
-                                    this.context_menu.open(
-                                        SidebarContextMenu::Workspace {
-                                            workspace_id: ws_id_more.clone(),
-                                            name: ws_name_more.clone(),
-                                            position: event.position,
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                svg()
-                                    .path(IconName::EllipsisVertical.path())
-                                    .size(px(13.0))
-                                    .flex_shrink_0()
-                                    .text_color(base_fg)
-                                    .group_hover(more_btn_group, move |style| {
-                                        style.text_color(primary_fg)
-                                    }),
-                            ),
-                    )
+                    .child(ws_more_btn)
                     .child(
                         div()
                             .id(SharedString::from(format!(
@@ -767,6 +798,57 @@ impl SidebarView {
 
         let more_btn_group = SharedString::from(format!("chat-more-btn-{}", chat.chat_id.as_str()));
 
+        let this_chat_more = cx.entity().clone();
+
+        let chat_more_btn = MenuTrigger::new(
+            div()
+                .id(SharedString::from(format!(
+                    "chat-row-more-{}",
+                    chat.chat_id.as_str()
+                )))
+                .debug_selector({
+                    let chat_id = chat.chat_id.clone();
+
+                    move || format!("chat-row-more:{}", chat_id.as_str())
+                })
+                .group(more_btn_group.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(action_hover_bg))
+                .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
+                .child(
+                    svg()
+                        .path(IconName::EllipsisVertical.path())
+                        .size(px(13.0))
+                        .flex_shrink_0()
+                        .text_color(base_action_fg)
+                        .group_hover(more_btn_group, move |style| {
+                            style.text_color(hover_action_fg)
+                        }),
+                ),
+        )
+        .open(is_chat_menu_open)
+        .on_open(move |bounds, _window, cx| {
+            let chat_id = chat_id_more.clone();
+            let display_title = title_for_more.clone();
+
+            this_chat_more.update(cx, |this, cx| {
+                this.context_menu.open(
+                    SidebarContextMenu::Chat {
+                        chat_id,
+                        display_title,
+                        hibernated: hibernated_for_more,
+                        anchor: SidebarMenuAnchor::Button(bounds),
+                    },
+                    cx,
+                );
+            });
+        });
+
         let mut row = div()
             .id(SharedString::from(format!(
                 "chat-row-{}",
@@ -823,7 +905,7 @@ impl SidebarView {
                         chat_id: chat_id_menu.clone(),
                         display_title: title_for_menu.clone(),
                         hibernated: hibernated_for_menu,
-                        position: event.position,
+                        anchor: SidebarMenuAnchor::Cursor(event.position + point(px(2.0), px(2.0))),
                     },
                     cx,
                 );
@@ -934,53 +1016,7 @@ impl SidebarView {
                                 }),
                         ),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "chat-row-more-{}",
-                            chat.chat_id.as_str()
-                        )))
-                        .debug_selector({
-                            let chat_id = chat.chat_id.clone();
-
-                            move || format!("chat-row-more:{}", chat_id.as_str())
-                        })
-                        .group(more_btn_group.clone())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(action_hover_bg))
-                        .tooltip(tooltip_text(tr!(cx, "nav.more_options")))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
-                                cx.stop_propagation();
-
-                                this.context_menu.open(
-                                    SidebarContextMenu::Chat {
-                                        chat_id: chat_id_more.clone(),
-                                        display_title: title_for_more.clone(),
-                                        hibernated: hibernated_for_more,
-                                        position: event.position,
-                                    },
-                                    cx,
-                                );
-                            }),
-                        )
-                        .child(
-                            svg()
-                                .path(IconName::EllipsisVertical.path())
-                                .size(px(13.0))
-                                .flex_shrink_0()
-                                .text_color(base_action_fg)
-                                .group_hover(more_btn_group, move |style| {
-                                    style.text_color(hover_action_fg)
-                                }),
-                        ),
-                ),
+                .child(chat_more_btn),
         )
     }
 
@@ -988,12 +1024,12 @@ impl SidebarView {
         let (menu, is_open) = self.context_menu.current()?;
         let this_dismiss = cx.entity().clone();
 
-        match menu {
+        let (id, anchor, items) = match menu {
             SidebarContextMenu::Chat {
                 chat_id,
                 display_title,
                 hibernated,
-                position,
+                anchor,
             } => {
                 let this_rename = cx.entity().clone();
                 let this_fork = cx.entity().clone();
@@ -1075,24 +1111,12 @@ impl SidebarView {
                     .danger(),
                 ];
 
-                Some(
-                    ContextMenu::new("sidebar-chat-context-menu", *position, items)
-                        .open(is_open)
-                        .on_dismiss(move |_window, cx| {
-                            this_dismiss.update(cx, |this, cx| {
-                                this.context_menu.close(
-                                    OverlayMotion::POPOVER_EXIT_DURATION,
-                                    |this| &mut this.context_menu,
-                                    cx,
-                                );
-                            });
-                        }),
-                )
+                ("sidebar-chat-context-menu", *anchor, items)
             }
             SidebarContextMenu::Workspace {
                 workspace_id,
                 name,
-                position,
+                anchor,
             } => {
                 let this_new = cx.entity().clone();
                 let this_del = cx.entity().clone();
@@ -1124,21 +1148,36 @@ impl SidebarView {
                     .danger(),
                 ];
 
-                Some(
-                    ContextMenu::new("sidebar-ws-context-menu", *position, items)
-                        .open(is_open)
-                        .on_dismiss(move |_window, cx| {
-                            this_dismiss.update(cx, |this, cx| {
-                                this.context_menu.close(
-                                    OverlayMotion::POPOVER_EXIT_DURATION,
-                                    |this| &mut this.context_menu,
-                                    cx,
-                                );
-                            });
-                        }),
-                )
+                ("sidebar-ws-context-menu", *anchor, items)
             }
-        }
+        };
+
+        let context_menu = match anchor {
+            SidebarMenuAnchor::Cursor(pos) => ContextMenu::new(id, pos, items),
+            SidebarMenuAnchor::Button(bounds) => ContextMenu::attached(
+                id,
+                bounds,
+                Anchor::BottomLeft,
+                Anchor::TopLeft,
+                point(px(0.0), px(4.0)),
+                items,
+            ),
+        };
+
+        Some(
+            context_menu
+                .open(is_open)
+                .transition_key(self.context_menu.open_epoch())
+                .on_dismiss(move |_window, cx| {
+                    this_dismiss.update(cx, |this, cx| {
+                        this.context_menu.close(
+                            OverlayMotion::POPOVER_EXIT_DURATION,
+                            |this| &mut this.context_menu,
+                            cx,
+                        );
+                    });
+                }),
+        )
     }
 }
 

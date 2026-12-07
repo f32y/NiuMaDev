@@ -96,6 +96,7 @@ pub struct AnimatedPresence<T> {
     value: Option<T>,
     open: bool,
     generation: u64,
+    open_epoch: u64,
 }
 
 impl<T: 'static> Default for AnimatedPresence<T> {
@@ -110,7 +111,14 @@ impl<T: 'static> AnimatedPresence<T> {
             value: None,
             open: false,
             generation: 0,
+            open_epoch: 0,
         }
+    }
+
+    /// Monotonic counter incremented only on `open`, preserving element identity during exit
+    /// animations while letting target switches or re-opens play a fresh enter transition.
+    pub const fn open_epoch(&self) -> u64 {
+        self.open_epoch
     }
 
     /// Returns whether the overlay is logically open (becomes `false` immediately on close).
@@ -133,6 +141,7 @@ impl<T: 'static> AnimatedPresence<T> {
         self.value = Some(value);
         self.open = true;
         self.generation = self.generation.wrapping_add(1);
+        self.open_epoch = self.open_epoch.wrapping_add(1);
 
         cx.notify();
     }

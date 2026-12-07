@@ -31,6 +31,7 @@ pub use crate::overlay_transition::{
     overlay_surface_transition,
 };
 pub use crate::pane_slot::PaneSlot;
+pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
 pub use crate::progress::{ContextUsageRing, ProgressBar};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
@@ -75,6 +76,7 @@ pub mod modal;
 pub mod overlay_host;
 pub mod overlay_transition;
 pub mod pane_slot;
+pub mod popover_menu;
 pub mod progress;
 pub mod radio;
 pub mod resizable_split;

@@ -1,15 +1,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
-    div, point, px,
+    Anchor, App, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred, div, point, px,
 };
 
 use crate::assets::IconName;
 use crate::icon::Icon;
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
+use crate::popover_menu::popover_motion_params;
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -93,14 +93,26 @@ impl ContextMenuItem {
     }
 }
 
-/// Floating context menu anchored at a window coordinate with automatic viewport clamping.
+#[derive(Clone, Copy)]
+enum ContextMenuPlacement {
+    Position(Point<Pixels>),
+    Attached {
+        target: Bounds<Pixels>,
+        corner: Anchor,
+        anchor: Anchor,
+        offset: Point<Pixels>,
+    },
+}
+
+/// Floating context menu anchored at a window coordinate or attached to a trigger's bounds.
 #[derive(IntoElement)]
 pub struct ContextMenu {
     id: SharedString,
-    position: Point<Pixels>,
+    placement: ContextMenuPlacement,
     items: Vec<ContextMenuItem>,
     min_width: Pixels,
     open: bool,
+    transition_key: u64,
     on_dismiss: Option<ActionHandler>,
 }
 
@@ -112,10 +124,37 @@ impl ContextMenu {
     ) -> Self {
         Self {
             id: id.into(),
-            position,
+            placement: ContextMenuPlacement::Position(position),
             items,
             min_width: px(196.0),
             open: true,
+            transition_key: 0,
+            on_dismiss: None,
+        }
+    }
+
+    /// Attaches the menu's `anchor` corner to `corner` of `target`, automatically flipping
+    /// to the opposite side if the preferred side overflows the window.
+    pub fn attached(
+        id: impl Into<SharedString>,
+        target: Bounds<Pixels>,
+        corner: Anchor,
+        anchor: Anchor,
+        offset: Point<Pixels>,
+        items: Vec<ContextMenuItem>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            placement: ContextMenuPlacement::Attached {
+                target,
+                corner,
+                anchor,
+                offset,
+            },
+            items,
+            min_width: px(196.0),
+            open: true,
+            transition_key: 0,
             on_dismiss: None,
         }
     }
@@ -128,6 +167,12 @@ impl ContextMenu {
 
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+
+        self
+    }
+
+    pub fn transition_key(mut self, key: u64) -> Self {
+        self.transition_key = key;
 
         self
     }
@@ -270,20 +315,40 @@ impl RenderOnce for ContextMenu {
             }
         }
 
+        let (pivot, anim_offset_y) = match self.placement {
+            ContextMenuPlacement::Position(_) => (point(0.0, 0.0), px(-4.0)),
+            ContextMenuPlacement::Attached { anchor, .. } => popover_motion_params(anchor),
+        };
+
         let animated_menu = overlay_surface_transition(
-            (ElementId::from(self.id), "menu"),
+            (
+                SharedString::from(format!("{}-menu", self.id)),
+                self.transition_key as usize,
+            ),
             self.open,
-            OverlayMotion::popover(point(0.0, 0.0), px(-4.0)),
+            OverlayMotion::popover(pivot, anim_offset_y),
             menu,
         );
 
-        deferred(
-            anchored()
-                .position(self.position)
+        let positioned = match self.placement {
+            ContextMenuPlacement::Position(position) => anchored()
+                .position(position)
                 .anchor(Anchor::TopLeft)
                 .snap_to_window_with_margin(px(8.0))
                 .child(animated_menu),
-        )
-        .with_priority(OVERLAY_PRIORITY_CONTEXT_MENU)
+            ContextMenuPlacement::Attached {
+                target,
+                corner,
+                anchor,
+                offset,
+            } => anchored()
+                .attach(target, corner)
+                .anchor(anchor)
+                .offset(offset)
+                .snap_to_window_with_margin(px(8.0))
+                .child(animated_menu),
+        };
+
+        deferred(positioned).with_priority(OVERLAY_PRIORITY_CONTEXT_MENU)
     }
 }

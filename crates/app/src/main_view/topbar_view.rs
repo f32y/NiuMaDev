@@ -8,18 +8,17 @@ use std::{env, fs};
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    AnimationExt, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, SharedString, SpringAnimation, SpringPlayback,
+    Anchor, AnimationExt, AnyView, App, AppContext, ClipboardItem, Context, Entity, Focusable,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, SharedString, SpringAnimation, SpringPlayback,
     StatefulInteractiveElement, Styled, Subscription, Window, WindowControlArea, div, point, px,
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
 use nmt_protocol::id::ChatId;
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Disableable, IconButton, IconName,
-    OverlayMotion, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize,
-    tooltip_text, tr,
+    ActiveTheme, ContextMenuItem, Disableable, IconButton, IconName, PopoverMenu, TextInputEvent,
+    TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize, tooltip_text, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
@@ -31,9 +30,9 @@ use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
     shortcut_display_label,
 };
+use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
-use crate::window::{MACOS_TITLEBAR_LEFT_INSET, TITLEBAR_HEIGHT};
 
 pub(crate) struct TopbarView {
     store: Entity<AppStore>,
@@ -41,7 +40,6 @@ pub(crate) struct TopbarView {
     last_slice: TopbarSlice,
     rename_chat_id: Option<ChatId>,
     rename_input: Entity<TextInputView>,
-    more_menu: AnimatedPresence<Point<Pixels>>,
     animate_left_zone: bool,
     #[cfg(target_os = "windows")]
     is_maximized: bool,
@@ -171,7 +169,6 @@ impl TopbarView {
             last_slice,
             rename_chat_id: None,
             rename_input,
-            more_menu: AnimatedPresence::closed(),
             animate_left_zone: false,
             #[cfg(target_os = "windows")]
             is_maximized,
@@ -272,16 +269,6 @@ impl TopbarView {
             }
 
             cx.notify();
-        }
-    }
-
-    fn close_more_menu(&mut self, cx: &mut Context<Self>) {
-        if self.more_menu.is_open() {
-            self.more_menu.close(
-                OverlayMotion::POPOVER_EXIT_DURATION,
-                |this| &mut this.more_menu,
-                cx,
-            );
         }
     }
 
@@ -565,6 +552,121 @@ impl Render for TopbarView {
             px(12.0)
         };
 
+        let store_gallery = self.store.clone();
+        let overlays_add_ws = self.overlays.clone();
+        let overlays_settings = self.overlays.clone();
+        let this_for_menu = cx.entity().clone();
+        let menu_slice = slice.clone();
+
+        let more_menu = PopoverMenu::new("topbar-more-menu")
+            .attach(Anchor::BottomRight)
+            .anchor(Anchor::TopRight)
+            .offset(point(px(0.0), px(4.0)))
+            .trigger(
+                div()
+                    .id("topbar-more-menu-trigger")
+                    .debug_selector(|| "topbar-more-menu-trigger".to_string())
+                    .child(
+                        IconButton::new("topbar-more-menu-btn", IconName::EllipsisVertical)
+                            .size(UiSize::Sm)
+                            .ghost()
+                            .tooltip(tooltip_text(tr!(cx, "nav.more_options"))),
+                    ),
+            )
+            .items(move |_window, cx| {
+                let mut items = Vec::new();
+
+                if menu_slice.active_surface == ActiveSurface::Workspace
+                    && let Some(chat_id) = menu_slice.chat_id.clone()
+                {
+                    let this_export = this_for_menu.clone();
+                    let chat_for_export = chat_id.clone();
+
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "chat.export_markdown"),
+                            move |_window, cx| {
+                                this_export.update(cx, |this, cx| {
+                                    this.export_chat_markdown(&chat_for_export, cx);
+                                });
+                            },
+                        )
+                        .with_icon(IconName::FileText)
+                        .with_debug_selector("topbar-export-md"),
+                    );
+
+                    let this_copy = this_for_menu.clone();
+                    let chat_for_copy = chat_id.clone();
+
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "chat.copy_markdown"),
+                            move |_window, cx| {
+                                this_copy.update(cx, |this, cx| {
+                                    this.copy_chat_markdown(&chat_for_copy, cx);
+                                });
+                            },
+                        )
+                        .with_icon(IconName::Copy)
+                        .with_debug_selector("topbar-copy-md"),
+                    );
+
+                    let this_rename = this_for_menu.clone();
+
+                    let title_for_rename =
+                        display_chat_title(menu_slice.chat_title.as_deref().unwrap_or(""), cx)
+                            .to_string();
+
+                    items.push(
+                        ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
+                            this_rename.update(cx, |this, cx| {
+                                this.begin_inline_rename(
+                                    chat_id.clone(),
+                                    &title_for_rename,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })
+                        .with_icon(IconName::Pencil)
+                        .with_debug_selector("topbar-rename-chat"),
+                    );
+
+                    items.push(ContextMenuItem::Separator);
+                }
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
+                        overlays_add_ws.update(cx, |overlays, cx| {
+                            overlays.open_add_workspace(cx);
+                        });
+                    })
+                    .with_icon(IconName::Folder),
+                );
+
+                items.push(ContextMenuItem::Separator);
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
+                        store_gallery.update(cx, |store, cx| {
+                            store.set_surface(ActiveSurface::Gallery, cx);
+                        });
+                    })
+                    .with_icon(IconName::Palette),
+                );
+
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
+                        overlays_settings.update(cx, |overlays, cx| {
+                            overlays.open_settings(cx);
+                        });
+                    })
+                    .with_icon(IconName::Settings),
+                );
+
+                items
+            });
+
         let mut root = div()
             .flex()
             .items_center()
@@ -590,144 +692,13 @@ impl Render for TopbarView {
                             .gap(px(4.0))
                             .flex_shrink_0()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id("topbar-more-menu-trigger")
-                                    .debug_selector(|| "topbar-more-menu-trigger".to_string())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                            cx.stop_propagation();
-
-                                            if this.more_menu.is_open() {
-                                                this.close_more_menu(cx);
-                                            } else {
-                                                this.more_menu.open(
-                                                    point(
-                                                        event.position.x,
-                                                        px(TITLEBAR_HEIGHT - 2.0),
-                                                    ),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )
-                                    .child(
-                                        IconButton::new(
-                                            "topbar-more-menu-btn",
-                                            IconName::EllipsisVertical,
-                                        )
-                                        .size(UiSize::Sm)
-                                        .ghost()
-                                        .tooltip(tooltip_text(tr!(cx, "nav.more_options"))),
-                                    ),
-                            ),
+                            .child(more_menu),
                     ),
             );
 
         #[cfg(target_os = "windows")]
         if show_windows_controls {
             root = root.child(self.render_windows_controls(window, cx));
-        }
-
-        if let Some((&position, is_open)) = self.more_menu.current() {
-            let store_gallery = self.store.clone();
-            let overlays_add_ws = self.overlays.clone();
-            let overlays_settings = self.overlays.clone();
-            let this_for_dismiss = cx.entity().clone();
-
-            let mut items = Vec::new();
-
-            if slice.active_surface == ActiveSurface::Workspace
-                && let Some(chat_id) = slice.chat_id.clone()
-            {
-                let this_export = cx.entity().clone();
-                let chat_for_export = chat_id.clone();
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "chat.export_markdown"), move |_window, cx| {
-                        this_export.update(cx, |this, cx| {
-                            this.export_chat_markdown(&chat_for_export, cx);
-                        });
-                    })
-                    .with_icon(IconName::FileText)
-                    .with_debug_selector("topbar-export-md"),
-                );
-
-                let this_copy = cx.entity().clone();
-                let chat_for_copy = chat_id.clone();
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "chat.copy_markdown"), move |_window, cx| {
-                        this_copy.update(cx, |this, cx| {
-                            this.copy_chat_markdown(&chat_for_copy, cx);
-                        });
-                    })
-                    .with_icon(IconName::Copy)
-                    .with_debug_selector("topbar-copy-md"),
-                );
-
-                let this_rename = cx.entity().clone();
-
-                let title_for_rename =
-                    display_chat_title(slice.chat_title.as_deref().unwrap_or(""), cx).to_string();
-
-                items.push(
-                    ContextMenuItem::action(tr!(cx, "chat.rename"), move |window, cx| {
-                        this_rename.update(cx, |this, cx| {
-                            this.begin_inline_rename(
-                                chat_id.clone(),
-                                &title_for_rename,
-                                window,
-                                cx,
-                            );
-                        });
-                    })
-                    .with_icon(IconName::Pencil)
-                    .with_debug_selector("topbar-rename-chat"),
-                );
-
-                items.push(ContextMenuItem::Separator);
-            }
-
-            items.push(
-                ContextMenuItem::action(tr!(cx, "workspace.add"), move |_window, cx| {
-                    overlays_add_ws.update(cx, |overlays, cx| {
-                        overlays.open_add_workspace(cx);
-                    });
-                })
-                .with_icon(IconName::Folder),
-            );
-
-            items.push(ContextMenuItem::Separator);
-
-            items.push(
-                ContextMenuItem::action(tr!(cx, "nav.gallery"), move |_window, cx| {
-                    store_gallery.update(cx, |store, cx| {
-                        store.set_surface(ActiveSurface::Gallery, cx);
-                    });
-                })
-                .with_icon(IconName::Palette),
-            );
-
-            items.push(
-                ContextMenuItem::action(tr!(cx, "nav.settings"), move |_window, cx| {
-                    overlays_settings.update(cx, |overlays, cx| {
-                        overlays.open_settings(cx);
-                    });
-                })
-                .with_icon(IconName::Settings),
-            );
-
-            root = root.child(
-                ContextMenu::new("topbar-more-menu", position, items)
-                    .open(is_open)
-                    .on_dismiss(move |_window, cx| {
-                        this_for_dismiss.update(cx, |this, cx| {
-                            this.close_more_menu(cx);
-                        });
-                    }),
-            );
         }
 
         root
