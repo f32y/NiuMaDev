@@ -3,6 +3,7 @@
 pub use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, ChatSummary, MAX_CACHED_BACKGROUND_VIEWS,
     NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
+    detect_os_system_locale, parse_locale_tag,
 };
 pub use crate::main_view::MainView;
 pub use crate::markdown_export::{
@@ -51,7 +52,6 @@ use gpui_platform::application;
 use mimalloc::MiMalloc;
 #[cfg(test)]
 use nmt_profiling::allocation::ProfilingAllocator;
-use nmt_protocol::state::ResolvedLocale;
 use nmt_ui::UiAssets;
 use tracing::error;
 
@@ -84,7 +84,7 @@ pub fn run_application(started_at: Instant) {
 
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmt_ui::init(cx, WindowAppearance::Light, detect_os_system_locale());
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
 

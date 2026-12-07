@@ -2,6 +2,7 @@
 //! background view LRU eviction, and persisted preferences.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::env;
 use std::path::Path;
 use std::time::Duration;
 
@@ -379,6 +380,7 @@ pub struct AppStore {
     mcp_servers: Vec<McpServerConfig>,
     repo_script_trusts: Vec<RepoScriptTrustRecord>,
     system_appearance: WindowAppearance,
+    system_locale: ResolvedLocale,
     window_bounds: Option<PersistedWindowBounds>,
     contrast: ThemeContrast,
     default_ui_font_family: SharedString,
@@ -491,6 +493,7 @@ impl AppStore {
             mcp_servers,
             repo_script_trusts,
             system_appearance,
+            system_locale: initial_system_locale(),
             window_bounds,
             contrast: initial_contrast,
             default_ui_font_family,
@@ -921,7 +924,8 @@ impl AppStore {
 
     pub fn resolved_locale(&self) -> ResolvedLocale {
         match self.preferences.locale {
-            LocalePreference::En | LocalePreference::System => ResolvedLocale::En,
+            LocalePreference::System => self.system_locale,
+            LocalePreference::En => ResolvedLocale::En,
             LocalePreference::ZhCn => ResolvedLocale::ZhCn,
         }
     }
@@ -941,6 +945,18 @@ impl AppStore {
             window_bounds: Some(Some(bounds)),
             ..DesktopUiStatePatch::default()
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_system_locale_for_test(
+        &mut self,
+        locale: ResolvedLocale,
+        cx: &mut Context<Self>,
+    ) {
+        self.system_locale = locale;
+
+        self.apply_locale(cx);
+        self.notify_if_visible(cx);
     }
 
     pub fn apply_theme(&self, cx: &mut App) {
@@ -2082,21 +2098,29 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn set_locale_preference(&mut self, locale: LocalePreference, cx: &mut Context<Self>) {
+        if self.preferences.locale == locale {
+            return;
+        }
+
+        self.preferences.locale = locale;
+
+        self.persist_preferences(AppPreferencesPatch {
+            locale: Some(locale),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_locale(cx);
+        self.notify_if_visible(cx);
+    }
+
     pub fn toggle_locale(&mut self, cx: &mut Context<Self>) {
         let next = match self.resolved_locale() {
             ResolvedLocale::En => LocalePreference::ZhCn,
             ResolvedLocale::ZhCn => LocalePreference::En,
         };
 
-        self.preferences.locale = next;
-
-        self.persist_preferences(AppPreferencesPatch {
-            locale: Some(next),
-            ..AppPreferencesPatch::default()
-        });
-
-        self.apply_locale(cx);
-        self.notify_if_visible(cx);
+        self.set_locale_preference(next, cx);
     }
 
     pub fn set_send_shortcut(&mut self, shortcut: SendShortcut, cx: &mut Context<Self>) {
@@ -3214,4 +3238,118 @@ fn contrast_to_preference(contrast: ThemeContrast) -> ThemeContrastPreference {
         ThemeContrast::Default => ThemeContrastPreference::Default,
         ThemeContrast::Strong => ThemeContrastPreference::Strong,
     }
+}
+
+/// Parses a POSIX or BCP-47 locale tag into a supported UI locale.
+pub fn parse_locale_tag(raw: &str) -> ResolvedLocale {
+    let trimmed = raw.trim().trim_matches(|ch| matches!(ch, '"' | '\'' | ','));
+
+    let base = trimmed
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("")
+        .replace('_', "-")
+        .to_ascii_lowercase();
+
+    if base == "zh" || base.starts_with("zh-") {
+        ResolvedLocale::ZhCn
+    } else {
+        ResolvedLocale::En
+    }
+}
+
+/// Queries the host operating system's preferred user UI locale.
+pub fn detect_os_system_locale() -> ResolvedLocale {
+    if let Some(tag) = detect_platform_locale_tag() {
+        return parse_locale_tag(&tag);
+    }
+
+    if let Some(tag) = detect_env_locale_tag() {
+        return parse_locale_tag(&tag);
+    }
+
+    ResolvedLocale::En
+}
+
+fn initial_system_locale() -> ResolvedLocale {
+    // Keep unit tests deterministic regardless of host OS language while
+    // probing the live OS locale in desktop builds.
+    #[cfg(test)]
+    {
+        ResolvedLocale::En
+    }
+
+    #[cfg(not(test))]
+    {
+        detect_os_system_locale()
+    }
+}
+
+fn detect_env_locale_tag() -> Option<String> {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = env::var(key) {
+            let trimmed = value.trim();
+
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && trimmed != "POSIX" {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_platform_locale_tag() -> Option<String> {
+    // kernel32::GetUserDefaultLocaleName returns a NUL-terminated BCP-47 tag (up to 85 UTF-16 units).
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+
+    let mut buffer = [0u16; 85];
+
+    // SAFETY: `buffer` is valid writable storage for `buffer.len()` UTF-16 code units.
+    let written = unsafe { GetUserDefaultLocaleName(buffer.as_mut_ptr(), buffer.len() as i32) };
+
+    if written <= 1 {
+        return None;
+    }
+
+    let len = (written as usize).saturating_sub(1).min(buffer.len());
+
+    Some(String::from_utf16_lossy(&buffer[..len]))
+}
+
+#[cfg(target_os = "macos")]
+fn detect_platform_locale_tag() -> Option<String> {
+    use std::process::Command;
+
+    let output = Command::new("defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    for line in stdout.lines() {
+        let candidate = line
+            .trim()
+            .trim_matches(|ch| matches!(ch, '(' | ')' | '"' | '\'' | ','));
+
+        if !candidate.is_empty() {
+            return Some(candidate.to_string());
+        }
+    }
+
+    None
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn detect_platform_locale_tag() -> Option<String> {
+    None
 }

@@ -12,7 +12,7 @@ use nmt_chat_ui::CURATED_CODE_THEMES;
 use nmt_protocol::id::ThemeId;
 use nmt_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
-    ChatWidthPreference, FontAntialiasing, ResolvedLocale, StatusBarItemId, ThemePreference,
+    ChatWidthPreference, FontAntialiasing, LocalePreference, StatusBarItemId, ThemePreference,
     clamp_chat_font_size, normalize_status_bar_items,
 };
 use nmt_protocol::theme::{
@@ -788,7 +788,6 @@ impl AppearanceSettingsPanel {
     }
 
     fn render_theme_section(&self, cx: &Context<Self>) -> AnyElement {
-        let locale = cx.ui_locale();
         let theme = cx.theme();
         let store = self.store.read(cx);
         let prefs = store.preferences();
@@ -805,9 +804,10 @@ impl AppearanceSettingsPanel {
             ThemeContrast::Strong => 1,
         };
 
-        let locale_index = match locale {
-            ResolvedLocale::En => 0,
-            ResolvedLocale::ZhCn => 1,
+        let locale_index = match prefs.locale {
+            LocalePreference::System => 0,
+            LocalePreference::En => 1,
+            LocalePreference::ZhCn => 2,
         };
 
         let builtins = builtin_themes();
@@ -1220,20 +1220,22 @@ impl AppearanceSettingsPanel {
                 SettingRow::new(tr!(cx, "settings.language")).control(
                     SegmentedControl::new(
                         "settings-locale",
-                        vec![SegmentOption::text("English"), SegmentOption::text("中文")],
+                        vec![
+                            SegmentOption::text(tr!(cx, "settings.system_mode")),
+                            SegmentOption::text("English"),
+                            SegmentOption::text("中文"),
+                        ],
                         locale_index,
                     )
                     .on_select(move |&index, _window, cx| {
                         store_locale.update(cx, |store, cx| {
-                            let desired = if index == 1 {
-                                ResolvedLocale::ZhCn
-                            } else {
-                                ResolvedLocale::En
+                            let next = match index {
+                                1 => LocalePreference::En,
+                                2 => LocalePreference::ZhCn,
+                                _ => LocalePreference::System,
                             };
 
-                            if store.resolved_locale() != desired {
-                                store.toggle_locale(cx);
-                            }
+                            store.set_locale_preference(next, cx);
                         });
                     }),
                 ),

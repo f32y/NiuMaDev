@@ -64,7 +64,7 @@ use tokio::time::sleep;
 
 use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, display_chat_title,
+    SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, parse_locale_tag,
 };
 use crate::main_view::MainView;
 use crate::main_view::completion_popup::{
@@ -15211,4 +15211,64 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
             "checking Don't ask again on Close Tab must disable future tab close prompts"
         );
     });
+}
+
+#[gpui::test]
+async fn system_locale_detection_and_three_way_selector_roundtrip(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    assert_eq!(parse_locale_tag("zh-CN"), ResolvedLocale::ZhCn);
+    assert_eq!(parse_locale_tag("zh_Hans_CN.UTF-8"), ResolvedLocale::ZhCn);
+    assert_eq!(parse_locale_tag("zh-TW"), ResolvedLocale::ZhCn);
+    assert_eq!(parse_locale_tag("zh"), ResolvedLocale::ZhCn);
+    assert_eq!(parse_locale_tag("en-US"), ResolvedLocale::En);
+    assert_eq!(parse_locale_tag("en_GB.UTF-8"), ResolvedLocale::En);
+    assert_eq!(parse_locale_tag("ja-JP"), ResolvedLocale::En);
+    assert_eq!(parse_locale_tag(""), ResolvedLocale::En);
+
+    let _os_locale = detect_os_system_locale();
+
+    let temp_dir = TempDir::new().expect("system locale data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    store.update(visual_cx, |s, cx| {
+        s.set_system_locale_for_test(ResolvedLocale::ZhCn, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.ui_locale()),
+        ResolvedLocale::ZhCn
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.set_locale_preference(LocalePreference::En, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.ui_locale()),
+        ResolvedLocale::En
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.set_locale_preference(LocalePreference::System, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.ui_locale()),
+        ResolvedLocale::ZhCn
+    );
 }
