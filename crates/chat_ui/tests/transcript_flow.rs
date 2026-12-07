@@ -6,7 +6,7 @@ use gpui::{
     WindowAppearance, point, px,
 };
 use nmt_chat_ui::{
-    ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, GrouperUpdate,
+    ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
     PreparedRow, TranscriptGrouper, WorkStep, clear_diff_cache, clear_highlight_cache,
@@ -2503,4 +2503,327 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
         reduced_frames, 0,
         "reduce_motion must schedule zero animation frames"
     );
+}
+
+fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> TranscriptItem {
+    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from(id),
+        turn,
+        status,
+        started_at_ms: ts.saturating_sub(1_000),
+        ended_at_ms: ts,
+        duration_ms: 1_000,
+        created_at_ms: ts,
+    }))
+}
+
+#[test]
+fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
+    let parent_id = ChatId::from("parent-chat");
+
+    // 1. Fork point on TurnStatus places ForkBoundary after TurnFooter(1) and before new turns.
+    let items_with_status = vec![
+        user_item("u1", 1, "Inherited prompt", 1_000),
+        assistant_item("a1", 1, "Inherited reply", false, 2_000),
+        turn_status_item("s1", 1, TurnOutcome::Completed, 3_000),
+        user_item("u2", 2, "Follow-up in fork", 4_000),
+        assistant_item("a2", 2, "Fork reply", false, 5_000),
+        turn_status_item("s2", 2, TurnOutcome::Completed, 6_000),
+    ];
+
+    let fork_info = ForkBannerInfo {
+        parent_chat_id: parent_id.clone(),
+        parent_title: Some(SharedString::from("Parent Chat")),
+        parent_available: true,
+        forked_from_turn: Some(1),
+        forked_from_item_id: Some(TranscriptItemId::from("s1")),
+    };
+
+    let mut grouper = TranscriptGrouper::new();
+
+    grouper.reconcile_with_context(&items_with_status, &[], None, &[], false, Some(&fork_info));
+
+    let rows = grouper.rows();
+
+    assert!(matches!(rows[0].as_ref(), PreparedRow::ForkBanner(_)));
+
+    let footer_1_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
+        .expect("turn 1 footer");
+
+    let boundary_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
+        .expect("fork boundary");
+
+    let user_2_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
+        .expect("turn 2 user");
+
+    assert_eq!(boundary_idx, footer_1_idx + 1);
+    assert_eq!(user_2_idx, boundary_idx + 1);
+
+    // 2. Optimistic pending user message sits below ForkBoundary when fork has only inherited turns.
+    let inherited_only = vec![
+        user_item("u1", 1, "Inherited prompt", 1_000),
+        assistant_item("a1", 1, "Inherited reply", false, 2_000),
+    ];
+
+    let pending_user = UserMessageItem {
+        id: TranscriptItemId::from("pending-1"),
+        turn: 2,
+        text: "Optimistic prompt".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 4_000,
+    };
+
+    let fork_on_assistant = ForkBannerInfo {
+        parent_chat_id: parent_id.clone(),
+        parent_title: Some(SharedString::from("Parent Chat")),
+        parent_available: true,
+        forked_from_turn: Some(1),
+        forked_from_item_id: Some(TranscriptItemId::from("a1")),
+    };
+
+    grouper.reconcile_with_context(
+        &inherited_only,
+        &[pending_user],
+        None,
+        &[],
+        false,
+        Some(&fork_on_assistant),
+    );
+
+    let rows = grouper.rows();
+
+    let footer_1_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
+        .expect("turn 1 footer");
+
+    let boundary_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
+        .expect("fork boundary");
+
+    let pending_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
+        .expect("pending user");
+
+    assert_eq!(boundary_idx, footer_1_idx + 1);
+    assert_eq!(pending_idx, boundary_idx + 1);
+
+    // 3. Fork item inside a WorkGroup still places ForkBoundary after that group's turn footer.
+    let work_group_items = vec![
+        user_item("u1", 1, "Run check", 1_000),
+        tool_item(
+            "t1",
+            1,
+            ToolCallKind::Execute,
+            ToolCallStatus::Completed,
+            "cargo test",
+            None,
+            2_000,
+        ),
+        user_item("u2", 2, "Next step", 3_000),
+    ];
+
+    let fork_on_tool = ForkBannerInfo {
+        parent_chat_id: parent_id.clone(),
+        parent_title: Some(SharedString::from("Parent Chat")),
+        parent_available: true,
+        forked_from_turn: Some(1),
+        forked_from_item_id: Some(TranscriptItemId::from("t1")),
+    };
+
+    grouper.reconcile_with_context(
+        &work_group_items,
+        &[],
+        None,
+        &[],
+        false,
+        Some(&fork_on_tool),
+    );
+
+    let rows = grouper.rows();
+
+    let work_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::WorkGroup(w) if w.turn == 1))
+        .expect("turn 1 work group");
+
+    let boundary_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
+        .expect("fork boundary after work group");
+
+    let user_2_idx = rows
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
+        .expect("turn 2 user");
+
+    assert!(boundary_idx > work_idx);
+    assert!(boundary_idx < user_2_idx);
+
+    // 4. Missing boundary item omits ForkBoundary while keeping ForkBanner at index 0.
+    let fork_unloaded = ForkBannerInfo {
+        parent_chat_id: parent_id,
+        parent_title: Some(SharedString::from("Parent Chat")),
+        parent_available: true,
+        forked_from_turn: Some(1),
+        forked_from_item_id: Some(TranscriptItemId::from("unloaded-item")),
+    };
+
+    grouper.reconcile_with_context(&inherited_only, &[], None, &[], false, Some(&fork_unloaded));
+
+    assert!(matches!(
+        grouper.rows()[0].as_ref(),
+        PreparedRow::ForkBanner(_)
+    ));
+    assert!(
+        !grouper
+            .rows()
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
+    );
+
+    // 5. Empty forked chat keeps grouper empty so ChatView renders empty state with top banner.
+    grouper.reconcile_with_context(&[], &[], None, &[], false, Some(&fork_unloaded));
+
+    assert!(grouper.is_empty());
+}
+
+#[gpui::test]
+fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppContext) {
+    use nmt_ui::init as init_ui;
+
+    cx.update(|cx| {
+        init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let parent_id = ChatId::from("parent-origin");
+    let chat_id = ChatId::from("fork-child");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "Workspace",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let opened_parent: Arc<Mutex<Option<ChatId>>> = Arc::new(Mutex::new(None));
+    let opened_for_sub = Arc::clone(&opened_parent);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::OpenParentChat(id) = event {
+                *opened_for_sub.lock() = Some(id.clone());
+            }
+        })
+        .detach();
+    });
+
+    // Empty forked chat still renders the banner and Open parent button.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_fork_info(
+            Some(ForkBannerInfo {
+                parent_chat_id: parent_id.clone(),
+                parent_title: Some(SharedString::from("Origin Thread")),
+                parent_available: true,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+            }),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
+
+    let open_btn = visual_cx
+        .debug_bounds("fork-open-parent-btn")
+        .expect("empty fork open parent button");
+
+    visual_cx.simulate_click(open_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(*opened_parent.lock(), Some(parent_id.clone()));
+
+    // Populated forked chat renders banner, boundary divider, and reacts when parent is deleted.
+    *opened_parent.lock() = None;
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_fork_info(
+            Some(ForkBannerInfo {
+                parent_chat_id: parent_id.clone(),
+                parent_title: Some(SharedString::from("Origin Thread")),
+                parent_available: true,
+                forked_from_turn: Some(1),
+                forked_from_item_id: Some(TranscriptItemId::from("s1")),
+            }),
+            cx,
+        );
+
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                items: vec![
+                    user_item("u1", 1, "Inherited question", 1_000),
+                    assistant_item("a1", 1, "Inherited answer", false, 2_000),
+                    turn_status_item("s1", 1, TurnOutcome::Completed, 3_000),
+                ],
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
+    assert!(visual_cx.debug_bounds("fork-boundary-divider").is_some());
+
+    let open_btn = visual_cx
+        .debug_bounds("fork-open-parent-btn")
+        .expect("populated fork open parent button");
+
+    visual_cx.simulate_click(open_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(*opened_parent.lock(), Some(parent_id.clone()));
+
+    // Deleted parent hides Open parent button while preserving the banner.
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_fork_info(
+            Some(ForkBannerInfo {
+                parent_chat_id: parent_id.clone(),
+                parent_title: None,
+                parent_available: false,
+                forked_from_turn: Some(1),
+                forked_from_item_id: Some(TranscriptItemId::from("s1")),
+            }),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
+    assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
 }

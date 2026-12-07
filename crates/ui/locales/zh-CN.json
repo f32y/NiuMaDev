@@ -105,7 +105,12 @@
     "quoted_to_input": "已引用到输入框",
     "added_reference": "已添加引用 @%{path}",
     "reference_exists": "已在引用列表中",
-    "reference_not_found": "工作区中未找到该文件"
+    "reference_not_found": "工作区中未找到该文件",
+    "branched_from_prefix": "分支自 ",
+    "branched_from_turn": "（第 %{turn} 轮）",
+    "branched_from_deleted_parent": "已删除的会话",
+    "open_parent": "打开父会话",
+    "branched_here": "在此分叉"
   },
   "composer": {
     "placeholder_enter": "输入消息...（Enter 发送，Shift+Enter 换行）",

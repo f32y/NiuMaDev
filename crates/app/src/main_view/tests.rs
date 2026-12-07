@@ -5906,6 +5906,12 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         .expect("forked chat summary");
 
     assert_eq!(forked_summary.title, "Architecture Plan (Fork #1)");
+    assert_eq!(
+        forked_summary.parent_chat_id,
+        Some(source_chat.chat_id.clone())
+    );
+    assert_eq!(forked_summary.forked_from_turn, Some(1));
+    assert!(forked_summary.forked_from_item_id.is_some());
 
     let forked_view = view.read_with(visual_cx, |v, cx| {
         v.workspace_view()
@@ -5920,6 +5926,23 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
         }),
         "forked chat view must only hydrate turns 1..=1"
     );
+
+    assert!(
+        forked_view.read_with(visual_cx, |pane, _| {
+            matches!(
+                pane.rows().first().map(AsRef::as_ref),
+                Some(PreparedRow::ForkBanner(_))
+            ) && matches!(
+                pane.rows().last().map(AsRef::as_ref),
+                Some(PreparedRow::ForkBoundary(_))
+            )
+        }),
+        "forked chat must show fork context banner at top and boundary divider after inherited turn 1"
+    );
+
+    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
+    assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_some());
+    assert!(visual_cx.debug_bounds("fork-boundary-divider").is_some());
 
     // Submit a prompt in the forked chat and verify handoff context reaches the provider.
     captured.lock().clear();
@@ -5961,6 +5984,82 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
             .contains("Second turn deep dive excluded")
     );
     assert!(submissions[0].text.ends_with("Try Option B instead"));
+
+    // Wait for the follow-up turn to settle and verify ForkBoundary remains between turn 1 and turn 2.
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        let footer_count = forked_view.read_with(visual_cx, |pane, _| {
+            pane.rows()
+                .iter()
+                .filter(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                .count()
+        });
+
+        if footer_count >= 2 {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    visual_cx.run_until_parked();
+
+    forked_view.read_with(visual_cx, |pane, _| {
+        let rows = pane.rows();
+
+        let footer_1_idx = rows
+            .iter()
+            .position(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(f) if f.turn == 1))
+            .expect("inherited turn 1 footer");
+
+        let boundary_idx = rows
+            .iter()
+            .position(|row| matches!(row.as_ref(), PreparedRow::ForkBoundary(_)))
+            .expect("fork boundary divider");
+
+        let user_2_idx = rows
+            .iter()
+            .position(|row| matches!(row.as_ref(), PreparedRow::UserMessage(u) if u.turn == 2))
+            .expect("new turn 2 user message");
+
+        assert_eq!(boundary_idx, footer_1_idx + 1);
+        assert_eq!(user_2_idx, boundary_idx + 1);
+    });
+
+    // Clicking Open parent navigates back to the parent chat.
+    let open_parent_bounds = visual_cx
+        .debug_bounds("fork-open-parent-btn")
+        .expect("fork open parent button");
+
+    visual_cx.simulate_click(open_parent_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(source_chat.chat_id.clone())
+    );
+
+    // Return to the forked chat and delete the parent chat: banner stays visible without Open parent.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&forked_chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .delete_chat(&source_chat.chat_id, cx)
+            .expect("delete parent chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("fork-context-banner").is_some());
+    assert!(visual_cx.debug_bounds("fork-open-parent-btn").is_none());
 }
 
 #[gpui::test]

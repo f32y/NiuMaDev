@@ -11,10 +11,11 @@ pub use crate::diff_stats::{
 };
 pub use crate::diff_summary::format_exact_timestamp;
 pub use crate::grouper::{
-    AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, GrouperUpdate, NoticeRow,
-    PendingStatusInput, PendingStatusRow, PlanCardRow, PreparedRow, QuestionAnswerRow,
-    SemanticWorkGroup, SubagentEntry, SubagentGroupRow, TranscriptGrouper, TurnFooterRow,
-    TurnInterruptedRow, UserRow, WorkGroupRow, WorkPreviewLine, WorkStep, format_elapsed_duration,
+    AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, ForkBannerInfo, ForkBannerRow,
+    ForkBoundaryRow, GrouperUpdate, NoticeRow, PendingStatusInput, PendingStatusRow, PlanCardRow,
+    PreparedRow, QuestionAnswerRow, SemanticWorkGroup, SubagentEntry, SubagentGroupRow,
+    TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow, WorkGroupRow, WorkPreviewLine,
+    WorkStep, format_elapsed_duration,
 };
 pub use crate::highlight::{
     CURATED_CODE_THEMES, HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES,

@@ -105,7 +105,12 @@
     "quoted_to_input": "Quoted to input",
     "added_reference": "Added @%{path}",
     "reference_exists": "Already in references",
-    "reference_not_found": "File not found in workspace"
+    "reference_not_found": "File not found in workspace",
+    "branched_from_prefix": "Branched from ",
+    "branched_from_turn": " (turn %{turn})",
+    "branched_from_deleted_parent": "a deleted chat",
+    "open_parent": "Open parent",
+    "branched_here": "Branched here"
   },
   "composer": {
     "placeholder_enter": "Ask anything... (Enter to send, Shift+Enter for new line)",

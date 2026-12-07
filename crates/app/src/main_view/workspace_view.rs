@@ -15,7 +15,7 @@ use gpui::{
     Task, WeakEntity, Window, div, px,
 };
 use nmt_chat_ui::{
-    ChatView, ChatViewEvent, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
+    ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
     flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
 };
 use nmt_protocol::chat::{BlobRef, ChatPatch, ChatPhase, FileReference, ViewSlots};
@@ -367,9 +367,11 @@ impl WorkspaceView {
 
         if let Some(entry) = self.cached_views.get(&chat_id) {
             let pane = entry.pane.clone();
+            let fork_info = self.resolve_fork_banner_info(&chat);
 
             pane.update(cx, |pane, cx| {
                 pane.set_chat_width(chat_width, cx);
+                pane.set_fork_info(fork_info, cx);
             });
 
             let (composer_state, metrics, minimap_state) = {
@@ -570,10 +572,27 @@ impl WorkspaceView {
         }
     }
 
+    fn resolve_fork_banner_info(&self, chat: &ChatSummary) -> Option<ForkBannerInfo> {
+        let parent_chat_id = chat.parent_chat_id.clone()?;
+
+        Some(ForkBannerInfo {
+            parent_chat_id,
+            parent_title: self
+                .last_slice
+                .parent_chat_title
+                .clone()
+                .map(SharedString::from),
+            parent_available: self.last_slice.parent_chat_available,
+            forked_from_turn: chat.forked_from_turn,
+            forked_from_item_id: chat.forked_from_item_id.clone(),
+        })
+    }
+
     fn attach_chat_entry(&mut self, chat: &ChatSummary, cx: &mut Context<Self>) {
         let chat_id = chat.chat_id.clone();
         let bridge = self.store.read(cx).bridge().clone();
         let chat_width = self.last_slice.chat_width;
+        let fork_info = self.resolve_fork_banner_info(chat);
 
         let workspace_name = self
             .last_slice
@@ -599,6 +618,7 @@ impl WorkspaceView {
         let (pane, pane_sub) = if let Some(existing) = self.cached_views.remove(&chat_id) {
             existing.pane.update(cx, |pane, cx| {
                 pane.set_workspace_root(workspace_root.clone());
+                pane.set_fork_info(fork_info.clone(), cx);
                 pane.set_render_window(Some(window_handle));
                 pane.set_display_refresh_interval(display_refresh_interval);
                 pane.set_frame_rate_limit(frame_rate_limit, cx);
@@ -613,6 +633,7 @@ impl WorkspaceView {
                 let mut view = ChatView::new(chat_id.clone(), workspace_name, chat_width, cx);
 
                 view.set_workspace_root(workspace_root.clone());
+                view.set_fork_info(fork_info.clone(), cx);
                 view.set_image_loader(image_loader);
                 view.set_render_window(Some(window_handle));
                 view.set_display_refresh_interval(display_refresh_interval);
@@ -943,6 +964,13 @@ impl WorkspaceView {
 
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.open_mermaid_lightbox(request, cx);
+                });
+            }
+            ChatViewEvent::OpenParentChat(parent_chat_id) => {
+                let parent_chat_id = parent_chat_id.clone();
+
+                self.store.update(cx, |store, cx| {
+                    store.select_chat(&parent_chat_id, cx);
                 });
             }
             ChatViewEvent::ForkTurn {

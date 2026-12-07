@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, Context, SharedString, TextRenderingMode, WindowAppearance};
 use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{ChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::id::{ChatId, McpServerId, ProviderId, ThemeId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
@@ -65,6 +65,9 @@ pub struct ChatSummary {
     pub last_mode_id: Option<String>,
     pub last_model_id: Option<String>,
     pub last_thought_level: Option<String>,
+    pub parent_chat_id: Option<ChatId>,
+    pub forked_from_turn: Option<u32>,
+    pub forked_from_item_id: Option<TranscriptItemId>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -83,6 +86,9 @@ impl From<ChatRecord> for ChatSummary {
             last_mode_id: record.last_mode_id,
             last_model_id: record.last_model_id,
             last_thought_level: record.last_thought_level,
+            parent_chat_id: record.parent_chat_id,
+            forked_from_turn: record.forked_from_turn,
+            forked_from_item_id: record.forked_from_item_id,
             created_at_ms: record.created_at_ms,
             updated_at_ms: record.updated_at_ms,
         }
@@ -289,6 +295,8 @@ pub struct ActiveContentSlice {
     pub active_surface: ActiveSurface,
     pub active_workspace: Option<WorkspaceConfig>,
     pub active_chat: Option<ChatSummary>,
+    pub parent_chat_title: Option<String>,
+    pub parent_chat_available: bool,
     pub provider_name: Option<String>,
     pub providers_revision: u64,
     pub chat_width: ChatWidthPreference,
@@ -661,6 +669,14 @@ impl AppStore {
     pub fn active_content_slice(&self) -> ActiveContentSlice {
         let active_chat = self.active_chat().cloned();
 
+        let parent_chat = active_chat
+            .as_ref()
+            .and_then(|chat| chat.parent_chat_id.as_ref())
+            .and_then(|parent_id| self.chats.iter().find(|chat| &chat.chat_id == parent_id));
+
+        let parent_chat_available = parent_chat.is_some();
+        let parent_chat_title = parent_chat.map(|chat| chat.title.clone());
+
         let provider_name = active_chat
             .as_ref()
             .and_then(|chat| self.provider_by_id(&chat.provider_id))
@@ -670,6 +686,8 @@ impl AppStore {
             active_surface: self.active_surface,
             active_workspace: self.active_workspace().cloned(),
             active_chat,
+            parent_chat_title,
+            parent_chat_available,
             provider_name,
             providers_revision: self.providers_revision,
             chat_width: self.preferences.chat_width,

@@ -32,8 +32,8 @@ use nmt_ui::{
 
 use crate::diff_summary::{TurnFooterRenderContext, render_turn_footer};
 use crate::grouper::{
-    BackgroundTaskGroupRow, GrouperUpdate, NoticeRow, PendingStatusInput, PreparedRow,
-    QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
+    BackgroundTaskGroupRow, ForkBannerInfo, GrouperUpdate, NoticeRow, PendingStatusInput,
+    PreparedRow, QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
     format_elapsed_duration,
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
@@ -77,6 +77,7 @@ pub enum ChatViewEvent {
     RevealFile(SharedString),
     OpenImageLightbox(ImageLightboxRequest),
     OpenMermaidLightbox(MermaidLightboxRequest),
+    OpenParentChat(ChatId),
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -223,6 +224,7 @@ pub struct ChatView {
     next_optimistic_seq: u64,
     cursor: ViewCursor,
     slots: ViewSlots,
+    fork_info: Option<ForkBannerInfo>,
     chat_width: ChatWidthPreference,
     expanded_work_groups: AnimatedDisclosureSet,
     semantic_groups: AnimatedDisclosureSet,
@@ -367,6 +369,7 @@ impl ChatView {
             next_optimistic_seq: 0,
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
+            fork_info: None,
             chat_width,
             expanded_work_groups: AnimatedDisclosureSet::new(),
             semantic_groups: AnimatedDisclosureSet::new(),
@@ -701,6 +704,21 @@ impl ChatView {
 
     pub fn set_workspace_root(&mut self, root: Option<SharedString>) {
         self.workspace_root = root;
+    }
+
+    pub fn set_fork_info(&mut self, fork_info: Option<ForkBannerInfo>, cx: &mut Context<Self>) {
+        if self.fork_info == fork_info {
+            return;
+        }
+
+        self.fork_info = fork_info;
+
+        let update = self.reconcile_rows();
+
+        self.apply_list_update(update, false);
+        self.rebuild_minimap_turns(cx);
+
+        cx.notify();
     }
 
     pub fn selection(&self) -> Option<&TranscriptSelection> {
@@ -1599,12 +1617,13 @@ impl ChatView {
 
         let pending_status = self.active_pending_status();
 
-        self.grouper.reconcile_with_pending(
+        self.grouper.reconcile_with_context(
             &self.items,
             &self.pending_user_messages,
             pending_status.as_ref(),
             &self.slots.plan,
             self.is_turn_active(),
+            self.fork_info.as_ref(),
         )
     }
 
@@ -2614,6 +2633,8 @@ impl ChatView {
         };
 
         let content = match row.as_ref() {
+            PreparedRow::ForkBanner(banner) => render_fork_banner(&banner.info, entity.clone(), cx),
+            PreparedRow::ForkBoundary(_) => render_fork_boundary(cx),
             PreparedRow::UserMessage(user) => {
                 let entity_hover = entity.clone();
                 let entity_copy = entity.clone();
@@ -3073,23 +3094,36 @@ impl Render for ChatView {
         let entity = cx.entity();
 
         if self.grouper.is_empty() && !self.loading_older_history {
-            return div()
-                .relative()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .px(px(24.0))
+            let mut empty = div().relative().flex().flex_col().size_full().px(px(24.0));
+
+            if let Some(fork_info) = &self.fork_info {
+                let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
+
+                match self.chat_width {
+                    ChatWidthPreference::Comfortable => {
+                        banner_col = banner_col.max_w(px(CHAT_WIDTH_COMFORTABLE_PX as f32));
+                    }
+                    ChatWidthPreference::Wide => {
+                        banner_col = banner_col.max_w(px(CHAT_WIDTH_WIDE_PX as f32));
+                    }
+                    ChatWidthPreference::Full => {}
+                }
+
+                empty = empty.child(banner_col.child(render_fork_banner(fork_info, entity, cx)));
+            }
+
+            return empty
                 .child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(theme.fg_muted)
-                        .child(tr!(
-                            cx,
-                            "chat.empty_prompt_hint",
-                            workspace = self.workspace_name.as_ref()
-                        )),
+                    div().flex_1().flex().items_center().justify_center().child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(
+                                cx,
+                                "chat.empty_prompt_hint",
+                                workspace = self.workspace_name.as_ref()
+                            )),
+                    ),
                 )
                 .into_any_element();
         }
@@ -3876,6 +3910,167 @@ fn render_background_task_group_row(group: &BackgroundTaskGroupRow, cx: &App) ->
     col.into_any_element()
 }
 
+fn render_fork_banner(info: &ForkBannerInfo, entity: Entity<ChatView>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+
+    let parent_label = if info.parent_available {
+        info.parent_title
+            .as_ref()
+            .filter(|title| !title.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| tr!(cx, "chat.default_title"))
+    } else {
+        tr!(cx, "chat.branched_from_deleted_parent")
+    };
+
+    let mut summary_text = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .flex_1()
+        .text_size(px(12.0))
+        .line_height(px(18.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(theme.fg_muted)
+                .child(tr!(cx, "chat.branched_from_prefix")),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if info.parent_available {
+                    theme.fg_primary
+                } else {
+                    theme.fg_muted
+                })
+                .child(parent_label),
+        );
+
+    if let Some(turn) = info.forked_from_turn {
+        summary_text =
+            summary_text.child(div().flex_shrink_0().text_color(theme.fg_muted).child(tr!(
+                cx,
+                "chat.branched_from_turn",
+                turn = turn
+            )));
+    }
+
+    let summary = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w_0()
+        .flex_1()
+        .child(
+            Icon::new(IconName::GitFork)
+                .size(px(13.5))
+                .color(theme.accent),
+        )
+        .child(summary_text);
+
+    let mut banner = div()
+        .debug_selector(|| "fork-context-banner".to_owned())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .w_full()
+        .mb(px(10.0))
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_control.opacity(0.65))
+        .child(summary);
+
+    if info.parent_available {
+        let parent_id = info.parent_chat_id.clone();
+
+        banner = banner.child(
+            div()
+                .id("fork-open-parent-btn")
+                .debug_selector(|| "fork-open-parent-btn".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .flex_shrink_0()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.accent)
+                .hover(|style| style.bg(theme.accent_soft))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_event, _window, cx| {
+                    cx.stop_propagation();
+
+                    let target = parent_id.clone();
+
+                    entity.update(cx, |_this, cx| {
+                        cx.emit(ChatViewEvent::OpenParentChat(target));
+                    });
+                })
+                .child(
+                    Icon::new(IconName::ArrowLeft)
+                        .size(px(12.0))
+                        .color(theme.accent),
+                )
+                .child(tr!(cx, "chat.open_parent")),
+        );
+    }
+
+    banner.into_any_element()
+}
+
+fn render_fork_boundary(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+
+    div()
+        .debug_selector(|| "fork-boundary-divider".to_owned())
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .w_full()
+        .my(px(12.0))
+        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .flex_shrink_0()
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .text_size(px(11.0))
+                .line_height(px(15.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .child(
+                    Icon::new(IconName::GitFork)
+                        .size(px(11.5))
+                        .color(theme.accent),
+                )
+                .child(tr!(cx, "chat.branched_here")),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
+        .into_any_element()
+}
+
 fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement {
     let theme = cx.theme();
 
@@ -3911,7 +4106,9 @@ fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
         match row.as_ref() {
             PreparedRow::TurnFooter(_) | PreparedRow::UserMessage(_) => return Some(idx),
             PreparedRow::AssistantMarkdown(_) | PreparedRow::WorkGroup(_) => return None,
-            PreparedRow::PlanCard(_)
+            PreparedRow::ForkBanner(_)
+            | PreparedRow::ForkBoundary(_)
+            | PreparedRow::PlanCard(_)
             | PreparedRow::TurnInterrupted(_)
             | PreparedRow::Notice(_)
             | PreparedRow::QuestionAnswer(_)

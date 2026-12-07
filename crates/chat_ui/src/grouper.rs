@@ -13,7 +13,7 @@ use nmt_protocol::chat::{
     QuestionAnswerReceiptEntry, SubagentItem, SubagentStatus, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
 };
-use nmt_protocol::id::TranscriptItemId;
+use nmt_protocol::id::{ChatId, TranscriptItemId};
 
 use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,
@@ -199,8 +199,31 @@ pub struct PendingStatusRow {
     pub waiting_input: bool,
 }
 
+/// Provenance metadata rendered at the top of a forked conversation and at its branch boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForkBannerInfo {
+    pub parent_chat_id: ChatId,
+    pub parent_title: Option<SharedString>,
+    pub parent_available: bool,
+    pub forked_from_turn: Option<u32>,
+    pub forked_from_item_id: Option<TranscriptItemId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForkBannerRow {
+    pub key: SharedString,
+    pub info: ForkBannerInfo,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForkBoundaryRow {
+    pub key: SharedString,
+}
+
 #[derive(Clone, Debug)]
 pub enum PreparedRow {
+    ForkBanner(ForkBannerRow),
+    ForkBoundary(ForkBoundaryRow),
     UserMessage(UserRow),
     PlanCard(PlanCardRow),
     AssistantMarkdown(AssistantRow),
@@ -217,6 +240,8 @@ pub enum PreparedRow {
 impl PreparedRow {
     pub fn key(&self) -> &SharedString {
         match self {
+            Self::ForkBanner(row) => &row.key,
+            Self::ForkBoundary(row) => &row.key,
             Self::UserMessage(row) => &row.key,
             Self::PlanCard(row) => &row.key,
             Self::AssistantMarkdown(row) => &row.key,
@@ -308,6 +333,25 @@ impl TranscriptGrouper {
         plan: &[PlanStep],
         turn_active: bool,
     ) -> GrouperUpdate {
+        self.reconcile_with_context(
+            items,
+            pending_users,
+            pending_status,
+            plan,
+            turn_active,
+            None,
+        )
+    }
+
+    pub fn reconcile_with_context(
+        &mut self,
+        items: &[TranscriptItem],
+        pending_users: &[UserMessageItem],
+        pending_status: Option<&PendingStatusInput>,
+        plan: &[PlanStep],
+        turn_active: bool,
+        fork_info: Option<&ForkBannerInfo>,
+    ) -> GrouperUpdate {
         let mut prev_by_key: HashMap<SharedString, (u64, Arc<PreparedRow>)> =
             HashMap::with_capacity(self.cached.len());
 
@@ -343,7 +387,25 @@ impl TranscriptGrouper {
             .find(|step| step.status == PlanStepStatus::InProgress)
             .map(|step| step.content.as_str());
 
-        let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len());
+        let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len() + 2);
+
+        if let Some(info) = fork_info
+            && (!items.is_empty() || !pending_users.is_empty())
+        {
+            next_cached.push(build_or_reuse_fork_banner(info, &prev_by_key));
+        }
+
+        let target_fork_item = fork_info.and_then(|info| info.forked_from_item_id.as_ref());
+
+        let target_fork_turn = if target_fork_item.is_none() {
+            fork_info.and_then(|info| info.forked_from_turn)
+        } else {
+            None
+        };
+
+        let mut fork_boundary_pos: Option<usize> = None;
+        let mut fork_boundary_turn: Option<u32> = None;
+        let mut fork_item_was_last_in_turn = false;
         let mut index = 0usize;
         let mut current_turn: Option<u32> = None;
         let mut turn_copy_parts: Vec<String> = Vec::new();
@@ -450,6 +512,10 @@ impl TranscriptGrouper {
                         None,
                         None,
                     );
+
+                    if fork_boundary_turn == Some(prev_turn) && fork_item_was_last_in_turn {
+                        fork_boundary_pos = Some(next_cached.len());
+                    }
                 } else {
                     turn_copy_parts.clear();
                     turn_diffs.clear();
@@ -463,6 +529,9 @@ impl TranscriptGrouper {
 
             current_turn = Some(item_turn);
             turn_last_ts = turn_last_ts.max(item.created_at_ms());
+
+            let item_start = index;
+            let is_turn_status = matches!(item, TranscriptItem::TurnStatus(_));
 
             match item {
                 TranscriptItem::UserMessage(user) => {
@@ -682,6 +751,32 @@ impl TranscriptGrouper {
                     index += 1;
                 }
             }
+
+            let processed = &items[item_start..index];
+
+            if !is_turn_status
+                && fork_boundary_turn == Some(item_turn)
+                && fork_item_was_last_in_turn
+            {
+                fork_item_was_last_in_turn = false;
+            }
+
+            if let Some(target_id) = target_fork_item {
+                if processed.iter().any(|entry| entry.id() == target_id) {
+                    fork_boundary_pos = Some(next_cached.len());
+                    fork_boundary_turn = Some(item_turn);
+                    fork_item_was_last_in_turn = true;
+                }
+            } else if target_fork_turn == Some(item_turn) {
+                fork_boundary_pos = Some(next_cached.len());
+                fork_boundary_turn = Some(item_turn);
+                fork_item_was_last_in_turn = true;
+            }
+
+            if is_turn_status && fork_boundary_turn == Some(item_turn) && fork_item_was_last_in_turn
+            {
+                fork_boundary_pos = Some(next_cached.len());
+            }
         }
 
         if let Some(last_turn) = current_turn
@@ -700,6 +795,14 @@ impl TranscriptGrouper {
                 None,
                 None,
             );
+
+            if fork_boundary_turn == Some(last_turn) && fork_item_was_last_in_turn {
+                fork_boundary_pos = Some(next_cached.len());
+            }
+        }
+
+        if let Some(insert_pos) = fork_boundary_pos {
+            next_cached.insert(insert_pos, build_or_reuse_fork_boundary(&prev_by_key));
         }
 
         if active_stream_item_id.is_none() {
@@ -944,6 +1047,62 @@ fn diff_row_lists(old: &[Arc<PreparedRow>], new: &[Arc<PreparedRow>]) -> Grouper
             old_range,
             new_count,
         }
+    }
+}
+
+fn build_or_reuse_fork_banner(
+    info: &ForkBannerInfo,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from("fork-context-banner");
+
+    let mut hasher = DefaultHasher::new();
+
+    info.parent_chat_id.hash(&mut hasher);
+    info.parent_title.hash(&mut hasher);
+    info.parent_available.hash(&mut hasher);
+    info.forked_from_turn.hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        Arc::clone(prev_row)
+    } else {
+        Arc::new(PreparedRow::ForkBanner(ForkBannerRow {
+            key: key.clone(),
+            info: info.clone(),
+        }))
+    };
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn build_or_reuse_fork_boundary(
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from("fork-boundary-divider");
+    let fp = 1u64;
+
+    let row = if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        Arc::clone(prev_row)
+    } else {
+        Arc::new(PreparedRow::ForkBoundary(ForkBoundaryRow {
+            key: key.clone(),
+        }))
+    };
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
     }
 }
 
@@ -1232,7 +1391,9 @@ fn row_turn(row: &PreparedRow) -> Option<u32> {
         PreparedRow::WorkGroup(r) => Some(r.turn),
         PreparedRow::TurnInterrupted(r) => Some(r.turn),
         PreparedRow::TurnFooter(r) => Some(r.turn),
-        PreparedRow::Notice(_)
+        PreparedRow::ForkBanner(_)
+        | PreparedRow::ForkBoundary(_)
+        | PreparedRow::Notice(_)
         | PreparedRow::QuestionAnswer(_)
         | PreparedRow::SubagentGroup(_)
         | PreparedRow::BackgroundTaskGroup(_)

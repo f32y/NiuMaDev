@@ -1071,7 +1071,9 @@ fn collect_row_text_pieces(
                 }
             }
         }
-        PreparedRow::PlanCard(_)
+        PreparedRow::ForkBanner(_)
+        | PreparedRow::ForkBoundary(_)
+        | PreparedRow::PlanCard(_)
         | PreparedRow::TurnInterrupted(_)
         | PreparedRow::TurnFooter(_)
         | PreparedRow::SubagentGroup(_)

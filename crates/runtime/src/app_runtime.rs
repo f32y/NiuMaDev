@@ -1763,6 +1763,18 @@ impl AppRuntime {
         let fork_result = {
             let db = self.db.lock();
 
+            if max_seq_i64 >= 0
+                && let Ok(boundary_page) = db.get_transcript_page(
+                    &request.source_chat_id,
+                    (max_seq_i64 as usize).saturating_add(1),
+                    1,
+                )
+                && let Some(last_item) = boundary_page.items.last()
+            {
+                fork_record.forked_from_turn = Some(last_item.turn());
+                fork_record.forked_from_item_id = Some(last_item.id().clone());
+            }
+
             db.fork_chat_record(&fork_record, &request.source_chat_id, max_seq_i64)
                 .and_then(|_| db.get_transcript_tail(&new_chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS))
         };
