@@ -22,6 +22,7 @@ chrono.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui_tokio.workspace = true
+image.workspace = true
 mimalloc.workspace = true
 nmt_chat_ui.workspace = true
 nmt_profiling.workspace = true
@@ -40,7 +41,6 @@ uuid.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 hex.workspace = true
-image.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 zip.workspace = true

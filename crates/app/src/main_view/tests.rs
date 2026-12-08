@@ -1,17 +1,19 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext, Bounds, DisplayId, EntityInputHandler, Focusable, Keystroke, Modifiers,
+    AppContext, Bounds, ClipboardEntry, ClipboardItem, ClipboardString, DisplayId,
+    EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode,
     VisualTestContext, WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
 };
 use gpui_tokio::Tokio;
+use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
 use nmt_chat_ui::{
     MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
 };
@@ -57,7 +59,7 @@ use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::ChatRecord;
 use nmt_ui::{
-    ActiveLocale, ActiveTheme, CollapsibleMotion, OverlayMotion, ThemeContrast,
+    ActiveLocale, ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
 use nmt_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
@@ -18784,5 +18786,274 @@ async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_opt
         })
         .await,
         "composer must stay on saved accept-edits + low after resume warm-up"
+    );
+}
+
+fn make_solid_image_bytes(
+    width: u32,
+    height: u32,
+    rgba: [u8; 4],
+    format: RasterImageFormat,
+) -> Vec<u8> {
+    let img = ImageBuffer::from_pixel(width, height, Rgba(rgba));
+
+    let mut bytes = Vec::new();
+
+    img.write_to(&mut Cursor::new(&mut bytes), format)
+        .expect("encode test image");
+
+    bytes
+}
+
+#[gpui::test]
+async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &mut TestAppContext) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    let png_a = project_dir.path().join("shot.png");
+    let bmp_file = project_dir.path().join("capture.bmp");
+    let svg_file = project_dir.path().join("diagram.svg");
+    let rust_file = project_dir.path().join("notes.rs");
+    let sub_dir = project_dir.path().join("docs_dir");
+
+    fs::write(
+        &png_a,
+        make_solid_image_bytes(4, 4, [10, 20, 30, 255], RasterImageFormat::Png),
+    )
+    .unwrap();
+
+    fs::write(
+        &bmp_file,
+        make_solid_image_bytes(4, 4, [40, 50, 60, 255], RasterImageFormat::Bmp),
+    )
+    .unwrap();
+
+    fs::write(
+        &svg_file,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+    )
+    .unwrap();
+
+    fs::write(&rust_file, "fn main() {}\n").unwrap();
+    fs::create_dir(&sub_dir).unwrap();
+
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("Paste Repo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let _chat_id = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Clipboard Paste Test".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let errors: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let errors_clone = Arc::clone(&errors);
+
+    let _sub = visual_cx.update(|_window, cx| {
+        cx.subscribe(&composer, move |_composer, event, _cx| {
+            if let ComposerEvent::AttachmentError { title, .. } = event {
+                errors_clone.lock().push(title.to_string());
+            }
+        })
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        window.focus(&composer.input_focus_handle(cx), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // 1. Pasting raw BMP screenshot bytes (Windows CF_DIB fallback) transcodes to PNG without error.
+    let clipboard_bmp = make_solid_image_bytes(6, 6, [200, 100, 50, 255], RasterImageFormat::Bmp);
+
+    visual_cx.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::String(ClipboardString::new("https://example.com/shot".to_string())),
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, clipboard_bmp)),
+        ],
+    });
+
+    visual_cx.dispatch_action(EditPaste);
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            composer.read_with(vcx, |c, _| c.attachments_len()) == 1
+        })
+        .await,
+        "BMP clipboard image must transcode and attach"
+    );
+    assert!(errors.lock().is_empty(), "BMP paste must not emit errors");
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+    assert!(visual_cx.debug_bounds("composer-att-thumb:0").is_some());
+
+    // 2. Multi-entry clipboard (ExternalPaths + preview Image + String, like PixPin or Finder)
+    //    must attach ExternalPaths exclusively without duplicating the preview or pasting text.
+    let preview_bmp = make_solid_image_bytes(3, 3, [90, 80, 70, 255], RasterImageFormat::Bmp);
+
+    visual_cx.write_to_clipboard(ClipboardItem {
+        entries: vec![
+            ClipboardEntry::String(ClipboardString::new("shot.png".to_string())),
+            ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, preview_bmp)),
+            ClipboardEntry::ExternalPaths(ExternalPaths(
+                vec![
+                    png_a.clone(),
+                    bmp_file.clone(),
+                    svg_file.clone(),
+                    rust_file.clone(),
+                    sub_dir.clone(),
+                ]
+                .into(),
+            )),
+        ],
+    });
+
+    visual_cx.dispatch_action(EditPaste);
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            composer.read_with(vcx, |c, _| c.attachments_len()) == 3
+                && composer.read_with(vcx, |c, _| c.references().len()) == 3
+        })
+        .await,
+        "ExternalPaths paste must attach raster images and file/dir references without duplicating preview"
+    );
+    assert!(errors.lock().is_empty(), "mixed file paste must not error");
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+    assert!(visual_cx.debug_bounds("composer-ref-chip:0").is_some());
+
+    let refs = composer.read_with(visual_cx, |c, _| c.references().to_vec());
+
+    assert!(
+        refs.iter()
+            .any(|r| r.relative_path == "diagram.svg" && r.kind == FileReferenceKind::File)
+    );
+    assert!(
+        refs.iter()
+            .any(|r| r.relative_path == "notes.rs" && r.kind == FileReferenceKind::File)
+    );
+    assert!(
+        refs.iter()
+            .any(|r| r.relative_path == "docs_dir" && r.kind == FileReferenceKind::Directory)
+    );
+
+    // 3. Plain text paste still inserts into the textarea normally.
+    visual_cx.write_to_clipboard(ClipboardItem::new_string(
+        "inspect pasted files".to_string(),
+    ));
+
+    visual_cx.dispatch_action(EditPaste);
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "inspect pasted files"
+    );
+
+    // 4. Exceeding the 5-image limit reports once while still attaching non-image files in the batch.
+    let extra_file = project_dir.path().join("extra.rs");
+
+    fs::write(&extra_file, "pub fn extra() {}\n").unwrap();
+
+    let mut overflow_paths = Vec::new();
+
+    for i in 0..4u8 {
+        let p = project_dir.path().join(format!("extra_{i}.png"));
+
+        fs::write(
+            &p,
+            make_solid_image_bytes(4, 4, [i * 50, 15, 25, 255], RasterImageFormat::Png),
+        )
+        .unwrap();
+
+        overflow_paths.push(p);
+    }
+
+    overflow_paths.push(extra_file);
+
+    visual_cx.write_to_clipboard(ClipboardItem {
+        entries: vec![ClipboardEntry::ExternalPaths(ExternalPaths(
+            overflow_paths.into(),
+        ))],
+    });
+
+    visual_cx.dispatch_action(EditPaste);
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            composer.read_with(vcx, |c, _| c.attachments_len()) == 5
+                && composer.read_with(vcx, |c, _| c.references().len()) == 4
+        })
+        .await,
+        "batch paste must cap at 5 images and still attach trailing non-image files"
+    );
+    assert_eq!(
+        errors.lock().len(),
+        1,
+        "overflow batch must emit the 5-image limit error once"
+    );
+
+    // 5. Clearing the draft while async attachment work is in flight discards stale results.
+    let stale_img = project_dir.path().join("stale.png");
+    let stale_rs = project_dir.path().join("stale.rs");
+
+    fs::write(
+        &stale_img,
+        make_solid_image_bytes(4, 4, [11, 22, 33, 255], RasterImageFormat::Png),
+    )
+    .unwrap();
+
+    fs::write(&stale_rs, "pub fn stale() {}\n").unwrap();
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.clear_draft(window, cx);
+        composer.attach_paths_for_test(vec![stale_img, stale_rs], cx);
+        composer.clear_draft(window, cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.attachments_len()),
+        0,
+        "stale async image from cleared draft must not attach"
+    );
+    assert!(
+        composer.read_with(visual_cx, |c, _| c.references().is_empty()),
+        "stale async file ref from cleared draft must not attach"
     );
 }

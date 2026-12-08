@@ -3,6 +3,7 @@
 
 mod cache_expiry;
 mod client_commands;
+mod clipboard_media;
 mod completion_popup;
 mod composer_view;
 mod content_view;
