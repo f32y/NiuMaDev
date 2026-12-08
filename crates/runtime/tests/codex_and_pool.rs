@@ -12,7 +12,7 @@ use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
-    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions,
+    CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
 };
 use nmt_protocol::workspace::WorkspaceConfig;
 use nmt_runtime::active_chat::ActiveChat;
@@ -2910,6 +2910,191 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
     assert_eq!(
         state.thread_resume_params.lock()[0]["runtimeWorkspaceRoots"],
         expected_roots
+    );
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidates_on_save() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path().to_string_lossy().to_string();
+
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let connector = Arc::new(FakeCodexConnector {
+        state: Arc::clone(&state),
+    });
+
+    let pool = Arc::new(CodexProcessPool::new(connector));
+
+    let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
+        &pool,
+    )));
+
+    let db = Arc::new(Mutex::new(
+        SqliteDatabase::open(dir.path().join("runtime.db")).expect("open sqlite"),
+    ));
+
+    db.lock()
+        .upsert_workspace(
+            &WorkspaceConfig {
+                id: WorkspaceId::from("ws-sticky"),
+                name: "Sticky".to_string(),
+                root_path: root.clone(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: None,
+                default_model: None,
+                default_thought_level: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            None,
+        )
+        .expect("insert workspace");
+
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
+
+    let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+
+    config.coalesce_ms = 5;
+    config.client_factory = Some(factory);
+
+    let runtime = AppRuntime::start(config).await.expect("start runtime");
+
+    let mut provider = make_codex_provider("codex-sticky", "", true, Vec::new());
+
+    runtime
+        .save_provider(&provider)
+        .await
+        .expect("save initial provider");
+
+    let read_thought = |chat: &Arc<ActiveChat>| -> String {
+        chat.config_options()
+            .into_iter()
+            .find(|opt| opt.id == "thought_level")
+            .expect("thought_level option")
+            .current_value
+    };
+
+    // 1. Chat A: set xhigh on gpt-5.4-codex, switch to gpt-5.3-mini (high), switch back to gpt-5.4-codex.
+    let chat_a = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: WorkspaceId::from("ws-sticky"),
+            provider: provider.clone(),
+            cwd: root.clone(),
+            title: Some("Chat A".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat A");
+
+    assert_eq!(read_thought(&chat_a), "medium");
+
+    chat_a
+        .set_config_option("thought_level".to_string(), "xhigh".to_string())
+        .await
+        .expect("set xhigh on chat A");
+
+    assert_eq!(read_thought(&chat_a), "xhigh");
+
+    chat_a
+        .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
+        .await
+        .expect("switch chat A to mini");
+
+    assert_eq!(read_thought(&chat_a), "low");
+
+    chat_a
+        .set_config_option("thought_level".to_string(), "high".to_string())
+        .await
+        .expect("set high on mini in chat A");
+
+    assert_eq!(read_thought(&chat_a), "high");
+
+    // Switching back to gpt-5.4-codex in chat A restores session sticky "xhigh".
+    chat_a
+        .set_config_option("model".to_string(), "gpt-5.4-codex".to_string())
+        .await
+        .expect("switch chat A back to codex");
+
+    assert_eq!(read_thought(&chat_a), "xhigh");
+
+    // 2. Chat B: fresh session seeds gpt-5.4-codex -> medium locally, while switching to
+    // gpt-5.3-mini picks up cross-chat sticky "high" from Chat A.
+    let chat_b = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: WorkspaceId::from("ws-sticky"),
+            provider: provider.clone(),
+            cwd: root,
+            title: Some("Chat B".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat B");
+
+    assert_eq!(read_thought(&chat_b), "medium");
+
+    chat_b
+        .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
+        .await
+        .expect("switch chat B to mini");
+
+    assert_eq!(
+        read_thought(&chat_b),
+        "high",
+        "cross-chat sticky memory must restore manual choice for gpt-5.3-mini"
+    );
+
+    // Switching back to gpt-5.4-codex in Chat B restores Chat B's locally seeded "medium".
+    chat_b
+        .set_config_option("model".to_string(), "gpt-5.4-codex".to_string())
+        .await
+        .expect("switch chat B back to codex");
+
+    assert_eq!(
+        read_thought(&chat_b),
+        "medium",
+        "chat-local seeded entry must take precedence over cross-chat sticky memory"
+    );
+
+    // 3. Updating provider default_thought_level invalidates both runtime and session sticky memory.
+    provider.models = Some(ProviderModelSettings {
+        default_thought_level: Some("low".to_string()),
+        ..ProviderModelSettings::default()
+    });
+
+    runtime
+        .save_provider(&provider)
+        .await
+        .expect("save updated provider default effort");
+
+    chat_b
+        .set_config_option("model".to_string(), "gpt-5.3-mini".to_string())
+        .await
+        .expect("switch chat B to mini after invalidation");
+
+    assert_eq!(
+        read_thought(&chat_b),
+        "low",
+        "provider default_thought_level change must clear stale sticky entry"
+    );
+
+    chat_b
+        .set_config_option("model".to_string(), "gpt-5.4-codex".to_string())
+        .await
+        .expect("switch chat B to codex after invalidation");
+
+    assert_eq!(
+        read_thought(&chat_b),
+        "low",
+        "provider default_thought_level change must clear session-local sticky entry too"
     );
 
     runtime.shutdown().await;

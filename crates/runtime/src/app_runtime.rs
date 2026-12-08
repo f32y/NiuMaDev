@@ -16,7 +16,8 @@ use nmt_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
     ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions,
-    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderOptions, ProviderStatusSnapshot,
+    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
+    ProviderStatusSnapshot,
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
@@ -60,6 +61,10 @@ use crate::provider_ops::{
     verify_provider_draft as run_verify_provider_draft,
 };
 use crate::stdio_transport::StdioTransportConfig;
+use crate::thought_level_memory::{
+    ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
+    did_provider_default_thought_level_change,
+};
 use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
@@ -400,6 +405,7 @@ pub struct AppRuntimeConfig {
     pub mcp_bridge_binary: Option<String>,
     pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
+    pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
 }
 
 impl AppRuntimeConfig {
@@ -417,6 +423,7 @@ impl AppRuntimeConfig {
             mcp_bridge_binary: None,
             debug_log_dir: None,
             client_factory: None,
+            thought_level_memory: None,
         }
     }
 }
@@ -473,6 +480,7 @@ pub struct AppRuntime {
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
+    thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -488,6 +496,10 @@ impl AppRuntime {
             .client_factory
             .unwrap_or_else(|| Arc::new(DefaultAgentClientFactory::new()));
 
+        let thought_level_memory = config
+            .thought_level_memory
+            .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
+
         Ok(Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
@@ -496,6 +508,7 @@ impl AppRuntime {
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
+            thought_level_memory,
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
@@ -537,6 +550,67 @@ impl AppRuntime {
 
     pub fn file_index(&self) -> &WorkspaceFileIndex {
         &self.file_index
+    }
+
+    pub fn thought_level_memory(&self) -> &Arc<Mutex<ModelThoughtLevelMemory>> {
+        &self.thought_level_memory
+    }
+
+    /// Invalidates cross-chat and per-chat sticky thought-level entries affected by a provider
+    /// settings change so explicit provider defaults immediately take effect on future switches.
+    pub fn invalidate_thought_level_memory_on_provider_update(
+        &self,
+        provider_id: &ProviderId,
+        previous: Option<&ProviderModelSettings>,
+        next: Option<&ProviderModelSettings>,
+    ) {
+        if did_provider_default_thought_level_change(previous, next) {
+            self.thought_level_memory
+                .lock()
+                .clear_for_provider(provider_id);
+
+            let chats: Vec<Arc<ActiveChat>> = self
+                .active_chats
+                .lock()
+                .values()
+                .filter(|chat| &chat.provider_id() == provider_id)
+                .cloned()
+                .collect();
+
+            for chat in chats {
+                chat.clear_all_session_sticky_thought_levels();
+            }
+
+            return;
+        }
+
+        let changed_slugs = collect_changed_model_thought_level_slugs(previous, next);
+
+        if changed_slugs.is_empty() {
+            return;
+        }
+
+        {
+            let mut memory = self.thought_level_memory.lock();
+
+            for slug in &changed_slugs {
+                memory.clear_for_model(provider_id, slug);
+            }
+        }
+
+        let chats: Vec<Arc<ActiveChat>> = self
+            .active_chats
+            .lock()
+            .values()
+            .filter(|chat| &chat.provider_id() == provider_id)
+            .cloned()
+            .collect();
+
+        for chat in chats {
+            for slug in &changed_slugs {
+                chat.clear_session_sticky_thought_level(slug);
+            }
+        }
     }
 
     pub fn git_branch(&self) -> &GitBranchReader {
@@ -618,6 +692,14 @@ impl AppRuntime {
 
         db.upsert_provider(&sanitized, now)?;
         db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
+
+        drop(db);
+
+        self.invalidate_thought_level_memory_on_provider_update(
+            &sanitized.id,
+            previous.as_ref().and_then(|prev| prev.models.as_ref()),
+            sanitized.models.as_ref(),
+        );
 
         let mut redacted = sanitized;
 
@@ -1380,6 +1462,7 @@ impl AppRuntime {
             publisher_config: self.publisher_config(),
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
         self.active_chats
@@ -1694,6 +1777,7 @@ impl AppRuntime {
             publisher_config: self.publisher_config(),
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
         self.active_chats
@@ -2008,6 +2092,7 @@ impl AppRuntime {
             publisher_config: self.publisher_config(),
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
         self.active_chats
@@ -2059,6 +2144,7 @@ impl AppRuntime {
             publisher_config: self.publisher_config(),
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
+            thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
         let attached = dormant.attach(page_size);

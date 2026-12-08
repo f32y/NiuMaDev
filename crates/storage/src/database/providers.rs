@@ -5,7 +5,7 @@ use nmt_protocol::provider::{
     DiscoveredProviderModel, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderModelSettings,
     ProviderOptions,
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
 use super::{SqliteDatabase, parse_validated_array_json, u64_to_i64};
@@ -42,7 +42,64 @@ fn parse_prompt_cache_ttl(raw: Option<&str>) -> Option<PromptCacheTtl> {
     parsed.normalize()
 }
 
+fn map_provider_row(row: &Row<'_>) -> Result<Option<ProviderConfig>, rusqlite::Error> {
+    let id: String = row.get(0)?;
+    let driver: String = row.get(1)?;
+    let name: String = row.get(2)?;
+    let icon: String = row.get(3)?;
+    let accent_color: Option<String> = row.get(4)?;
+    let enabled: i64 = row.get(5)?;
+    let is_builtin: i64 = row.get(6)?;
+    let config_json: String = row.get(7)?;
+    let env_json: String = row.get(8)?;
+    let models_json: Option<String> = row.get(9)?;
+    let cache_ttl_json: Option<String> = row.get(10)?;
+    let sort_order: i64 = row.get(11)?;
+
+    let Some(options) = parse_provider_options(&driver, &config_json) else {
+        return Ok(None);
+    };
+
+    let models = models_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ProviderModelSettings>(raw).ok());
+
+    let prompt_cache_ttl = parse_prompt_cache_ttl(cache_ttl_json.as_deref());
+    let env = parse_validated_array_json::<ProviderEnvVar>(Some(&env_json));
+
+    Ok(Some(ProviderConfig {
+        id: ProviderId::from(id),
+        name,
+        icon,
+        accent_color,
+        enabled: enabled == 1,
+        is_builtin: is_builtin == 1,
+        options,
+        env,
+        models,
+        prompt_cache_ttl,
+        sort_order: sort_order.max(0) as u32,
+    }))
+}
+
 impl SqliteDatabase {
+    pub fn get_provider(
+        &self,
+        provider_id: &ProviderId,
+    ) -> Result<Option<ProviderConfig>, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, driver, name, icon, accent_color, enabled, is_builtin,
+                    config_json, env_json, models_json, cache_ttl_json, sort_order
+             FROM providers
+             WHERE id = ?1",
+        )?;
+
+        Ok(statement
+            .query_row([provider_id.as_str()], map_provider_row)
+            .optional()?
+            .flatten())
+    }
+
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, StorageError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT id, driver, name, icon, accent_color, enabled, is_builtin,
@@ -55,43 +112,9 @@ impl SqliteDatabase {
         let mut providers = Vec::new();
 
         while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let driver: String = row.get(1)?;
-            let name: String = row.get(2)?;
-            let icon: String = row.get(3)?;
-            let accent_color: Option<String> = row.get(4)?;
-            let enabled: i64 = row.get(5)?;
-            let is_builtin: i64 = row.get(6)?;
-            let config_json: String = row.get(7)?;
-            let env_json: String = row.get(8)?;
-            let models_json: Option<String> = row.get(9)?;
-            let cache_ttl_json: Option<String> = row.get(10)?;
-            let sort_order: i64 = row.get(11)?;
-
-            let Some(options) = parse_provider_options(&driver, &config_json) else {
-                continue;
-            };
-
-            let models = models_json
-                .as_deref()
-                .and_then(|raw| serde_json::from_str::<ProviderModelSettings>(raw).ok());
-
-            let prompt_cache_ttl = parse_prompt_cache_ttl(cache_ttl_json.as_deref());
-            let env = parse_validated_array_json::<ProviderEnvVar>(Some(&env_json));
-
-            providers.push(ProviderConfig {
-                id: ProviderId::from(id),
-                name,
-                icon,
-                accent_color,
-                enabled: enabled == 1,
-                is_builtin: is_builtin == 1,
-                options,
-                env,
-                models,
-                prompt_cache_ttl,
-                sort_order: sort_order.max(0) as u32,
-            });
+            if let Some(provider) = map_provider_row(row)? {
+                providers.push(provider);
+            }
         }
 
         Ok(providers)

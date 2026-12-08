@@ -1157,6 +1157,10 @@ impl ComposerView {
             .retain(|chat_id, _| open_chat_ids.contains(chat_id));
     }
 
+    pub fn session_config_options(&self) -> &[ChatConfigOption] {
+        &self.session.config_options
+    }
+
     pub fn is_live_session(&self) -> bool {
         self.session.is_live
     }

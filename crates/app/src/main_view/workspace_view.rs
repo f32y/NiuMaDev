@@ -31,6 +31,7 @@ use nmt_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
     is_chat_phase_working,
 };
+use nmt_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas,
     OverlayMotion, PaneSlot, ProviderLogo, Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
@@ -821,11 +822,14 @@ impl WorkspaceView {
             };
 
             if let Some(pending) = bridge.pending_chat_options(&chat.chat_id) {
+                let sticky_guard = bridge.thought_level_memory().lock();
+
                 effective_options = apply_pending_option_overlay(
                     &effective_options,
                     &pending,
                     provider,
                     discovered_models,
+                    Some(&sticky_guard),
                 );
             }
 
@@ -1759,6 +1763,29 @@ impl WorkspaceView {
 
                 if !bridge.is_chat_live(&chat.chat_id) && !self.composer.read(cx).is_live_session()
                 {
+                    let current_options = self.composer.read(cx).session_config_options();
+
+                    let is_thought_change = is_thought_level_option_id(config_id)
+                        || current_options.iter().any(|opt| {
+                            opt.id.eq_ignore_ascii_case(config_id) && is_thought_level_option(opt)
+                        });
+
+                    if is_thought_change
+                        && let Some(active_model) = current_options
+                            .iter()
+                            .find(|opt| {
+                                opt.id.eq_ignore_ascii_case("model")
+                                    || opt
+                                        .category
+                                        .as_deref()
+                                        .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+                            })
+                            .map(|opt| opt.current_value.trim().to_string())
+                            .filter(|val| !val.is_empty())
+                    {
+                        bridge.record_manual_thought_level(&chat.provider_id, &active_model, value);
+                    }
+
                     bridge.queue_pending_config_option(
                         &chat.chat_id,
                         config_id.clone(),

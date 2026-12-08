@@ -48,6 +48,10 @@ use nmt_runtime::provider_ops::{
     PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
     resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
 };
+use nmt_runtime::thought_level_memory::{
+    ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
+    did_provider_default_thought_level_change, is_thought_level_option, is_thought_level_option_id,
+};
 use nmt_runtime::view_publisher::DEFAULT_COALESCE_MS;
 use nmt_runtime::workspace::{
     DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
@@ -160,6 +164,7 @@ struct RuntimeBridgeInner {
     pending_warm_chats: Mutex<HashSet<ChatId>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
+    thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     desired_coalesce_ms: AtomicU64,
 }
 
@@ -274,6 +279,7 @@ impl RuntimeBridge {
                 pending_warm_chats: Mutex::new(HashSet::new()),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
+                thought_level_memory: Arc::new(Mutex::new(ModelThoughtLevelMemory::new())),
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
             }),
         })
@@ -423,6 +429,7 @@ impl RuntimeBridge {
         config.client_factory = self.inner.client_factory.clone();
         config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
         config.mcp_bridge_binary = discover_mcp_bridge_binary();
+        config.thought_level_memory = Some(Arc::clone(&self.inner.thought_level_memory));
         config.debug_log_dir = self.inner.data_dir.as_ref().map(|dir| dir.join("logs"));
 
         let tokio_task =
@@ -635,7 +642,7 @@ impl RuntimeBridge {
     pub fn save_provider(&self, submitted: &ProviderConfig, cx: &App) -> Result<ProviderConfig> {
         let now = now_ms();
 
-        let (redacted, runtime_changed) = {
+        let (redacted, runtime_changed, prev_models) = {
             let db = self.inner.db.lock();
 
             let previous = db
@@ -663,12 +670,43 @@ impl RuntimeBridge {
             db.upsert_provider(&sanitized, now)?;
             db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
 
+            let prev_models = previous.and_then(|prev| prev.models);
+
             let mut redacted = sanitized;
 
             redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
 
-            (redacted, runtime_changed)
+            (redacted, runtime_changed, prev_models)
         };
+
+        if let Some(runtime) = self.runtime() {
+            runtime.invalidate_thought_level_memory_on_provider_update(
+                &redacted.id,
+                prev_models.as_ref(),
+                redacted.models.as_ref(),
+            );
+        } else if did_provider_default_thought_level_change(
+            prev_models.as_ref(),
+            redacted.models.as_ref(),
+        ) {
+            self.inner
+                .thought_level_memory
+                .lock()
+                .clear_for_provider(&redacted.id);
+        } else {
+            let changed_slugs = collect_changed_model_thought_level_slugs(
+                prev_models.as_ref(),
+                redacted.models.as_ref(),
+            );
+
+            if !changed_slugs.is_empty() {
+                let mut memory = self.inner.thought_level_memory.lock();
+
+                for slug in changed_slugs {
+                    memory.clear_for_model(&redacted.id, &slug);
+                }
+            }
+        }
 
         if runtime_changed && let Some(runtime) = self.runtime() {
             let provider_id = redacted.id.clone();
@@ -1558,6 +1596,22 @@ impl RuntimeBridge {
             on_result(outcome, cx);
         })
         .detach();
+    }
+
+    pub fn thought_level_memory(&self) -> &Arc<Mutex<ModelThoughtLevelMemory>> {
+        &self.inner.thought_level_memory
+    }
+
+    pub fn record_manual_thought_level(
+        &self,
+        provider_id: &ProviderId,
+        model_slug: &str,
+        thought_level: &str,
+    ) {
+        self.inner
+            .thought_level_memory
+            .lock()
+            .set(provider_id, model_slug, thought_level);
     }
 
     pub fn pending_chat_options(&self, chat_id: &ChatId) -> Option<PendingChatOptions> {
@@ -2532,6 +2586,8 @@ async fn flush_pending_options_after_start(
             .remove(chat_id)
             .unwrap_or_default();
 
+        let mut auto_injected_default_model = false;
+
         if !applied_defaults {
             applied_defaults = true;
 
@@ -2559,6 +2615,8 @@ async fn flush_pending_options_after_start(
                         .filter(|val| !val.is_empty())
                 {
                     pending.set_config_option("model".to_string(), default_model.to_string());
+
+                    auto_injected_default_model = true;
                 }
             }
         }
@@ -2597,7 +2655,9 @@ async fn flush_pending_options_after_start(
 
         let had_explicit_thought = ordered_configs
             .iter()
-            .any(|(id, _)| id.eq_ignore_ascii_case("thought_level"));
+            .any(|(id, _)| is_thought_level_option_id(id));
+
+        let mut synced_thought_during_model_switch = false;
 
         for (config_id, value) in ordered_configs {
             let live_options = active.config_options();
@@ -2615,26 +2675,45 @@ async fn flush_pending_options_after_start(
                 None => (config_id.clone(), false),
             };
 
-            if !already_matches
-                && let Err(err) = active
-                    .set_config_option(target_id.clone(), value.clone())
+            let is_model_opt = config_id.eq_ignore_ascii_case("model");
+            let is_auto_model = is_model_opt && auto_injected_default_model;
+            let record_manual = !is_auto_model;
+            let sync_thought = is_model_opt && !is_auto_model && !had_explicit_thought;
+
+            if !already_matches {
+                match active
+                    .set_config_option_with_options(
+                        target_id.clone(),
+                        value.clone(),
+                        record_manual,
+                        sync_thought,
+                    )
                     .await
-            {
-                warn!(
-                    chat_id = chat_id.as_str(),
-                    config_id = target_id.as_str(),
-                    value = value.as_str(),
-                    error = %err,
-                    "failed to apply queued pre-start config option"
-                );
+                {
+                    Ok(()) => {
+                        if sync_thought {
+                            synced_thought_during_model_switch = true;
+                        }
+                    }
+                    Err(err) => {
+                        warn!(
+                            chat_id = chat_id.as_str(),
+                            config_id = target_id.as_str(),
+                            value = value.as_str(),
+                            error = %err,
+                            "failed to apply queued pre-start config option"
+                        );
+                    }
+                }
             }
         }
 
-        if !applied_default_thought && !had_explicit_thought {
+        if !applied_default_thought && !had_explicit_thought && !synced_thought_during_model_switch
+        {
             applied_default_thought = true;
 
             apply_configured_default_thought_level(active, provider).await;
-        } else if had_explicit_thought {
+        } else if had_explicit_thought || synced_thought_during_model_switch {
             applied_default_thought = true;
         }
 
@@ -2654,13 +2733,7 @@ async fn apply_configured_default_thought_level(
 
     let live_options = active.config_options();
 
-    let Some(thought_opt) = live_options.iter().find(|opt| {
-        opt.id.eq_ignore_ascii_case("thought_level")
-            || opt
-                .category
-                .as_deref()
-                .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
-    }) else {
+    let Some(thought_opt) = live_options.iter().find(|opt| is_thought_level_option(opt)) else {
         return;
     };
 
@@ -2700,7 +2773,12 @@ async fn apply_configured_default_thought_level(
     }
 
     if let Err(err) = active
-        .set_config_option(thought_opt.id.clone(), desired_effort.to_string())
+        .set_config_option_with_options(
+            thought_opt.id.clone(),
+            desired_effort.to_string(),
+            false,
+            false,
+        )
         .await
     {
         warn!(

@@ -49,6 +49,10 @@ use crate::metrics_tracker::{
 };
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
+use crate::thought_level_memory::{
+    ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
+    is_thought_level_option_id, resolve_model_switch_thought_level,
+};
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
 
 pub const TURN_CHECKPOINTS_META_KEY: &str = "turn_checkpoints";
@@ -131,10 +135,35 @@ struct ChatCore {
     turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
     metrics_tracker: SessionMetricsTracker,
     metrics_emit_scheduled: bool,
+    thought_level_tracker: SessionThoughtLevelTracker,
     driver_has_native_full_access: bool,
     full_access_active: bool,
     flush_scheduled: bool,
     closed: bool,
+}
+
+fn extract_selected_model_and_thought(
+    options: &[ChatConfigOption],
+) -> (Option<String>, Option<String>) {
+    let model = options
+        .iter()
+        .find(|opt| {
+            opt.id.eq_ignore_ascii_case("model")
+                || opt
+                    .category
+                    .as_deref()
+                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+        })
+        .map(|opt| opt.current_value.trim().to_string())
+        .filter(|val| !val.is_empty());
+
+    let thought = options
+        .iter()
+        .find(|opt| is_thought_level_option(opt))
+        .map(|opt| opt.current_value.trim().to_string())
+        .filter(|val| !val.is_empty());
+
+    (model, thought)
 }
 
 fn config_options_have_native_full_access(options: &[ChatConfigOption]) -> bool {
@@ -279,6 +308,7 @@ pub struct ActiveChatInit {
     pub publisher_config: ViewPublisherConfig,
     pub db: Arc<Mutex<SqliteDatabase>>,
     pub blobs: Arc<BlobStore>,
+    pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
 }
 
 struct EventPump {
@@ -308,6 +338,7 @@ impl ActiveChat {
             publisher_config,
             db,
             blobs,
+            thought_level_memory,
         } = init;
 
         let mut tool_indices = HashMap::new();
@@ -369,6 +400,14 @@ impl ActiveChat {
             initial_slots.turn_metrics = initial_metrics.clone();
         }
 
+        let mut thought_level_tracker =
+            SessionThoughtLevelTracker::new(record.provider_id.clone(), thought_level_memory);
+
+        let (initial_model, initial_thought) =
+            extract_selected_model_and_thought(&initial_slots.config_options);
+
+        thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
+
         let publisher = ViewPublisher::new(
             record.chat_id.clone(),
             initial_items,
@@ -405,6 +444,7 @@ impl ActiveChat {
             turn_checkpoints,
             metrics_tracker: SessionMetricsTracker::new(initial_metrics),
             metrics_emit_scheduled: false,
+            thought_level_tracker,
             driver_has_native_full_access,
             full_access_active,
             flush_scheduled: false,
@@ -1137,17 +1177,46 @@ impl ActiveChat {
         Ok(())
     }
 
+    pub fn clear_session_sticky_thought_level(&self, model_slug: &str) {
+        self.core
+            .lock()
+            .thought_level_tracker
+            .clear_for_model(model_slug);
+    }
+
+    pub fn clear_all_session_sticky_thought_levels(&self) {
+        self.core
+            .lock()
+            .thought_level_tracker
+            .clear_all_session_sticky();
+    }
+
     pub async fn set_config_option(
         &self,
         config_id: String,
         value: String,
     ) -> Result<(), RuntimeError> {
-        let (client, external_chat_id, chat_id) = {
+        self.set_config_option_with_options(config_id, value, true, true)
+            .await
+    }
+
+    /// Updates a chat config option with explicit control over whether the change records into
+    /// cross-chat sticky thought-level memory (`record_manual`) and whether switching `model`
+    /// automatically dispatches a follow-up thought-level sync (`sync_thought_on_model_switch`).
+    pub async fn set_config_option_with_options(
+        &self,
+        config_id: String,
+        value: String,
+        record_manual: bool,
+        sync_thought_on_model_switch: bool,
+    ) -> Result<(), RuntimeError> {
+        let is_model_change = config_id.eq_ignore_ascii_case("model");
+        let is_mode_change = config_id.eq_ignore_ascii_case("mode");
+
+        let (client, external_chat_id, chat_id, provider_id, is_thought_change) = {
             let core = self.core.lock();
 
-            if config_id.eq_ignore_ascii_case("mode")
-                && is_chat_phase_working(core.publisher.slots().phase)
-            {
+            if is_mode_change && is_chat_phase_working(core.publisher.slots().phase) {
                 return Err(RuntimeError::invalid_request(
                     "Permissions cannot be changed while the agent is working",
                 ));
@@ -1157,12 +1226,27 @@ impl ActiveChat {
                 return Err(RuntimeError::not_ready("Chat client is not running"));
             };
 
-            (client, core.external_chat_id.clone(), core.chat_id.clone())
+            let current_options = &core.publisher.slots().config_options;
+
+            let is_thought_change = is_thought_level_option_id(&config_id)
+                || current_options.iter().any(|opt| {
+                    opt.id.eq_ignore_ascii_case(&config_id) && is_thought_level_option(opt)
+                });
+
+            (
+                client,
+                core.external_chat_id.clone(),
+                core.chat_id.clone(),
+                core.provider_id.clone(),
+                is_thought_change,
+            )
         };
 
         let mut updated = client
-            .set_config_option(external_chat_id, config_id.clone(), value.clone())
+            .set_config_option(external_chat_id.clone(), config_id.clone(), value.clone())
             .await?;
+
+        let mut synced_thought_value: Option<String> = None;
 
         if !updated.is_empty() {
             let mut core = self.core.lock();
@@ -1172,21 +1256,167 @@ impl ActiveChat {
             apply_client_full_access_overlay(&mut updated, &mut core.full_access_active);
 
             core.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(updated));
+                .replace_slot(ViewSlotPatch::ConfigOptions(updated.clone()));
 
             core.publisher.flush();
+        }
+
+        if is_thought_change {
+            let mut core = self.core.lock();
+
+            let (active_model, _) =
+                extract_selected_model_and_thought(&core.publisher.slots().config_options);
+
+            if record_manual {
+                core.thought_level_tracker
+                    .record_manual_selection(active_model.as_deref(), Some(&value));
+            } else {
+                core.thought_level_tracker
+                    .seed_if_absent(active_model.as_deref(), Some(&value));
+            }
+        } else if is_model_change && sync_thought_on_model_switch {
+            let follow_up_plan = {
+                let mut core = self.core.lock();
+
+                let thought_snapshot = core
+                    .publisher
+                    .slots()
+                    .config_options
+                    .iter()
+                    .find(|opt| is_thought_level_option(opt))
+                    .map(|thought_opt| {
+                        let supported = if thought_opt.options.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                thought_opt
+                                    .options
+                                    .iter()
+                                    .map(|choice| choice.value.clone())
+                                    .collect::<Vec<_>>(),
+                            )
+                        };
+
+                        (
+                            thought_opt.id.clone(),
+                            thought_opt.current_value.clone(),
+                            supported,
+                        )
+                    });
+
+                thought_snapshot.map(|(thought_id, current_thought, supported)| {
+                    let sticky = core.thought_level_tracker.get_sticky(Some(&value));
+
+                    (thought_id, current_thought, sticky, supported)
+                })
+            };
+
+            if let Some((thought_id, current_thought, sticky, supported)) = follow_up_plan {
+                let provider_settings = self
+                    .db
+                    .lock()
+                    .get_provider(&provider_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|provider| provider.models);
+
+                let target_thought = resolve_model_switch_thought_level(
+                    Some(&value),
+                    provider_settings.as_ref(),
+                    sticky.as_deref(),
+                    None,
+                    None,
+                    supported.as_deref(),
+                );
+
+                if let Some(target) = target_thought {
+                    if target != current_thought {
+                        match client
+                            .set_config_option(external_chat_id, thought_id.clone(), target.clone())
+                            .await
+                        {
+                            Ok(mut follow_up_options) => {
+                                let mut core = self.core.lock();
+
+                                if !follow_up_options.is_empty() {
+                                    core.driver_has_native_full_access =
+                                        config_options_have_native_full_access(&follow_up_options);
+
+                                    apply_client_full_access_overlay(
+                                        &mut follow_up_options,
+                                        &mut core.full_access_active,
+                                    );
+
+                                    core.publisher.replace_slot(ViewSlotPatch::ConfigOptions(
+                                        follow_up_options,
+                                    ));
+                                } else {
+                                    let mut local_options =
+                                        core.publisher.slots().config_options.clone();
+
+                                    if let Some(opt) = local_options
+                                        .iter_mut()
+                                        .find(|opt| opt.id.eq_ignore_ascii_case(&thought_id))
+                                    {
+                                        opt.current_value = target.clone();
+                                    }
+
+                                    core.publisher
+                                        .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
+                                }
+
+                                core.thought_level_tracker
+                                    .seed_if_absent(Some(&value), Some(&target));
+
+                                core.publisher.flush();
+
+                                synced_thought_value = Some(target);
+                            }
+                            Err(err) => {
+                                tracing::debug!(
+                                    chat_id = chat_id.as_str(),
+                                    model = value.as_str(),
+                                    thought_id = thought_id.as_str(),
+                                    target = target.as_str(),
+                                    error = %err,
+                                    "failed to sync sticky thought level after model switch"
+                                );
+                            }
+                        }
+                    } else {
+                        self.core
+                            .lock()
+                            .thought_level_tracker
+                            .seed_if_absent(Some(&value), Some(&target));
+
+                        synced_thought_value = Some(target);
+                    }
+                } else if !current_thought.trim().is_empty() {
+                    self.core
+                        .lock()
+                        .thought_level_tracker
+                        .seed_if_absent(Some(&value), Some(&current_thought));
+
+                    synced_thought_value = Some(current_thought);
+                }
+            }
         }
 
         let mut patch = ChatRecordPatch::default();
         let mut persist_patch = false;
 
-        if config_id.eq_ignore_ascii_case("model") {
+        if is_model_change {
             patch.last_model_id = Some(Some(value));
+
+            if let Some(thought) = synced_thought_value {
+                patch.last_thought_level = Some(Some(thought));
+            }
+
             persist_patch = true;
-        } else if config_id.eq_ignore_ascii_case("thought_level") {
+        } else if is_thought_change {
             patch.last_thought_level = Some(Some(value));
             persist_patch = true;
-        } else if config_id.eq_ignore_ascii_case("mode") {
+        } else if is_mode_change {
             patch.last_mode_id = Some(Some(value));
             persist_patch = true;
         }
@@ -2278,6 +2508,12 @@ impl ActiveChat {
 
                     apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
 
+                    let (active_model, active_thought) =
+                        extract_selected_model_and_thought(&options);
+
+                    core.thought_level_tracker
+                        .seed_if_absent(active_model.as_deref(), active_thought.as_deref());
+
                     core.publisher
                         .replace_slot(ViewSlotPatch::ConfigOptions(options));
 
@@ -3224,6 +3460,7 @@ mod tests {
             },
             db,
             blobs,
+            thought_level_memory: None,
         });
 
         let (_, mut patches) = active.attach(None);
@@ -3676,6 +3913,7 @@ mod tests {
             },
             db: Arc::clone(&db),
             blobs: Arc::clone(&blobs),
+            thought_level_memory: None,
         });
 
         let (_, mut patches) = active.attach(None);
@@ -3945,6 +4183,7 @@ mod tests {
             publisher_config: ViewPublisherConfig::default(),
             db,
             blobs,
+            thought_level_memory: None,
         });
 
         let (initial_snap, mut patches) = active.attach(None);

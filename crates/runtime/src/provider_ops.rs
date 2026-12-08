@@ -26,6 +26,9 @@ use crate::dsh::normalize::{
     extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::login_env::LoginShellEnv;
+use crate::thought_level_memory::{
+    ModelThoughtLevelMemory, is_thought_level_option, is_thought_level_option_id,
+};
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;
@@ -1062,7 +1065,7 @@ impl PendingChatOptions {
         if config_id.eq_ignore_ascii_case("model") {
             // Switching models invalidates any previously queued effort selection for the old model.
             self.config_options
-                .retain(|(id, _)| !id.eq_ignore_ascii_case("thought_level"));
+                .retain(|(id, _)| !is_thought_level_option_id(id));
         }
 
         if let Some((_, existing)) = self
@@ -1390,11 +1393,7 @@ fn is_model_opt(opt: &ChatConfigOption) -> bool {
 }
 
 fn is_thought_opt(opt: &ChatConfigOption) -> bool {
-    opt.id.eq_ignore_ascii_case("thought_level")
-        || opt
-            .category
-            .as_deref()
-            .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+    is_thought_level_option(opt)
 }
 
 fn find_thought_option_for_model(
@@ -1773,11 +1772,14 @@ pub fn build_prestart_config_options(
 
 /// Overlays queued pre-start user selections (`PendingChatOptions`) onto composer `ChatConfigOption`
 /// slots so UI feedback is immediate while actual driver dispatch waits until provider startup.
+/// When a pre-start model switch occurs without an explicit queued effort, `sticky_memory` supplies
+/// the last manually selected effort for `(provider.id, next_model)`.
 pub fn apply_pending_option_overlay(
     options: &[ChatConfigOption],
     pending: &PendingChatOptions,
     provider: &ProviderConfig,
     discovered_models: &[DiscoveredProviderModel],
+    sticky_memory: Option<&ModelThoughtLevelMemory>,
 ) -> Vec<ChatConfigOption> {
     if pending.is_empty() {
         return options.to_vec();
@@ -1809,7 +1811,7 @@ pub fn apply_pending_option_overlay(
 
                 model_opt.current_value = value;
             }
-        } else if config_id.eq_ignore_ascii_case("thought_level") {
+        } else if is_thought_level_option_id(&config_id) {
             if let Some(ref next_model) = model_changed_to.take() {
                 refresh_thought_option_for_model(
                     &mut working,
@@ -1835,12 +1837,14 @@ pub fn apply_pending_option_overlay(
     }
 
     if let Some(next_model) = model_changed_to {
+        let sticky = sticky_memory.and_then(|mem| mem.peek(&provider.id, &next_model));
+
         refresh_thought_option_for_model(
             &mut working,
             &next_model,
             provider,
             discovered_models,
-            None,
+            sticky.as_deref(),
         );
     }
 
@@ -2418,7 +2422,7 @@ mod tests {
             ]
         );
 
-        let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered);
+        let overlaid = apply_pending_option_overlay(&opts, &pending, &claude, &discovered, None);
 
         assert_eq!(
             overlaid
@@ -2438,6 +2442,32 @@ mod tests {
         );
         assert_eq!(
             overlaid
+                .iter()
+                .find(|opt| opt.id == "thought_level")
+                .unwrap()
+                .current_value,
+            "low"
+        );
+
+        // Switching models pre-start without an explicit thought_level consults sticky memory.
+        let mut sticky_memory = super::ModelThoughtLevelMemory::new();
+
+        sticky_memory.set(&claude.id, "claude-sonnet-4", "low");
+
+        let mut model_only_pending = PendingChatOptions::default();
+
+        model_only_pending.set_config_option("model".to_string(), "claude-sonnet-4".to_string());
+
+        let sticky_overlaid = apply_pending_option_overlay(
+            &opts,
+            &model_only_pending,
+            &claude,
+            &discovered,
+            Some(&sticky_memory),
+        );
+
+        assert_eq!(
+            sticky_overlaid
                 .iter()
                 .find(|opt| opt.id == "thought_level")
                 .unwrap()
