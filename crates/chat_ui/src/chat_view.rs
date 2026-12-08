@@ -3171,17 +3171,15 @@ impl Render for ChatView {
 
         if self.grouper.is_empty() && !self.loading_older_history {
             let mut empty = div()
+                .id("chat-view-empty")
                 .relative()
                 .flex()
                 .flex_col()
                 .size_full()
                 .px(px(24.0))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|_this, _event: &MouseUpEvent, _window, cx| {
-                        cx.emit(ChatViewEvent::FocusComposer);
-                    }),
-                );
+                .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                    cx.emit(ChatViewEvent::FocusComposer);
+                }));
 
             if let Some(fork_info) = &self.fork_info {
                 let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
