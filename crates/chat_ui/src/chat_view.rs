@@ -18,10 +18,10 @@ use gpui::{
 use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
     FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities,
-    SubagentStatus, TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
     format_assistant_reply_preview, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, TranscriptItemId};
+use nmt_protocol::id::{ChatId, SubagentId, TranscriptItemId};
 use nmt_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
@@ -35,8 +35,7 @@ use crate::diff_summary::{
 };
 use crate::grouper::{
     BackgroundTaskGroupRow, ForkBannerInfo, GrouperUpdate, NoticeRow, PendingStatusInput,
-    PreparedRow, QuestionAnswerRow, SubagentGroupRow, TranscriptGrouper, TurnInterruptedRow,
-    format_elapsed_duration,
+    PreparedRow, QuestionAnswerRow, TranscriptGrouper, TurnInterruptedRow, format_elapsed_duration,
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::image_cache::{
@@ -60,6 +59,7 @@ use crate::selection_menu::{
     render_selection_menu,
 };
 use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState, StreamFadeLookup};
+use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
 use crate::user_bubble::{UserBubbleRenderContext, render_user_bubble};
 use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
@@ -84,6 +84,14 @@ pub enum ChatViewEvent {
     OpenImageLightbox(ImageLightboxRequest),
     OpenMermaidLightbox(MermaidLightboxRequest),
     OpenParentChat(ChatId),
+    OpenSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
+    StopSubagent {
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+    },
     ForkTurn {
         chat_id: ChatId,
         turn: u32,
@@ -111,6 +119,10 @@ pub enum ChatViewEvent {
         metrics: Option<ChatTurnMetrics>,
     },
     PlanDockedChanged {
+        chat_id: ChatId,
+        docked: bool,
+    },
+    SubagentsDockedChanged {
         chat_id: ChatId,
         docked: bool,
     },
@@ -158,9 +170,12 @@ pub struct ChatView {
     slots: ViewSlots,
     fork_info: Option<ForkBannerInfo>,
     chat_width: ChatWidthPreference,
+    compact_subagent_mode: bool,
     expanded_work_groups: AnimatedDisclosureSet,
     semantic_groups: AnimatedDisclosureSet,
     expanded_tool_steps: AnimatedDisclosureSet,
+    expanded_subagent_groups: AnimatedDisclosureSet,
+    expanded_subagent_cards: AnimatedDisclosureSet,
     expanded_diff_footers: AnimatedDisclosureSet,
     expanded_diff_file_lists: HashSet<SharedString>,
     expanded_diff_files: AnimatedDisclosureSet,
@@ -173,6 +188,8 @@ pub struct ChatView {
     scrolling_to_bottom: bool,
     plan_docked: bool,
     plan_card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    subagents_docked: bool,
+    active_subagent_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     outline_entries: Vec<OutlineEntry>,
     minimap_turns: Arc<Vec<MinimapTurn>>,
     active_turn_index: Option<usize>,
@@ -267,7 +284,7 @@ impl ChatView {
                         should_notify = true;
                     }
 
-                    if this.inline_plan_row_index().is_some() {
+                    if this.inline_plan_row_index().is_some() || this.has_active_subagents() {
                         should_notify = true;
                     }
 
@@ -310,9 +327,12 @@ impl ChatView {
             slots: ViewSlots::default(),
             fork_info: None,
             chat_width,
+            compact_subagent_mode: false,
             expanded_work_groups: AnimatedDisclosureSet::new(),
             semantic_groups: AnimatedDisclosureSet::new(),
             expanded_tool_steps: AnimatedDisclosureSet::new(),
+            expanded_subagent_groups: AnimatedDisclosureSet::new(),
+            expanded_subagent_cards: AnimatedDisclosureSet::new(),
             expanded_diff_footers: AnimatedDisclosureSet::new(),
             expanded_diff_file_lists: HashSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),
@@ -325,6 +345,8 @@ impl ChatView {
             scrolling_to_bottom: false,
             plan_docked: false,
             plan_card_bounds: Rc::new(Cell::new(None)),
+            subagents_docked: false,
+            active_subagent_bounds: Rc::new(RefCell::new(Vec::new())),
             outline_entries: Vec::new(),
             minimap_turns: Arc::new(Vec::new()),
             active_turn_index: None,
@@ -362,6 +384,16 @@ impl ChatView {
 
     pub fn chat_id(&self) -> &ChatId {
         &self.chat_id
+    }
+
+    /// Configures compact embedded mode used inside `SubagentSheet` (hides turn fork/rewind
+    /// actions and suppresses minimap notifications).
+    pub fn set_compact_subagent_mode(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode != compact {
+            self.compact_subagent_mode = compact;
+
+            cx.notify();
+        }
     }
 
     pub fn set_render_window(&mut self, window: Option<AnyWindowHandle>) {
@@ -556,6 +588,10 @@ impl ChatView {
 
     pub fn is_plan_docked(&self) -> bool {
         self.plan_docked
+    }
+
+    pub fn is_subagents_docked(&self) -> bool {
+        self.subagents_docked
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
@@ -1236,6 +1272,10 @@ impl ChatView {
     }
 
     fn emit_minimap_state(&self, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
         cx.emit(ChatViewEvent::MinimapChanged {
             chat_id: self.chat_id.clone(),
             state: self.minimap_sync_state(),
@@ -1243,6 +1283,10 @@ impl ChatView {
     }
 
     fn rebuild_minimap_turns(&mut self, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
         let loaded =
             derive_loaded_minimap_turns(self.grouper.rows(), &self.items, self.cursor.start_index);
 
@@ -1311,6 +1355,21 @@ impl ChatView {
             self.plan_docked = docked;
 
             cx.emit(ChatViewEvent::PlanDockedChanged {
+                chat_id: self.chat_id.clone(),
+                docked,
+            });
+        }
+    }
+
+    fn set_subagents_docked(&mut self, docked: bool, cx: &mut Context<Self>) {
+        if self.compact_subagent_mode {
+            return;
+        }
+
+        if self.subagents_docked != docked {
+            self.subagents_docked = docked;
+
+            cx.emit(ChatViewEvent::SubagentsDockedChanged {
                 chat_id: self.chat_id.clone(),
                 docked,
             });
@@ -1568,6 +1627,10 @@ impl ChatView {
             self.set_plan_docked(false, cx);
         }
 
+        if !self.has_active_subagents() {
+            self.set_subagents_docked(false, cx);
+        }
+
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
 
@@ -1649,11 +1712,34 @@ impl ChatView {
         })
     }
 
+    fn has_active_subagent_rows(&self) -> bool {
+        self.grouper.rows().iter().any(|row| {
+            matches!(
+                row.as_ref(),
+                PreparedRow::SubagentGroup(group)
+                    if group.entries.iter().any(|entry| entry.summary.status.is_active())
+            )
+        })
+    }
+
+    fn has_active_subagents(&self) -> bool {
+        self.slots
+            .subagents
+            .as_deref()
+            .is_some_and(|list| list.iter().any(|item| item.status.is_active()))
+            || self.has_active_subagent_rows()
+    }
+
     fn should_tick_elapsed(&self) -> bool {
-        self.window_visible
-            && self.is_turn_active()
+        if !self.window_visible {
+            return false;
+        }
+
+        let active_turn = self.is_turn_active()
             && self.slots.phase != ChatPhase::AwaitingPermission
-            && self.slots.pending_permissions.is_empty()
+            && self.slots.pending_permissions.is_empty();
+
+        active_turn || self.has_active_subagent_rows()
     }
 
     fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
@@ -1804,6 +1890,10 @@ impl ChatView {
 
         if !has_active_plan(&self.slots.plan) {
             self.set_plan_docked(false, cx);
+        }
+
+        if !self.has_active_subagents() {
+            self.set_subagents_docked(false, cx);
         }
 
         self.rebuild_minimap_turns(cx);
@@ -2072,6 +2162,10 @@ impl ChatView {
                 self.set_plan_docked(false, cx);
             }
 
+            if !self.has_active_subagents() {
+                self.set_subagents_docked(false, cx);
+            }
+
             self.sync_elapsed_ticker(cx);
 
             return summary;
@@ -2134,6 +2228,10 @@ impl ChatView {
 
             if !has_active_plan(&self.slots.plan) {
                 self.set_plan_docked(false, cx);
+            }
+
+            if !self.has_active_subagents() {
+                self.set_subagents_docked(false, cx);
             }
         }
 
@@ -2492,6 +2590,48 @@ impl ChatView {
         cx.notify();
     }
 
+    pub fn toggle_subagent_group(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        self.expanded_subagent_groups.toggle(
+            key.clone(),
+            |this| &mut this.expanded_subagent_groups,
+            |this, key, _cx| this.remeasure_row_by_key(key),
+            cx,
+        );
+
+        self.remeasure_row_by_key(&key);
+
+        if !self.compact_subagent_mode {
+            cx.emit(ChatViewEvent::FocusComposer);
+        }
+
+        cx.notify();
+    }
+
+    pub fn toggle_subagent_card(&mut self, card_key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        self.expanded_subagent_cards.toggle(
+            card_key.clone(),
+            |this| &mut this.expanded_subagent_cards,
+            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            cx,
+        );
+
+        self.remeasure_row_by_prefix(&card_key);
+
+        if !self.compact_subagent_mode {
+            cx.emit(ChatViewEvent::FocusComposer);
+        }
+
+        cx.notify();
+    }
+
     pub fn toggle_diff_footer(&mut self, key: SharedString, cx: &mut Context<Self>) {
         if self.is_turn_active() {
             self.list_state.pause_following_tail();
@@ -2772,27 +2912,28 @@ impl ChatView {
                         | ChatPhase::Cancelling
                 );
 
-                let on_rewind = (!is_working && rewind_caps.any()).then(|| {
-                    let entity_rewind = entity.clone();
-                    let chat_id = self.chat_id.clone();
+                let on_rewind = (!self.compact_subagent_mode && !is_working && rewind_caps.any())
+                    .then(|| {
+                        let entity_rewind = entity.clone();
+                        let chat_id = self.chat_id.clone();
 
-                    let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
-                        .map(SharedString::from);
+                        let preview = format_assistant_reply_preview(user.text.as_ref(), 160)
+                            .map(SharedString::from);
 
-                    Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
-                        let chat_id = chat_id.clone();
-                        let preview = preview.clone();
+                        Rc::new(move |turn, _window: &mut Window, cx: &mut App| {
+                            let chat_id = chat_id.clone();
+                            let preview = preview.clone();
 
-                        entity_rewind.update(cx, |_this, cx| {
-                            cx.emit(ChatViewEvent::RewindTurn {
-                                chat_id,
-                                turn,
-                                preview,
-                                capabilities: rewind_caps,
+                            entity_rewind.update(cx, |_this, cx| {
+                                cx.emit(ChatViewEvent::RewindTurn {
+                                    chat_id,
+                                    turn,
+                                    preview,
+                                    capabilities: rewind_caps,
+                                });
                             });
-                        });
-                    }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
-                });
+                        }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                    });
 
                 let user_ctx = UserBubbleRenderContext {
                     now_ms: now_ms(),
@@ -3046,19 +3187,21 @@ impl ChatView {
                             cx.emit(ChatViewEvent::RevealFile(path));
                         });
                     })),
-                    on_fork: Some(Rc::new(move |turn, _window, cx| {
-                        entity_fork.update(cx, |this, cx| {
-                            let preview = this.turn_reply_preview(turn);
-                            let is_latest_turn = this.is_latest_turn(turn);
+                    on_fork: (!self.compact_subagent_mode).then(|| {
+                        Rc::new(move |turn: u32, _window: &mut Window, cx: &mut App| {
+                            entity_fork.update(cx, |this, cx| {
+                                let preview = this.turn_reply_preview(turn);
+                                let is_latest_turn = this.is_latest_turn(turn);
 
-                            cx.emit(ChatViewEvent::ForkTurn {
-                                chat_id: this.chat_id.clone(),
-                                turn,
-                                preview,
-                                is_latest_turn,
+                                cx.emit(ChatViewEvent::ForkTurn {
+                                    chat_id: this.chat_id.clone(),
+                                    turn,
+                                    preview,
+                                    is_latest_turn,
+                                });
                             });
-                        });
-                    })),
+                        }) as Rc<dyn Fn(u32, &mut Window, &mut App)>
+                    }),
                 };
 
                 render_turn_footer(footer, &footer_ctx, pending_highlights, cx)
@@ -3068,7 +3211,106 @@ impl ChatView {
             }
             PreparedRow::Notice(notice) => render_notice_row(notice, Some(&sel_ctx), cx),
             PreparedRow::QuestionAnswer(qa) => render_question_answer_row(qa, Some(&sel_ctx), cx),
-            PreparedRow::SubagentGroup(group) => render_subagent_group_row(group, cx),
+            PreparedRow::SubagentGroup(group) => {
+                let entity_group = entity.clone();
+                let entity_card = entity.clone();
+                let entity_open = entity.clone();
+                let entity_stop = entity.clone();
+                let entity_copy = entity.clone();
+                let entity_expand_code = entity.clone();
+                let entity_mermaid = entity.clone();
+                let entity_url = entity.clone();
+
+                let sub_ctx = SubagentCardRenderContext {
+                    now_ms: now_ms(),
+                    workspace_root: self.workspace_root.as_deref(),
+                    expanded_groups: &self.expanded_subagent_groups,
+                    expanded_cards: &self.expanded_subagent_cards,
+                    expanded_code_blocks: &self.expanded_code_blocks,
+                    mermaid_code_blocks: &self.mermaid_code_blocks,
+                    on_toggle_group: Some(Rc::new(move |key, _window, cx| {
+                        entity_group.update(cx, |this, cx| {
+                            this.toggle_subagent_group(key, cx);
+                        });
+                    })),
+                    on_toggle_card: Some(Rc::new(move |key, _window, cx| {
+                        entity_card.update(cx, |this, cx| {
+                            this.toggle_subagent_card(key, cx);
+                        });
+                    })),
+                    on_open_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
+                        entity_open.update(cx, |this, cx| {
+                            cx.emit(ChatViewEvent::OpenSubagent {
+                                chat_id: this.chat_id.clone(),
+                                subagent_id,
+                            });
+                        });
+                    })),
+                    on_stop_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
+                        entity_stop.update(cx, |this, cx| {
+                            cx.emit(ChatViewEvent::StopSubagent {
+                                chat_id: this.chat_id.clone(),
+                                subagent_id,
+                            });
+                        });
+                    })),
+                    on_copy_code: Some(Rc::new(move |code, _window, cx| {
+                        entity_copy.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::CopyText(code));
+                        });
+                    })),
+                    on_toggle_code_expand: Some(Rc::new(move |block_key, _window, cx| {
+                        entity_expand_code.update(cx, |this, cx| {
+                            this.toggle_code_block(block_key, cx);
+                        });
+                    })),
+                    on_toggle_mermaid_code: Some(Rc::new(move |block_key, _window, cx| {
+                        entity_mermaid.update(cx, |this, cx| {
+                            this.toggle_mermaid_code(block_key, cx);
+                        });
+                    })),
+                    on_open_url: Some(Rc::new(move |url, _window, cx| {
+                        entity_url.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenUrl(url));
+                        });
+                    })),
+                };
+
+                let mut pending_md = MarkdownPendingRequests {
+                    highlights: pending_highlights,
+                    images: pending_images,
+                    mermaid: pending_mermaid,
+                };
+
+                let rendered = render_subagent_group_row(group, &sub_ctx, &mut pending_md, cx);
+
+                let has_active_entry = group
+                    .entries
+                    .iter()
+                    .any(|entry| entry.summary.status.is_active());
+
+                if has_active_entry && !self.compact_subagent_mode {
+                    let tracker = Rc::clone(&self.active_subagent_bounds);
+
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(rendered)
+                        .child(
+                            canvas(
+                                move |bounds, _window, _cx| {
+                                    tracker.borrow_mut().push(bounds);
+                                },
+                                |_bounds, _state, _window, _cx| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                } else {
+                    rendered
+                }
+            }
             PreparedRow::BackgroundTaskGroup(group) => render_background_task_group_row(group, cx),
             PreparedRow::PendingStatus(status) => {
                 if status.waiting_approval {
@@ -3188,6 +3430,7 @@ impl Render for ChatView {
         self.render_count.set(self.render_count.get() + 1);
 
         let has_plan_card = self.inline_plan_row_index().is_some();
+        let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();
 
         if !has_plan_card && self.plan_docked {
             let weak_self = cx.weak_entity();
@@ -3195,6 +3438,16 @@ impl Render for ChatView {
             cx.defer(move |cx| {
                 let _ = weak_self.update(cx, |this, cx| {
                     this.set_plan_docked(false, cx);
+                });
+            });
+        }
+
+        if !track_subagents && self.subagents_docked {
+            let weak_self = cx.weak_entity();
+
+            cx.defer(move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.set_subagents_docked(false, cx);
                 });
             });
         }
@@ -3332,6 +3585,7 @@ impl Render for ChatView {
 
         {
             let reset_tracker = Rc::clone(&self.plan_card_bounds);
+            let reset_subagents = Rc::clone(&self.active_subagent_bounds);
             let reset_rows = Rc::clone(&self.frame_row_bounds);
             let reset_selection = Rc::clone(&self.selection_registry);
 
@@ -3342,6 +3596,10 @@ impl Render for ChatView {
 
                         if has_plan_card {
                             reset_tracker.set(None);
+                        }
+
+                        if track_subagents {
+                            reset_subagents.borrow_mut().clear();
                         }
 
                         if track_minimap {
@@ -3359,6 +3617,7 @@ impl Render for ChatView {
 
         {
             let read_tracker = Rc::clone(&self.plan_card_bounds);
+            let read_subagents = Rc::clone(&self.active_subagent_bounds);
             let read_rows = Rc::clone(&self.frame_row_bounds);
             let viewport_cell = Rc::clone(&self.last_viewport_bounds);
             let list_handle = self.list_state.clone();
@@ -3432,6 +3691,25 @@ impl Render for ChatView {
                                 cx.defer(move |cx| {
                                     entity_plan.update(cx, |this, cx| {
                                         this.set_plan_docked(next_docked, cx);
+                                    });
+                                });
+                            }
+                        }
+
+                        if track_subagents {
+                            let any_visible = read_subagents.borrow().iter().any(|card_bounds| {
+                                card_bounds.bottom() > viewport_bounds.top()
+                                    && card_bounds.top() < viewport_bounds.bottom()
+                            });
+
+                            let next_docked = !any_visible;
+
+                            if entity.read(cx).is_subagents_docked() != next_docked {
+                                let entity_sub = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_sub.update(cx, |this, cx| {
+                                        this.set_subagents_docked(next_docked, cx);
                                     });
                                 });
                             }
@@ -4008,70 +4286,6 @@ fn render_question_answer_row(
     }
 
     body.into_any_element()
-}
-
-fn render_subagent_group_row(group: &SubagentGroupRow, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .w_full()
-        .my(px(6.0))
-        .pl(px(10.0))
-        .border_l_2()
-        .border_color(theme.border_subtle);
-
-    for entry in &group.entries {
-        let icon: AnyElement = match entry.status {
-            SubagentStatus::Pending | SubagentStatus::Running => Spinner::new()
-                .size(px(12.0))
-                .color(theme.accent)
-                .into_any_element(),
-            SubagentStatus::Completed => Icon::new(IconName::CircleCheck)
-                .size(px(12.0))
-                .color(theme.ok)
-                .into_any_element(),
-            SubagentStatus::Failed => Icon::new(IconName::CircleAlert)
-                .size(px(12.0))
-                .color(theme.danger)
-                .into_any_element(),
-            _ => Icon::new(IconName::Bot)
-                .size(px(12.0))
-                .color(theme.fg_muted)
-                .into_any_element(),
-        };
-
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(12.5))
-            .child(icon)
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .child(entry.label.clone()),
-            );
-
-        if let Some(detail) = &entry.detail {
-            row = row.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(theme.fg_muted)
-                    .child(detail.clone()),
-            );
-        }
-
-        col = col.child(row);
-    }
-
-    col.into_any_element()
 }
 
 fn render_background_task_group_row(group: &BackgroundTaskGroupRow, cx: &App) -> AnyElement {

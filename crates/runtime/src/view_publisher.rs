@@ -131,6 +131,37 @@ impl ViewPublisher {
         }
     }
 
+    pub fn page_before(&self, before_index: usize, page_size: Option<usize>) -> ChatSnapshot {
+        let limit = page_size.unwrap_or(self.config.default_page_size).max(1);
+        let total = self.items.len();
+        let end = before_index.min(total);
+        let start = end.saturating_sub(limit);
+
+        ChatSnapshot {
+            chat_id: self.chat_id.clone(),
+            cursor: ViewCursor {
+                revision: self.revision,
+                start_index: start,
+                end_index: end,
+                total_items: total,
+            },
+            items: self.items[start..end].to_vec(),
+            slots: self.slots.clone(),
+        }
+    }
+
+    pub fn replace_all_items(&mut self, items: Vec<TranscriptItem>) {
+        let old_len = self.items.len();
+
+        self.items = items.clone();
+
+        self.enqueue_op(ViewOp::SpliceItems {
+            from_index: 0,
+            delete_count: old_len,
+            items,
+        });
+    }
+
     pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
         if from_revision == self.revision {
             return Some(Vec::new());
@@ -488,7 +519,9 @@ fn estimate_item_bytes(item: &TranscriptItem) -> usize {
         TranscriptItem::Notice(notice) => 96 + notice.message.len(),
         TranscriptItem::TurnStatus(_) => 96,
         TranscriptItem::Subagent(sub) => {
-            192 + sub.label.len() + sub.last_message.as_deref().map_or(0, str::len)
+            192 + sub.summary.label.len()
+                + sub.summary.last_message.as_deref().map_or(0, str::len)
+                + sub.summary.error.as_deref().map_or(0, str::len)
         }
         TranscriptItem::BackgroundTask(task) => {
             192 + task.label.len() + task.output_preview.as_deref().map_or(0, str::len)

@@ -112,7 +112,6 @@ pub struct TranscriptSliceFilter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredSubagentRecord {
     pub summary: SubagentSummary,
-    pub last_message: Option<String>,
     pub updated_at_ms: u64,
 }
 

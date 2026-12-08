@@ -2022,6 +2022,16 @@ impl AppStore {
         phase: ChatPhase,
         cx: &mut Context<Self>,
     ) {
+        self.update_chat_phase_with_approval_subagent(chat_id, phase, None, cx);
+    }
+
+    pub fn update_chat_phase_with_approval_subagent(
+        &mut self,
+        chat_id: &ChatId,
+        phase: ChatPhase,
+        approval_subagent_label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return;
         };
@@ -2053,10 +2063,17 @@ impl AppStore {
                     tr!(cx, "settings.notify_turn_complete_title").to_string(),
                     tr!(cx, "settings.notify_turn_complete_body", chat = chat_title).to_string(),
                 ),
-                DesktopNotificationKind::ApprovalNeeded => (
-                    tr!(cx, "settings.notify_approval_title").to_string(),
-                    tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string(),
-                ),
+                DesktopNotificationKind::ApprovalNeeded => {
+                    let base_body =
+                        tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string();
+
+                    let body = approval_subagent_label
+                        .map(str::trim)
+                        .filter(|label| !label.is_empty())
+                        .map_or(base_body.clone(), |label| format!("[{label}] {base_body}"));
+
+                    (tr!(cx, "settings.notify_approval_title").to_string(), body)
+                }
             };
 
             self.dispatch_desktop_notification(DesktopNotification { kind, title, body }, cx);

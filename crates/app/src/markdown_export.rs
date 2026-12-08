@@ -3,9 +3,10 @@
 
 use std::fmt::Write as _;
 
-use nmt_chat_ui::compute_tool_diff_summary;
+use nmt_chat_ui::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
 use nmt_protocol::chat::{
-    NoticeLevel, QuestionAnswerOutcome, ToolCallItem, ToolCallStatus, TranscriptItem,
+    NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem, ToolCallStatus,
+    TranscriptItem,
 };
 
 const MAX_FILENAME_CHARS: usize = 80;
@@ -269,9 +270,13 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 let _ = writeln!(out, "> **{prefix}:** {body}\n");
             }
-            TranscriptItem::TurnStatus(_)
-            | TranscriptItem::Subagent(_)
-            | TranscriptItem::BackgroundTask(_) => {}
+            TranscriptItem::Subagent(sub) => {
+                current_turn = Some(sub.summary.turn);
+                wrote_any_item = true;
+
+                append_subagent_markdown(&mut out, sub);
+            }
+            TranscriptItem::TurnStatus(_) | TranscriptItem::BackgroundTask(_) => {}
         }
     }
 
@@ -417,15 +422,94 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
+fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
+    let summary = &sub.summary;
+
+    let label = if summary.label.trim().is_empty() {
+        "Subagent"
+    } else {
+        summary.label.trim()
+    };
+
+    let status_text = match summary.status {
+        SubagentStatus::Pending => "pending",
+        SubagentStatus::Running => "running",
+        SubagentStatus::Idle => "idle",
+        SubagentStatus::Completed => "completed",
+        SubagentStatus::Failed => "failed",
+        SubagentStatus::Stopped => "stopped",
+        SubagentStatus::Unknown => "unknown",
+    };
+
+    let mut meta_parts = vec![status_text.to_string()];
+
+    if summary.started_at_ms > 0
+        && let Some(settled) = summary
+            .settled_at_ms
+            .filter(|&ts| ts >= summary.started_at_ms)
+    {
+        let duration_ms = settled.saturating_sub(summary.started_at_ms);
+
+        if duration_ms >= 100 {
+            meta_parts.push(format_elapsed_duration(duration_ms).to_string());
+        }
+    }
+
+    if let Some(tokens) = summary.tokens.filter(|&count| count > 0) {
+        meta_parts.push(format!("{} tokens", format_compact_tokens(tokens)));
+    }
+
+    let type_suffix = summary
+        .agent_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(label))
+        .map(|value| format!(" [{value}]"))
+        .unwrap_or_default();
+
+    let _ = writeln!(
+        out,
+        "> **Subagent: {label}**{type_suffix} ({})",
+        meta_parts.join(", ")
+    );
+
+    if let Some(error) = summary
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for line in error.lines() {
+            let trimmed = line.trim();
+
+            if !trimmed.is_empty() {
+                let _ = writeln!(out, "> Error: {trimmed}");
+            }
+        }
+    } else if let Some(message) = summary
+        .last_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for line in message.lines() {
+            let _ = writeln!(out, "> {line}");
+        }
+    }
+
+    out.push('\n');
+}
+
 #[cfg(test)]
 mod tests {
     use nmt_protocol::chat::{
         AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeLevel,
         QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-        QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
-        ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UserMessageItem,
+        QuestionAnswerRequestKind, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
+        ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+        TranscriptItem, UserMessageItem,
     };
-    use nmt_protocol::id::{BlobId, ToolCallId, TranscriptItemId};
+    use nmt_protocol::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
 
     use super::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 
@@ -537,6 +621,30 @@ mod tests {
                 message: "Rate limit approaching".to_string(),
                 created_at_ms: 1_500,
             })),
+            TranscriptItem::Subagent(Box::new(SubagentItem {
+                id: TranscriptItemId::from("sa-item-1"),
+                summary: SubagentSummary {
+                    subagent_id: SubagentId::from("sa-1"),
+                    parent_subagent_id: None,
+                    turn: 2,
+                    label: "Codebase Explorer".to_string(),
+                    agent_type: Some("Explore".to_string()),
+                    model: Some("claude-sonnet".to_string()),
+                    effort: None,
+                    status: SubagentStatus::Completed,
+                    started_at_ms: 1_500,
+                    settled_at_ms: Some(4_500),
+                    tokens: Some(1_250),
+                    tool_count: Some(3),
+                    current_operation: None,
+                    last_message: Some("Found 2 matching auth handlers.".to_string()),
+                    error: None,
+                    is_background: false,
+                    can_stop: false,
+                    has_transcript: true,
+                },
+                created_at_ms: 1_500,
+            })),
         ];
 
         let md = format_chat_as_markdown(&meta, &items);
@@ -555,5 +663,9 @@ mod tests {
         assert!(md.contains("## Assistant\n\nUpdated `src/login.rs`"));
         assert!(md.contains("---\n\n> **Deploy Target** (Answered)"));
         assert!(md.contains("> **Warning:** Rate limit approaching"));
+        assert!(
+            md.contains("> **Subagent: Codebase Explorer** [Explore] (completed, 3s, 1.3k tokens)")
+        );
+        assert!(md.contains("> Found 2 matching auth handlers."));
     }
 }

@@ -183,6 +183,19 @@ fn extract_dialogue_entries(items: &[TranscriptItem]) -> Vec<DialogueEntry> {
                     });
                 }
             }
+            TranscriptItem::Subagent(sub) => {
+                if let Some(summary) = sub.summary.last_message.as_deref() {
+                    let trimmed = summary.trim();
+
+                    if !trimmed.is_empty() {
+                        entries.push(DialogueEntry {
+                            role: "Subagent",
+                            turn: sub.summary.turn,
+                            text: format!("[{}] {}", sub.summary.label, trimmed),
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }

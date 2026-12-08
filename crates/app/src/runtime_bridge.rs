@@ -15,10 +15,13 @@ use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_
 use nmt_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, RewindCapabilities, RewindScope, SlashCommand,
-    TranscriptItem, ViewCursor, ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
+    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, ViewCursor, ViewSlots,
+    derive_last_model_activity_at_ms, has_active_plan,
 };
 use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
+use nmt_protocol::id::{
+    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, WorkspaceId,
+};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmt_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
@@ -59,11 +62,14 @@ use nmt_runtime::provider_ops::{
     PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
     resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
 };
+use nmt_runtime::subagent_coordinator::{
+    SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
+};
 use nmt_runtime::thought_level_memory::{
     ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
     did_provider_default_thought_level_change, is_thought_level_option, is_thought_level_option_id,
 };
-use nmt_runtime::view_publisher::DEFAULT_COALESCE_MS;
+use nmt_runtime::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE};
 use nmt_runtime::workspace::{
     DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
     ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
@@ -125,6 +131,12 @@ pub enum AttachedChat {
         patches_rx: broadcast::Receiver<ChatPatch>,
     },
     OfflineSnapshot(ChatSnapshot),
+}
+
+/// Attached live or dormant read-only subagent stream held by `SubagentSheet`.
+pub struct OpenedSubagent {
+    pub snapshot: SubagentViewSnapshot,
+    pub handle: SubagentStreamHandle,
 }
 
 /// Initial persisted desktop state hydrated synchronously on startup before the first frame.
@@ -1740,6 +1752,12 @@ impl RuntimeBridge {
         let last_model_activity_at_ms = derive_last_model_activity_at_ms(&page.items);
         let turn_metrics = parse_cached_turn_metrics(&record.backend_meta);
 
+        let subagents = db
+            .list_chat_subagents(chat_id)
+            .ok()
+            .map(|rows| rows.into_iter().map(|rec| rec.summary).collect::<Vec<_>>())
+            .filter(|list| !list.is_empty());
+
         let snapshot = ChatSnapshot {
             chat_id: record.chat_id,
             cursor: ViewCursor {
@@ -1760,6 +1778,7 @@ impl RuntimeBridge {
                 usage: record.usage,
                 turn_metrics,
                 last_model_activity_at_ms,
+                subagents,
                 rewind_capabilities: Some(RewindCapabilities::for_provider_kind(
                     record.provider_kind,
                 )),
@@ -2186,6 +2205,120 @@ impl RuntimeBridge {
         runtime
             .respond_permission(chat_id, permission_request_id, decision)
             .map_err(|err| anyhow!("{err}"))
+    }
+
+    pub fn open_subagent(
+        &self,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        page_size: Option<usize>,
+        cx: &mut App,
+        on_result: impl FnOnce(Option<OpenedSubagent>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime {
+                return runtime
+                    .open_subagent(&chat_id, subagent_id, page_size)
+                    .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle });
+            }
+
+            let snapshot = load_dormant_subagent_snapshot(
+                &chat_id,
+                &subagent_id,
+                page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+                &db.lock(),
+            )?;
+
+            Some(OpenedSubagent {
+                snapshot,
+                handle: SubagentStreamHandle::read_only(subagent_id),
+            })
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = tokio_task.await.ok().flatten();
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn load_subagent_page(
+        &self,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        before_index: usize,
+        page_size: usize,
+        cx: &mut App,
+        on_result: impl FnOnce(Option<ChatSnapshot>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            if let Some(runtime) = runtime {
+                return runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size);
+            }
+
+            let db_guard = db.lock();
+
+            let summary = db_guard
+                .list_chat_subagents(&chat_id)
+                .ok()?
+                .into_iter()
+                .find(|rec| rec.summary.subagent_id == subagent_id)?
+                .summary;
+
+            load_dormant_subagent_page(
+                &chat_id,
+                &subagent_id,
+                &summary,
+                before_index,
+                page_size,
+                &db_guard,
+            )
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = tokio_task.await.ok().flatten();
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn stop_subagent(
+        &self,
+        chat_id: ChatId,
+        subagent_id: SubagentId,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Ok(SubagentStopOutcome::NotRunning);
+            };
+
+            runtime
+                .stop_subagent(&chat_id, subagent_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Stop subagent task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
     }
 
     pub fn respond_question(

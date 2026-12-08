@@ -13,8 +13,9 @@ use tokio::time::sleep;
 
 use crate::agent_client::BoxFuture;
 use crate::codex::normalize::{
-    CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_thread_id,
-    is_codex_auth_error, parse_codex_models, parse_version_from_user_agent,
+    CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_parent_thread_id,
+    extract_codex_thread_id, is_codex_auth_error, parse_codex_models,
+    parse_version_from_user_agent,
 };
 use crate::error::RuntimeError;
 use crate::json_rpc::{
@@ -178,6 +179,7 @@ struct SharedServerInner {
     catalog: Option<CodexCatalog>,
     subscribers: HashMap<u64, mpsc::UnboundedSender<CodexServerMessage>>,
     thread_routes: HashMap<String, u64>,
+    child_to_parent: HashMap<String, String>,
     idle_generation: u64,
     idle_task: Option<JoinHandle<()>>,
     router_task: Option<JoinHandle<()>>,
@@ -207,6 +209,7 @@ impl CodexSharedServer {
                 catalog: None,
                 subscribers: HashMap::new(),
                 thread_routes: HashMap::new(),
+                child_to_parent: HashMap::new(),
                 idle_generation: 0,
                 idle_task: None,
                 router_task: None,
@@ -250,7 +253,25 @@ impl CodexSharedServer {
         let mut guard = self.inner.lock();
 
         if guard.subscribers.contains_key(&subscriber_id) {
+            guard.child_to_parent.remove(&thread_id);
             guard.thread_routes.insert(thread_id, subscriber_id);
+        }
+    }
+
+    pub fn register_child_thread(&self, child_thread_id: String, parent_thread_id: String) {
+        if child_thread_id.is_empty()
+            || parent_thread_id.is_empty()
+            || child_thread_id == parent_thread_id
+        {
+            return;
+        }
+
+        let mut guard = self.inner.lock();
+
+        if !guard.thread_routes.contains_key(&child_thread_id) {
+            guard
+                .child_to_parent
+                .insert(child_thread_id, parent_thread_id);
         }
     }
 
@@ -259,6 +280,8 @@ impl CodexSharedServer {
 
         if guard.thread_routes.get(thread_id) == Some(&subscriber_id) {
             guard.thread_routes.remove(thread_id);
+
+            prune_orphan_child_routes(&mut guard);
         }
     }
 
@@ -271,6 +294,8 @@ impl CodexSharedServer {
             guard
                 .thread_routes
                 .retain(|_, &mut owner| owner != subscriber_id);
+
+            prune_orphan_child_routes(&mut guard);
 
             let no_subscribers = guard.subscribers.is_empty();
             let live = guard.rpc.is_some();
@@ -496,6 +521,7 @@ impl CodexSharedServer {
             guard.catalog = None;
 
             guard.thread_routes.clear();
+            guard.child_to_parent.clear();
 
             for (_, tx) in guard.subscribers.drain() {
                 let _ = tx.send(CodexServerMessage::ServerClosed {
@@ -542,6 +568,7 @@ impl CodexSharedServer {
             guard.catalog = None;
 
             guard.thread_routes.clear();
+            guard.child_to_parent.clear();
 
             guard.idle_task = None;
 
@@ -662,6 +689,37 @@ impl CodexProcessPool {
     }
 }
 
+fn resolve_subscriber_for_thread(guard: &SharedServerInner, thread_id: &str) -> Option<u64> {
+    let mut current = thread_id;
+
+    for _ in 0..16 {
+        if let Some(&sub_id) = guard.thread_routes.get(current) {
+            return Some(sub_id);
+        }
+
+        let Some(parent) = guard.child_to_parent.get(current) else {
+            break;
+        };
+
+        current = parent.as_str();
+    }
+
+    None
+}
+
+fn prune_orphan_child_routes(guard: &mut SharedServerInner) {
+    let valid_children: Vec<String> = guard
+        .child_to_parent
+        .keys()
+        .filter(|child| resolve_subscriber_for_thread(guard, child).is_some())
+        .cloned()
+        .collect();
+
+    guard
+        .child_to_parent
+        .retain(|child, _| valid_children.iter().any(|keep| keep == child));
+}
+
 fn spawn_event_router(
     inner: Arc<Mutex<SharedServerInner>>,
     mut rpc_events: mpsc::UnboundedReceiver<JsonRpcEvent>,
@@ -674,12 +732,18 @@ fn spawn_event_router(
 
                     if let Some(tid) = thread_id.as_deref() {
                         let target = {
-                            let guard = inner.lock();
+                            let mut guard = inner.lock();
 
-                            guard
-                                .thread_routes
-                                .get(tid)
-                                .copied()
+                            if method == "thread/started"
+                                && resolve_subscriber_for_thread(&guard, tid).is_none()
+                                && let Some(parent_id) = extract_codex_parent_thread_id(&params)
+                                && parent_id != tid
+                                && resolve_subscriber_for_thread(&guard, &parent_id).is_some()
+                            {
+                                guard.child_to_parent.insert(tid.to_string(), parent_id);
+                            }
+
+                            resolve_subscriber_for_thread(&guard, tid)
                                 .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
                         };
 
@@ -712,12 +776,26 @@ fn spawn_event_router(
                     let thread_id = extract_codex_thread_id(&params);
 
                     let target = {
-                        let guard = inner.lock();
+                        let mut guard = inner.lock();
 
-                        thread_id
+                        let direct = thread_id
                             .as_deref()
-                            .and_then(|tid| guard.thread_routes.get(tid).copied())
-                            .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
+                            .and_then(|tid| resolve_subscriber_for_thread(&guard, tid));
+
+                        let resolved = direct.or_else(|| {
+                            let parent_id = extract_codex_parent_thread_id(&params)?;
+                            let owner = resolve_subscriber_for_thread(&guard, &parent_id)?;
+
+                            if let Some(tid) = thread_id.as_deref()
+                                && tid != parent_id
+                            {
+                                guard.child_to_parent.insert(tid.to_string(), parent_id);
+                            }
+
+                            Some(owner)
+                        });
+
+                        resolved.and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
                     };
 
                     if let Some(tx) = target {
@@ -741,6 +819,7 @@ fn spawn_event_router(
                         guard.catalog = None;
 
                         guard.thread_routes.clear();
+                        guard.child_to_parent.clear();
 
                         let subscribers: Vec<mpsc::UnboundedSender<CodexServerMessage>> =
                             guard.subscribers.values().cloned().collect();

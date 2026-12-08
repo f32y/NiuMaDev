@@ -20,13 +20,13 @@ use nmt_protocol::chat::{
     ChatPhase, ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
     PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
-    QueuedPromptItem, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
-    ToolLocation, TranscriptItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch,
-    ViewSlots,
+    QueuedPromptItem, SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
+    UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmt_protocol::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, ToolCallId, TranscriptItemId,
-    WorkspaceId,
+    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, ToolCallId,
+    TranscriptItemId, WorkspaceId,
 };
 use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
@@ -45,8 +45,8 @@ use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
 use nmt_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, SharedAgentClient, ToolCallUpdateData, TurnUsageMetricsSample,
-    TurnUsageMetricsScope, UrlDecision,
+    QuestionDecision, SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
+    TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
@@ -17478,5 +17478,765 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     assert!(
         reloaded_rendered,
         "clicking Reload must re-hydrate the updated external transcript and clear the banner"
+    );
+}
+
+struct ScriptedSubagentState {
+    events_tx: Mutex<Option<mpsc::UnboundedSender<ClientEvent>>>,
+    turn_release: Mutex<Option<oneshot::Sender<()>>>,
+    stopped_subagents: Mutex<Vec<SubagentId>>,
+}
+
+struct ScriptedSubagentClient {
+    state: Arc<ScriptedSubagentState>,
+}
+
+impl AgentClient for ScriptedSubagentClient {
+    fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+        Box::pin(async {
+            Ok(InitializeOutcome {
+                capabilities: ClientCapabilities::default(),
+                agent_name: Some("Scripted Subagent Mock".to_string()),
+                agent_version: Some("1.0".to_string()),
+            })
+        })
+    }
+
+    fn start_chat(
+        &self,
+        _cwd: String,
+        _additional_dirs: Vec<String>,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async {
+            Ok(ChatSessionStart {
+                external_chat_id: ExternalChatId::from("ext-subagent-e2e"),
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn load_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _additional_dirs: Vec<String>,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn resume_chat(
+        &self,
+        external_chat_id: ExternalChatId,
+        _cwd: String,
+        _additional_dirs: Vec<String>,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async move {
+            Ok(ChatSessionStart {
+                external_chat_id,
+                config_options: Vec::new(),
+                commands: Vec::new(),
+            })
+        })
+    }
+
+    fn fork_chat(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _cwd: String,
+        _additional_dirs: Vec<String>,
+        _mcp_servers: Vec<McpServerConfig>,
+    ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::internal("unsupported")) })
+    }
+
+    fn list_chats(
+        &self,
+        _cwd: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn send_prompt(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _prompt: PromptSubmission,
+    ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+        let state = Arc::clone(&self.state);
+
+        Box::pin(async move {
+            let (release_tx, release_rx) = oneshot::channel();
+
+            *state.turn_release.lock() = Some(release_tx);
+
+            let _ = release_rx.await;
+
+            Ok(PromptOutcome {
+                stop_reason: PromptStopReason::EndTurn,
+                usage: None,
+            })
+        })
+    }
+
+    fn cancel_turn(
+        &self,
+        _external_chat_id: ExternalChatId,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        let state = Arc::clone(&self.state);
+
+        Box::pin(async move {
+            if let Some(tx) = state.turn_release.lock().take() {
+                let _ = tx.send(());
+            }
+
+            Ok(())
+        })
+    }
+
+    fn set_mode(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _mode_id: String,
+    ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn set_config_option(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _config_id: String,
+        _value: String,
+    ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn stop_subagent(
+        &self,
+        _external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
+        let state = Arc::clone(&self.state);
+
+        Box::pin(async move {
+            state.stopped_subagents.lock().push(subagent_id);
+
+            Ok(SubagentStopOutcome::Stopped)
+        })
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+struct ScriptedSubagentFactory {
+    state: Arc<ScriptedSubagentState>,
+}
+
+impl AgentClientFactory for ScriptedSubagentFactory {
+    fn spawn_client(
+        &self,
+        _request: ClientSpawnRequest,
+    ) -> BoxFuture<
+        '_,
+        Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+    > {
+        let state = Arc::clone(&self.state);
+
+        Box::pin(async move {
+            let (tx, rx) = mpsc::unbounded_channel();
+
+            *state.events_tx.lock() = Some(tx);
+
+            Ok((
+                Arc::new(ScriptedSubagentClient { state }) as SharedAgentClient,
+                rx,
+            ))
+        })
+    }
+}
+
+async fn pump_until<F>(visual_cx: &mut VisualTestContext, mut predicate: F) -> bool
+where
+    F: FnMut(&mut VisualTestContext) -> bool,
+{
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        if predicate(visual_cx) {
+            return true;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(12)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    false
+}
+
+#[gpui::test]
+async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dormant_reload(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    let state = Arc::new(ScriptedSubagentState {
+        events_tx: Mutex::new(None),
+        turn_release: Mutex::new(None),
+        stopped_subagents: Mutex::new(Vec::new()),
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(ScriptedSubagentFactory {
+            state: Arc::clone(&state),
+        })),
+    )
+    .expect("open runtime bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| v.store().read(cx).runtime_ready())
+        })
+        .await,
+        "runtime must boot"
+    );
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let (ws_id, chat_id) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("SubagentRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Subagent E2E".to_string()),
+                cx,
+            )
+            .expect("create chat");
+
+        (ws.id, chat.chat_id)
+    });
+
+    let _ = ws_id;
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Investigate auth across modules", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| state.events_tx.lock().is_some()).await,
+        "mock client must start and expose events channel"
+    );
+
+    let tx = state.events_tx.lock().as_ref().expect("events tx").clone();
+
+    // 1. Spawn a provisional subagent and verify standalone card renders; ActiveSubagentsBar
+    // stays hidden while the inline card is still visible in the viewport.
+    let mut provisional_delta = SubagentDelta::new(SubagentId::from("provisional:t1"));
+
+    provisional_delta.label = Some("Auth Explorer".to_string());
+    provisional_delta.agent_type = Some("Explore".to_string());
+    provisional_delta.model = Some("claude-sonnet".to_string());
+    provisional_delta.status = Some(SubagentStatus::Running);
+    provisional_delta.started_at_ms = Some(now_ms().saturating_sub(2_000));
+
+    provisional_delta.current_operation = Some(Some(SubagentOperation {
+        tool_name: "Read".to_string(),
+        summary: Some("src/auth.rs".to_string()),
+    }));
+
+    provisional_delta.can_stop = Some(true);
+    provisional_delta.has_transcript = Some(true);
+
+    tx.send(ClientEvent::SubagentUpserted(provisional_delta))
+        .expect("send provisional subagent");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-card:provisional:t1").is_some()
+        })
+        .await,
+        "standalone subagent card must render while running"
+    );
+
+    assert!(
+        visual_cx.debug_bounds("active-subagents-bar").is_none(),
+        "ActiveSubagentsBar must stay undocked while the inline subagent card is visible"
+    );
+
+    // 2. Click inline card header to toggle inline preview without opening SubagentSheet.
+    let header_bounds = visual_cx
+        .debug_bounds("subagent-card-header:provisional:t1")
+        .expect("card header bounds");
+
+    visual_cx.simulate_click(header_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("subagent-sheet-drawer").is_none(),
+        "clicking card header must toggle inline preview, not open sheet"
+    );
+
+    // 3. Click open-details button to open SubagentSheet and stream live child deltas.
+    let open_bounds = visual_cx
+        .debug_bounds("subagent-card-open:provisional:t1")
+        .expect("card open button bounds");
+
+    visual_cx.simulate_click(open_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-drawer").is_some()
+        })
+        .await,
+        "clicking open button must open SubagentSheet"
+    );
+
+    tx.send(ClientEvent::SubagentTranscript {
+        subagent_id: SubagentId::from("provisional:t1"),
+        parent_subagent_id: None,
+        event: TranscriptEvent::AssistantTextDelta("Investigating auth module".to_string()),
+    })
+    .expect("send child delta");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .subagent_sheet()
+                    .is_some_and(|sheet| {
+                        sheet
+                            .read(cx)
+                            .chat_view()
+                            .read(cx)
+                            .rows()
+                            .iter()
+                            .any(|row| match row.as_ref() {
+                                PreparedRow::AssistantMarkdown(msg) => {
+                                    msg.raw_text.contains("Investigating auth module")
+                                }
+                                _ => false,
+                            })
+                    })
+            })
+        })
+        .await,
+        "SubagentSheet must stream live assistant deltas"
+    );
+
+    // 4. Rebind provisional:t1 -> agent-canon-1 while sheet is open and continue streaming.
+    tx.send(ClientEvent::SubagentRebound {
+        from_subagent_id: SubagentId::from("provisional:t1"),
+        to_subagent_id: SubagentId::from("agent-canon-1"),
+    })
+    .expect("send rebind");
+
+    tx.send(ClientEvent::SubagentTranscript {
+        subagent_id: SubagentId::from("agent-canon-1"),
+        parent_subagent_id: None,
+        event: TranscriptEvent::AssistantTextDelta(" and checking tokens.".to_string()),
+    })
+    .expect("send post-rebind delta");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .subagent_sheet()
+                    .is_some_and(|sheet| {
+                        let s = sheet.read(cx);
+
+                        s.active_subagent_id().as_str() == "agent-canon-1"
+                            && s.chat_view()
+                                .read(cx)
+                                .rows()
+                                .iter()
+                                .any(|row| match row.as_ref() {
+                                    PreparedRow::AssistantMarkdown(msg) => msg
+                                        .raw_text
+                                        .contains("Investigating auth module and checking tokens."),
+                                    _ => false,
+                                })
+                    })
+            })
+        })
+        .await,
+        "open SubagentSheet must migrate cleanly across provisional->canonical rebind"
+    );
+
+    // 5. Spawn nested grandchild subagent, drill down from inside sheet, then return via breadcrumb.
+    let mut grand_delta = SubagentDelta::new(SubagentId::from("grand-1"));
+
+    grand_delta.parent_subagent_id = Some(SubagentId::from("agent-canon-1"));
+    grand_delta.label = Some("Token Verifier".to_string());
+    grand_delta.status = Some(SubagentStatus::Running);
+    grand_delta.can_stop = Some(true);
+    grand_delta.has_transcript = Some(true);
+
+    tx.send(ClientEvent::SubagentUpserted(grand_delta))
+        .expect("send grandchild subagent");
+
+    tx.send(ClientEvent::SubagentTranscript {
+        subagent_id: SubagentId::from("grand-1"),
+        parent_subagent_id: Some(SubagentId::from("agent-canon-1")),
+        event: TranscriptEvent::AssistantTextDelta("Verified JWT signatures.".to_string()),
+    })
+    .expect("send grandchild text");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-card-open:grand-1").is_some()
+        })
+        .await,
+        "nested grandchild card must appear inside parent SubagentSheet"
+    );
+
+    let grand_open = visual_cx
+        .debug_bounds("subagent-card-open:grand-1")
+        .expect("grandchild open button");
+
+    visual_cx.simulate_click(grand_open.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-parent:agent-canon-1")
+                .is_some()
+                && view.read_with(vcx, |v, cx| {
+                    v.workspace_view()
+                        .read(cx)
+                        .subagent_sheet()
+                        .is_some_and(|sheet| {
+                            sheet.read(cx).active_subagent_id().as_str() == "grand-1"
+                        })
+                })
+        })
+        .await,
+        "drilling into grandchild must switch sheet and show parent breadcrumb"
+    );
+
+    let parent_crumb = visual_cx
+        .debug_bounds("subagent-sheet-parent:agent-canon-1")
+        .expect("parent breadcrumb bounds");
+
+    visual_cx.simulate_click(parent_crumb.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| {
+                v.workspace_view()
+                    .read(cx)
+                    .subagent_sheet()
+                    .is_some_and(|sheet| {
+                        sheet.read(cx).active_subagent_id().as_str() == "agent-canon-1"
+                    })
+            })
+        })
+        .await,
+        "clicking parent breadcrumb must navigate back to parent subagent"
+    );
+
+    // 6. Emit a permission prompt from grand-1 while viewing agent-canon-1 -> needsYou banner jumps!
+    let (perm_tx, _perm_rx) = oneshot::channel();
+
+    tx.send(ClientEvent::PermissionRequested {
+        prompt: PermissionPrompt {
+            permission_request_id: "perm-grand-1".to_string(),
+            tool_call_id: ToolCallId::from("tc-grand-1"),
+            title: "Run cargo test".to_string(),
+            tool_kind: ToolCallKind::Execute,
+            raw_input_preview: Some("cargo test".to_string()),
+            is_question: false,
+            subagent_id: Some(SubagentId::from("grand-1")),
+            subagent_label: Some("Token Verifier".to_string()),
+            options: vec![PermissionOption {
+                option_id: "allow".to_string(),
+                name: "Allow".to_string(),
+                kind: PermissionOptionKind::AllowOnce,
+                warning: None,
+            }],
+        },
+        responder: perm_tx,
+    })
+    .expect("send subagent permission");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-needs-you-banner")
+                .is_some()
+        })
+        .await,
+        "needsYou banner must appear when another subagent awaits approval"
+    );
+
+    let jump_bounds = visual_cx
+        .debug_bounds("subagent-sheet-needs-you-jump")
+        .expect("needsYou jump bounds");
+
+    visual_cx.simulate_click(jump_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-prompts-slot").is_some()
+                && vcx
+                    .debug_bounds("subagent-sheet-needs-you-banner")
+                    .is_none()
+                && view.read_with(vcx, |v, cx| {
+                    v.workspace_view()
+                        .read(cx)
+                        .subagent_sheet()
+                        .is_some_and(|sheet| {
+                            sheet.read(cx).active_subagent_id().as_str() == "grand-1"
+                        })
+                })
+        })
+        .await,
+        "clicking Jump must switch to grand-1 and render its scoped approval card"
+    );
+
+    // 7. Close sheet -> composer renders clickable subagent pill -> click pill reopens grand-1!
+    let close_bounds = visual_cx
+        .debug_bounds("subagent-sheet-close-btn")
+        .expect("sheet close button");
+
+    visual_cx.simulate_click(close_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-drawer").is_none()
+                && vcx.debug_bounds("prompt-subagent-pill:grand-1").is_some()
+        })
+        .await,
+        "closing sheet must show clickable subagent pill in main composer"
+    );
+
+    let pill_bounds = visual_cx
+        .debug_bounds("prompt-subagent-pill:grand-1")
+        .expect("clickable subagent pill bounds");
+
+    visual_cx.simulate_click(pill_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("subagent-sheet-drawer").is_some()
+                && view.read_with(vcx, |v, cx| {
+                    v.workspace_view()
+                        .read(cx)
+                        .subagent_sheet()
+                        .is_some_and(|sheet| {
+                            sheet.read(cx).active_subagent_id().as_str() == "grand-1"
+                        })
+                })
+        })
+        .await,
+        "clicking permission subagent pill must open SubagentSheet for that subagent"
+    );
+
+    // 8. Click Stop inside SubagentSheet and verify driver receives stop_subagent("grand-1").
+    let stop_bounds = visual_cx
+        .debug_bounds("subagent-sheet-stop-btn")
+        .expect("sheet stop button");
+
+    visual_cx.simulate_click(stop_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            state
+                .stopped_subagents
+                .lock()
+                .iter()
+                .any(|id| id.as_str() == "grand-1")
+        })
+        .await,
+        "clicking Stop must invoke AgentClient::stop_subagent"
+    );
+
+    // 8b. Stream tall main-chat output so the active subagent card scrolls out of view above
+    // the viewport; ActiveSubagentsBar must dock above the composer, then dismiss on settle.
+    let close_for_dock = visual_cx
+        .debug_bounds("subagent-sheet-close-btn")
+        .expect("sheet close btn before dock check");
+
+    visual_cx.simulate_click(close_for_dock.center(), Modifiers::none());
+
+    let tall_body: String = (0..60)
+        .map(|i| format!("Long streaming status update paragraph #{i}\n\n"))
+        .collect();
+
+    tx.send(ClientEvent::AssistantTextDelta { delta: tall_body })
+        .expect("send tall assistant text");
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("active-subagents-bar").is_some()
+        })
+        .await,
+        "ActiveSubagentsBar must dock above the composer once the inline card scrolls out of view"
+    );
+
+    // Settle both subagents and release the turn; ActiveSubagentsBar must disappear.
+    let mut done_grand = SubagentDelta::new(SubagentId::from("grand-1"));
+
+    done_grand.status = Some(SubagentStatus::Stopped);
+
+    let mut done_parent = SubagentDelta::new(SubagentId::from("agent-canon-1"));
+
+    done_parent.status = Some(SubagentStatus::Completed);
+    done_parent.last_message = Some("Auth review complete.".to_string());
+
+    tx.send(ClientEvent::SubagentUpserted(done_grand))
+        .expect("settle grand");
+
+    tx.send(ClientEvent::SubagentUpserted(done_parent))
+        .expect("settle parent");
+
+    if let Some(release) = state.turn_release.lock().take() {
+        let _ = release.send(());
+    }
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("active-subagents-bar").is_none()
+        })
+        .await,
+        "ActiveSubagentsBar must dismiss once all subagents settle"
+    );
+
+    // 9. Verify dormant SQLite reload returns persisted transcript items.
+    let (dormant_tx, dormant_rx) = std_mpsc::channel();
+
+    visual_cx.update(|_window, cx| {
+        bridge.open_subagent(
+            chat_id.clone(),
+            SubagentId::from("agent-canon-1"),
+            Some(50),
+            cx,
+            move |opened, _cx| {
+                let has_text = opened.is_some_and(|entry| {
+                    entry.snapshot.view.items.iter().any(|item| match item {
+                        TranscriptItem::AssistantMessage(msg) => msg
+                            .text
+                            .contains("Investigating auth module and checking tokens."),
+                        _ => false,
+                    })
+                });
+
+                let _ = dormant_tx.send(has_text);
+            },
+        );
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| dormant_rx.try_recv().ok() == Some(true)).await,
+        "reopening settled subagent must return persisted transcript items"
+    );
+}
+
+#[gpui::test]
+async fn background_subagent_approval_notification_includes_subagent_label_prefix(
+    cx: &mut TestAppContext,
+) {
+    use crate::notifications::{DesktopNotification, DesktopNotificationKind};
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let captured = Arc::new(Mutex::new(Vec::<DesktopNotification>::new()));
+    let sink = Arc::clone(&captured);
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let bg_chat_id = store.update(visual_cx, |store, cx| {
+        store.set_notification_sink_for_test(Some(Arc::new(move |note| {
+            sink.lock().push(note);
+        })));
+
+        let ws = store
+            .add_workspace(
+                "/tmp/notif-subagent".to_string(),
+                Some("Repo".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let chat_a = store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Background Chat".to_string()),
+                cx,
+            )
+            .expect("chat a");
+
+        let _chat_b = store
+            .create_chat(Some(ws.id), None, Some("Foreground Chat".to_string()), cx)
+            .expect("chat b");
+
+        chat_a.chat_id
+    });
+
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store.update_chat_phase_with_approval_subagent(
+            &bg_chat_id,
+            ChatPhase::AwaitingPermission,
+            Some("Codebase Explorer"),
+            cx,
+        );
+    });
+
+    let notes = captured.lock().clone();
+
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, DesktopNotificationKind::ApprovalNeeded);
+    assert!(
+        notes[0].body.starts_with("[Codebase Explorer] "),
+        "subagent approval notification body must include [subagent_label] prefix, got: {}",
+        notes[0].body
     );
 }

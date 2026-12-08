@@ -4,8 +4,8 @@ use nmt_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    SubagentStatus, SubagentSummary, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
-    ToolLocation, UrlPrompt,
+    SubagentStatus, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+    UrlPrompt,
 };
 use nmt_protocol::id::{SubagentId, ToolCallId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use crate::active_chat::now_ms;
 use crate::agent_client::{
-    ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
-    ToolCallUpdateData, TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
-    extract_inline_images_from_value,
+    InlineImageSource, LoadedSubagentHistory, PermissionDecision, PromptSubmission,
+    QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
+    TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
@@ -736,6 +736,77 @@ pub fn extract_codex_thread_id(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+pub fn extract_codex_parent_thread_id(params: &Value) -> Option<String> {
+    let obj = params.as_object()?;
+
+    for key in ["parentThreadId", "parent_thread_id"] {
+        if let Some(id) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+
+    let thread = obj.get("thread").and_then(Value::as_object)?;
+
+    for key in ["parentThreadId", "parent_thread_id"] {
+        if let Some(id) = thread
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+
+    let source = thread.get("source").and_then(Value::as_object)?;
+
+    let sub_agent = source
+        .get("subAgent")
+        .or_else(|| source.get("sub_agent"))
+        .and_then(Value::as_object)?;
+
+    let spawn = sub_agent
+        .get("thread_spawn")
+        .or_else(|| sub_agent.get("threadSpawn"))
+        .and_then(Value::as_object)?;
+
+    for key in ["parent_thread_id", "parentThreadId"] {
+        if let Some(id) = spawn
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+
+    None
+}
+
+pub fn extract_codex_subagent_total_tokens(token_usage: &Value) -> Option<u64> {
+    let obj = token_usage.as_object()?;
+
+    for section in ["total", "last"] {
+        if let Some(total) = obj
+            .get(section)
+            .and_then(Value::as_object)
+            .and_then(|entry| entry.get("totalTokens"))
+            .and_then(Value::as_u64)
+            .filter(|&val| val > 0)
+        {
+            return Some(total);
+        }
+    }
+
+    None
+}
+
 pub fn parse_version_from_user_agent(user_agent: &str) -> Option<String> {
     let (_, after_slash) = user_agent.split_once('/')?;
 
@@ -904,7 +975,7 @@ fn codex_u64(value: Option<&Value>) -> Option<u64> {
         .map(|val| val.trunc() as u64)
 }
 
-pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientEvent> {
+pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<TranscriptEvent> {
     let item_id = item.get("id").and_then(Value::as_str)?;
     let item_type = item.get("type").and_then(Value::as_str)?;
 
@@ -917,7 +988,7 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
 
             let title = format!("Run {}", truncate_chars(command.trim(), 80));
 
-            Some(ClientEvent::ToolCallStarted {
+            Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "commandExecution".to_string(),
                 title,
@@ -934,7 +1005,7 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
                 .map(|loc| format!("Edit {}", loc.path))
                 .unwrap_or_else(|| "Edit files".to_string());
 
-            Some(ClientEvent::ToolCallStarted {
+            Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "fileChange".to_string(),
                 title,
@@ -948,7 +1019,7 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
             let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
             let qualified = format!("{server}__{tool}");
 
-            Some(ClientEvent::ToolCallStarted {
+            Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: qualified.clone(),
                 title: qualified,
@@ -966,7 +1037,7 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
                 format!("Search: {}", truncate_chars(query, 80))
             };
 
-            Some(ClientEvent::ToolCallStarted {
+            Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "webSearch".to_string(),
                 title,
@@ -978,7 +1049,7 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
         "imageView" => {
             let path = item.get("path").and_then(Value::as_str).unwrap_or("");
 
-            Some(ClientEvent::ToolCallStarted {
+            Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
                 name: "imageView".to_string(),
                 title: format!("View {path}"),
@@ -998,10 +1069,10 @@ pub fn normalize_codex_item_started(item: &Map<String, Value>) -> Option<ClientE
     }
 }
 
-pub fn normalize_codex_item_completed(
+pub fn normalize_codex_item_completed_event(
     item: &Map<String, Value>,
     buffered_command_output: Option<String>,
-) -> Option<ClientEvent> {
+) -> Option<TranscriptEvent> {
     let item_id = item.get("id").and_then(Value::as_str)?;
     let item_type = item.get("type").and_then(Value::as_str)?;
 
@@ -1021,7 +1092,7 @@ pub fn normalize_codex_item_completed(
                 .map(|val| truncate_chars(val, MAX_TOOL_OUTPUT_CHARS))
                 .or(buffered_command_output);
 
-            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some("commandExecution".to_string()),
                 title: None,
@@ -1039,7 +1110,7 @@ pub fn normalize_codex_item_completed(
             let diffs = extract_file_change_diffs(item.get("changes"));
             let locations = extract_file_change_locations(item.get("changes"));
 
-            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some("fileChange".to_string()),
                 title: None,
@@ -1065,7 +1136,7 @@ pub fn normalize_codex_item_completed(
                     .and_then(|res| res.get("content")),
             );
 
-            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(qualified),
                 title: None,
@@ -1078,7 +1149,7 @@ pub fn normalize_codex_item_completed(
                 exit_code: None,
             }))
         }
-        "webSearch" => Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+        "webSearch" => Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
             tool_call_id: ToolCallId::from(item_id),
             name: Some(item_type.to_string()),
             title: None,
@@ -1114,7 +1185,7 @@ pub fn normalize_codex_item_completed(
                 })
                 .unwrap_or_default();
 
-            Some(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+            Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(item_type.to_string()),
                 title: None,
@@ -1127,11 +1198,407 @@ pub fn normalize_codex_item_completed(
                 exit_code: None,
             }))
         }
-        "collabAgentToolCall" | "subAgentActivity" => {
-            normalize_codex_subagent_item(item).map(ClientEvent::SubagentUpserted)
-        }
         _ => None,
     }
+}
+
+pub fn is_codex_subagent_item_type(item_type: &str) -> bool {
+    matches!(item_type, "collabAgentToolCall" | "subAgentActivity")
+}
+
+pub fn map_codex_subagent_status(raw: &str) -> Option<SubagentStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pendinginit" | "pending_init" | "pending" => Some(SubagentStatus::Pending),
+        "inprogress" | "in_progress" | "running" | "active" => Some(SubagentStatus::Running),
+        "idle" | "waiting" | "paused" => Some(SubagentStatus::Idle),
+        "completed" | "done" | "succeeded" => Some(SubagentStatus::Completed),
+        "failed" | "errored" | "error" => Some(SubagentStatus::Failed),
+        "stopped" | "shutdown" | "interrupted" | "cancelled" | "canceled" | "declined"
+        | "closed" => Some(SubagentStatus::Stopped),
+        _ => None,
+    }
+}
+
+pub fn normalize_codex_collab_subagent_deltas(
+    item: &Map<String, Value>,
+    phase_completed: bool,
+    parent_subagent_id: Option<SubagentId>,
+) -> Vec<SubagentDelta> {
+    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+
+    if !is_codex_subagent_item_type(item_type) {
+        return Vec::new();
+    }
+
+    let tool_name = item
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let agents_states = item.get("agentsStates").and_then(Value::as_object);
+
+    let mut receiver_ids: Vec<String> = Vec::new();
+
+    if let Some(single) = item.get("agentThreadId").and_then(Value::as_str) {
+        push_unique_non_empty(&mut receiver_ids, single);
+    }
+
+    if let Some(receivers) = item.get("receiverThreadIds").and_then(Value::as_array) {
+        for entry in receivers {
+            if let Some(id) = entry.as_str() {
+                push_unique_non_empty(&mut receiver_ids, id);
+            }
+        }
+    }
+
+    if let Some(states) = agents_states {
+        for key in states.keys() {
+            push_unique_non_empty(&mut receiver_ids, key);
+        }
+    }
+
+    if receiver_ids.is_empty()
+        && item_type == "subAgentActivity"
+        && let Some(fallback) = item.get("id").and_then(Value::as_str)
+    {
+        push_unique_non_empty(&mut receiver_ids, fallback);
+    }
+
+    if receiver_ids.is_empty() {
+        return Vec::new();
+    }
+
+    let item_nickname = item
+        .get("agentNickname")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let item_role = item
+        .get("agentRole")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let item_model = item
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let item_effort = item
+        .get("reasoningEffort")
+        .or_else(|| item.get("effort"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let prompt = item
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let item_status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(map_codex_subagent_status);
+
+    let is_reopen = matches!(tool_name, "sendInput" | "resumeAgent");
+    let is_close = tool_name == "closeAgent";
+    let is_spawn = tool_name == "spawnAgent";
+    let now = now_ms();
+
+    receiver_ids
+        .into_iter()
+        .map(|tid| {
+            let state_obj = agents_states
+                .and_then(|map| map.get(&tid))
+                .and_then(Value::as_object);
+
+            let state_status = state_obj
+                .and_then(|obj| obj.get("status"))
+                .and_then(Value::as_str)
+                .and_then(map_codex_subagent_status);
+
+            let status = if is_close && phase_completed {
+                Some(SubagentStatus::Stopped)
+            } else if let Some(per_agent) = state_status {
+                Some(per_agent)
+            } else if !phase_completed {
+                Some(SubagentStatus::Running)
+            } else if is_spawn {
+                match item_status {
+                    Some(SubagentStatus::Failed) => Some(SubagentStatus::Failed),
+                    Some(SubagentStatus::Stopped) => Some(SubagentStatus::Stopped),
+                    _ => Some(SubagentStatus::Running),
+                }
+            } else {
+                item_status
+            };
+
+            let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
+
+            let state_nickname = state_obj
+                .and_then(|obj| {
+                    obj.get("agentNickname")
+                        .or_else(|| obj.get("nickname"))
+                        .or_else(|| obj.get("name"))
+                })
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let state_role = state_obj
+                .and_then(|obj| obj.get("agentRole").or_else(|| obj.get("role")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let state_model = state_obj
+                .and_then(|obj| obj.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let state_effort = state_obj
+                .and_then(|obj| obj.get("reasoningEffort").or_else(|| obj.get("effort")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let state_message = state_obj
+                .and_then(|obj| obj.get("message"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(|val| truncate_chars(val, MAX_RAW_INPUT_PREVIEW_CHARS));
+
+            let state_error = state_obj
+                .and_then(|obj| obj.get("error"))
+                .and_then(|err| {
+                    err.get("message")
+                        .and_then(Value::as_str)
+                        .or_else(|| err.as_str())
+                })
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(|val| truncate_chars(val, MAX_RAW_INPUT_PREVIEW_CHARS));
+
+            let agent_type = state_role.or_else(|| item_role.clone());
+
+            let label = state_nickname
+                .or_else(|| item_nickname.clone())
+                .or_else(|| agent_type.clone());
+
+            let error = if status == Some(SubagentStatus::Failed) {
+                state_error.or_else(|| state_message.clone())
+            } else {
+                state_error
+            };
+
+            let last_message = if status == Some(SubagentStatus::Failed) {
+                None
+            } else {
+                state_message
+            };
+
+            let can_stop = if is_terminal {
+                Some(false)
+            } else if status.is_some_and(SubagentStatus::is_active) {
+                Some(true)
+            } else {
+                None
+            };
+
+            SubagentDelta {
+                subagent_id: SubagentId::from(tid),
+                parent_subagent_id: parent_subagent_id.clone(),
+                turn: None,
+                label,
+                agent_type,
+                model: state_model.or_else(|| item_model.clone()),
+                effort: state_effort.or_else(|| item_effort.clone()),
+                status,
+                started_at_ms: (!phase_completed || is_spawn).then_some(now),
+                settled_at_ms: is_terminal.then_some(now),
+                tokens: None,
+                tool_count: None,
+                current_operation: is_terminal.then_some(None),
+                last_message,
+                error,
+                is_background: None,
+                can_stop,
+                has_transcript: Some(true),
+                initial_prompt: (is_spawn && !is_reopen).then(|| prompt.clone()).flatten(),
+                reopen: is_reopen,
+            }
+        })
+        .collect()
+}
+
+pub fn normalize_codex_thread_read_history(
+    response: &Value,
+    subagent_id: &SubagentId,
+) -> Option<LoadedSubagentHistory> {
+    let thread = response.get("thread").and_then(Value::as_object)?;
+
+    let mut events = Vec::new();
+    let mut last_assistant_text: Option<String> = None;
+
+    if let Some(turns) = thread.get("turns").and_then(Value::as_array) {
+        for turn in turns {
+            let Some(items) = turn.get("items").and_then(Value::as_array) else {
+                continue;
+            };
+
+            for raw_item in items {
+                let Some(item) = raw_item.as_object() else {
+                    continue;
+                };
+
+                let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+
+                match item_type {
+                    "userMessage" => {
+                        let text = extract_codex_user_message_text(item);
+                        let images = extract_inline_images_from_value(item.get("content"));
+
+                        if !text.is_empty() || !images.is_empty() {
+                            events.push(TranscriptEvent::UserMessage {
+                                text,
+                                images,
+                                created_at_ms: None,
+                            });
+                        }
+                    }
+                    "agentMessage" => {
+                        if let Some(text) = item.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            last_assistant_text = Some(text.to_string());
+
+                            events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
+                        }
+
+                        for image in extract_inline_images_from_value(item.get("content")) {
+                            events.push(TranscriptEvent::AssistantImage(image));
+                        }
+                    }
+                    "reasoning" => {
+                        let text = extract_reasoning_item_text(item);
+
+                        if !text.is_empty() {
+                            events.push(TranscriptEvent::ThoughtTextDelta(text));
+                        }
+                    }
+                    _ => {
+                        if let Some(started) = normalize_codex_item_started_event(item) {
+                            events.push(started);
+                        }
+
+                        if let Some(completed) = normalize_codex_item_completed_event(item, None) {
+                            events.push(completed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let label = thread
+        .get("name")
+        .or_else(|| thread.get("agentNickname"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let model = thread
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    let effort = thread
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string);
+
+    if events.is_empty() && label.is_none() && model.is_none() {
+        return None;
+    }
+
+    let summary_patch = Some(SubagentDelta {
+        subagent_id: subagent_id.clone(),
+        label,
+        model,
+        effort,
+        last_message: last_assistant_text
+            .map(|text| truncate_chars(text.trim(), MAX_RAW_INPUT_PREVIEW_CHARS)),
+        has_transcript: Some(true),
+        ..SubagentDelta::default()
+    });
+
+    Some(LoadedSubagentHistory {
+        events,
+        summary_patch,
+        refresh_on_reopen: false,
+    })
+}
+
+fn push_unique_non_empty(list: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+
+    if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_string());
+    }
+}
+
+fn extract_codex_user_message_text(item: &Map<String, Value>) -> String {
+    if let Some(text) = item
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    {
+        return text.to_string();
+    }
+
+    let Some(content) = item.get("content").and_then(Value::as_array) else {
+        return String::new();
+    };
+
+    let parts: Vec<&str> = content
+        .iter()
+        .filter_map(|entry| {
+            let obj = entry.as_object()?;
+
+            if obj.get("type").and_then(Value::as_str) != Some("text") {
+                return None;
+            }
+
+            obj.get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        })
+        .collect();
+
+    parts.join("\n")
 }
 
 pub fn extract_reasoning_item_text(item: &Map<String, Value>) -> String {
@@ -1767,68 +2234,6 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
         .map(|text| truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS))
 }
 
-fn normalize_codex_subagent_item(item: &Map<String, Value>) -> Option<SubagentSummary> {
-    let subagent_id = item
-        .get("agentThreadId")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            item.get("receiverThreadIds")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(Value::as_str)
-        })
-        .or_else(|| item.get("id").and_then(Value::as_str))
-        .filter(|id| !id.is_empty())?;
-
-    let label = item
-        .get("agentNickname")
-        .or_else(|| item.get("agentRole"))
-        .or_else(|| item.get("tool"))
-        .and_then(Value::as_str)
-        .unwrap_or("Codex Subagent")
-        .to_string();
-
-    let status = match item.get("status").and_then(Value::as_str) {
-        Some("completed") => SubagentStatus::Completed,
-        Some("failed") => SubagentStatus::Failed,
-        Some("interrupted" | "stopped" | "declined") => SubagentStatus::Stopped,
-        _ => SubagentStatus::Running,
-    };
-
-    let now = now_ms();
-
-    Some(SubagentSummary {
-        subagent_id: SubagentId::from(subagent_id),
-        parent_subagent_id: None,
-        group_id: "default".to_string(),
-        turn: 0,
-        label,
-        agent_type: item
-            .get("agentRole")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        model: item
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        effort: item
-            .get("reasoningEffort")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        status,
-        started_at_ms: now,
-        settled_at_ms: matches!(
-            status,
-            SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped
-        )
-        .then_some(now),
-        tokens: None,
-        current_operation: None,
-        can_stop: Some(status == SubagentStatus::Running),
-        has_transcript: Some(true),
-    })
-}
-
 fn validate_http_url_host(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://")
@@ -1981,5 +2386,116 @@ mod tests {
         assert_eq!(slash_inputs[0]["text"], "  $review-pr focus on auth");
         assert_eq!(slash_inputs[1]["type"], "skill");
         assert_eq!(slash_inputs[1]["name"], "review-pr");
+    }
+
+    #[test]
+    fn codex_collab_subagent_deltas_handle_multi_receiver_started_completed_and_close() {
+        use nmt_protocol::chat::SubagentStatus;
+
+        use super::{
+            extract_codex_parent_thread_id, normalize_codex_collab_subagent_deltas,
+            normalize_codex_thread_read_history,
+        };
+        use crate::agent_client::TranscriptEvent;
+        use nmt_protocol::id::SubagentId;
+
+        let started = json!({
+            "id": "call-1",
+            "type": "collabAgentToolCall",
+            "tool": "spawnAgent",
+            "receiverThreadIds": ["child-1", "child-2"],
+            "prompt": "Inspect auth flow",
+            "model": "gpt-5.3-codex",
+            "reasoningEffort": "high",
+            "agentsStates": {
+                "child-1": { "status": "inProgress", "agentNickname": "Auth Auditor" },
+                "child-2": { "status": "pendingInit", "agentRole": "Explorer" }
+            }
+        });
+
+        let deltas =
+            normalize_codex_collab_subagent_deltas(started.as_object().unwrap(), false, None);
+
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(deltas[0].subagent_id.as_str(), "child-1");
+        assert_eq!(deltas[0].label.as_deref(), Some("Auth Auditor"));
+        assert_eq!(deltas[0].status, Some(SubagentStatus::Running));
+        assert_eq!(
+            deltas[0].initial_prompt.as_deref(),
+            Some("Inspect auth flow")
+        );
+        assert_eq!(deltas[0].model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(deltas[0].effort.as_deref(), Some("high"));
+
+        assert_eq!(deltas[1].subagent_id.as_str(), "child-2");
+        assert_eq!(deltas[1].label.as_deref(), Some("Explorer"));
+        assert_eq!(deltas[1].status, Some(SubagentStatus::Pending));
+
+        let closed = json!({
+            "id": "call-2",
+            "type": "collabAgentToolCall",
+            "tool": "closeAgent",
+            "receiverThreadIds": ["child-1"]
+        });
+
+        let close_deltas =
+            normalize_codex_collab_subagent_deltas(closed.as_object().unwrap(), true, None);
+
+        assert_eq!(close_deltas.len(), 1);
+        assert_eq!(close_deltas[0].status, Some(SubagentStatus::Stopped));
+        assert_eq!(close_deltas[0].can_stop, Some(false));
+
+        let parent = extract_codex_parent_thread_id(&json!({
+            "thread": {
+                "id": "child-1",
+                "source": {
+                    "subAgent": {
+                        "thread_spawn": { "parent_thread_id": "main-thread-1" }
+                    }
+                }
+            }
+        }));
+
+        assert_eq!(parent.as_deref(), Some("main-thread-1"));
+
+        let history = normalize_codex_thread_read_history(
+            &json!({
+                "thread": {
+                    "id": "child-1",
+                    "name": "Auth Auditor",
+                    "model": "gpt-5.3-codex",
+                    "turns": [{
+                        "items": [
+                            { "type": "userMessage", "text": "Inspect auth flow" },
+                            { "type": "reasoning", "summary": ["Checking middleware"] },
+                            { "type": "agentMessage", "text": "Found two issues." }
+                        ]
+                    }]
+                }
+            }),
+            &SubagentId::from("child-1"),
+        )
+        .expect("history parsed");
+
+        assert_eq!(history.events.len(), 3);
+        assert!(matches!(
+            history.events[0],
+            TranscriptEvent::UserMessage { .. }
+        ));
+        assert!(matches!(
+            history.events[1],
+            TranscriptEvent::ThoughtTextDelta(_)
+        ));
+        assert!(matches!(
+            history.events[2],
+            TranscriptEvent::AssistantTextDelta(_)
+        ));
+        assert_eq!(
+            history
+                .summary_patch
+                .as_ref()
+                .and_then(|p| p.last_message.as_deref()),
+            Some("Found two issues.")
+        );
     }
 }

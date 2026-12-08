@@ -617,7 +617,6 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
     let sub_summary = SubagentSummary {
         subagent_id: sub_id.clone(),
         parent_subagent_id: None,
-        group_id: "g1".to_string(),
         turn: 1,
         label: "Explorer".to_string(),
         agent_type: Some("research".to_string()),
@@ -627,12 +626,16 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         started_at_ms: 100,
         settled_at_ms: Some(150),
         tokens: Some(500),
+        tool_count: Some(3),
         current_operation: None,
-        can_stop: Some(false),
-        has_transcript: Some(true),
+        last_message: Some("Done".to_string()),
+        error: None,
+        is_background: false,
+        can_stop: false,
+        has_transcript: true,
     };
 
-    db.upsert_chat_subagent(&source.chat_id, &sub_summary, Some("Done"), Some(150))
+    db.upsert_chat_subagent(&source.chat_id, &sub_summary, Some(150))
         .unwrap();
 
     db.upsert_subagent_item(
@@ -700,22 +703,26 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         &[
             TranscriptItem::Subagent(Box::new(SubagentItem {
                 id: TranscriptItemId::from("item-sub"),
-                turn: 1,
-                subagent_id: new_sub_id.clone(),
-                parent_subagent_id: None,
-                group_id: "g1".to_string(),
-                label: "Explorer".to_string(),
-                agent_type: Some("research".to_string()),
-                model: None,
-                effort: None,
-                status: SubagentStatus::Completed,
-                started_at_ms: 100,
-                settled_at_ms: Some(150),
-                tokens: Some(500),
-                current_operation: None,
-                last_message: Some("Done".to_string()),
-                can_stop: Some(false),
-                has_transcript: Some(true),
+                summary: SubagentSummary {
+                    subagent_id: new_sub_id.clone(),
+                    parent_subagent_id: None,
+                    turn: 1,
+                    label: "Explorer".to_string(),
+                    agent_type: Some("research".to_string()),
+                    model: None,
+                    effort: None,
+                    status: SubagentStatus::Completed,
+                    started_at_ms: 100,
+                    settled_at_ms: Some(150),
+                    tokens: Some(500),
+                    tool_count: Some(3),
+                    current_operation: None,
+                    last_message: Some("Done".to_string()),
+                    error: None,
+                    is_background: false,
+                    can_stop: false,
+                    has_transcript: true,
+                },
                 created_at_ms: 100,
             })),
             TranscriptItem::BackgroundTask(Box::new(BackgroundTaskItem {

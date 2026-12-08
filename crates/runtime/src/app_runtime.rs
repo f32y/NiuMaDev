@@ -7,10 +7,13 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
-    ConversationOutline, FileReference, PendingNativeFork, RewindScope, TranscriptItem, ViewSlots,
+    ConversationOutline, FileReference, PendingNativeFork, RewindScope, SubagentStopOutcome,
+    SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
 use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmt_protocol::id::{
+    ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
+};
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
@@ -64,11 +67,14 @@ use crate::provider_ops::{
     verify_provider_draft as run_verify_provider_draft,
 };
 use crate::stdio_transport::StdioTransportConfig;
+use crate::subagent_coordinator::{
+    SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
+};
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
     did_provider_default_thought_level_change,
 };
-use crate::view_publisher::{DEFAULT_COALESCE_MS, ViewPublisherConfig};
+use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
@@ -2181,6 +2187,75 @@ impl AppRuntime {
         self.active_chats.lock().insert(chat_id.clone(), dormant);
 
         Ok(attached)
+    }
+
+    pub fn open_subagent(
+        &self,
+        chat_id: &ChatId,
+        subagent_id: SubagentId,
+        page_size: Option<usize>,
+    ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle)> {
+        if let Some(active) = self.get_active_chat(chat_id)
+            && let Some((snapshot, handle, needs_history_load)) =
+                active.open_subagent(&subagent_id, page_size)
+        {
+            if needs_history_load {
+                let target_active = Arc::clone(&active);
+                let target_id = subagent_id;
+
+                tokio::spawn(async move {
+                    let _ = target_active
+                        .load_subagent_history_if_needed(target_id)
+                        .await;
+                });
+            }
+
+            return Some((snapshot, handle));
+        }
+
+        let snapshot = load_dormant_subagent_snapshot(
+            chat_id,
+            &subagent_id,
+            page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+            &self.db.lock(),
+        )?;
+
+        Some((snapshot, SubagentStreamHandle::read_only(subagent_id)))
+    }
+
+    pub fn load_subagent_page(
+        &self,
+        chat_id: &ChatId,
+        subagent_id: &SubagentId,
+        before_index: usize,
+        page_size: usize,
+    ) -> Option<ChatSnapshot> {
+        if let Some(active) = self.get_active_chat(chat_id) {
+            return active.load_subagent_page(subagent_id, before_index, page_size);
+        }
+
+        let db = self.db.lock();
+
+        let summary = db
+            .list_chat_subagents(chat_id)
+            .ok()?
+            .into_iter()
+            .find(|rec| &rec.summary.subagent_id == subagent_id)?
+            .summary;
+
+        load_dormant_subagent_page(chat_id, subagent_id, &summary, before_index, page_size, &db)
+    }
+
+    pub async fn stop_subagent(
+        &self,
+        chat_id: &ChatId,
+        subagent_id: SubagentId,
+    ) -> Result<SubagentStopOutcome, RuntimeError> {
+        let Some(active) = self.get_active_chat(chat_id) else {
+            return Ok(SubagentStopOutcome::NotRunning);
+        };
+
+        active.stop_subagent(subagent_id).await
     }
 
     pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, RuntimeError> {

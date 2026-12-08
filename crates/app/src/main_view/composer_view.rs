@@ -24,7 +24,7 @@ use nmt_protocol::chat::{
     FileReference, FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, ProviderId};
+use nmt_protocol::id::{ChatId, ProviderId, SubagentId};
 use nmt_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
 use nmt_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
@@ -60,11 +60,11 @@ use super::completion_popup::{
     format_mention_replacement, format_skill_replacement, render_completion_popup,
 };
 use super::prompt_cards::{
-    AuthRequiredCardHandlers, QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState,
-    QuestionInputCallbackEvent, effective_choice_options, estimate_auth_required_card_height,
-    estimate_prompt_stack_height, is_safe_http_url, render_auth_required_card,
-    render_permission_card, render_plan_bar, render_question_card, render_url_card,
-    resolve_auth_required_guidance,
+    AuthRequiredCardHandlers, PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState,
+    QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
+    estimate_auth_required_card_height, estimate_prompt_stack_height, is_safe_http_url,
+    render_auth_required_card, render_permission_card, render_plan_bar, render_question_card,
+    render_url_card, resolve_auth_required_guidance,
 };
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
@@ -135,6 +135,7 @@ pub enum ComposerEvent {
     CopyAuthCommand(String),
     CopySnippet(SharedString),
     OpenImageLightbox(ImageLightboxRequest),
+    OpenSubagent(SubagentId),
     HeightChanged(Pixels),
 }
 
@@ -2637,6 +2638,17 @@ impl ComposerView {
     fn render_prompt_cards_stack(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let mut cards = Vec::new();
 
+        let entity_open_subagent = cx.entity().clone();
+
+        let subagent_ctx = PromptSubagentContext {
+            hide_pill: false,
+            on_open_subagent: Some(Rc::new(move |subagent_id, _window, cx| {
+                entity_open_subagent.update(cx, |_this, cx| {
+                    cx.emit(ComposerEvent::OpenSubagent(subagent_id));
+                });
+            })),
+        };
+
         for prompt in &self.session.pending_permissions {
             let entity = cx.entity().clone();
 
@@ -2652,6 +2664,7 @@ impl ComposerView {
                         this.submit_permission_decision(request_id, decision, cx);
                     });
                 }),
+                &subagent_ctx,
                 cx,
             ));
         }
@@ -2722,6 +2735,7 @@ impl ComposerView {
                 draft,
                 disclosure,
                 handlers,
+                &subagent_ctx,
                 cx,
             ));
         }
@@ -2741,6 +2755,7 @@ impl ComposerView {
                         this.submit_url_decision(request_id, decision, cx);
                     });
                 }),
+                &subagent_ctx,
                 cx,
             ));
         }

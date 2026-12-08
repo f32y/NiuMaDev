@@ -10,21 +10,18 @@ use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
 };
 use nmt_protocol::chat::{
-    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BlobRef,
-    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline,
-    FileReference, NoticeItem, NoticeLevel, PermissionOptionKind, PermissionPrompt,
-    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, QueuedPromptItem,
-    RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentStatus, SubagentSummary,
-    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
-    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
-    derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output, has_active_plan,
-    is_builtin_html_render_tool_name,
+    BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch,
+    ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
+    NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
+    QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentStatus,
+    SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
+    TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
+    ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{
-    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, ToolCallId, TranscriptItemId,
-    WorkspaceId,
+    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmt_protocol::mcp::McpServerConfig;
 use nmt_protocol::provider::{ModelThoughtLevelsPolicy, ProviderKind};
@@ -42,7 +39,7 @@ use uuid::Uuid;
 use crate::agent_client::{
     ClientCapabilities, ClientEvent, InlineImageSource, PermissionDecision, PromptImagePayload,
     PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, RewindChatRequest,
-    SharedAgentClient, ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
+    SharedAgentClient, SubagentDelta, TranscriptEvent, TurnCheckpointKind, UrlDecision,
 };
 use crate::error::RuntimeError;
 use crate::external_sessions::jsonl::read_file_watermark;
@@ -52,13 +49,13 @@ use crate::metrics_tracker::{
 };
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
+use crate::subagent_coordinator::{SubagentCoordinator, SubagentStreamHandle};
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
     is_thought_level_option_id, resolve_model_switch_thought_level,
 };
-use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
-
-const MAX_INLINE_IMAGES_PER_ITEM: usize = 16;
+use crate::transcript_reducer::{MAX_INLINE_IMAGES_PER_ITEM, TranscriptReducer};
+use crate::view_publisher::ViewPublisherConfig;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RewoundPromptDraft {
@@ -95,11 +92,6 @@ struct PendingUrl {
     responder: oneshot::Sender<UrlDecision>,
 }
 
-struct ActiveStreamSlot {
-    index: usize,
-    item_id: TranscriptItemId,
-}
-
 struct ChatCore {
     chat_id: ChatId,
     workspace_id: WorkspaceId,
@@ -109,20 +101,15 @@ struct ChatCore {
     external_chat_id: ExternalChatId,
     client: Option<SharedAgentClient>,
     capabilities: ClientCapabilities,
-    publisher: ViewPublisher,
+    publisher: TranscriptReducer,
+    subagents: SubagentCoordinator,
     queue: PromptQueue,
     pending_steer: Option<QueuedPromptItem>,
-    turn_counter: u32,
     active_turn_started_at_ms: Option<u64>,
     turn_in_flight: bool,
     waiting_for_background_work: bool,
     reactive_activity_epoch: u64,
-    active_assistant: Option<ActiveStreamSlot>,
-    active_thought: Option<ActiveStreamSlot>,
-    tool_indices: HashMap<ToolCallId, usize>,
-    subagent_indices: HashMap<SubagentId, usize>,
     background_task_indices: HashMap<BackgroundTaskId, usize>,
-    subagents: HashMap<SubagentId, SubagentSummary>,
     background_tasks: HashMap<BackgroundTaskId, BackgroundTask>,
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
@@ -267,15 +254,7 @@ impl ChatCore {
     }
 
     fn finish_streaming_blocks(&mut self) {
-        if let Some(slot) = self.active_assistant.take() {
-            self.publisher
-                .set_streaming(slot.index, &slot.item_id, false);
-        }
-
-        if let Some(slot) = self.active_thought.take() {
-            self.publisher
-                .set_streaming(slot.index, &slot.item_id, false);
-        }
+        self.publisher.finish_streaming_blocks();
     }
 
     fn cancel_all_pending_interactions(&mut self) {
@@ -306,24 +285,11 @@ impl ChatCore {
             .values()
             .any(BackgroundTask::is_active_awaited);
 
-        let has_active_subagent = self.subagents.values().any(|sub| {
-            matches!(
-                sub.status,
-                SubagentStatus::Pending | SubagentStatus::Running
-            )
-        });
-
-        has_active_bg || has_active_subagent
+        has_active_bg || self.subagents.has_active()
     }
 
     fn has_in_progress_tool_calls(&self) -> bool {
-        self.tool_indices.values().any(|&index| {
-            matches!(
-                self.publisher.items().get(index),
-                Some(TranscriptItem::ToolCall(tc))
-                    if matches!(tc.status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
-            )
-        })
+        self.publisher.has_in_progress_tool_calls()
     }
 
     fn reactive_settle_plan(&self, delay_ms: u64) -> Option<(u64, u64)> {
@@ -407,6 +373,7 @@ impl ChatCore {
         &mut self,
         bg_status: BackgroundTaskStatus,
         subagent_status: SubagentStatus,
+        only_non_background_subagents: bool,
         now: u64,
     ) {
         let active_bg_ids: Vec<BackgroundTaskId> = self
@@ -427,26 +394,73 @@ impl ChatCore {
             }
         }
 
-        let active_sub_ids: Vec<SubagentId> = self
-            .subagents
-            .iter()
-            .filter(|(_, sub)| {
-                matches!(
-                    sub.status,
-                    SubagentStatus::Pending | SubagentStatus::Running
-                )
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
+        self.subagents.settle_active(
+            subagent_status,
+            only_non_background_subagents,
+            now,
+            &mut self.publisher,
+        );
+    }
 
-        for sub_id in active_sub_ids {
-            if let Some(mut sub) = self.subagents.get(&sub_id).cloned() {
-                sub.status = subagent_status;
-                sub.settled_at_ms = Some(now);
-                sub.can_stop = Some(false);
+    fn stamp_subagent_attribution(
+        &self,
+        subagent_id: Option<&SubagentId>,
+        subagent_label: &mut Option<String>,
+    ) {
+        if subagent_label.is_none()
+            && let Some(id) = subagent_id
+            && let Some(label) = self.subagents.resolve_label(id)
+        {
+            *subagent_label = Some(label);
+        }
+    }
 
-                upsert_subagent(self, sub, now);
+    fn rebind_pending_interaction_subagent(
+        &mut self,
+        from: &SubagentId,
+        to: &SubagentId,
+        resolved_label: Option<&str>,
+    ) {
+        let mut changed = false;
+
+        for entry in &mut self.pending_permissions {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
             }
+        }
+
+        for entry in &mut self.pending_questions {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
+            }
+        }
+
+        for entry in &mut self.pending_urls {
+            if entry.prompt.subagent_id.as_ref() == Some(from) {
+                entry.prompt.subagent_id = Some(to.clone());
+
+                if let Some(label) = resolved_label {
+                    entry.prompt.subagent_label = Some(label.to_string());
+                }
+
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.sync_pending_slots();
         }
     }
 }
@@ -484,6 +498,7 @@ pub struct ActiveChat {
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
     reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
+    in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
 }
 
 impl ActiveChat {
@@ -501,29 +516,29 @@ impl ActiveChat {
             thought_level_memory,
         } = init;
 
-        let mut tool_indices = HashMap::new();
-        let mut subagent_indices = HashMap::new();
         let mut background_task_indices = HashMap::new();
-        let mut turn_counter = 0u32;
 
         for (index, item) in initial_items.iter().enumerate() {
-            turn_counter = turn_counter.max(item.turn());
-
-            match item {
-                TranscriptItem::ToolCall(tool) => {
-                    tool_indices.insert(tool.tool_call_id.clone(), index);
-                }
-                TranscriptItem::Subagent(sub) => {
-                    subagent_indices.insert(sub.subagent_id.clone(), index);
-                }
-                TranscriptItem::BackgroundTask(task) => {
-                    background_task_indices.insert(task.task_id.clone(), index);
-                }
-                _ => {}
+            if let TranscriptItem::BackgroundTask(task) = item {
+                background_task_indices.insert(task.task_id.clone(), index);
             }
         }
 
+        let mut subagents = SubagentCoordinator::new(record.chat_id.clone());
+
+        if let Ok(stored_subagents) = db.lock().list_chat_subagents(&record.chat_id)
+            && !stored_subagents.is_empty()
+        {
+            subagents.seed_from_storage(stored_subagents);
+        }
+
         let mut initial_slots = initial_slots;
+
+        let seeded_subagents = subagents.ordered_summaries();
+
+        if initial_slots.subagents.is_none() && !seeded_subagents.is_empty() {
+            initial_slots.subagents = Some(seeded_subagents);
+        }
 
         if !has_active_plan(&initial_slots.plan) {
             initial_slots.plan.clear();
@@ -577,7 +592,7 @@ impl ActiveChat {
 
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
 
-        let publisher = ViewPublisher::new(
+        let publisher = TranscriptReducer::new(
             record.chat_id.clone(),
             initial_items,
             initial_slots,
@@ -594,19 +609,14 @@ impl ActiveChat {
             client,
             capabilities,
             publisher,
+            subagents,
             queue: PromptQueue::new(),
             pending_steer: None,
-            turn_counter,
             active_turn_started_at_ms: None,
             turn_in_flight: false,
             waiting_for_background_work: false,
             reactive_activity_epoch: 0,
-            active_assistant: None,
-            active_thought: None,
-            tool_indices,
-            subagent_indices,
             background_task_indices,
-            subagents: HashMap::new(),
             background_tasks: HashMap::new(),
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
@@ -630,6 +640,7 @@ impl ActiveChat {
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
             reactive_settle_task: Mutex::new(None),
+            in_flight_subagent_loads: Mutex::new(HashSet::new()),
         });
 
         if let Some(rx) = events_rx {
@@ -637,6 +648,170 @@ impl ActiveChat {
         }
 
         active
+    }
+
+    pub fn open_subagent(
+        &self,
+        subagent_id: &SubagentId,
+        page_size: Option<usize>,
+    ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
+        let mut core = self.core.lock();
+
+        let force_refresh_unsettled = core.provider_kind == ProviderKind::Antigravity;
+
+        core.subagents
+            .open_stream(subagent_id, page_size, force_refresh_unsettled, &self.db)
+    }
+
+    pub async fn load_subagent_history_if_needed(
+        self: &Arc<Self>,
+        subagent_id: SubagentId,
+    ) -> Option<SubagentViewSnapshot> {
+        {
+            let mut in_flight = self.in_flight_subagent_loads.lock();
+
+            if !in_flight.insert(subagent_id.clone()) {
+                return None;
+            }
+        }
+
+        let (client, external_chat_id, cwd) = {
+            let core = self.core.lock();
+
+            (
+                core.client.clone(),
+                core.external_chat_id.clone(),
+                core.cwd.clone(),
+            )
+        };
+
+        let result = if let Some(client) = client {
+            client
+                .load_subagent_history(external_chat_id, subagent_id.clone(), cwd.clone())
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+
+        self.in_flight_subagent_loads.lock().remove(&subagent_id);
+
+        let mut history = result?;
+
+        let persisted_event_images: Vec<Vec<BlobRef>> = history
+            .events
+            .iter_mut()
+            .map(|ev| persist_transcript_event_images(&self.blobs, ev, Some(&cwd)))
+            .collect();
+
+        let mut core = self.core.lock();
+
+        if core.closed {
+            return None;
+        }
+
+        let now = now_ms();
+        let main_turn = core.publisher.turn_counter();
+
+        let ChatCore {
+            publisher,
+            subagents,
+            ..
+        } = &mut *core;
+
+        let snap = subagents.apply_loaded_history(
+            &subagent_id,
+            history,
+            persisted_event_images,
+            main_turn,
+            now,
+            publisher,
+            &self.db,
+        );
+
+        publisher.flush();
+
+        snap
+    }
+
+    pub fn load_subagent_page(
+        &self,
+        subagent_id: &SubagentId,
+        before_index: usize,
+        page_size: usize,
+    ) -> Option<ChatSnapshot> {
+        let core = self.core.lock();
+
+        core.subagents
+            .load_page_before(subagent_id, before_index, page_size, &self.db)
+    }
+
+    pub async fn stop_subagent(
+        self: &Arc<Self>,
+        subagent_id: SubagentId,
+    ) -> Result<SubagentStopOutcome, RuntimeError> {
+        let (client, external_chat_id, is_active) = {
+            let core = self.core.lock();
+
+            let active = core
+                .subagents
+                .get_summary(&subagent_id)
+                .is_some_and(|summary| summary.status.is_active());
+
+            (core.client.clone(), core.external_chat_id.clone(), active)
+        };
+
+        if !is_active {
+            return Ok(SubagentStopOutcome::NotRunning);
+        }
+
+        let Some(client) = client else {
+            return Ok(SubagentStopOutcome::NotRunning);
+        };
+
+        let outcome = client
+            .stop_subagent(external_chat_id, subagent_id.clone())
+            .await?;
+
+        if outcome == SubagentStopOutcome::Stopped {
+            let reschedule = {
+                let mut core = self.core.lock();
+
+                let now = now_ms();
+                let main_turn = core.publisher.turn_counter();
+
+                let mut delta = SubagentDelta::new(subagent_id);
+
+                delta.status = Some(SubagentStatus::Stopped);
+                delta.settled_at_ms = Some(now);
+                delta.can_stop = Some(false);
+                delta.current_operation = Some(None);
+
+                let ChatCore {
+                    publisher,
+                    subagents,
+                    ..
+                } = &mut *core;
+
+                subagents.upsert(delta, main_turn, now, publisher, &self.db);
+                publisher.flush();
+
+                core.note_background_work_updated()
+            };
+
+            self.checkpoint_to_storage();
+
+            if let ReactiveSettleAction::Schedule { epoch, delay_ms } = reschedule {
+                self.schedule_reactive_settle(epoch, delay_ms);
+            }
+        }
+
+        Ok(outcome)
+    }
+
+    pub fn subscribe_subagent_events(&self) -> broadcast::Receiver<SubagentStreamEvent> {
+        self.core.lock().subagents.subscribe_events()
     }
 
     pub fn chat_id(&self) -> ChatId {
@@ -909,7 +1084,7 @@ impl ActiveChat {
                 let ended_at_ms = now_ms();
                 let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
                 let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-                let turn = core.turn_counter;
+                let turn = core.publisher.turn_counter();
 
                 core.waiting_for_background_work = false;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
@@ -919,6 +1094,7 @@ impl ActiveChat {
                 core.settle_active_background_work(
                     BackgroundTaskStatus::Stopped,
                     SubagentStatus::Stopped,
+                    false,
                     ended_at_ms,
                 );
 
@@ -1030,7 +1206,9 @@ impl ActiveChat {
             };
 
             let pending = core.pending_questions.remove(pos);
-            let receipt = build_question_receipt(&pending.prompt, &decision, core.turn_counter);
+
+            let receipt =
+                build_question_receipt(&pending.prompt, &decision, core.publisher.turn_counter());
 
             let _ = pending.responder.send(decision);
 
@@ -1077,7 +1255,7 @@ impl ActiveChat {
 
                 let receipt = QuestionAnswerItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                    turn: core.turn_counter,
+                    turn: core.publisher.turn_counter(),
                     request_kind: QuestionAnswerRequestKind::Url,
                     title: Some(pending.prompt.message.clone()),
                     entries: Vec::new(),
@@ -1196,34 +1374,26 @@ impl ActiveChat {
             let (chat_id, new_ext_id, remaining_items, checkpoints) = {
                 let mut core = self.core.lock();
 
-                let cut_index = core
-                    .publisher
-                    .items()
-                    .iter()
-                    .position(|item| item.turn() >= target_turn)
-                    .unwrap_or_else(|| core.publisher.items().len());
+                core.publisher.truncate_from_turn(target_turn);
+                core.rebuild_background_task_indices();
 
-                core.publisher.truncate_from(cut_index);
-                core.rebuild_indices_from_items();
-
-                core.active_assistant = None;
-                core.active_thought = None;
                 core.active_turn_started_at_ms = None;
 
-                core.subagents.retain(|_, sub| sub.turn < target_turn);
+                let ChatCore {
+                    publisher,
+                    subagents,
+                    ..
+                } = &mut *core;
+
+                subagents.truncate_from_turn(target_turn, publisher);
 
                 core.background_tasks
                     .retain(|_, task| task.turn < target_turn);
 
                 core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
 
-                let subagents: Vec<SubagentSummary> = core.subagents.values().cloned().collect();
-
                 let bg_tasks: Vec<BackgroundTask> =
                     core.background_tasks.values().cloned().collect();
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Subagents(subagents));
 
                 core.publisher
                     .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
@@ -2181,6 +2351,7 @@ impl ActiveChat {
             core.settle_active_background_work(
                 BackgroundTaskStatus::Stopped,
                 SubagentStatus::Stopped,
+                false,
                 now_ms(),
             );
 
@@ -2244,9 +2415,8 @@ impl ActiveChat {
             core.turn_in_flight = true;
             core.waiting_for_background_work = false;
             core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
-            core.turn_counter = core.turn_counter.saturating_add(1);
 
-            let turn = core.turn_counter;
+            let turn = core.publisher.next_turn();
 
             let active_handoff = core.pending_handoff_text.take();
 
@@ -2369,7 +2539,7 @@ impl ActiveChat {
 
             let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
             let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
-            let turn = core.turn_counter;
+            let turn = core.publisher.turn_counter();
 
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
@@ -2457,7 +2627,7 @@ impl ActiveChat {
             core.finish_streaming_blocks();
             core.cancel_all_pending_interactions();
 
-            let turn = core.turn_counter;
+            let turn = core.publisher.turn_counter();
             let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
 
             if let Ok(outcome) = &result
@@ -2562,6 +2732,17 @@ impl ActiveChat {
                         (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
                     }
                 };
+
+                if turn_outcome == TurnOutcome::Cancelled {
+                    let only_non_bg = core.provider_kind != ProviderKind::Antigravity;
+
+                    core.settle_active_background_work(
+                        BackgroundTaskStatus::Stopped,
+                        SubagentStatus::Stopped,
+                        only_non_bg,
+                        ended_at_ms,
+                    );
+                }
 
                 let clear_handoff_chat = if turn_outcome == TurnOutcome::Completed {
                     core.handoff_in_flight.take().map(|_| core.chat_id.clone())
@@ -2736,17 +2917,15 @@ impl ActiveChat {
         let mut checkpoint_needed = false;
         let mut reactive_settle_action = ReactiveSettleAction::None;
 
-        let persisted_assistant_image = match &event {
+        let persisted_images = match &mut event {
             ClientEvent::AssistantImage(source) => {
                 let cwd = matches!(source, InlineImageSource::LocalFile { .. })
                     .then(|| self.core.lock().cwd.clone());
 
                 persist_inline_image(&self.blobs, source, cwd.as_deref())
+                    .into_iter()
+                    .collect()
             }
-            _ => None,
-        };
-
-        let persisted_tool_images = match &mut event {
             ClientEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
                 let raw_images = mem::take(&mut update.images);
 
@@ -2757,6 +2936,11 @@ impl ActiveChat {
                 let cwd = needs_cwd.then(|| self.core.lock().cwd.clone());
 
                 persist_inline_images(&self.blobs, &raw_images, cwd.as_deref())
+            }
+            ClientEvent::SubagentTranscript { event: inner, .. } => {
+                let cwd = self.core.lock().cwd.clone();
+
+                persist_transcript_event_images(&self.blobs, inner, Some(&cwd))
             }
             _ => Vec::new(),
         };
@@ -2784,81 +2968,30 @@ impl ActiveChat {
                         &mut schedule_metrics_delay_ms,
                     );
 
-                    if let Some(thought) = core.active_thought.take() {
-                        core.publisher
-                            .set_streaming(thought.index, &thought.item_id, false);
-                    }
+                    let outcome = core.publisher.apply_event(
+                        TranscriptEvent::AssistantTextDelta(delta),
+                        Vec::new(),
+                        now,
+                    );
 
-                    if let Some(slot) = &core.active_assistant {
-                        let index = slot.index;
-                        let item_id = slot.item_id.clone();
-
-                        core.publisher.append_text(index, &item_id, &delta);
-                    } else {
-                        let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
-
-                        let item = AssistantMessageItem {
-                            id: item_id.clone(),
-                            turn: core.turn_counter,
-                            text: delta,
-                            images: None,
-                            streaming: true,
-                            created_at_ms: now,
-                        };
-
-                        let index = core
-                            .publisher
-                            .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
-
-                        core.active_assistant = Some(ActiveStreamSlot { index, item_id });
-                    }
-
-                    schedule_coalesced_flush = true;
+                    flush_immediately |= outcome.flush_immediately;
+                    schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+                    checkpoint_needed |= outcome.checkpoint_needed;
                 }
-                ClientEvent::AssistantImage(_) => {
-                    if let Some(blob) = persisted_assistant_image {
+                ClientEvent::AssistantImage(source) => {
+                    if !persisted_images.is_empty() {
                         reactive_settle_action =
                             core.note_reactive_model_activity(now, &mut flush_immediately);
 
-                        if let Some(thought) = core.active_thought.take() {
-                            core.publisher
-                                .set_streaming(thought.index, &thought.item_id, false);
-                        }
+                        let outcome = core.publisher.apply_event(
+                            TranscriptEvent::AssistantImage(source),
+                            persisted_images,
+                            now,
+                        );
 
-                        if let Some(slot_index) =
-                            core.active_assistant.as_ref().map(|slot| slot.index)
-                            && let Some(TranscriptItem::AssistantMessage(existing)) =
-                                core.publisher.items().get(slot_index).cloned()
-                        {
-                            let mut updated = existing;
-
-                            append_unique_blob_refs(&mut updated.images, vec![blob]);
-
-                            core.publisher.replace_item(
-                                slot_index,
-                                TranscriptItem::AssistantMessage(updated),
-                            );
-                        } else {
-                            let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
-
-                            let item = AssistantMessageItem {
-                                id: item_id.clone(),
-                                turn: core.turn_counter,
-                                text: String::new(),
-                                images: Some(vec![blob]),
-                                streaming: true,
-                                created_at_ms: now,
-                            };
-
-                            let index = core
-                                .publisher
-                                .push_item(TranscriptItem::AssistantMessage(Box::new(item)));
-
-                            core.active_assistant = Some(ActiveStreamSlot { index, item_id });
-                        }
-
-                        flush_immediately = true;
-                        checkpoint_needed = true;
+                        flush_immediately |= outcome.flush_immediately;
+                        schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+                        checkpoint_needed |= outcome.checkpoint_needed;
                     }
                 }
                 ClientEvent::ThoughtTextDelta { delta } => {
@@ -2874,35 +3007,15 @@ impl ActiveChat {
                         &mut schedule_metrics_delay_ms,
                     );
 
-                    if let Some(assistant) = core.active_assistant.take() {
-                        core.publisher
-                            .set_streaming(assistant.index, &assistant.item_id, false);
-                    }
+                    let outcome = core.publisher.apply_event(
+                        TranscriptEvent::ThoughtTextDelta(delta),
+                        Vec::new(),
+                        now,
+                    );
 
-                    if let Some(slot) = &core.active_thought {
-                        let index = slot.index;
-                        let item_id = slot.item_id.clone();
-
-                        core.publisher.append_text(index, &item_id, &delta);
-                    } else {
-                        let item_id = TranscriptItemId::from(Uuid::new_v4().to_string());
-
-                        let item = ThoughtItem {
-                            id: item_id.clone(),
-                            turn: core.turn_counter,
-                            text: delta,
-                            streaming: true,
-                            created_at_ms: now,
-                        };
-
-                        let index = core
-                            .publisher
-                            .push_item(TranscriptItem::Thought(Box::new(item)));
-
-                        core.active_thought = Some(ActiveStreamSlot { index, item_id });
-                    }
-
-                    schedule_coalesced_flush = true;
+                    flush_immediately |= outcome.flush_immediately;
+                    schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+                    checkpoint_needed |= outcome.checkpoint_needed;
                 }
                 ClientEvent::ToolCallStarted {
                     tool_call_id,
@@ -2921,79 +3034,39 @@ impl ActiveChat {
                         &mut schedule_metrics_delay_ms,
                     );
 
-                    core.finish_streaming_blocks();
-
-                    if let Some(&existing_index) = core.tool_indices.get(&tool_call_id)
-                        && let Some(TranscriptItem::ToolCall(existing)) =
-                            core.publisher.items().get(existing_index).cloned()
-                    {
-                        let mut updated = existing;
-
-                        if !title.is_empty() {
-                            updated.title = title;
-                        }
-
-                        updated.status = status;
-
-                        if !locations.is_empty() {
-                            updated.locations = locations;
-                        }
-
-                        core.publisher
-                            .replace_item(existing_index, TranscriptItem::ToolCall(updated));
-                    } else {
-                        let item = ToolCallItem {
-                            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                            turn: core.turn_counter,
-                            tool_call_id: tool_call_id.clone(),
+                    let outcome = core.publisher.apply_event(
+                        TranscriptEvent::ToolCallStarted {
+                            tool_call_id,
                             name,
                             title,
                             tool_kind,
                             status,
                             locations,
-                            diffs: None,
-                            images: None,
-                            html_render: None,
-                            output_text: None,
-                            exit_code: None,
-                            created_at_ms: now,
-                        };
-
-                        let index = core
-                            .publisher
-                            .push_item(TranscriptItem::ToolCall(Box::new(item)));
-
-                        core.tool_indices.insert(tool_call_id, index);
-                    }
-
-                    reactive_settle_action =
-                        core.note_reactive_model_activity(now, &mut flush_immediately);
-
-                    schedule_coalesced_flush = true;
-                }
-                ClientEvent::ToolCallUpdated(update) => {
-                    let is_terminal = matches!(
-                        update.status,
-                        Some(
-                            ToolCallStatus::Completed
-                                | ToolCallStatus::Failed
-                                | ToolCallStatus::Cancelled
-                        )
+                        },
+                        Vec::new(),
+                        now,
                     );
 
-                    let has_images = !persisted_tool_images.is_empty();
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
 
-                    apply_tool_call_update(&mut core, update, persisted_tool_images, now);
+                    flush_immediately |= outcome.flush_immediately;
+                    schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+                    checkpoint_needed |= outcome.checkpoint_needed;
+                }
+                ClientEvent::ToolCallUpdated(update) => {
+                    let outcome = core.publisher.apply_event(
+                        TranscriptEvent::ToolCallUpdated(update),
+                        persisted_images,
+                        now,
+                    );
 
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
 
-                    if is_terminal || has_images {
-                        flush_immediately = true;
-                        checkpoint_needed = true;
-                    } else {
-                        schedule_coalesced_flush = true;
-                    }
+                    flush_immediately |= outcome.flush_immediately;
+                    schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
+                    checkpoint_needed |= outcome.checkpoint_needed;
                 }
                 ClientEvent::PlanUpdated(steps) => {
                     let next_plan = if has_active_plan(&steps) {
@@ -3069,11 +3142,79 @@ impl ActiveChat {
                         &mut schedule_metrics_delay_ms,
                     );
                 }
-                ClientEvent::SubagentUpserted(summary) => {
-                    upsert_subagent(&mut core, summary, now);
+                ClientEvent::SubagentUpserted(delta) => {
+                    let is_terminal = delta.status.is_some_and(SubagentStatus::is_terminal);
+                    let main_turn = core.publisher.turn_counter();
+
+                    let ChatCore {
+                        publisher,
+                        subagents,
+                        ..
+                    } = &mut *core;
+
+                    subagents.upsert(delta, main_turn, now, publisher, &self.db);
 
                     reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
+
+                    if is_terminal {
+                        checkpoint_needed = true;
+                    }
+                }
+                ClientEvent::SubagentTranscript {
+                    subagent_id,
+                    parent_subagent_id,
+                    event: inner,
+                } => {
+                    let main_turn = core.publisher.turn_counter();
+
+                    let ChatCore {
+                        publisher,
+                        subagents,
+                        ..
+                    } = &mut *core;
+
+                    subagents.apply_transcript_event(
+                        &subagent_id,
+                        parent_subagent_id,
+                        inner,
+                        persisted_images,
+                        main_turn,
+                        now,
+                        publisher,
+                        &self.db,
+                    );
+
+                    schedule_coalesced_flush = true;
+                }
+                ClientEvent::SubagentRebound {
+                    from_subagent_id,
+                    to_subagent_id,
+                } => {
+                    let resolved_label = {
+                        let ChatCore {
+                            publisher,
+                            subagents,
+                            ..
+                        } = &mut *core;
+
+                        subagents.rebind(
+                            &from_subagent_id,
+                            &to_subagent_id,
+                            now,
+                            publisher,
+                            &self.db,
+                        )
+                    };
+
+                    core.rebind_pending_interaction_subagent(
+                        &from_subagent_id,
+                        &to_subagent_id,
+                        resolved_label.as_deref(),
+                    );
+
+                    flush_immediately = true;
+                    checkpoint_needed = true;
                 }
                 ClientEvent::BackgroundTaskUpserted(task) => {
                     upsert_background_task(&mut core, task, now);
@@ -3081,7 +3222,15 @@ impl ActiveChat {
                     reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
                 }
-                ClientEvent::PermissionRequested { prompt, responder } => {
+                ClientEvent::PermissionRequested {
+                    mut prompt,
+                    responder,
+                } => {
+                    core.stamp_subagent_attribution(
+                        prompt.subagent_id.as_ref(),
+                        &mut prompt.subagent_label,
+                    );
+
                     if core.full_access_active
                         && let Some(allow_opt) = prompt
                             .options
@@ -3109,7 +3258,15 @@ impl ActiveChat {
                         flush_immediately = true;
                     }
                 }
-                ClientEvent::QuestionRequested { prompt, responder } => {
+                ClientEvent::QuestionRequested {
+                    mut prompt,
+                    responder,
+                } => {
+                    core.stamp_subagent_attribution(
+                        prompt.subagent_id.as_ref(),
+                        &mut prompt.subagent_label,
+                    );
+
                     core.metrics_tracker.pause_generation(now);
 
                     core.pending_questions
@@ -3120,7 +3277,15 @@ impl ActiveChat {
                     reactive_settle_action = ReactiveSettleAction::Cancel;
                     flush_immediately = true;
                 }
-                ClientEvent::UrlRequested { prompt, responder } => {
+                ClientEvent::UrlRequested {
+                    mut prompt,
+                    responder,
+                } => {
+                    core.stamp_subagent_attribution(
+                        prompt.subagent_id.as_ref(),
+                        &mut prompt.subagent_label,
+                    );
+
                     core.metrics_tracker.pause_generation(now);
 
                     core.pending_urls.push(PendingUrl { prompt, responder });
@@ -3144,7 +3309,7 @@ impl ActiveChat {
                     flush_immediately = true;
                 }
                 ClientEvent::TurnCheckpointRecorded { kind, id } => {
-                    let turn = core.turn_counter;
+                    let turn = core.publisher.turn_counter();
 
                     if turn > 0 && !id.trim().is_empty() {
                         let entry = core.turn_checkpoints.entry(turn).or_default();
@@ -3181,7 +3346,8 @@ impl ActiveChat {
 
                     core.settle_active_background_work(
                         BackgroundTaskStatus::Stopped,
-                        SubagentStatus::Stopped,
+                        SubagentStatus::Unknown,
+                        false,
                         now,
                     );
 
@@ -3199,7 +3365,7 @@ impl ActiveChat {
                     core.client = None;
 
                     if core.publisher.slots().phase != ChatPhase::Closed {
-                        let disconnect_turn = core.turn_counter;
+                        let disconnect_turn = core.publisher.turn_counter();
 
                         core.publisher
                             .replace_slot(ViewSlotPatch::LastError(Some(reason.clone())));
@@ -3300,6 +3466,8 @@ impl ActiveChat {
         let db = self.db.lock();
         let _ = db.replace_transcript(&chat_id, &items);
 
+        self.core.lock().subagents.persist_dirty(&db);
+
         let existing_meta = db
             .get_chat(&chat_id)
             .ok()
@@ -3381,171 +3549,16 @@ fn apply_metrics_update(
 }
 
 impl ChatCore {
-    fn rebuild_indices_from_items(&mut self) {
-        self.tool_indices.clear();
-        self.subagent_indices.clear();
+    fn rebuild_background_task_indices(&mut self) {
         self.background_task_indices.clear();
 
-        self.turn_counter = 0;
-
         for (index, item) in self.publisher.items().iter().enumerate() {
-            self.turn_counter = self.turn_counter.max(item.turn());
-
-            match item {
-                TranscriptItem::ToolCall(tool) => {
-                    self.tool_indices.insert(tool.tool_call_id.clone(), index);
-                }
-                TranscriptItem::Subagent(sub) => {
-                    self.subagent_indices.insert(sub.subagent_id.clone(), index);
-                }
-                TranscriptItem::BackgroundTask(task) => {
-                    self.background_task_indices
-                        .insert(task.task_id.clone(), index);
-                }
-                _ => {}
+            if let TranscriptItem::BackgroundTask(task) = item {
+                self.background_task_indices
+                    .insert(task.task_id.clone(), index);
             }
         }
     }
-}
-
-fn apply_tool_call_update(
-    core: &mut ChatCore,
-    update: ToolCallUpdateData,
-    stored_images: Vec<BlobRef>,
-    now: u64,
-) {
-    if let Some(&index) = core.tool_indices.get(&update.tool_call_id)
-        && let Some(TranscriptItem::ToolCall(existing)) = core.publisher.items().get(index).cloned()
-    {
-        let mut updated = existing;
-
-        if let Some(name) = update.name
-            && !name.is_empty()
-        {
-            updated.name = name;
-        }
-
-        if let Some(title) = update.title
-            && !title.is_empty()
-        {
-            updated.title = title;
-        }
-
-        if let Some(kind) = update.tool_kind {
-            updated.tool_kind = kind;
-        }
-
-        if let Some(status) = update.status {
-            updated.status = status;
-        }
-
-        if !update.locations.is_empty() {
-            updated.locations = update.locations;
-        }
-
-        if !update.diffs.is_empty() {
-            updated.diffs = Some(update.diffs);
-        }
-
-        if !stored_images.is_empty() {
-            append_unique_blob_refs(&mut updated.images, stored_images);
-        }
-
-        if let Some(output) = update.output_text {
-            if is_builtin_html_render_tool_name(&updated.name)
-                && let Some(html_ref) = extract_html_render_ref_from_tool_output(&output)
-            {
-                updated.html_render = Some(html_ref);
-            }
-
-            updated.output_text = Some(output);
-        }
-
-        if let Some(code) = update.exit_code {
-            updated.exit_code = Some(code);
-        }
-
-        core.publisher
-            .replace_item(index, TranscriptItem::ToolCall(updated));
-
-        return;
-    }
-
-    let html_render = update.name.as_deref().and_then(|name| {
-        if is_builtin_html_render_tool_name(name) {
-            update
-                .output_text
-                .as_deref()
-                .and_then(extract_html_render_ref_from_tool_output)
-        } else {
-            None
-        }
-    });
-
-    let item = ToolCallItem {
-        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-        turn: core.turn_counter,
-        tool_call_id: update.tool_call_id.clone(),
-        name: update.name.unwrap_or_else(|| "tool".to_string()),
-        title: update.title.unwrap_or_else(|| "Tool call".to_string()),
-        tool_kind: update.tool_kind.unwrap_or(ToolCallKind::Other),
-        status: update.status.unwrap_or(ToolCallStatus::InProgress),
-        locations: update.locations,
-        diffs: (!update.diffs.is_empty()).then_some(update.diffs),
-        images: (!stored_images.is_empty()).then_some(stored_images),
-        html_render,
-        output_text: update.output_text,
-        exit_code: update.exit_code,
-        created_at_ms: now,
-    };
-
-    let index = core
-        .publisher
-        .push_item(TranscriptItem::ToolCall(Box::new(item)));
-
-    core.tool_indices.insert(update.tool_call_id, index);
-}
-
-fn upsert_subagent(core: &mut ChatCore, summary: SubagentSummary, now: u64) {
-    let subagent_id = summary.subagent_id.clone();
-
-    core.subagents.insert(subagent_id.clone(), summary.clone());
-
-    let item = SubagentItem {
-        id: TranscriptItemId::from(format!("subagent-{}", subagent_id.as_str())),
-        turn: summary.turn.max(core.turn_counter),
-        subagent_id: subagent_id.clone(),
-        parent_subagent_id: summary.parent_subagent_id.clone(),
-        group_id: summary.group_id.clone(),
-        label: summary.label.clone(),
-        agent_type: summary.agent_type.clone(),
-        model: summary.model.clone(),
-        effort: summary.effort.clone(),
-        status: summary.status,
-        started_at_ms: summary.started_at_ms,
-        settled_at_ms: summary.settled_at_ms,
-        tokens: summary.tokens,
-        current_operation: summary.current_operation.clone(),
-        last_message: None,
-        can_stop: summary.can_stop,
-        has_transcript: summary.has_transcript,
-        created_at_ms: now,
-    };
-
-    if let Some(&index) = core.subagent_indices.get(&subagent_id) {
-        core.publisher
-            .replace_item(index, TranscriptItem::Subagent(Box::new(item)));
-    } else {
-        let index = core
-            .publisher
-            .push_item(TranscriptItem::Subagent(Box::new(item)));
-
-        core.subagent_indices.insert(subagent_id, index);
-    }
-
-    let list: Vec<SubagentSummary> = core.subagents.values().cloned().collect();
-
-    core.publisher.replace_slot(ViewSlotPatch::Subagents(list));
 }
 
 fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
@@ -3555,7 +3568,7 @@ fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
 
     let item = BackgroundTaskItem {
         id: TranscriptItemId::from(format!("bgtask-{}", task_id.as_str())),
-        turn: task.turn.max(core.turn_counter),
+        turn: task.turn.max(core.publisher.turn_counter()),
         task_id: task_id.clone(),
         group_id: task.group_id.clone(),
         task_kind: task.task_kind,
@@ -3742,21 +3755,26 @@ fn persist_inline_image(
     blobs.put(&bytes, media_type).ok()
 }
 
-fn append_unique_blob_refs(target: &mut Option<Vec<BlobRef>>, incoming: Vec<BlobRef>) {
-    if incoming.is_empty() {
-        return;
-    }
+fn persist_transcript_event_images(
+    blobs: &BlobStore,
+    event: &mut TranscriptEvent,
+    chat_cwd: Option<&str>,
+) -> Vec<BlobRef> {
+    match event {
+        TranscriptEvent::UserMessage { images, .. } if !images.is_empty() => {
+            let raw = mem::take(images);
 
-    let list = target.get_or_insert_with(Vec::new);
-
-    for blob in incoming {
-        if list.len() >= MAX_INLINE_IMAGES_PER_ITEM {
-            break;
+            persist_inline_images(blobs, &raw, chat_cwd)
         }
+        TranscriptEvent::AssistantImage(source) => persist_inline_image(blobs, source, chat_cwd)
+            .into_iter()
+            .collect(),
+        TranscriptEvent::ToolCallUpdated(update) if !update.images.is_empty() => {
+            let raw = mem::take(&mut update.images);
 
-        if !list.iter().any(|existing| existing.blob_id == blob.blob_id) {
-            list.push(blob);
+            persist_inline_images(blobs, &raw, chat_cwd)
         }
+        _ => Vec::new(),
     }
 }
 
@@ -3790,13 +3808,17 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{BackgroundTaskKind, ChatBackendMeta, ViewOp};
+    use nmt_protocol::chat::{
+        BackgroundTaskKind, ChatBackendMeta, ToolCallKind, ToolCallStatus, ViewOp,
+    };
+    use nmt_protocol::id::ToolCallId;
     use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use tempfile::TempDir;
 
     use super::*;
     use crate::agent_client::{
         AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,
+        ToolCallUpdateData, TranscriptEvent,
     };
 
     struct ImmediateReplyClient {
@@ -4063,7 +4085,7 @@ mod tests {
 
         use crate::agent_client::extract_inline_image_from_block;
         use crate::claude::normalize::extract_claude_tool_output;
-        use crate::codex::normalize::normalize_codex_item_completed;
+        use crate::codex::normalize::normalize_codex_item_completed_event;
         use crate::dsh::normalize::extract_dsh_tool_result_patch;
 
         let anthropic_block = json!({
@@ -4121,12 +4143,14 @@ mod tests {
             }
         });
 
-        let codex_mcp_event =
-            normalize_codex_item_completed(codex_mcp.as_object().expect("codex mcp object"), None);
+        let codex_mcp_event = normalize_codex_item_completed_event(
+            codex_mcp.as_object().expect("codex mcp object"),
+            None,
+        );
 
         assert!(matches!(
             codex_mcp_event,
-            Some(ClientEvent::ToolCallUpdated(update)) if update.images.len() == 1
+            Some(TranscriptEvent::ToolCallUpdated(update)) if update.images.len() == 1
         ));
 
         let codex_view = json!({
@@ -4135,14 +4159,14 @@ mod tests {
             "path": "shot.png"
         });
 
-        let codex_view_event = normalize_codex_item_completed(
+        let codex_view_event = normalize_codex_item_completed_event(
             codex_view.as_object().expect("codex imageView object"),
             None,
         );
 
         assert!(matches!(
             codex_view_event,
-            Some(ClientEvent::ToolCallUpdated(update))
+            Some(TranscriptEvent::ToolCallUpdated(update))
                 if matches!(
                     update.images.as_slice(),
                     [InlineImageSource::LocalFile { path }] if path == "shot.png"

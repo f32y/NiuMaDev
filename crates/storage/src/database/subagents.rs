@@ -38,27 +38,28 @@ fn subagent_media_prefix_pattern(subagent_id: &SubagentId) -> String {
 fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
     let subagent_id: String = row.get(0)?;
     let parent_subagent_id: Option<String> = row.get(1)?;
-    let group_id: String = row.get(2)?;
-    let turn: i64 = row.get(3)?;
-    let label: String = row.get(4)?;
-    let agent_type: Option<String> = row.get(5)?;
-    let model: Option<String> = row.get(6)?;
-    let effort: Option<String> = row.get(7)?;
-    let status: String = row.get(8)?;
-    let tokens: Option<i64> = row.get(9)?;
+    let turn: i64 = row.get(2)?;
+    let label: String = row.get(3)?;
+    let agent_type: Option<String> = row.get(4)?;
+    let model: Option<String> = row.get(5)?;
+    let effort: Option<String> = row.get(6)?;
+    let status: String = row.get(7)?;
+    let tokens: Option<i64> = row.get(8)?;
+    let tool_count: Option<i64> = row.get(9)?;
     let started_at_ms: i64 = row.get(10)?;
     let settled_at_ms: Option<i64> = row.get(11)?;
     let last_message: Option<String> = row.get(12)?;
-    let can_stop: i64 = row.get(13)?;
-    let has_transcript: i64 = row.get(14)?;
-    let updated_at_ms: i64 = row.get(15)?;
+    let error: Option<String> = row.get(13)?;
+    let is_background: i64 = row.get(14)?;
+    let can_stop: i64 = row.get(15)?;
+    let has_transcript: i64 = row.get(16)?;
+    let updated_at_ms: i64 = row.get(17)?;
 
     let summary = SubagentSummary {
         subagent_id: SubagentId::from(subagent_id),
         parent_subagent_id: parent_subagent_id
             .filter(|value| !value.is_empty())
             .map(SubagentId::from),
-        group_id,
         turn: turn.max(0) as u32,
         label,
         agent_type: agent_type.filter(|value| !value.is_empty()),
@@ -68,14 +69,17 @@ fn decode_subagent_row(row: &Row<'_>) -> SqliteResult<StoredSubagentRecord> {
         started_at_ms: i64_to_u64(started_at_ms),
         settled_at_ms: settled_at_ms.map(i64_to_u64),
         tokens: tokens.map(i64_to_u64),
+        tool_count: tool_count.map(|value| value.max(0) as u32),
         current_operation: None,
-        can_stop: Some(can_stop != 0),
-        has_transcript: Some(has_transcript != 0),
+        last_message,
+        error,
+        is_background: is_background != 0,
+        can_stop: can_stop != 0,
+        has_transcript: has_transcript != 0,
     };
 
     Ok(StoredSubagentRecord {
         summary,
-        last_message,
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
 }
@@ -110,21 +114,20 @@ impl SqliteDatabase {
         &self,
         chat_id: &ChatId,
         summary: &SubagentSummary,
-        last_message: Option<&str>,
         updated_at_ms: Option<u64>,
     ) -> Result<(), StorageError> {
         let updated_at = u64_to_i64(updated_at_ms.unwrap_or_else(now_ms));
 
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO chat_subagents (
-               chat_id, subagent_id, parent_subagent_id, group_id, turn, label,
-               agent_type, model, effort, status, tokens, started_at_ms, settled_at_ms,
-               last_message, can_stop, has_transcript, updated_at_ms
+               chat_id, subagent_id, parent_subagent_id, turn, label,
+               agent_type, model, effort, status, tokens, tool_count,
+               started_at_ms, settled_at_ms, last_message, error,
+               is_background, can_stop, has_transcript, updated_at_ms
              )
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(chat_id, subagent_id) DO UPDATE SET
                parent_subagent_id = excluded.parent_subagent_id,
-               group_id = excluded.group_id,
                turn = excluded.turn,
                label = excluded.label,
                agent_type = excluded.agent_type,
@@ -132,9 +135,12 @@ impl SqliteDatabase {
                effort = excluded.effort,
                status = excluded.status,
                tokens = excluded.tokens,
+               tool_count = excluded.tool_count,
                started_at_ms = excluded.started_at_ms,
                settled_at_ms = excluded.settled_at_ms,
                last_message = COALESCE(excluded.last_message, chat_subagents.last_message),
+               error = excluded.error,
+               is_background = excluded.is_background,
                can_stop = excluded.can_stop,
                has_transcript = excluded.has_transcript,
                updated_at_ms = excluded.updated_at_ms",
@@ -144,7 +150,6 @@ impl SqliteDatabase {
             chat_id.as_str(),
             summary.subagent_id.as_str(),
             summary.parent_subagent_id.as_deref(),
-            summary.group_id,
             i64::from(summary.turn),
             summary.label,
             summary.agent_type.as_deref(),
@@ -152,11 +157,14 @@ impl SqliteDatabase {
             summary.effort.as_deref(),
             summary.status.as_str(),
             summary.tokens.map(u64_to_i64),
+            summary.tool_count.map(i64::from),
             u64_to_i64(summary.started_at_ms),
             summary.settled_at_ms.map(u64_to_i64),
-            last_message,
-            i64::from(summary.can_stop.unwrap_or(false)),
-            i64::from(summary.has_transcript != Some(false)),
+            summary.last_message.as_deref(),
+            summary.error.as_deref(),
+            i64::from(summary.is_background),
+            i64::from(summary.can_stop),
+            i64::from(summary.has_transcript),
             updated_at,
         ])?;
 
@@ -169,9 +177,10 @@ impl SqliteDatabase {
     ) -> Result<Vec<StoredSubagentRecord>, StorageError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT
-               subagent_id, parent_subagent_id, group_id, turn, label,
-               agent_type, model, effort, status, tokens, started_at_ms, settled_at_ms,
-               last_message, can_stop, has_transcript, updated_at_ms
+               subagent_id, parent_subagent_id, turn, label,
+               agent_type, model, effort, status, tokens, tool_count,
+               started_at_ms, settled_at_ms, last_message, error,
+               is_background, can_stop, has_transcript, updated_at_ms
              FROM chat_subagents
              WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, subagent_id ASC",
@@ -503,14 +512,16 @@ impl SqliteDatabase {
 
         let mut copy_summary = self.conn.prepare_cached(
             "INSERT OR REPLACE INTO chat_subagents (
-               chat_id, subagent_id, parent_subagent_id, group_id, turn, label,
-               agent_type, model, effort, status, tokens, started_at_ms, settled_at_ms,
-               last_message, can_stop, has_transcript, updated_at_ms
+               chat_id, subagent_id, parent_subagent_id, turn, label,
+               agent_type, model, effort, status, tokens, tool_count,
+               started_at_ms, settled_at_ms, last_message, error,
+               is_background, can_stop, has_transcript, updated_at_ms
              )
              SELECT
-               ?1, subagent_id, parent_subagent_id, group_id, turn, label,
-               agent_type, model, effort, status, tokens, started_at_ms, settled_at_ms,
-               last_message, can_stop, has_transcript, updated_at_ms
+               ?1, subagent_id, parent_subagent_id, turn, label,
+               agent_type, model, effort, status, tokens, tool_count,
+               started_at_ms, settled_at_ms, last_message, error,
+               is_background, can_stop, has_transcript, updated_at_ms
              FROM chat_subagents
              WHERE chat_id = ?2 AND subagent_id = ?3",
         )?;

@@ -79,6 +79,11 @@ pub use crate::stream_fade::{
     StreamFadeElementState, StreamFadeFrame, StreamFadeItemState, StreamFadeLookup,
     StreamFadeParams, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
+pub use crate::subagent_card::{
+    SubagentActionHandler, SubagentCardRenderContext, SubagentTextHandler, SubagentToggleHandler,
+    format_compact_tokens, format_subagent_elapsed, render_subagent_group_row,
+    subagent_status_colors, subagent_status_icon, subagent_status_label,
+};
 
 pub mod chat_view;
 pub mod diff_card;
@@ -95,5 +100,6 @@ pub mod plan_card;
 pub mod selection;
 pub mod selection_menu;
 pub mod stream_fade;
+pub mod subagent_card;
 pub mod user_bubble;
 pub mod work_group;

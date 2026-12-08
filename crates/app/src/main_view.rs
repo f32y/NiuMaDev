@@ -20,6 +20,7 @@ mod settings_shortcuts;
 mod settings_workspaces;
 mod sidebar_view;
 mod status_bar;
+mod subagent_sheet;
 mod topbar_view;
 mod update_card;
 mod workspace_view;

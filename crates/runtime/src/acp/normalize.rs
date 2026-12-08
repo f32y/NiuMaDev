@@ -5,18 +5,21 @@ use nmt_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepPriority, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
-    SlashCommand, SubagentStatus, SubagentSummary, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, ToolLocation, UrlPrompt,
+    SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
+    UrlPrompt,
 };
-use nmt_protocol::id::{SubagentId, ToolCallId};
+use nmt_protocol::id::ToolCallId;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
+use crate::acp::subagent_dialects::{
+    client_event_to_transcript_event, extract_meta_subagent_delta, extract_meta_subagent_id,
+    is_generic_acp_subagent_update_kind, normalize_generic_acp_subagent_update,
+};
 use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, QuestionDecision, ToolCallUpdateData,
-    TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_image_from_block,
-    extract_inline_images_from_value,
+    TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
+    extract_inline_image_from_block, extract_inline_images_from_value,
 };
 
 const MAX_DIFF_TEXT_CHARS: usize = 96_000;
@@ -120,10 +123,8 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
                 vec![ClientEvent::ThoughtTextDelta { delta: text }]
             }
         }
-        "tool_call" => normalize_tool_call_started(update),
-        "tool_call_update" => normalize_tool_call_update(update)
-            .map(|data| vec![ClientEvent::ToolCallUpdated(data)])
-            .unwrap_or_default(),
+        "tool_call" => normalize_tool_call_started_with_meta(update),
+        "tool_call_update" => normalize_tool_call_update_with_meta(update),
         "plan" => vec![ClientEvent::PlanUpdated(normalize_plan_entries(
             update.get("entries"),
         ))],
@@ -152,9 +153,11 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
         "usage_update" => normalize_usage_update(update)
             .map(|usage| vec![ClientEvent::UsageUpdated(usage)])
             .unwrap_or_default(),
-        "subagent_update" => normalize_subagent_update(update)
-            .map(|summary| vec![ClientEvent::SubagentUpserted(summary)])
-            .unwrap_or_default(),
+        other if is_generic_acp_subagent_update_kind(other) => {
+            normalize_generic_acp_subagent_update(other, update)
+                .map(|delta| vec![ClientEvent::SubagentUpserted(delta)])
+                .unwrap_or_default()
+        }
         _ => Vec::new(),
     }
 }
@@ -263,6 +266,17 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         })
         .collect();
 
+    let subagent_id = fields
+        .and_then(|obj| obj.get("_meta"))
+        .and_then(Value::as_object)
+        .and_then(|meta| extract_meta_subagent_id(Some(meta)))
+        .or_else(|| {
+            serde_json::to_value(request)
+                .ok()
+                .and_then(|val| val.get("_meta").and_then(Value::as_object).cloned())
+                .and_then(|meta| extract_meta_subagent_id(Some(&meta)))
+        });
+
     PermissionPrompt {
         permission_request_id: Uuid::new_v4().to_string(),
         tool_call_id: ToolCallId::from(tool_call_id),
@@ -271,7 +285,7 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         is_question: false,
         raw_input_preview,
         options,
-        subagent_id: None,
+        subagent_id,
         subagent_label: None,
     }
 }
@@ -298,6 +312,11 @@ pub fn normalize_elicitation_request(
 ) -> NormalizedElicitation {
     let tool_call_id = extract_elicitation_tool_call_id(request.scope());
 
+    let subagent_id = serde_json::to_value(request)
+        .ok()
+        .and_then(|val| val.get("_meta").and_then(Value::as_object).cloned())
+        .and_then(|meta| extract_meta_subagent_id(Some(&meta)));
+
     match &request.mode {
         acp::ElicitationMode::Form(form) => {
             let schema_json = serde_json::to_value(&form.requested_schema).unwrap_or(Value::Null);
@@ -313,7 +332,7 @@ pub fn normalize_elicitation_request(
                 tool_call_id,
                 message: (!request.message.trim().is_empty()).then(|| request.message.clone()),
                 questions: fields,
-                subagent_id: None,
+                subagent_id,
                 subagent_label: None,
             })
         }
@@ -329,7 +348,7 @@ pub fn normalize_elicitation_request(
                 message: request.message.clone(),
                 url: url_mode.url.clone(),
                 display_host,
-                subagent_id: None,
+                subagent_id,
                 subagent_label: None,
             })
         }
@@ -369,6 +388,56 @@ pub fn build_url_elicitation_response(decision: UrlDecision) -> acp::CreateElici
     };
 
     acp::CreateElicitationResponse::new(action)
+}
+
+fn normalize_tool_call_started_with_meta(update: &Map<String, Value>) -> Vec<ClientEvent> {
+    let base_events = normalize_tool_call_started(update);
+    let meta = update.get("_meta").and_then(Value::as_object);
+
+    let Some(delta) = extract_meta_subagent_delta(meta) else {
+        return base_events;
+    };
+
+    let subagent_id = delta.subagent_id.clone();
+    let parent_subagent_id = delta.parent_subagent_id.clone();
+
+    let mut out = vec![ClientEvent::SubagentUpserted(delta)];
+
+    for event in base_events {
+        if let Some(transcript_event) = client_event_to_transcript_event(event) {
+            out.push(ClientEvent::SubagentTranscript {
+                subagent_id: subagent_id.clone(),
+                parent_subagent_id: parent_subagent_id.clone(),
+                event: transcript_event,
+            });
+        }
+    }
+
+    out
+}
+
+fn normalize_tool_call_update_with_meta(update: &Map<String, Value>) -> Vec<ClientEvent> {
+    let Some(data) = normalize_tool_call_update(update) else {
+        return Vec::new();
+    };
+
+    let meta = update.get("_meta").and_then(Value::as_object);
+
+    let Some(delta) = extract_meta_subagent_delta(meta) else {
+        return vec![ClientEvent::ToolCallUpdated(data)];
+    };
+
+    let subagent_id = delta.subagent_id.clone();
+    let parent_subagent_id = delta.parent_subagent_id.clone();
+
+    vec![
+        ClientEvent::SubagentUpserted(delta),
+        ClientEvent::SubagentTranscript {
+            subagent_id,
+            parent_subagent_id,
+            event: TranscriptEvent::ToolCallUpdated(data),
+        },
+    ]
 }
 
 fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> {
@@ -1094,72 +1163,6 @@ fn normalize_usage_update(update: &Map<String, Value>) -> Option<ContextUsage> {
     })
 }
 
-fn normalize_subagent_update(update: &Map<String, Value>) -> Option<SubagentSummary> {
-    let subagent_id = update
-        .get("subagentId")
-        .or_else(|| update.get("childSessionId"))
-        .or_else(|| update.get("sessionId"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())?;
-
-    let label = update
-        .get("label")
-        .or_else(|| update.get("title"))
-        .and_then(Value::as_str)
-        .filter(|val| !val.trim().is_empty())
-        .unwrap_or("Subagent")
-        .to_string();
-
-    let status = update
-        .get("status")
-        .and_then(Value::as_str)
-        .map(SubagentStatus::parse)
-        .unwrap_or(SubagentStatus::Running);
-
-    let now = now_ms();
-
-    Some(SubagentSummary {
-        subagent_id: SubagentId::from(subagent_id),
-        parent_subagent_id: update
-            .get("parentSubagentId")
-            .and_then(Value::as_str)
-            .map(SubagentId::from),
-        group_id: update
-            .get("groupId")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_string(),
-        turn: update
-            .get("turn")
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok())
-            .unwrap_or(0),
-        label,
-        agent_type: update
-            .get("agentType")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        model: update
-            .get("model")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        effort: update
-            .get("effort")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        status,
-        started_at_ms: update
-            .get("startedAtMs")
-            .and_then(Value::as_u64)
-            .unwrap_or(now),
-        settled_at_ms: update.get("settledAtMs").and_then(Value::as_u64),
-        tokens: update.get("tokens").and_then(Value::as_u64),
-        current_operation: None,
-        can_stop: update.get("canStop").and_then(Value::as_bool),
-        has_transcript: update.get("hasTranscript").and_then(Value::as_bool),
-    })
-}
-
 fn extract_content_block_text(block: Option<&Value>) -> String {
     let Some(obj) = block.and_then(Value::as_object) else {
         return String::new();
@@ -1664,5 +1667,72 @@ mod tests {
             }
             _ => panic!("expected CommandsUpdated event"),
         }
+    }
+
+    #[test]
+    fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
+        use nmt_protocol::chat::SubagentStatus;
+
+        use crate::agent_client::TranscriptEvent;
+
+        let spawned = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "subagent.spawned",
+                "subagentId": "acp-sub-1",
+                "label": "Docs Writer",
+                "agentType": "writer"
+            }
+        }));
+
+        match spawned.as_slice() {
+            [ClientEvent::SubagentUpserted(delta)] => {
+                assert_eq!(delta.subagent_id.as_str(), "acp-sub-1");
+                assert_eq!(delta.status, Some(SubagentStatus::Running));
+                assert_eq!(delta.has_transcript, Some(false));
+            }
+            _ => panic!("expected SubagentUpserted for subagent.spawned"),
+        }
+
+        let failed = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "subagent_failed",
+                "subagentId": "acp-sub-1",
+                "error": "timed out"
+            }
+        }));
+
+        match failed.as_slice() {
+            [ClientEvent::SubagentUpserted(delta)] => {
+                assert_eq!(delta.status, Some(SubagentStatus::Failed));
+                assert_eq!(delta.error.as_deref(), Some("timed out"));
+            }
+            _ => panic!("expected SubagentUpserted for subagent_failed"),
+        }
+
+        let meta_tool = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-cog-1",
+                "name": "read_file",
+                "title": "Read main.rs",
+                "kind": "read",
+                "status": "in_progress",
+                "_meta": {
+                    "cognition.ai/subagent_id": "cog-1",
+                    "cognition.ai/subagent_label": "Reviewer"
+                }
+            }
+        }));
+
+        assert_eq!(meta_tool.len(), 2);
+        assert!(matches!(meta_tool[0], ClientEvent::SubagentUpserted(_)));
+        assert!(matches!(
+            &meta_tool[1],
+            ClientEvent::SubagentTranscript {
+                subagent_id,
+                event: TranscriptEvent::ToolCallStarted { .. },
+                ..
+            } if subagent_id.as_str() == "cog-1"
+        ));
     }
 }

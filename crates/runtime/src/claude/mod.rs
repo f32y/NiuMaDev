@@ -2,3 +2,4 @@ pub use client::{ClaudeClient, ClaudeLaunchConfig, ClaudeStreamConnector, Connec
 
 pub mod client;
 pub mod normalize;
+pub mod subagent_tracker;

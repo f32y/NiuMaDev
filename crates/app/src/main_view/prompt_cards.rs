@@ -19,7 +19,7 @@ use nmt_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
+use nmt_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmt_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmt_protocol::workspace::WorkspaceConfig;
@@ -59,6 +59,15 @@ pub(crate) type TrustSelectFileFn = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 pub(crate) type WindowActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) type CopyCommandFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+pub(crate) type SubagentOpenFn = Rc<dyn Fn(SubagentId, &mut Window, &mut App)>;
+
+/// Controls how subagent attribution pills appear on approval, question, and URL cards.
+#[derive(Clone, Default)]
+pub(crate) struct PromptSubagentContext {
+    pub hide_pill: bool,
+    pub on_open_subagent: Option<SubagentOpenFn>,
+}
 
 pub(crate) struct TrustModalHandlers {
     pub on_select_file: TrustSelectFileFn,
@@ -1250,8 +1259,18 @@ fn render_question_chevron(id: SharedString, open: bool, color: Hsla) -> AnyElem
         .into_any_element()
 }
 
-fn render_subagent_pill(label: &str, theme: &Theme) -> AnyElement {
-    div()
+fn render_subagent_pill(
+    id_prefix: &str,
+    label: &str,
+    subagent_id: Option<&SubagentId>,
+    ctx: &PromptSubagentContext,
+    theme: &Theme,
+) -> Option<AnyElement> {
+    if ctx.hide_pill {
+        return None;
+    }
+
+    let base = div()
         .flex()
         .items_center()
         .gap(px(4.0))
@@ -1264,8 +1283,35 @@ fn render_subagent_pill(label: &str, theme: &Theme) -> AnyElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.accent)
         .child(Icon::new(IconName::Bot).size(px(11.0)).color(theme.accent))
-        .child(label.to_string())
-        .into_any_element()
+        .child(label.to_string());
+
+    if let (Some(id), Some(on_open)) = (subagent_id, ctx.on_open_subagent.as_ref()) {
+        let target_id = id.clone();
+        let selector_id = id.clone();
+        let open_cb = Rc::clone(on_open);
+        let hover_bg = blend_hsla(theme.accent_soft, theme.accent, 0.14);
+
+        return Some(
+            base.id(SharedString::from(format!(
+                "{id_prefix}-subagent-pill-{}",
+                id.as_str()
+            )))
+            .debug_selector(move || format!("prompt-subagent-pill:{}", selector_id.as_str()))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(move |_event, window, cx| {
+                cx.stop_propagation();
+
+                open_cb(target_id.clone(), window, cx);
+            })
+            .into_any_element(),
+        );
+    }
+
+    Some(base.into_any_element())
 }
 
 /// Renders an individual permission approval card (supports stacking multiple pending requests).
@@ -1273,6 +1319,7 @@ pub(crate) fn render_permission_card(
     prompt: &PermissionPrompt,
     submitting: bool,
     on_respond: PermissionRespondFn,
+    subagent_ctx: &PromptSubagentContext,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1309,8 +1356,16 @@ pub(crate) fn render_permission_card(
                 .child(title_text),
         );
 
-    if let Some(subagent_label) = &prompt.subagent_label {
-        title_row = title_row.child(render_subagent_pill(subagent_label, theme));
+    if let Some(subagent_label) = &prompt.subagent_label
+        && let Some(pill) = render_subagent_pill(
+            &format!("perm-{req_id_key}"),
+            subagent_label,
+            prompt.subagent_id.as_ref(),
+            subagent_ctx,
+            theme,
+        )
+    {
+        title_row = title_row.child(pill);
     }
 
     let cancel_req_id = prompt.permission_request_id.clone();
@@ -1546,6 +1601,7 @@ pub(crate) fn render_question_card(
     draft: &QuestionDraftState,
     disclosure: QuestionDisclosureState,
     handlers: QuestionCardHandlers,
+    subagent_ctx: &PromptSubagentContext,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -1605,8 +1661,16 @@ pub(crate) fn render_question_card(
     if open {
         header_left = header_left.flex_wrap();
 
-        if let Some(subagent_label) = &prompt.subagent_label {
-            header_left = header_left.child(render_subagent_pill(subagent_label, theme));
+        if let Some(subagent_label) = &prompt.subagent_label
+            && let Some(pill) = render_subagent_pill(
+                &format!("question-{}", prompt.question_request_id),
+                subagent_label,
+                prompt.subagent_id.as_ref(),
+                subagent_ctx,
+                theme,
+            )
+        {
+            header_left = header_left.child(pill);
         }
 
         if total > 1 {
@@ -2368,6 +2432,7 @@ pub(crate) fn render_url_card(
     prompt: &UrlPrompt,
     submitting: bool,
     on_respond: UrlRespondFn,
+    subagent_ctx: &PromptSubagentContext,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -2389,8 +2454,16 @@ pub(crate) fn render_url_card(
                 .child(tr!(cx, "prompt.url_title")),
         );
 
-    if let Some(subagent_label) = &prompt.subagent_label {
-        title_row = title_row.child(render_subagent_pill(subagent_label, theme));
+    if let Some(subagent_label) = &prompt.subagent_label
+        && let Some(pill) = render_subagent_pill(
+            &format!("url-{req_id_key}"),
+            subagent_label,
+            prompt.subagent_id.as_ref(),
+            subagent_ctx,
+            theme,
+        )
+    {
+        title_row = title_row.child(pill);
     }
 
     let req_cancel = prompt.elicitation_request_id.clone();

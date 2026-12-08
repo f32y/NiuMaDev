@@ -4,21 +4,24 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, ContextUsage,
-    SlashCommand, SlashCommandKind, SteeringMode, ToolCallStatus,
+    SlashCommand, SlashCommandKind, SteeringMode, SubagentStatus, SubagentStopOutcome,
+    ToolCallStatus,
 };
-use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, ToolCallId};
+use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+use crate::active_chat::now_ms;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, ToolCallUpdateData, extract_inline_image_from_block,
+    InlineImageSource, ListedExternalChat, LoadedSubagentHistory, PermissionDecision,
+    PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, SubagentDelta,
+    ToolCallUpdateData, TranscriptEvent, extract_inline_image_from_block,
 };
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
@@ -39,6 +42,17 @@ use crate::error::RuntimeError;
 const MAX_STREAMED_MESSAGE_SEQS: usize = 64;
 const MAX_TOOL_CALL_CACHE: usize = 256;
 const FOLLOW_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_DSH_SUBAGENTS: usize = 128;
+const MAX_DSH_SUBAGENT_DEPTH: usize = 8;
+const MAX_CONCURRENT_CHILD_FOLLOWS: usize = 16;
+const DSH_SUBAGENT_DISCOVERY_DEBOUNCE: Duration = Duration::from_millis(250);
+const MAX_DSH_HISTORY_PAGES: usize = 50;
+const MAX_DSH_SUMMARY_CHARS: usize = 4_000;
+
+struct ChildFollowEntry {
+    stream: Option<DshStreamHandle>,
+    task: JoinHandle<()>,
+}
 
 struct ActiveDshTurn {
     bound_turn: Option<i64>,
@@ -58,6 +72,10 @@ struct DshClientState {
     streamed_message_seqs: VecDeque<i64>,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
     pending_waterfalls: HashMap<String, oneshot::Sender<()>>,
+    child_parent_sessions: HashMap<String, String>,
+    known_child_sessions: HashSet<String>,
+    child_follows: HashMap<String, ChildFollowEntry>,
+    discovery_task: Option<JoinHandle<()>>,
 }
 
 impl DshClientState {
@@ -176,10 +194,15 @@ impl DshClient {
             streamed_message_seqs: VecDeque::new(),
             tool_calls_by_id: HashMap::new(),
             pending_waterfalls: HashMap::new(),
+            child_parent_sessions: HashMap::new(),
+            known_child_sessions: HashSet::new(),
+            child_follows: HashMap::new(),
+            discovery_task: None,
         }));
 
         let server_pump_handle = spawn_server_message_pump(
             Arc::clone(&server),
+            subscriber_id,
             Arc::clone(&state),
             server_rx,
             events_tx.clone(),
@@ -259,6 +282,7 @@ impl DshClient {
         let server_ref = Arc::clone(&self.server);
         let state_ref = Arc::clone(&self.state);
         let events_tx = self.events_tx.clone();
+        let subscriber_id = self.subscriber_id;
         let sid = session_id.to_string();
 
         let task = tokio::spawn(async move {
@@ -287,7 +311,13 @@ impl DshClient {
                             }
 
                             for queued in buffered_frames.drain(..) {
-                                handle_live_follow_frame(&state_ref, &events_tx, &queued);
+                                handle_live_follow_frame(
+                                    &server_ref,
+                                    subscriber_id,
+                                    &state_ref,
+                                    &events_tx,
+                                    &queued,
+                                );
                             }
 
                             continue;
@@ -299,7 +329,13 @@ impl DshClient {
                             continue;
                         }
 
-                        handle_live_follow_frame(&state_ref, &events_tx, &frame);
+                        handle_live_follow_frame(
+                            &server_ref,
+                            subscriber_id,
+                            &state_ref,
+                            &events_tx,
+                            &frame,
+                        );
                     }
                     DshStreamEvent::Error(err) => {
                         let runtime_err = err.to_runtime_error();
@@ -700,6 +736,13 @@ impl AgentClient for DshClient {
 
             let commands = self.fetch_commands_and_skills(&session_id).await;
             let config_options = build_dsh_config_options(&self.state.lock().config);
+
+            schedule_subagent_discovery(
+                &self.server,
+                self.subscriber_id,
+                &self.state,
+                &self.events_tx,
+            );
 
             Ok(ChatSessionStart {
                 external_chat_id: ExternalChatId::from(session_id),
@@ -1111,9 +1154,125 @@ impl AgentClient for DshClient {
         })
     }
 
+    fn stop_subagent(
+        &self,
+        _external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            match self
+                .server
+                .call(
+                    "session/cancel",
+                    json!({ "request": { "sessionId": subagent_id.as_str() } }),
+                )
+                .await
+            {
+                Ok(_) => Ok(SubagentStopOutcome::Stopped),
+                Err(err) => {
+                    let lower = err.message.to_ascii_lowercase();
+
+                    if lower.contains("not found")
+                        || lower.contains("not running")
+                        || lower.contains("idle")
+                        || lower.contains("already")
+                    {
+                        Ok(SubagentStopOutcome::NotRunning)
+                    } else {
+                        Err(err.to_runtime_error())
+                    }
+                }
+            }
+        })
+    }
+
+    fn load_subagent_history(
+        &self,
+        _external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+        _cwd: String,
+    ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
+        Box::pin(async move {
+            self.require_initialized()?;
+
+            let sid = subagent_id.as_str().to_string();
+
+            let mut all_records: Vec<Value> = Vec::new();
+            let mut after_seq: Option<i64> = None;
+
+            for _ in 0..MAX_DSH_HISTORY_PAGES {
+                let mut req = Map::new();
+
+                req.insert("sessionId".to_string(), Value::String(sid.clone()));
+                req.insert("limit".to_string(), json!(200));
+
+                if let Some(seq) = after_seq {
+                    req.insert("afterSeq".to_string(), json!(seq));
+                }
+
+                let response = match self
+                    .server
+                    .call("session/events", json!({ "request": Value::Object(req) }))
+                    .await
+                {
+                    Ok(val) => val,
+                    Err(_) => break,
+                };
+
+                let page_items = response
+                    .get("events")
+                    .or_else(|| response.get("records"))
+                    .or_else(|| response.get("items"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+
+                if page_items.is_empty() {
+                    break;
+                }
+
+                let mut max_seq_in_page = after_seq;
+
+                for record in &page_items {
+                    if let Some(seq) = record
+                        .get("seq")
+                        .or_else(|| record.get("event").and_then(|e| e.get("seq")))
+                        .and_then(Value::as_i64)
+                    {
+                        max_seq_in_page = Some(max_seq_in_page.map_or(seq, |prev| prev.max(seq)));
+                    }
+                }
+
+                let has_more = response
+                    .get("hasMore")
+                    .or_else(|| response.get("has_more"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(page_items.len() >= 200);
+
+                all_records.extend(page_items);
+
+                if !has_more || max_seq_in_page == after_seq {
+                    break;
+                }
+
+                after_seq = max_seq_in_page;
+            }
+
+            let projections = self.server.get_session_projections(&sid);
+
+            Ok(normalize_dsh_subagent_history(
+                &subagent_id,
+                &all_records,
+                projections.as_ref(),
+            ))
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            {
+            let (child_entries, discovery_task) = {
                 let mut guard = self.state.lock();
 
                 if guard.closed {
@@ -1134,7 +1293,29 @@ impl AgentClient for DshClient {
                 for (_, cancel_tx) in guard.pending_waterfalls.drain() {
                     let _ = cancel_tx.send(());
                 }
+
+                let entries: Vec<ChildFollowEntry> = guard
+                    .child_follows
+                    .drain()
+                    .map(|(_, entry)| entry)
+                    .collect();
+
+                (entries, guard.discovery_task.take())
+            };
+
+            if let Some(handle) = discovery_task {
+                handle.abort();
             }
+
+            for entry in child_entries {
+                if let Some(stream) = entry.stream {
+                    stream.cancel();
+                }
+
+                entry.task.abort();
+            }
+
+            self.server.unregister_child_sessions(self.subscriber_id);
 
             if let Some(stream) = self.follow_stream.lock().take() {
                 stream.cancel();
@@ -1155,6 +1336,7 @@ impl AgentClient for DshClient {
 
 fn spawn_server_message_pump(
     server: Arc<DshSharedServer>,
+    subscriber_id: u64,
     state: Arc<Mutex<DshClientState>>,
     mut server_rx: mpsc::UnboundedReceiver<DshServerMessage>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
@@ -1162,7 +1344,34 @@ fn spawn_server_message_pump(
     tokio::spawn(async move {
         while let Some(message) = server_rx.recv().await {
             match message {
-                DshServerMessage::ProjectionUpdated { key, value, .. } => {
+                DshServerMessage::ProjectionUpdated {
+                    session_id,
+                    key,
+                    value,
+                    ..
+                } => {
+                    let is_child = {
+                        let guard = state.lock();
+
+                        if guard.closed {
+                            continue;
+                        }
+
+                        guard.active_session_id.as_deref() != Some(session_id.as_str())
+                    };
+
+                    if is_child {
+                        handle_child_projection_update(
+                            &state,
+                            &events_tx,
+                            &session_id,
+                            &key,
+                            &value,
+                        );
+
+                        continue;
+                    }
+
                     let (config_changed, options, mode_id) = {
                         let mut guard = state.lock();
 
@@ -1200,6 +1409,42 @@ fn spawn_server_message_pump(
                     } else if key == "todos" {
                         let steps = normalize_dsh_todos_to_plan(&value);
                         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
+                    }
+                }
+                DshServerMessage::SessionStatusUpdated { session_id, status } => {
+                    let (is_main, is_known_child, parent_subagent_id) = {
+                        let guard = state.lock();
+
+                        let is_main =
+                            guard.active_session_id.as_deref() == Some(session_id.as_str());
+
+                        let is_known_child = guard.known_child_sessions.contains(&session_id);
+                        let parent = resolve_dsh_parent_subagent(&guard, &session_id);
+
+                        (is_main, is_known_child, parent)
+                    };
+
+                    if is_main {
+                        continue;
+                    }
+
+                    if is_known_child {
+                        if let Some(mapped) = map_dsh_session_status(&status) {
+                            let is_terminal = mapped.is_terminal();
+
+                            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                                subagent_id: SubagentId::from(session_id.as_str()),
+                                parent_subagent_id,
+                                status: Some(mapped),
+                                settled_at_ms: is_terminal.then(now_ms),
+                                current_operation: is_terminal.then_some(None),
+                                can_stop: Some(mapped.is_active()),
+                                has_transcript: Some(true),
+                                ..SubagentDelta::default()
+                            }));
+                        }
+                    } else if status.eq_ignore_ascii_case("running") {
+                        schedule_subagent_discovery(&server, subscriber_id, &state, &events_tx);
                     }
                 }
                 DshServerMessage::JobsUpdated { jobs } => {
@@ -1276,16 +1521,42 @@ fn spawn_server_message_pump(
                         });
                     }
                 }
-                DshServerMessage::SessionError { message } => {
-                    tracing::warn!(message, "DSH session reported error event");
+                DshServerMessage::SessionError {
+                    session_id,
+                    message,
+                } => {
+                    let child_parent = {
+                        let guard = state.lock();
+
+                        (guard.active_session_id.as_deref() != Some(session_id.as_str())
+                            && guard.known_child_sessions.contains(&session_id))
+                        .then(|| resolve_dsh_parent_subagent(&guard, &session_id))
+                    };
+
+                    if let Some(parent_subagent_id) = child_parent {
+                        let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                            subagent_id: SubagentId::from(session_id.as_str()),
+                            parent_subagent_id,
+                            status: Some(SubagentStatus::Failed),
+                            settled_at_ms: Some(now_ms()),
+                            current_operation: Some(None),
+                            error: Some(message),
+                            can_stop: Some(false),
+                            has_transcript: Some(true),
+                            ..SubagentDelta::default()
+                        }));
+                    } else {
+                        tracing::warn!(message, "DSH session reported error event");
+                    }
                 }
                 DshServerMessage::WaterfallRequest {
+                    agent_id,
                     event,
                     event_id,
                     request,
                 } => {
                     handle_waterfall_request(
-                        &server, &state, &events_tx, &event, event_id, &request,
+                        &server, &state, &events_tx, &agent_id, &event, event_id, &request,
                     );
                 }
                 DshServerMessage::WaterfallCancelled { event_id } => {
@@ -1325,17 +1596,30 @@ fn handle_waterfall_request(
     server: &Arc<DshSharedServer>,
     state: &Arc<Mutex<DshClientState>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    agent_id: &str,
     event: &str,
     event_id: String,
     request: &Value,
 ) {
-    let cached_tool = request
-        .get("callId")
-        .and_then(Value::as_str)
-        .and_then(|cid| state.lock().tool_calls_by_id.get(cid).cloned());
+    let (cached_tool, attributed_subagent) = {
+        let guard = state.lock();
+
+        let cached = request
+            .get("callId")
+            .and_then(Value::as_str)
+            .and_then(|cid| guard.tool_calls_by_id.get(cid).cloned());
+
+        let subagent = (!agent_id.is_empty()
+            && guard.active_session_id.as_deref() != Some(agent_id))
+        .then(|| SubagentId::from(agent_id));
+
+        (cached, subagent)
+    };
 
     match normalize_dsh_waterfall_request(event, &event_id, request, cached_tool.as_ref()) {
-        DshNormalizedWaterfall::Approval(prompt) => {
+        DshNormalizedWaterfall::Approval(mut prompt) => {
+            prompt.subagent_id = attributed_subagent;
+
             let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
             let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
@@ -1384,7 +1668,9 @@ fn handle_waterfall_request(
                 }
             });
         }
-        DshNormalizedWaterfall::UserQuestions { prompt, specs } => {
+        DshNormalizedWaterfall::UserQuestions { mut prompt, specs } => {
+            prompt.subagent_id = attributed_subagent;
+
             let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
             let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
 
@@ -1531,6 +1817,8 @@ fn apply_follow_snapshot(
 }
 
 fn handle_live_follow_frame(
+    server: &Arc<DshSharedServer>,
+    subscriber_id: u64,
     state: &Arc<Mutex<DshClientState>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     frame: &Value,
@@ -1543,7 +1831,11 @@ fn handle_live_follow_frame(
         }
         Some("event") => {
             if let Some(event) = frame.get("event").and_then(Value::as_object) {
-                handle_session_event(state, events_tx, event);
+                let trigger_discovery = handle_session_event(state, events_tx, event);
+
+                if trigger_discovery {
+                    schedule_subagent_discovery(server, subscriber_id, state, events_tx);
+                }
             }
         }
         _ => {}
@@ -1597,7 +1889,7 @@ fn handle_session_event(
     state: &Arc<Mutex<DshClientState>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     event: &Map<String, Value>,
-) {
+) -> bool {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
     let seq = event.get("seq").and_then(Value::as_i64).unwrap_or(0);
     let data = event.get("data");
@@ -1626,7 +1918,7 @@ fn handle_session_event(
                 });
 
                 if !matches_turn {
-                    return;
+                    return false;
                 }
 
                 for (_, cancel_tx) in guard.pending_waterfalls.drain() {
@@ -1692,6 +1984,7 @@ fn handle_session_event(
             {
                 let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
                 let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
+                let is_subagent_tool = is_dsh_subagent_tool_name(name);
 
                 state.lock().cache_tool_call(parsed.clone());
 
@@ -1703,6 +1996,8 @@ fn handle_session_event(
                     status: ToolCallStatus::InProgress,
                     locations: parsed.locations,
                 });
+
+                return is_subagent_tool;
             }
         }
         "tool/result" => {
@@ -1713,11 +2008,11 @@ fn handle_session_event(
                 == Some("replace");
 
             if is_replace {
-                return;
+                return false;
             }
 
             let Some(data_val) = data else {
-                return;
+                return false;
             };
 
             let cached_name = extract_dsh_tool_result_call_id(data_val).and_then(|cid| {
@@ -1812,6 +2107,892 @@ fn handle_session_event(
         }
         _ => {}
     }
+
+    false
+}
+
+fn is_dsh_subagent_tool_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+
+    matches!(
+        lower.as_str(),
+        "subagent" | "subagent_fork" | "spawn_subagent"
+    )
+}
+
+fn map_dsh_session_status(raw: &str) -> Option<SubagentStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "running" | "active" | "in_progress" | "streaming" => Some(SubagentStatus::Running),
+        "pending" | "queued" => Some(SubagentStatus::Pending),
+        "idle" | "waiting" | "paused" => Some(SubagentStatus::Idle),
+        "completed" | "done" | "finished" => Some(SubagentStatus::Completed),
+        "failed" | "error" => Some(SubagentStatus::Failed),
+        "stopped" | "cancelled" | "canceled" | "aborted" | "interrupted" => {
+            Some(SubagentStatus::Stopped)
+        }
+        _ => None,
+    }
+}
+
+fn resolve_dsh_parent_subagent(guard: &DshClientState, child_sid: &str) -> Option<SubagentId> {
+    let parent_sid = guard.child_parent_sessions.get(child_sid)?;
+
+    if guard.active_session_id.as_deref() == Some(parent_sid.as_str()) {
+        None
+    } else {
+        Some(SubagentId::from(parent_sid.as_str()))
+    }
+}
+
+fn schedule_subagent_discovery(
+    server: &Arc<DshSharedServer>,
+    subscriber_id: u64,
+    state: &Arc<Mutex<DshClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+) {
+    let mut guard = state.lock();
+
+    if guard.closed || guard.active_session_id.is_none() {
+        return;
+    }
+
+    if let Some(existing) = guard.discovery_task.take() {
+        existing.abort();
+    }
+
+    let srv = Arc::clone(server);
+    let st = Arc::clone(state);
+    let tx = events_tx.clone();
+
+    let handle = tokio::spawn(async move {
+        sleep(DSH_SUBAGENT_DISCOVERY_DEBOUNCE).await;
+
+        let root_session_id = {
+            let guard = st.lock();
+
+            if guard.closed {
+                return;
+            }
+
+            guard.active_session_id.clone()
+        };
+
+        let Some(root_sid) = root_session_id else {
+            return;
+        };
+
+        let Ok(response) = srv.call("session/list", json!({ "request": {} })).await else {
+            return;
+        };
+
+        let items = response
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        let discovered = discover_dsh_subagent_tree(&root_sid, &items);
+
+        for entry in discovered {
+            let child_id = entry.delta.subagent_id.as_str().to_string();
+            let is_active = entry.delta.status.is_some_and(SubagentStatus::is_active);
+
+            let should_follow = {
+                let mut guard = st.lock();
+
+                if guard.closed {
+                    return;
+                }
+
+                guard
+                    .child_parent_sessions
+                    .insert(child_id.clone(), entry.parent_session_id.clone());
+
+                guard.known_child_sessions.insert(child_id.clone());
+
+                is_active
+                    && !guard.child_follows.contains_key(&child_id)
+                    && guard.child_follows.len() < MAX_CONCURRENT_CHILD_FOLLOWS
+            };
+
+            srv.register_child_session(child_id.clone(), subscriber_id);
+
+            let _ = tx.send(ClientEvent::SubagentUpserted(entry.delta));
+
+            if should_follow {
+                spawn_child_follow_stream(
+                    Arc::clone(&srv),
+                    subscriber_id,
+                    Arc::clone(&st),
+                    tx.clone(),
+                    child_id,
+                );
+            }
+        }
+    });
+
+    guard.discovery_task = Some(handle);
+}
+
+struct DiscoveredDshSubagent {
+    parent_session_id: String,
+    delta: SubagentDelta,
+}
+
+fn discover_dsh_subagent_tree(
+    root_session_id: &str,
+    items: &[Value],
+) -> Vec<DiscoveredDshSubagent> {
+    let mut children_by_parent: HashMap<String, Vec<&Map<String, Value>>> = HashMap::new();
+
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+
+        if obj.get("origin").and_then(Value::as_str) != Some("subagent") {
+            continue;
+        }
+
+        let Some(parent_id) = obj
+            .get("parentSessionId")
+            .or_else(|| obj.get("parentId"))
+            .or_else(|| obj.get("parent").and_then(|p| p.get("sessionId")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+        else {
+            continue;
+        };
+
+        children_by_parent
+            .entry(parent_id.to_string())
+            .or_default()
+            .push(obj);
+    }
+
+    let mut out = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+
+    visited.insert(root_session_id.to_string());
+    queue.push_back((root_session_id.to_string(), 0));
+
+    while let Some((current_parent, depth)) = queue.pop_front() {
+        if depth >= MAX_DSH_SUBAGENT_DEPTH || out.len() >= MAX_DSH_SUBAGENTS {
+            break;
+        }
+
+        let Some(children) = children_by_parent.get(&current_parent) else {
+            continue;
+        };
+
+        for obj in children {
+            if out.len() >= MAX_DSH_SUBAGENTS {
+                break;
+            }
+
+            let Some(sid) = obj
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+            else {
+                continue;
+            };
+
+            if !visited.insert(sid.to_string()) {
+                continue;
+            }
+
+            let proj_values = obj
+                .get("projections")
+                .and_then(|p| p.get("values"))
+                .and_then(Value::as_object);
+
+            let label = proj_values
+                .and_then(|vals| extract_dsh_session_title(&Value::Object(vals.clone())))
+                .or_else(|| {
+                    obj.get("title")
+                        .or_else(|| obj.get("label"))
+                        .or_else(|| obj.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                        .map(str::to_string)
+                });
+
+            let model_sel = proj_values
+                .and_then(|vals| vals.get("modelSelection"))
+                .and_then(parse_dsh_model_selection);
+
+            let status = obj
+                .get("status")
+                .and_then(Value::as_str)
+                .and_then(map_dsh_session_status)
+                .or(Some(SubagentStatus::Completed));
+
+            let is_terminal = status.is_some_and(SubagentStatus::is_terminal);
+            let started_at_ms = obj.get("createdAt").and_then(Value::as_u64);
+
+            let settled_at_ms = is_terminal.then(|| {
+                obj.get("updatedAt")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(now_ms)
+            });
+
+            let parent_subagent_id = (current_parent != root_session_id)
+                .then(|| SubagentId::from(current_parent.as_str()));
+
+            out.push(DiscoveredDshSubagent {
+                parent_session_id: current_parent.clone(),
+                delta: SubagentDelta {
+                    subagent_id: SubagentId::from(sid),
+                    parent_subagent_id,
+                    label,
+                    agent_type: obj
+                        .get("agentType")
+                        .or_else(|| obj.get("role"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    model: model_sel.as_ref().map(|sel| sel.model.clone()),
+                    effort: model_sel.and_then(|sel| sel.reasoning_effort),
+                    status,
+                    started_at_ms,
+                    settled_at_ms,
+                    current_operation: is_terminal.then_some(None),
+                    can_stop: Some(status.is_some_and(SubagentStatus::is_active)),
+                    has_transcript: Some(true),
+                    ..SubagentDelta::default()
+                },
+            });
+
+            queue.push_back((sid.to_string(), depth + 1));
+        }
+    }
+
+    out
+}
+
+fn spawn_child_follow_stream(
+    server: Arc<DshSharedServer>,
+    subscriber_id: u64,
+    state: Arc<Mutex<DshClientState>>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+    child_session_id: String,
+) {
+    let sid_clone = child_session_id.clone();
+    let srv = Arc::clone(&server);
+    let st = Arc::clone(&state);
+
+    let task = tokio::spawn(async move {
+        let Ok((stream_handle, mut stream_rx)) = srv
+            .open_stream(
+                "session/follow",
+                json!({
+                    "request": {
+                        "address": { "kind": "session", "sessionId": sid_clone },
+                        "activate": false,
+                        "assistantStream": true,
+                        "maxMessages": 100,
+                    }
+                }),
+            )
+            .await
+        else {
+            st.lock().child_follows.remove(&sid_clone);
+
+            return;
+        };
+
+        {
+            let mut guard = st.lock();
+
+            if guard.closed {
+                stream_handle.cancel();
+
+                return;
+            }
+
+            if let Some(entry) = guard.child_follows.get_mut(&sid_clone) {
+                entry.stream = Some(stream_handle);
+            } else {
+                stream_handle.cancel();
+
+                return;
+            }
+        }
+
+        let mut streamed_seqs: VecDeque<i64> = VecDeque::new();
+        let mut child_tool_names: HashMap<String, String> = HashMap::new();
+
+        let subagent_id = SubagentId::from(sid_clone.as_str());
+
+        while let Some(ev) = stream_rx.recv().await {
+            let parent_subagent_id = resolve_dsh_parent_subagent(&st.lock(), &sid_clone);
+
+            match ev {
+                DshStreamEvent::Item(frame) => match frame.get("type").and_then(Value::as_str) {
+                    Some("snapshot") => {
+                        if let Some(records) = frame.get("records").and_then(Value::as_array) {
+                            for entry in records {
+                                if let Some(event) = entry.get("event").and_then(Value::as_object) {
+                                    handle_child_session_event(
+                                        &srv,
+                                        subscriber_id,
+                                        &st,
+                                        &events_tx,
+                                        &subagent_id,
+                                        parent_subagent_id.clone(),
+                                        event,
+                                        &streamed_seqs,
+                                        &mut child_tool_names,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Some("assistant-stream") => {
+                        if let Some(inner) = frame.get("frame").and_then(Value::as_object) {
+                            match inner.get("type").and_then(Value::as_str) {
+                                Some("chunk") => {
+                                    if let Some(chunk) =
+                                        inner.get("chunk").and_then(Value::as_object)
+                                        && let Some(delta) = chunk
+                                            .get("text")
+                                            .and_then(Value::as_str)
+                                            .filter(|val| !val.is_empty())
+                                    {
+                                        let transcript_ev =
+                                            match chunk.get("type").and_then(Value::as_str) {
+                                                Some("text-delta") => {
+                                                    Some(TranscriptEvent::AssistantTextDelta(
+                                                        delta.to_string(),
+                                                    ))
+                                                }
+                                                Some("reasoning-delta") => {
+                                                    Some(TranscriptEvent::ThoughtTextDelta(
+                                                        delta.to_string(),
+                                                    ))
+                                                }
+                                                _ => None,
+                                            };
+
+                                        if let Some(event) = transcript_ev {
+                                            let _ =
+                                                events_tx.send(ClientEvent::SubagentTranscript {
+                                                    subagent_id: subagent_id.clone(),
+                                                    parent_subagent_id: parent_subagent_id.clone(),
+                                                    event,
+                                                });
+                                        }
+                                    }
+                                }
+                                Some("end") => {
+                                    if let Some(outcome) =
+                                        inner.get("outcome").and_then(Value::as_object)
+                                        && outcome.get("kind").and_then(Value::as_str)
+                                            == Some("committed")
+                                        && outcome.get("eventType").and_then(Value::as_str)
+                                            == Some("assistant/message")
+                                        && let Some(seq) =
+                                            outcome.get("seq").and_then(Value::as_i64)
+                                        && !streamed_seqs.contains(&seq)
+                                    {
+                                        streamed_seqs.push_back(seq);
+
+                                        while streamed_seqs.len() > MAX_STREAMED_MESSAGE_SEQS {
+                                            streamed_seqs.pop_front();
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some("event") => {
+                        if let Some(event) = frame.get("event").and_then(Value::as_object) {
+                            handle_child_session_event(
+                                &srv,
+                                subscriber_id,
+                                &st,
+                                &events_tx,
+                                &subagent_id,
+                                parent_subagent_id,
+                                event,
+                                &streamed_seqs,
+                                &mut child_tool_names,
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+                DshStreamEvent::Error(_) | DshStreamEvent::End => break,
+            }
+        }
+
+        st.lock().child_follows.remove(&sid_clone);
+    });
+
+    state
+        .lock()
+        .child_follows
+        .insert(child_session_id, ChildFollowEntry { stream: None, task });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_child_session_event(
+    server: &Arc<DshSharedServer>,
+    subscriber_id: u64,
+    state: &Arc<Mutex<DshClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    subagent_id: &SubagentId,
+    parent_subagent_id: Option<SubagentId>,
+    event: &Map<String, Value>,
+    streamed_seqs: &VecDeque<i64>,
+    tool_names: &mut HashMap<String, String>,
+) {
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let seq = event.get("seq").and_then(Value::as_i64).unwrap_or(0);
+    let data = event.get("data");
+
+    match event_type {
+        "turn/start" => {
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                subagent_id: subagent_id.clone(),
+                parent_subagent_id,
+                status: Some(SubagentStatus::Running),
+                can_stop: Some(true),
+                has_transcript: Some(true),
+                reopen: true,
+                ..SubagentDelta::default()
+            }));
+        }
+        "turn/end" => {
+            let reason = data.and_then(|d| d.get("reason"));
+
+            let kind = reason
+                .and_then(|r| r.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("completed");
+
+            let (status, error) = match kind {
+                "aborted" | "interrupted" => (SubagentStatus::Stopped, None),
+                "error" => {
+                    let msg = reason
+                        .and_then(|r| r.get("error"))
+                        .and_then(|e| {
+                            e.get("message")
+                                .and_then(Value::as_str)
+                                .or_else(|| e.as_str())
+                        })
+                        .map(str::trim)
+                        .filter(|val| !val.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| Some("DSH subagent failed".to_string()));
+
+                    (SubagentStatus::Failed, msg)
+                }
+                _ => (SubagentStatus::Completed, None),
+            };
+
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                subagent_id: subagent_id.clone(),
+                parent_subagent_id,
+                status: Some(status),
+                settled_at_ms: Some(now_ms()),
+                current_operation: Some(None),
+                error,
+                can_stop: Some(false),
+                has_transcript: Some(true),
+                ..SubagentDelta::default()
+            }));
+        }
+        "user/message" => {
+            if let Some((text, images)) = extract_dsh_user_message(data) {
+                let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                    subagent_id: subagent_id.clone(),
+                    parent_subagent_id,
+                    event: TranscriptEvent::UserMessage {
+                        text,
+                        images,
+                        created_at_ms: event.get("ts").and_then(Value::as_u64),
+                    },
+                });
+            }
+        }
+        "assistant/message" => {
+            let already_streamed = streamed_seqs.contains(&seq);
+
+            let mut text_parts = Vec::new();
+
+            if let Some(content) = data
+                .and_then(|d| d.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+            {
+                for block in content {
+                    let Some(obj) = block.as_object() else {
+                        continue;
+                    };
+
+                    let block_type = obj.get("type").and_then(Value::as_str);
+
+                    if !already_streamed
+                        && let Some(image) = extract_inline_image_from_block(Some(block))
+                    {
+                        let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                            subagent_id: subagent_id.clone(),
+                            parent_subagent_id: parent_subagent_id.clone(),
+                            event: TranscriptEvent::AssistantImage(image),
+                        });
+                    } else if let Some(text) = obj
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty())
+                    {
+                        if block_type == Some("text") {
+                            text_parts.push(text.to_string());
+                        }
+
+                        if !already_streamed {
+                            if block_type == Some("reasoning") {
+                                let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                                    subagent_id: subagent_id.clone(),
+                                    parent_subagent_id: parent_subagent_id.clone(),
+                                    event: TranscriptEvent::ThoughtTextDelta(text.to_string()),
+                                });
+                            } else if block_type == Some("text") {
+                                let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                                    subagent_id: subagent_id.clone(),
+                                    parent_subagent_id: parent_subagent_id.clone(),
+                                    event: TranscriptEvent::AssistantTextDelta(text.to_string()),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            let tokens = data
+                .and_then(extract_dsh_assistant_usage_metrics)
+                .and_then(|sample| {
+                    let total = sample
+                        .total_input_tokens
+                        .unwrap_or(0)
+                        .saturating_add(sample.output_tokens.unwrap_or(0));
+
+                    (total > 0).then_some(total)
+                });
+
+            let last_message = (!text_parts.is_empty())
+                .then(|| truncate_dsh_chars(&text_parts.join("\n"), MAX_DSH_SUMMARY_CHARS));
+
+            if tokens.is_some() || last_message.is_some() {
+                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                    subagent_id: subagent_id.clone(),
+                    parent_subagent_id,
+                    tokens,
+                    last_message,
+                    ..SubagentDelta::default()
+                }));
+            }
+        }
+        "tool/call" => {
+            if let Some(obj) = data.and_then(Value::as_object)
+                && let (Some(call_id), Some(name)) = (
+                    obj.get("callId").and_then(Value::as_str),
+                    obj.get("name").and_then(Value::as_str),
+                )
+            {
+                let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
+                let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
+
+                tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
+                state.lock().cache_tool_call(parsed.clone());
+
+                let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                    subagent_id: subagent_id.clone(),
+                    parent_subagent_id,
+                    event: TranscriptEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from(parsed.call_id),
+                        name: parsed.name,
+                        title: parsed.title,
+                        tool_kind: parsed.tool_kind,
+                        status: ToolCallStatus::InProgress,
+                        locations: parsed.locations,
+                    },
+                });
+
+                if is_dsh_subagent_tool_name(name) {
+                    schedule_subagent_discovery(server, subscriber_id, state, events_tx);
+                }
+            }
+        }
+        "tool/result" => {
+            let is_replace = event
+                .get("surfaceOp")
+                .and_then(|op| op.get("op"))
+                .and_then(Value::as_str)
+                == Some("replace");
+
+            if is_replace {
+                return;
+            }
+
+            let Some(data_val) = data else {
+                return;
+            };
+
+            let cached_name = extract_dsh_tool_result_call_id(data_val)
+                .and_then(|cid| tool_names.get(&cid).cloned());
+
+            if let Some(patch) = extract_dsh_tool_result_patch(data_val, cached_name.as_deref()) {
+                let _ = events_tx.send(ClientEvent::SubagentTranscript {
+                    subagent_id: subagent_id.clone(),
+                    parent_subagent_id,
+                    event: TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from(patch.tool_call_id),
+                        name: cached_name,
+                        title: None,
+                        tool_kind: None,
+                        status: Some(patch.status),
+                        locations: Vec::new(),
+                        diffs: patch.diffs,
+                        images: patch.images,
+                        output_text: patch.output_text,
+                        exit_code: patch.exit_code,
+                    }),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn handle_child_projection_update(
+    state: &Arc<Mutex<DshClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    session_id: &str,
+    key: &str,
+    value: &Value,
+) {
+    let parent_subagent_id = resolve_dsh_parent_subagent(&state.lock(), session_id);
+    let subagent_id = SubagentId::from(session_id);
+
+    match key {
+        "modelSelection" => {
+            if let Some(sel) = parse_dsh_model_selection(value) {
+                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                    subagent_id,
+                    parent_subagent_id,
+                    model: Some(sel.model),
+                    effort: sel.reasoning_effort,
+                    ..SubagentDelta::default()
+                }));
+            }
+        }
+        "title" | "sessionTitle" | "summary" => {
+            let mut map = Map::new();
+
+            map.insert(key.to_string(), value.clone());
+
+            if let Some(title) = extract_dsh_session_title(&Value::Object(map)) {
+                let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                    subagent_id,
+                    parent_subagent_id,
+                    label: Some(title),
+                    ..SubagentDelta::default()
+                }));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_dsh_subagent_history(
+    subagent_id: &SubagentId,
+    records: &[Value],
+    projections: Option<&Map<String, Value>>,
+) -> Option<LoadedSubagentHistory> {
+    let mut events = Vec::new();
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+    let mut last_assistant_text: Option<String> = None;
+
+    for record in records {
+        let event = record
+            .get("event")
+            .and_then(Value::as_object)
+            .or_else(|| record.as_object());
+
+        let Some(event) = event else {
+            continue;
+        };
+
+        let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+        let data = event.get("data");
+
+        match event_type {
+            "user/message" => {
+                if let Some((text, images)) = extract_dsh_user_message(data) {
+                    events.push(TranscriptEvent::UserMessage {
+                        text,
+                        images,
+                        created_at_ms: event.get("ts").and_then(Value::as_u64),
+                    });
+                }
+            }
+            "assistant/message" => {
+                if let Some(content) = data
+                    .and_then(|d| d.get("message"))
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    for block in content {
+                        let Some(obj) = block.as_object() else {
+                            continue;
+                        };
+
+                        let block_type = obj.get("type").and_then(Value::as_str);
+
+                        if let Some(image) = extract_inline_image_from_block(Some(block)) {
+                            events.push(TranscriptEvent::AssistantImage(image));
+                        } else if let Some(text) = obj
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|v| !v.is_empty())
+                        {
+                            if block_type == Some("reasoning") {
+                                events.push(TranscriptEvent::ThoughtTextDelta(text.to_string()));
+                            } else if block_type == Some("text") {
+                                last_assistant_text = Some(text.to_string());
+
+                                events.push(TranscriptEvent::AssistantTextDelta(text.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            "tool/call" => {
+                if let Some(obj) = data.and_then(Value::as_object)
+                    && let (Some(call_id), Some(name)) = (
+                        obj.get("callId").and_then(Value::as_str),
+                        obj.get("name").and_then(Value::as_str),
+                    )
+                {
+                    let raw_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    let parsed = normalize_dsh_tool_call(call_id, name, raw_args);
+
+                    tool_names.insert(parsed.call_id.clone(), parsed.name.clone());
+
+                    events.push(TranscriptEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from(parsed.call_id),
+                        name: parsed.name,
+                        title: parsed.title,
+                        tool_kind: parsed.tool_kind,
+                        status: ToolCallStatus::InProgress,
+                        locations: parsed.locations,
+                    });
+                }
+            }
+            "tool/result" => {
+                let Some(data_val) = data else {
+                    continue;
+                };
+
+                let cached_name = extract_dsh_tool_result_call_id(data_val)
+                    .and_then(|cid| tool_names.get(&cid).cloned());
+
+                if let Some(patch) = extract_dsh_tool_result_patch(data_val, cached_name.as_deref())
+                {
+                    events.push(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from(patch.tool_call_id),
+                        name: cached_name,
+                        title: None,
+                        tool_kind: None,
+                        status: Some(patch.status),
+                        locations: Vec::new(),
+                        diffs: patch.diffs,
+                        images: patch.images,
+                        output_text: patch.output_text,
+                        exit_code: patch.exit_code,
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let label =
+        projections.and_then(|vals| extract_dsh_session_title(&Value::Object(vals.clone())));
+
+    let model_sel = projections
+        .and_then(|vals| vals.get("modelSelection"))
+        .and_then(parse_dsh_model_selection);
+
+    if events.is_empty() && label.is_none() && model_sel.is_none() {
+        return None;
+    }
+
+    let summary_patch = Some(SubagentDelta {
+        subagent_id: subagent_id.clone(),
+        label,
+        model: model_sel.as_ref().map(|sel| sel.model.clone()),
+        effort: model_sel.and_then(|sel| sel.reasoning_effort),
+        last_message: last_assistant_text
+            .map(|text| truncate_dsh_chars(text.trim(), MAX_DSH_SUMMARY_CHARS)),
+        has_transcript: Some(true),
+        ..SubagentDelta::default()
+    });
+
+    Some(LoadedSubagentHistory {
+        events,
+        summary_patch,
+        refresh_on_reopen: false,
+    })
+}
+
+fn extract_dsh_user_message(data: Option<&Value>) -> Option<(String, Vec<InlineImageSource>)> {
+    let content = data?
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .or_else(|| data?.get("content"))?;
+
+    match content {
+        Value::String(text) => {
+            let trimmed = text.trim();
+
+            (!trimmed.is_empty()).then(|| (trimmed.to_string(), Vec::new()))
+        }
+        Value::Array(blocks) => {
+            let mut texts = Vec::new();
+            let mut images = Vec::new();
+
+            for block in blocks {
+                if let Some(img) = extract_inline_image_from_block(Some(block)) {
+                    images.push(img);
+                } else if let Some(text) = block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                {
+                    texts.push(text.to_string());
+                }
+            }
+
+            (!texts.is_empty() || !images.is_empty()).then(|| (texts.join("\n"), images))
+        }
+        _ => None,
+    }
+}
+
+fn truncate_dsh_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+
+    text.chars().take(max_chars).collect()
 }
 
 fn fail_active_turn(state: &Arc<Mutex<DshClientState>>, error: RuntimeError) {
@@ -1880,4 +3061,124 @@ fn map_prompt_rpc_error(error: DshRpcError) -> RuntimeError {
     }
 
     error.to_runtime_error()
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn dsh_subagent_bfs_discovers_nested_descendants_and_normalizes_history() {
+        let items = vec![
+            json!({
+                "sessionId": "root-1",
+                "origin": "user"
+            }),
+            json!({
+                "sessionId": "sub-1",
+                "origin": "subagent",
+                "parentSessionId": "root-1",
+                "status": "running",
+                "createdAt": 1000,
+                "projections": {
+                    "values": {
+                        "title": "Code Searcher",
+                        "modelSelection": { "provider": "deepseek", "model": "deepseek-reasoner" }
+                    }
+                }
+            }),
+            json!({
+                "sessionId": "grandchild-1",
+                "origin": "subagent",
+                "parentSessionId": "sub-1",
+                "status": "completed",
+                "createdAt": 1200,
+                "updatedAt": 2000,
+                "title": "Leaf Reader"
+            }),
+            json!({
+                "sessionId": "unrelated-sub",
+                "origin": "subagent",
+                "parentSessionId": "other-root",
+                "status": "running"
+            }),
+        ];
+
+        let discovered = discover_dsh_subagent_tree("root-1", &items);
+
+        assert_eq!(discovered.len(), 2);
+        assert_eq!(discovered[0].delta.subagent_id.as_str(), "sub-1");
+        assert_eq!(discovered[0].delta.parent_subagent_id, None);
+        assert_eq!(discovered[0].delta.label.as_deref(), Some("Code Searcher"));
+        assert_eq!(
+            discovered[0].delta.model.as_deref(),
+            Some("deepseek-reasoner")
+        );
+        assert_eq!(discovered[0].delta.status, Some(SubagentStatus::Running));
+        assert_eq!(discovered[0].delta.can_stop, Some(true));
+
+        assert_eq!(discovered[1].delta.subagent_id.as_str(), "grandchild-1");
+        assert_eq!(
+            discovered[1]
+                .delta
+                .parent_subagent_id
+                .as_ref()
+                .map(SubagentId::as_str),
+            Some("sub-1")
+        );
+        assert_eq!(discovered[1].delta.status, Some(SubagentStatus::Completed));
+
+        let records = vec![
+            json!({
+                "type": "user/message",
+                "ts": 1001,
+                "data": { "message": { "content": "Search for handlers" } }
+            }),
+            json!({
+                "type": "assistant/message",
+                "data": {
+                    "message": {
+                        "content": [
+                            { "type": "reasoning", "text": "Checking routes" },
+                            { "type": "text", "text": "Found 3 handlers." }
+                        ]
+                    }
+                }
+            }),
+        ];
+
+        let mut projections = Map::new();
+
+        projections.insert("title".to_string(), json!("Code Searcher"));
+
+        let history = normalize_dsh_subagent_history(
+            &SubagentId::from("sub-1"),
+            &records,
+            Some(&projections),
+        )
+        .expect("history normalized");
+
+        assert_eq!(history.events.len(), 3);
+        assert!(matches!(
+            history.events[0],
+            TranscriptEvent::UserMessage { .. }
+        ));
+        assert!(matches!(
+            history.events[1],
+            TranscriptEvent::ThoughtTextDelta(_)
+        ));
+        assert!(matches!(
+            history.events[2],
+            TranscriptEvent::AssistantTextDelta(_)
+        ));
+        assert_eq!(
+            history
+                .summary_patch
+                .as_ref()
+                .and_then(|p| p.last_message.as_deref()),
+            Some("Found 3 handlers.")
+        );
+    }
 }

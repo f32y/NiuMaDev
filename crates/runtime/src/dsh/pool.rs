@@ -68,9 +68,14 @@ pub struct DshCatalog {
 
 pub enum DshServerMessage {
     ProjectionUpdated {
+        session_id: String,
         key: String,
         value: Value,
         seq: i64,
+    },
+    SessionStatusUpdated {
+        session_id: String,
+        status: String,
     },
     JobsUpdated {
         jobs: Vec<Value>,
@@ -79,9 +84,11 @@ pub enum DshServerMessage {
     PermissionCatalogUpdated(DshPermissionCatalog),
     CommandsChanged,
     SessionError {
+        session_id: String,
         message: String,
     },
     WaterfallRequest {
+        agent_id: String,
         event: String,
         event_id: String,
         request: Value,
@@ -344,6 +351,7 @@ struct SharedDshInner {
     disconnect_task: Option<JoinHandle<()>>,
     subscribers: HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>,
     session_routes: HashMap<String, u64>,
+    child_session_routes: HashMap<String, u64>,
     projections_by_session: HashMap<String, Map<String, Value>>,
     jobs_by_session: HashMap<String, Vec<Value>>,
     pending_waterfall_owners: HashMap<String, u64>,
@@ -381,6 +389,7 @@ impl DshSharedServer {
                 disconnect_task: None,
                 subscribers: HashMap::new(),
                 session_routes: HashMap::new(),
+                child_session_routes: HashMap::new(),
                 projections_by_session: HashMap::new(),
                 jobs_by_session: HashMap::new(),
                 pending_waterfall_owners: HashMap::new(),
@@ -443,8 +452,28 @@ impl DshSharedServer {
         let mut guard = self.inner.lock();
 
         if guard.subscribers.contains_key(&subscriber_id) {
+            guard.child_session_routes.remove(&session_id);
             guard.session_routes.insert(session_id, subscriber_id);
         }
+    }
+
+    pub fn register_child_session(&self, child_session_id: String, subscriber_id: u64) {
+        let mut guard = self.inner.lock();
+
+        if guard.subscribers.contains_key(&subscriber_id)
+            && !guard.session_routes.contains_key(&child_session_id)
+        {
+            guard
+                .child_session_routes
+                .insert(child_session_id, subscriber_id);
+        }
+    }
+
+    pub fn unregister_child_sessions(&self, subscriber_id: u64) {
+        self.inner
+            .lock()
+            .child_session_routes
+            .retain(|_, &mut owner| owner != subscriber_id);
     }
 
     pub fn unregister_session(&self, session_id: &str, subscriber_id: u64) {
@@ -463,6 +492,10 @@ impl DshSharedServer {
 
             guard
                 .session_routes
+                .retain(|_, &mut owner| owner != subscriber_id);
+
+            guard
+                .child_session_routes
                 .retain(|_, &mut owner| owner != subscriber_id);
 
             guard
@@ -755,6 +788,7 @@ impl DshSharedServer {
             guard.event_client_id = None;
 
             guard.session_routes.clear();
+            guard.child_session_routes.clear();
             guard.pending_waterfall_owners.clear();
             guard.projections_by_session.clear();
             guard.jobs_by_session.clear();
@@ -800,6 +834,7 @@ impl DshSharedServer {
             guard.event_client_id = None;
 
             guard.session_routes.clear();
+            guard.child_session_routes.clear();
             guard.pending_waterfall_owners.clear();
             guard.projections_by_session.clear();
             guard.jobs_by_session.clear();
@@ -1192,12 +1227,14 @@ fn spawn_events_router(
                                     guard
                                         .session_routes
                                         .get(sid)
+                                        .or_else(|| guard.child_session_routes.get(sid))
                                         .and_then(|sub| guard.subscribers.get(sub))
                                         .cloned()
                                 };
 
                                 if let Some(tx) = target {
                                     let _ = tx.send(DshServerMessage::SessionError {
+                                        session_id: sid.to_string(),
                                         message: msg.to_string(),
                                     });
                                 }
@@ -1229,7 +1266,13 @@ fn spawn_events_router(
                     let target = {
                         let mut guard = inner.lock();
 
-                        if let Some(&sub_id) = guard.session_routes.get(agent_id)
+                        let sub_id = guard
+                            .session_routes
+                            .get(agent_id)
+                            .or_else(|| guard.child_session_routes.get(agent_id))
+                            .copied();
+
+                        if let Some(sub_id) = sub_id
                             && let Some(tx) = guard.subscribers.get(&sub_id).cloned()
                         {
                             guard
@@ -1244,6 +1287,7 @@ fn spawn_events_router(
 
                     if let Some(tx) = target {
                         let _ = tx.send(DshServerMessage::WaterfallRequest {
+                            agent_id: agent_id.to_string(),
                             event: event_name,
                             event_id,
                             request,
@@ -1372,15 +1416,57 @@ fn spawn_control_router(
                         guard
                             .session_routes
                             .get(session_id)
+                            .or_else(|| guard.child_session_routes.get(session_id))
                             .and_then(|sub| guard.subscribers.get(sub))
                             .cloned()
                     };
 
                     if let Some(tx) = target {
                         for (key, value) in updates {
-                            let _ =
-                                tx.send(DshServerMessage::ProjectionUpdated { key, value, seq });
+                            let _ = tx.send(DshServerMessage::ProjectionUpdated {
+                                session_id: session_id.to_string(),
+                                key,
+                                value,
+                                seq,
+                            });
                         }
+                    }
+                }
+                "status" => {
+                    let status = frame
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+
+                    if status.is_empty() {
+                        continue;
+                    }
+
+                    let targets: Vec<mpsc::UnboundedSender<DshServerMessage>> = {
+                        let guard = inner.lock();
+
+                        if let Some(tx) = guard
+                            .session_routes
+                            .get(session_id)
+                            .or_else(|| guard.child_session_routes.get(session_id))
+                            .and_then(|sub| guard.subscribers.get(sub))
+                            .cloned()
+                        {
+                            vec![tx]
+                        } else if status.eq_ignore_ascii_case("running") {
+                            guard.subscribers.values().cloned().collect()
+                        } else {
+                            Vec::new()
+                        }
+                    };
+
+                    for tx in targets {
+                        let _ = tx.send(DshServerMessage::SessionStatusUpdated {
+                            session_id: session_id.to_string(),
+                            status: status.clone(),
+                        });
                     }
                 }
                 _ => {}
@@ -1406,6 +1492,7 @@ fn spawn_disconnect_watcher(
             guard.event_client_id = None;
 
             guard.session_routes.clear();
+            guard.child_session_routes.clear();
             guard.pending_waterfall_owners.clear();
 
             let subs: Vec<mpsc::UnboundedSender<DshServerMessage>> =

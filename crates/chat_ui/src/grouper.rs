@@ -10,7 +10,7 @@ use gpui::SharedString;
 use nmt_protocol::chat::{
     AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, FileReference,
     NoticeItem, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
-    QuestionAnswerReceiptEntry, SubagentItem, SubagentStatus, ThoughtItem, ToolCallItem,
+    QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
@@ -152,14 +152,15 @@ pub struct QuestionAnswerRow {
 
 #[derive(Clone, Debug)]
 pub struct SubagentEntry {
-    pub label: SharedString,
-    pub status: SubagentStatus,
-    pub detail: Option<SharedString>,
+    pub item_id: TranscriptItemId,
+    pub summary: SubagentSummary,
+    pub preview_blocks: Option<Arc<Vec<MarkdownBlock>>>,
 }
 
 #[derive(Clone, Debug)]
 pub struct SubagentGroupRow {
     pub key: SharedString,
+    pub turn: u32,
     pub entries: Vec<SubagentEntry>,
 }
 
@@ -700,12 +701,15 @@ impl TranscriptGrouper {
                     index += 1;
                 }
                 TranscriptItem::Subagent(first) => {
-                    let group_id = first.group_id.clone();
+                    let turn = first.summary.turn;
+                    let parent_id = first.summary.parent_subagent_id.clone();
+                    let anchor_id = first.id.clone();
                     let start = index;
 
                     while index < items.len() {
                         if let TranscriptItem::Subagent(sub) = &items[index]
-                            && sub.group_id == group_id
+                            && sub.summary.turn == turn
+                            && sub.summary.parent_subagent_id == parent_id
                         {
                             index += 1;
                         } else {
@@ -715,7 +719,8 @@ impl TranscriptGrouper {
 
                     next_cached.push(build_or_reuse_subagent_group(
                         &items[start..index],
-                        &group_id,
+                        &anchor_id,
+                        turn,
                         &prev_by_key,
                     ));
                 }
@@ -1405,11 +1410,11 @@ fn row_turn(row: &PreparedRow) -> Option<u32> {
         PreparedRow::WorkGroup(r) => Some(r.turn),
         PreparedRow::TurnInterrupted(r) => Some(r.turn),
         PreparedRow::TurnFooter(r) => Some(r.turn),
+        PreparedRow::SubagentGroup(r) => Some(r.turn),
         PreparedRow::ForkBanner(_)
         | PreparedRow::ForkBoundary(_)
         | PreparedRow::Notice(_)
         | PreparedRow::QuestionAnswer(_)
-        | PreparedRow::SubagentGroup(_)
         | PreparedRow::BackgroundTaskGroup(_)
         | PreparedRow::PendingStatus(_) => None,
     }
@@ -1867,21 +1872,48 @@ fn build_or_reuse_question_answer(
 
 fn build_or_reuse_subagent_group(
     slice: &[TranscriptItem],
-    group_id: &str,
+    anchor_id: &TranscriptItemId,
+    turn: u32,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
 ) -> CachedRow {
-    let key = SharedString::from(format!("subagent-{group_id}"));
+    let key = SharedString::from(format!("subagent-{}", anchor_id.as_str()));
 
     let mut hasher = DefaultHasher::new();
 
-    group_id.hash(&mut hasher);
+    anchor_id.hash(&mut hasher);
+    turn.hash(&mut hasher);
 
     for item in slice {
         if let TranscriptItem::Subagent(sub) = item {
+            let s = &sub.summary;
+
             sub.id.hash(&mut hasher);
-            sub.label.hash(&mut hasher);
-            sub.status.hash(&mut hasher);
-            sub.last_message.hash(&mut hasher);
+            s.subagent_id.hash(&mut hasher);
+            s.parent_subagent_id.hash(&mut hasher);
+            s.turn.hash(&mut hasher);
+            s.label.hash(&mut hasher);
+            s.agent_type.hash(&mut hasher);
+            s.model.hash(&mut hasher);
+            s.effort.hash(&mut hasher);
+            s.status.hash(&mut hasher);
+            s.started_at_ms.hash(&mut hasher);
+            s.settled_at_ms.hash(&mut hasher);
+            s.tokens.hash(&mut hasher);
+            s.tool_count.hash(&mut hasher);
+
+            if let Some(op) = &s.current_operation {
+                true.hash(&mut hasher);
+                op.tool_name.hash(&mut hasher);
+                op.summary.hash(&mut hasher);
+            } else {
+                false.hash(&mut hasher);
+            }
+
+            s.last_message.hash(&mut hasher);
+            s.error.hash(&mut hasher);
+            s.is_background.hash(&mut hasher);
+            s.can_stop.hash(&mut hasher);
+            s.has_transcript.hash(&mut hasher);
         }
     }
 
@@ -1907,6 +1939,7 @@ fn build_or_reuse_subagent_group(
 
     let row = Arc::new(PreparedRow::SubagentGroup(SubagentGroupRow {
         key: key.clone(),
+        turn,
         entries,
     }));
 
@@ -1918,17 +1951,18 @@ fn build_or_reuse_subagent_group(
 }
 
 fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
-    let detail = sub
-        .current_operation
-        .as_ref()
-        .and_then(|op| op.summary.clone().or_else(|| Some(op.tool_name.clone())))
-        .or_else(|| sub.last_message.clone())
-        .map(SharedString::from);
+    let preview_blocks = sub
+        .summary
+        .last_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| Arc::new(parse_markdown_blocks(text, false)));
 
     SubagentEntry {
-        label: SharedString::from(sub.label.clone()),
-        status: sub.status,
-        detail,
+        item_id: sub.id.clone(),
+        summary: sub.summary.clone(),
+        preview_blocks,
     }
 }
 

@@ -4,11 +4,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use nmt_protocol::chat::{
-    BackgroundTask, ChatConfigOption, ContextUsage, FileReference, PermissionPrompt, PlanStep,
-    QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode, SubagentSummary,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
+    BackgroundTask, ChatConfigOption, ContextUsage, FileReference, NoticeLevel, PermissionPrompt,
+    PlanStep, QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode,
+    SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolLocation, UrlPrompt,
 };
-use nmt_protocol::id::{ExternalChatId, ToolCallId};
+use nmt_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmt_protocol::mcp::McpServerConfig;
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
@@ -390,6 +391,78 @@ pub struct TurnUsageMetricsSample {
     pub api_ttft_ms: Option<u64>,
 }
 
+/// Incremental patch emitted by drivers to create or update a subagent summary without
+/// overwriting previously captured fields (such as `started_at_ms`, `label`, or `model`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubagentDelta {
+    pub subagent_id: SubagentId,
+    pub parent_subagent_id: Option<SubagentId>,
+    pub turn: Option<u32>,
+    pub label: Option<String>,
+    pub agent_type: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub status: Option<SubagentStatus>,
+    pub started_at_ms: Option<u64>,
+    pub settled_at_ms: Option<u64>,
+    pub tokens: Option<u64>,
+    pub tool_count: Option<u32>,
+
+    /// `None` preserves the existing operation; `Some(None)` clears it; `Some(Some(op))` sets it.
+    pub current_operation: Option<Option<SubagentOperation>>,
+
+    pub last_message: Option<String>,
+    pub error: Option<String>,
+    pub is_background: Option<bool>,
+    pub can_stop: Option<bool>,
+    pub has_transcript: Option<bool>,
+    pub initial_prompt: Option<String>,
+    pub reopen: bool,
+}
+
+impl SubagentDelta {
+    pub fn new(subagent_id: SubagentId) -> Self {
+        Self {
+            subagent_id,
+            ..Self::default()
+        }
+    }
+}
+
+/// Shared transcript stream mutation consumed by both main chats and subagent streams.
+#[derive(Clone, Debug)]
+pub enum TranscriptEvent {
+    UserMessage {
+        text: String,
+        images: Vec<InlineImageSource>,
+        created_at_ms: Option<u64>,
+    },
+    AssistantTextDelta(String),
+    AssistantImage(InlineImageSource),
+    ThoughtTextDelta(String),
+    ToolCallStarted {
+        tool_call_id: ToolCallId,
+        name: String,
+        title: String,
+        tool_kind: ToolCallKind,
+        status: ToolCallStatus,
+        locations: Vec<ToolLocation>,
+    },
+    ToolCallUpdated(ToolCallUpdateData),
+    Notice {
+        level: NoticeLevel,
+        message: String,
+    },
+}
+
+/// Historical transcript payload loaded on demand when inspecting a subagent.
+#[derive(Clone, Debug, Default)]
+pub struct LoadedSubagentHistory {
+    pub events: Vec<TranscriptEvent>,
+    pub summary_patch: Option<SubagentDelta>,
+    pub refresh_on_reopen: bool,
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -416,7 +489,16 @@ pub enum ClientEvent {
     },
     UsageUpdated(ContextUsage),
     TurnUsageMetrics(TurnUsageMetricsSample),
-    SubagentUpserted(SubagentSummary),
+    SubagentUpserted(SubagentDelta),
+    SubagentTranscript {
+        subagent_id: SubagentId,
+        parent_subagent_id: Option<SubagentId>,
+        event: TranscriptEvent,
+    },
+    SubagentRebound {
+        from_subagent_id: SubagentId,
+        to_subagent_id: SubagentId,
+    },
     BackgroundTaskUpserted(BackgroundTask),
     PermissionRequested {
         prompt: PermissionPrompt,
@@ -515,6 +597,23 @@ pub trait AgentClient: Send + Sync {
                 "Native rewind is not supported by this provider",
             ))
         })
+    }
+
+    fn stop_subagent(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
+        Box::pin(async move { Ok(SubagentStopOutcome::Unsupported) })
+    }
+
+    fn load_subagent_history(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _subagent_id: SubagentId,
+        _cwd: String,
+    ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
+        Box::pin(async move { Ok(None) })
     }
 
     fn close(&self) -> BoxFuture<'_, ()>;

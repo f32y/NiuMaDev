@@ -169,16 +169,34 @@ impl SubagentStatus {
     }
 
     pub fn parse(raw: &str) -> Self {
-        match raw {
-            "pending" => Self::Pending,
-            "running" => Self::Running,
-            "idle" => Self::Idle,
-            "completed" => Self::Completed,
-            "failed" => Self::Failed,
-            "stopped" => Self::Stopped,
+        let lower = raw.trim().to_ascii_lowercase();
+        let normalized = lower.strip_prefix("subagent_state_").unwrap_or(&lower);
+
+        match normalized {
+            "pending" | "starting" | "queued" => Self::Pending,
+            "running" | "active" | "in_progress" | "working" => Self::Running,
+            "idle" | "alive" | "waiting" => Self::Idle,
+            "completed" | "done" | "succeeded" | "finished" => Self::Completed,
+            "failed" | "error" => Self::Failed,
+            "stopped" | "killed" | "cancelled" | "canceled" | "terminated" => Self::Stopped,
             _ => Self::Unknown,
         }
     }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Running)
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Stopped | Self::Unknown
+        )
+    }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,7 +213,6 @@ pub struct SubagentSummary {
     pub subagent_id: SubagentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_subagent_id: Option<SubagentId>,
-    pub group_id: String,
     pub turn: u32,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,11 +228,19 @@ pub struct SubagentSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_operation: Option<SubagentOperation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub can_stop: Option<bool>,
+    pub last_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub has_transcript: Option<bool>,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub is_background: bool,
+    #[serde(default)]
+    pub can_stop: bool,
+    #[serde(default = "default_true")]
+    pub has_transcript: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -484,32 +509,8 @@ pub struct TurnStatusItem {
 #[serde(rename_all = "camelCase")]
 pub struct SubagentItem {
     pub id: TranscriptItemId,
-    pub turn: u32,
-    pub subagent_id: SubagentId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_subagent_id: Option<SubagentId>,
-    pub group_id: String,
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_type: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub status: SubagentStatus,
-    pub started_at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settled_at_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_operation: Option<SubagentOperation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub can_stop: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub has_transcript: Option<bool>,
+    #[serde(flatten)]
+    pub summary: SubagentSummary,
     pub created_at_ms: u64,
 }
 
@@ -595,7 +596,7 @@ impl TranscriptItem {
             Self::QuestionAnswer(item) => item.turn,
             Self::Notice(item) => item.turn,
             Self::TurnStatus(item) => item.turn,
-            Self::Subagent(item) => item.turn,
+            Self::Subagent(item) => item.summary.turn,
             Self::BackgroundTask(item) => item.turn,
         }
     }
@@ -1268,26 +1269,34 @@ pub struct ChatPatch {
     pub ops: Vec<ViewOp>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubagentSnapshot {
-    #[serde(rename = "sessionId")]
-    pub chat_id: ChatId,
-    pub subagent_id: SubagentId,
-    pub cursor: ViewCursor,
-    pub items: Vec<TranscriptItem>,
-    pub summary: SubagentSummary,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStopOutcome {
+    Stopped,
+    NotRunning,
+    Unsupported,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubagentPatch {
-    #[serde(rename = "sessionId")]
-    pub chat_id: ChatId,
+pub struct SubagentViewSnapshot {
     pub subagent_id: SubagentId,
-    pub from_revision: u64,
-    pub to_revision: u64,
-    pub ops: Vec<ViewOp>,
+    pub summary: SubagentSummary,
+    pub view: ChatSnapshot,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SubagentStreamEvent {
+    Patch {
+        subagent_id: SubagentId,
+        patch: ChatPatch,
+    },
+    SummaryUpdated(Box<SubagentSummary>),
+    Rebound {
+        from_subagent_id: SubagentId,
+        to_subagent_id: SubagentId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1370,7 +1379,12 @@ pub fn derive_last_model_activity_at_ms(items: &[TranscriptItem]) -> Option<u64>
                 return Some(status.ended_at_ms);
             }
             TranscriptItem::Subagent(subagent) => {
-                return Some(subagent.settled_at_ms.unwrap_or(subagent.started_at_ms));
+                return Some(
+                    subagent
+                        .summary
+                        .settled_at_ms
+                        .unwrap_or(subagent.summary.started_at_ms),
+                );
             }
             TranscriptItem::BackgroundTask(task) => {
                 return Some(task.settled_at_ms.unwrap_or(task.started_at_ms));

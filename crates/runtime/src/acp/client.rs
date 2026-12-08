@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,13 +10,13 @@ use agent_client_protocol::{
     on_receive_request,
 };
 use nmt_protocol::chat::{ChatConfigOption, SteeringMode};
-use nmt_protocol::id::ExternalChatId;
+use nmt_protocol::id::{ExternalChatId, SubagentId};
 use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, spawn_blocking};
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::background_tasks::{
@@ -28,10 +28,16 @@ use crate::acp::normalize::{
     normalize_config_options_json, normalize_elicitation_request, normalize_permission_request,
     normalize_session_setup_config, normalize_session_update_params,
 };
+use crate::acp::subagent_dialects::normalize_opencode_child_update;
+use crate::acp::subagent_loader::{
+    AntigravitySubagentObserver, discover_antigravity_brain_subagent_ids,
+    discover_antigravity_brain_subagents, load_antigravity_subagent_history,
+    resolve_antigravity_roots,
+};
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
-    ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, UrlDecision, sanitize_additional_dirs,
+    ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
+    PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
@@ -75,9 +81,15 @@ pub struct AcpClient {
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     dialect: AcpDialect,
     mcp_bridge_binary: Option<String>,
+    env_overrides: BTreeMap<String, String>,
     negotiated: Mutex<NegotiatedState>,
     replaying: Arc<AtomicBool>,
+    active_session_id: Arc<Mutex<Option<String>>>,
     background_observer: Arc<Mutex<AntigravityBackgroundTaskObserver>>,
+    subagent_observer: Arc<Mutex<AntigravitySubagentObserver>>,
+    baseline_brain_subagents: Arc<Mutex<HashSet<String>>>,
+    had_live_subagent_activity: Arc<AtomicBool>,
+    brain_scan_in_flight: Arc<AtomicBool>,
     process: Mutex<Option<ManagedProcess>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     driver_task: Mutex<Option<JoinHandle<()>>>,
@@ -100,6 +112,8 @@ impl AcpClient {
         let program = LoginShellEnv::resolve_executable(&config.command, &env)
             .unwrap_or_else(|| PathBuf::from(&config.command));
 
+        let env_overrides = config.env_overrides.clone();
+
         let spec = ProcessLaunchSpec {
             program,
             args: config.args,
@@ -116,6 +130,7 @@ impl AcpClient {
             stdin,
             config.dialect,
             config.mcp_bridge_binary,
+            env_overrides,
             Some(process),
         )
         .await?;
@@ -134,7 +149,15 @@ impl AcpClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::connect_streams_inner(incoming, outgoing, dialect, mcp_bridge_binary, None).await
+        Self::connect_streams_inner(
+            incoming,
+            outgoing,
+            dialect,
+            mcp_bridge_binary,
+            BTreeMap::new(),
+            None,
+        )
+        .await
     }
 
     async fn connect_streams_inner<R, W>(
@@ -142,6 +165,7 @@ impl AcpClient {
         outgoing: W,
         dialect: AcpDialect,
         mcp_bridge_binary: Option<String>,
+        env_overrides: BTreeMap<String, String>,
         process: Option<ManagedProcess>,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>
     where
@@ -161,12 +185,24 @@ impl AcpClient {
         let close_tx = events_tx;
 
         let replaying = Arc::new(AtomicBool::new(false));
+        let active_session_id = Arc::new(Mutex::new(None::<String>));
 
         let background_observer =
             Arc::new(Mutex::new(AntigravityBackgroundTaskObserver::default()));
 
+        let subagent_observer = Arc::new(Mutex::new(AntigravitySubagentObserver::default()));
+        let baseline_brain_subagents = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let had_live_subagent_activity = Arc::new(AtomicBool::new(false));
+        let brain_scan_in_flight = Arc::new(AtomicBool::new(false));
+
         let notif_replaying = Arc::clone(&replaying);
+        let notif_session = Arc::clone(&active_session_id);
         let notif_observer = Arc::clone(&background_observer);
+        let notif_subagent_observer = Arc::clone(&subagent_observer);
+        let notif_baseline_subagents = Arc::clone(&baseline_brain_subagents);
+        let notif_live_activity = Arc::clone(&had_live_subagent_activity);
+        let notif_scan_guard = Arc::clone(&brain_scan_in_flight);
+        let notif_ag_roots = Arc::new(resolve_antigravity_roots(&env_overrides));
 
         let driver_task = tokio::spawn(async move {
             let mut conn_tx = Some(conn_tx);
@@ -255,14 +291,31 @@ impl AcpClient {
                 )
                 .on_receive_notification(
                     async move |notification: UntypedMessage, _connection| {
-                        handle_untyped_notification(
+                        let should_scan = handle_untyped_notification(
                             &notification.method,
                             &notification.params,
                             dialect,
                             notif_replaying.load(Ordering::Relaxed),
                             &notif_observer,
+                            &notif_subagent_observer,
+                            &notif_baseline_subagents,
+                            &notif_live_activity,
                             &notif_tx,
                         );
+
+                        if should_scan && dialect == AcpDialect::Antigravity {
+                            let session_id = notif_session.lock().clone();
+
+                            if let Some(sid) = session_id {
+                                trigger_antigravity_brain_scan(
+                                    Arc::clone(&notif_ag_roots),
+                                    sid,
+                                    Arc::clone(&notif_baseline_subagents),
+                                    Arc::clone(&notif_scan_guard),
+                                    notif_tx.clone(),
+                                );
+                            }
+                        }
 
                         Ok(())
                     },
@@ -303,9 +356,15 @@ impl AcpClient {
                 events_tx: client_events_tx,
                 dialect,
                 mcp_bridge_binary,
+                env_overrides,
                 negotiated: Mutex::new(NegotiatedState::default()),
                 replaying,
+                active_session_id,
                 background_observer,
+                subagent_observer,
+                baseline_brain_subagents,
+                had_live_subagent_activity,
+                brain_scan_in_flight,
                 process: Mutex::new(process),
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
                 driver_task: Mutex::new(Some(driver_task)),
@@ -316,6 +375,29 @@ impl AcpClient {
 
     pub fn dialect(&self) -> AcpDialect {
         self.dialect
+    }
+
+    async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
+        *self.active_session_id.lock() = Some(session_id.to_string());
+
+        self.had_live_subagent_activity
+            .store(false, Ordering::Release);
+
+        if !capture_baseline || self.dialect != AcpDialect::Antigravity {
+            self.baseline_brain_subagents.lock().clear();
+
+            return;
+        }
+
+        let roots = resolve_antigravity_roots(&self.env_overrides);
+        let parent_id = session_id.to_string();
+
+        let existing =
+            spawn_blocking(move || discover_antigravity_brain_subagent_ids(&roots, &parent_id))
+                .await
+                .unwrap_or_default();
+
+        *self.baseline_brain_subagents.lock() = existing;
     }
 
     fn map_additional_directories(&self, cwd: &str, additional_dirs: &[String]) -> Vec<PathBuf> {
@@ -413,9 +495,20 @@ impl AgentClient for AcpClient {
                 )
                 .plan(acp::PlanCapabilities::new());
 
-            let request = acp::InitializeRequest::new(ProtocolVersion::V1)
+            let mut request = acp::InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(client_caps)
                 .client_info(acp::Implementation::new(CLIENT_NAME, CLIENT_VERSION));
+
+            if self.dialect == AcpDialect::OpenCode {
+                let mut meta = Map::new();
+
+                meta.insert(
+                    "opencode/child-session-updates".to_string(),
+                    Value::Bool(true),
+                );
+
+                request = request.meta(meta);
+            }
 
             let response = self
                 .connection
@@ -487,8 +580,13 @@ impl AgentClient for AcpClient {
                 response.config_options.as_deref(),
             );
 
+            let session_id = response.session_id.to_string();
+
+            self.record_session_and_capture_baseline(&session_id, false)
+                .await;
+
             Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(response.session_id.to_string()),
+                external_chat_id: ExternalChatId::from(session_id),
                 config_options,
                 commands: Vec::new(),
             })
@@ -521,8 +619,12 @@ impl AgentClient for AcpClient {
 
             self.replaying.store(false, Ordering::Relaxed);
             self.background_observer.lock().clear();
+            self.subagent_observer.lock().clear();
 
             let response = result?;
+
+            self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
+                .await;
 
             let config_options = normalize_session_setup_config(
                 response.modes.as_ref(),
@@ -564,6 +666,9 @@ impl AgentClient for AcpClient {
                 response.config_options.as_deref(),
             );
 
+            self.record_session_and_capture_baseline(external_chat_id.as_str(), true)
+                .await;
+
             Ok(ChatSessionStart {
                 external_chat_id,
                 config_options,
@@ -599,8 +704,13 @@ impl AgentClient for AcpClient {
                 response.config_options.as_deref(),
             );
 
+            let session_id = response.session_id.to_string();
+
+            self.record_session_and_capture_baseline(&session_id, false)
+                .await;
+
             Ok(ChatSessionStart {
-                external_chat_id: ExternalChatId::from(response.session_id.to_string()),
+                external_chat_id: ExternalChatId::from(session_id),
                 config_options,
                 commands: Vec::new(),
             })
@@ -696,6 +806,26 @@ impl AgentClient for AcpClient {
                 let _ = self.events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
 
+            if self.dialect == AcpDialect::Antigravity
+                && self.had_live_subagent_activity.load(Ordering::Acquire)
+            {
+                let roots = Arc::new(resolve_antigravity_roots(&self.env_overrides));
+
+                let sid = self
+                    .active_session_id
+                    .lock()
+                    .clone()
+                    .unwrap_or_else(|| external_chat_id.as_str().to_string());
+
+                trigger_antigravity_brain_scan(
+                    roots,
+                    sid,
+                    Arc::clone(&self.baseline_brain_subagents),
+                    Arc::clone(&self.brain_scan_in_flight),
+                    self.events_tx.clone(),
+                );
+            }
+
             // ACP `PromptResponse.usage` reports per-turn token totals without a context window
             // size; session context usage comes solely from `usage_update` notifications.
             Ok(PromptOutcome {
@@ -771,9 +901,46 @@ impl AgentClient for AcpClient {
         })
     }
 
+    fn load_subagent_history(
+        &self,
+        external_chat_id: ExternalChatId,
+        subagent_id: SubagentId,
+        _cwd: String,
+    ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
+        let dialect = self.dialect;
+        let env_overrides = self.env_overrides.clone();
+
+        let parent_session_id = self
+            .active_session_id
+            .lock()
+            .clone()
+            .unwrap_or_else(|| external_chat_id.as_str().to_string());
+
+        Box::pin(async move {
+            if dialect != AcpDialect::Antigravity {
+                return Ok(None);
+            }
+
+            let loaded = spawn_blocking(move || {
+                let roots = resolve_antigravity_roots(&env_overrides);
+
+                load_antigravity_subagent_history(&roots, &parent_session_id, &subagent_id)
+            })
+            .await
+            .map_err(|err| {
+                RuntimeError::internal(format!(
+                    "Failed to load Antigravity subagent history: {err}"
+                ))
+            })?;
+
+            Ok(loaded)
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.background_observer.lock().clear();
+            self.subagent_observer.lock().clear();
 
             if let Some(tx) = self.shutdown_tx.lock().take() {
                 let _ = tx.send(());
@@ -792,14 +959,53 @@ impl AgentClient for AcpClient {
     }
 }
 
+fn trigger_antigravity_brain_scan(
+    roots: Arc<Vec<PathBuf>>,
+    parent_session_id: String,
+    baseline_subagents: Arc<Mutex<HashSet<String>>>,
+    in_flight: Arc<AtomicBool>,
+    events_tx: mpsc::UnboundedSender<ClientEvent>,
+) {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    tokio::spawn(async move {
+        let discovered = spawn_blocking(move || {
+            discover_antigravity_brain_subagents(&roots, &parent_session_id)
+        })
+        .await
+        .unwrap_or_default();
+
+        in_flight.store(false, Ordering::Release);
+
+        let skipped = baseline_subagents.lock().clone();
+
+        for delta in discovered {
+            if skipped.contains(delta.subagent_id.as_str()) {
+                continue;
+            }
+
+            let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_untyped_notification(
     method: &str,
     params: &Value,
     dialect: AcpDialect,
     is_replay: bool,
     background_observer: &Mutex<AntigravityBackgroundTaskObserver>,
+    subagent_observer: &Mutex<AntigravitySubagentObserver>,
+    baseline_subagents: &Mutex<HashSet<String>>,
+    had_live_subagent_activity: &AtomicBool,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
-) {
+) -> bool {
     match method {
         "session/update" => {
             if let Some(update) = params.get("update").and_then(Value::as_object)
@@ -807,19 +1013,26 @@ fn handle_untyped_notification(
             {
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task));
 
-                return;
+                return false;
             }
 
             let normalized = normalize_session_update_params(params);
 
-            let (before, after) = if dialect == AcpDialect::Antigravity
+            let (before, after, subagent_observed, should_scan_brain) = if dialect
+                == AcpDialect::Antigravity
                 && let Some(update) = params.get("update").and_then(Value::as_object)
             {
-                background_observer
-                    .lock()
-                    .observe_session_update(update, &normalized, is_replay)
+                let (before, after) = background_observer.lock().observe_session_update(
+                    update,
+                    &normalized,
+                    is_replay,
+                );
+
+                let observed = subagent_observer.lock().observe_session_update(update);
+
+                (before, after, observed.events, observed.should_scan_brain)
             } else {
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), Vec::new(), false)
             };
 
             for event in before {
@@ -833,6 +1046,35 @@ fn handle_untyped_notification(
             for event in after {
                 let _ = events_tx.send(event);
             }
+
+            for event in subagent_observed {
+                if let ClientEvent::SubagentUpserted(ref delta) = event {
+                    baseline_subagents.lock().remove(delta.subagent_id.as_str());
+                }
+
+                had_live_subagent_activity.store(true, Ordering::Release);
+
+                let _ = events_tx.send(event);
+            }
+
+            if should_scan_brain {
+                had_live_subagent_activity.store(true, Ordering::Release);
+            }
+
+            should_scan_brain
+        }
+        "opencode/session/child_update" | "session/child_update" => {
+            let inner_events = if params.get("update").is_some() {
+                normalize_session_update_params(params)
+            } else {
+                Vec::new()
+            };
+
+            for event in normalize_opencode_child_update(params, inner_events) {
+                let _ = events_tx.send(event);
+            }
+
+            false
         }
         "elicitation/complete" => {
             if let Some(elicitation_id) = params
@@ -844,8 +1086,10 @@ fn handle_untyped_notification(
                     elicitation_id: elicitation_id.to_string(),
                 });
             }
+
+            false
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -881,10 +1125,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn untyped_notification_handles_elicitation_complete() {
+    fn untyped_notification_handles_elicitation_complete_and_opencode_child_updates() {
+        use crate::agent_client::TranscriptEvent;
+
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let observer = Mutex::new(AntigravityBackgroundTaskObserver::default());
+        let sub_observer = Mutex::new(AntigravitySubagentObserver::default());
+        let baseline = Mutex::new(HashSet::new());
+        let live_activity = AtomicBool::new(false);
 
         handle_untyped_notification(
             "elicitation/complete",
@@ -892,6 +1141,9 @@ mod tests {
             AcpDialect::Generic,
             false,
             &observer,
+            &sub_observer,
+            &baseline,
+            &live_activity,
             &tx,
         );
 
@@ -908,9 +1160,45 @@ mod tests {
             AcpDialect::Generic,
             false,
             &observer,
+            &sub_observer,
+            &baseline,
+            &live_activity,
             &tx,
         );
 
         assert!(rx.try_recv().is_err());
+
+        handle_untyped_notification(
+            "opencode/session/child_update",
+            &json!({
+                "childSessionId": "oc-child-1",
+                "title": "OpenCode Helper",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Checking files" }
+                }
+            }),
+            AcpDialect::OpenCode,
+            false,
+            &observer,
+            &sub_observer,
+            &baseline,
+            &live_activity,
+            &tx,
+        );
+
+        assert!(matches!(
+            rx.try_recv().expect("opencode subagent upsert"),
+            ClientEvent::SubagentUpserted(delta) if delta.subagent_id.as_str() == "oc-child-1"
+        ));
+
+        assert!(matches!(
+            rx.try_recv().expect("opencode subagent transcript"),
+            ClientEvent::SubagentTranscript {
+                subagent_id,
+                event: TranscriptEvent::AssistantTextDelta(text),
+                ..
+            } if subagent_id.as_str() == "oc-child-1" && text == "Checking files"
+        ));
     }
 }

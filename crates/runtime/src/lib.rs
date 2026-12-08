@@ -16,6 +16,8 @@ pub mod metrics_tracker;
 pub mod prompt_queue;
 pub mod provider_ops;
 pub mod stdio_transport;
+pub mod subagent_coordinator;
 pub mod thought_level_memory;
+pub mod transcript_reducer;
 pub mod view_publisher;
 pub mod workspace;

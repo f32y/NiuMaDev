@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -212,7 +212,6 @@ CREATE TABLE chat_subagents (
   chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
   subagent_id        TEXT NOT NULL,
   parent_subagent_id TEXT,
-  group_id           TEXT NOT NULL,
   turn               INTEGER NOT NULL DEFAULT 0,
   label              TEXT NOT NULL,
   agent_type         TEXT,
@@ -220,9 +219,12 @@ CREATE TABLE chat_subagents (
   effort             TEXT,
   status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
   tokens             INTEGER,
+  tool_count         INTEGER,
   started_at_ms      INTEGER NOT NULL,
   settled_at_ms      INTEGER,
   last_message       TEXT,
+  error              TEXT,
+  is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
   can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
   has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
   updated_at_ms      INTEGER NOT NULL,
@@ -385,6 +387,23 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return Ok(());
     }
 
+    if current == 1 {
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+
+        match apply_v1_to_v2_migration(conn) {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;")?;
+
+                return Ok(());
+            }
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+
+                return Err(error);
+            }
+        }
+    }
+
     if current != 0 {
         return Err(StorageError::SchemaMismatch(format!(
             "unsupported schema version {current} (expected {CURRENT_SCHEMA_VERSION})"
@@ -418,6 +437,55 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_baseline_schema(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V3_BASELINE_SCHEMA_SQL)?;
+    conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
+
+    Ok(())
+}
+
+fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
+    // Rebuild chat_subagents to drop the obsolete group_id column and add tool_count, error,
+    // and is_background while preserving any existing subagent rows and child transcripts.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         CREATE TABLE chat_subagents_v2 (
+           chat_id            TEXT NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE,
+           subagent_id        TEXT NOT NULL,
+           parent_subagent_id TEXT,
+           turn               INTEGER NOT NULL DEFAULT 0,
+           label              TEXT NOT NULL,
+           agent_type         TEXT,
+           model              TEXT,
+           effort             TEXT,
+           status             TEXT NOT NULL CHECK (status IN ('pending', 'running', 'idle', 'completed', 'failed', 'stopped', 'unknown')),
+           tokens             INTEGER,
+           tool_count         INTEGER,
+           started_at_ms      INTEGER NOT NULL,
+           settled_at_ms      INTEGER,
+           last_message       TEXT,
+           error              TEXT,
+           is_background      INTEGER NOT NULL DEFAULT 0 CHECK (is_background IN (0, 1)),
+           can_stop           INTEGER NOT NULL DEFAULT 0 CHECK (can_stop IN (0, 1)),
+           has_transcript     INTEGER NOT NULL DEFAULT 1 CHECK (has_transcript IN (0, 1)),
+           updated_at_ms      INTEGER NOT NULL,
+           PRIMARY KEY (chat_id, subagent_id)
+         );
+         INSERT INTO chat_subagents_v2 (
+           chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
+           status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
+           updated_at_ms
+         )
+         SELECT
+           chat_id, subagent_id, parent_subagent_id, turn, label, agent_type, model, effort,
+           status, tokens, started_at_ms, settled_at_ms, last_message, can_stop, has_transcript,
+           updated_at_ms
+         FROM chat_subagents;
+         DROP TABLE chat_subagents;
+         ALTER TABLE chat_subagents_v2 RENAME TO chat_subagents;
+         CREATE INDEX idx_chat_subagents_order
+           ON chat_subagents(chat_id, started_at_ms ASC, subagent_id ASC);
+         PRAGMA foreign_keys = ON;",
+    )?;
+
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())

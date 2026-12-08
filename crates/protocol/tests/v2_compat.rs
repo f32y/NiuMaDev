@@ -190,7 +190,6 @@ fn all_nine_transcript_item_variants_decode_v2_json() {
             "id": "i8",
             "turn": 1,
             "subagentId": "sub-1",
-            "groupId": "grp-1",
             "label": "Researcher",
             "status": "completed",
             "startedAtMs": 15,
@@ -239,7 +238,7 @@ fn all_nine_transcript_item_variants_decode_v2_json() {
         matches!(&decoded[6], TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Completed)
     );
     assert!(
-        matches!(&decoded[7], TranscriptItem::Subagent(sub) if sub.status == SubagentStatus::Completed)
+        matches!(&decoded[7], TranscriptItem::Subagent(sub) if sub.summary.status == SubagentStatus::Completed)
     );
     assert!(matches!(
         &decoded[8],
