@@ -3,7 +3,7 @@
 #
 # Usage:
 #   scripts/bundle-macos.sh [--profile release] [--binary PATH] [--out DIR]
-#                           [--identifier ID] [--icon PNG] [--sign IDENTITY]
+#                           [--identifier ID] [--icon ICNS_OR_PNG] [--sign IDENTITY]
 #                           [--version VERSION] [--label TAG]
 #
 # The signing identity defaults to `-` (ad-hoc) for local testing. Distribution
@@ -14,7 +14,7 @@ profile=release
 binary=
 out=dist
 identifier=${NMT_BUNDLE_ID:-io.f32.NiuMaDev}
-icon=assets/app-icon.png
+icon=assets/macos/AppIcon.icns
 sign=-
 min_macos=13.0
 short_version_override=
@@ -60,15 +60,26 @@ app="$out/NiuMaDev.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-iconset=$(mktemp -d)
-trap 'rm -rf "$iconset"' EXIT
-mkdir -p "$iconset/AppIcon.iconset"
-for spec in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do
-  pixels=${spec%%:*}
-  name=${spec#*:}
-  sips -z "$pixels" "$pixels" "$icon" --out "$iconset/AppIcon.iconset/icon_$name.png" >/dev/null
-done
-iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconset/AppIcon.iconset"
+case "$icon" in
+  *.icns)
+    if [ ! -f "$icon" ]; then
+      echo "no icon file at $icon" >&2
+      exit 1
+    fi
+    cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+    ;;
+  *)
+    iconset=$(mktemp -d)
+    trap 'rm -rf "$iconset"' EXIT
+    mkdir -p "$iconset/AppIcon.iconset"
+    for spec in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256 512:256x256@2x 512:512x512 1024:512x512@2x; do
+      pixels=${spec%%:*}
+      name=${spec#*:}
+      sips -z "$pixels" "$pixels" "$icon" --out "$iconset/AppIcon.iconset/icon_$name.png" >/dev/null
+    done
+    iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconset/AppIcon.iconset"
+    ;;
+esac
 
 cp "$binary" "$app/Contents/MacOS/NiuMaDev"
 

@@ -1,4 +1,4 @@
-pub use crate::assets::{IconName, ProviderLogo, UiAssets};
+pub use crate::assets::{APP_ICON_ASSET_PATH, IconName, ProviderLogo, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::button::{Button, ButtonVariant, IconButton};
 pub use crate::card::{Banner, Card, Divider, EmptyState, InsetCanvas};

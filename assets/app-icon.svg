@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <linearGradient id="plate-bg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#ECF1F8"/>
+    </linearGradient>
+    <linearGradient id="plate-rim" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="nm-hero" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="nm-base" x1="20" y1="108" x2="108" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#plate-bg)"/>
+  <rect x="42" y="42" width="940" height="940" rx="210" stroke="url(#plate-rim)" stroke-width="4"/>
+  <g transform="translate(70.40 70.40) scale(6.900)">
+    <path d="M21.00 100.00 L21.00 36.50 A15.50 15.50 0 0 1 49.14 27.53 L84.27 77.01 A42.00 42.00 0 0 0 81.91 97.89 L37.72 35.63 A1.50 1.50 0 0 0 35.00 36.50 L35.00 100.00 A7.00 7.00 0 0 1 21.00 100.00 Z" fill="url(#nm-base)"/>
+    <path d="M68.16 43.39 L78.65 27.83 A15.50 15.50 0 0 1 107.00 36.50 L107.00 100.00 A7.00 7.00 0 0 1 93.00 100.00 L93.00 36.50 A1.50 1.50 0 0 0 90.26 35.66 L77.36 54.79 A42.00 42.00 0 0 0 68.16 43.39 Z" fill="url(#nm-hero)"/>
+  </g>
+</svg>

@@ -7,12 +7,13 @@ use std::path::Path;
 use chrono::{Local, TimeZone};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    ParentElement, Render, SharedString, Styled, Subscription, Window, div, img, px,
 };
 use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
-    SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone, tr,
+    APP_ICON_ASSET_PATH, ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar,
+    SegmentOption, SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize,
+    UiTone, tr,
 };
 use nmd_updater::GITHUB_RELEASES_URL;
 
@@ -155,20 +156,7 @@ impl AboutSettingsPanel {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(40.0))
-                            .rounded(px(10.0))
-                            .bg(theme.accent.opacity(0.14))
-                            .child(
-                                Icon::new(IconName::Terminal)
-                                    .size(px(20.0))
-                                    .color(theme.accent),
-                            ),
-                    )
+                    .child(img(APP_ICON_ASSET_PATH).size(px(40.0)).flex_shrink_0())
                     .child(
                         div()
                             .flex()

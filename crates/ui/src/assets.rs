@@ -3,6 +3,11 @@ use std::borrow::Cow;
 use gpui::{AssetSource, Result, SharedString};
 use nmd_protocol::provider::ProviderKind;
 
+/// Embedded brand application icon rendered in the About panel.
+pub const APP_ICON_ASSET_PATH: &str = "brand/app-icon.png";
+
+const APP_ICON_ASSET_BYTES: &[u8] = include_bytes!("../assets/brand/app-icon.png");
+
 macro_rules! define_svg_enum {
     ($enum_name:ident, $prefix:literal, $( $variant:ident => $file:literal ),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -178,6 +183,10 @@ pub struct UiAssets;
 
 impl AssetSource for UiAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON_ASSET_PATH {
+            return Ok(Some(Cow::Borrowed(APP_ICON_ASSET_BYTES)));
+        }
+
         for icon in IconName::ALL {
             if icon.path() == path {
                 return Ok(Some(Cow::Borrowed(icon.bytes())));
@@ -195,6 +204,10 @@ impl AssetSource for UiAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut results = Vec::new();
+
+        if APP_ICON_ASSET_PATH.starts_with(path) {
+            results.push(SharedString::from(APP_ICON_ASSET_PATH));
+        }
 
         for icon in IconName::ALL {
             if icon.path().starts_with(path) {

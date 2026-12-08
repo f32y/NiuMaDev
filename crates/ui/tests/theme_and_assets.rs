@@ -3,7 +3,7 @@ use std::str;
 use gpui::{AssetSource, Rgba};
 use nmd_protocol::provider::ProviderKind;
 use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance};
-use nmd_ui::assets::{IconName, ProviderLogo, UiAssets};
+use nmd_ui::assets::{APP_ICON_ASSET_PATH, IconName, ProviderLogo, UiAssets};
 use nmd_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_css_color};
 
 #[test]
@@ -46,6 +46,13 @@ fn all_embedded_svg_assets_load_and_contain_svg_markup() {
     let listed = assets.list("icons/").expect("list succeeds");
 
     assert_eq!(listed.len(), IconName::ALL.len() + ProviderLogo::ALL.len());
+
+    let app_icon = assets
+        .load(APP_ICON_ASSET_PATH)
+        .expect("app icon load succeeds")
+        .expect("app icon exists");
+
+    assert!(app_icon.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
 #[test]
