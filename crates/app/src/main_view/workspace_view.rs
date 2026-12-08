@@ -386,6 +386,37 @@ impl WorkspaceView {
         self.composer.read(cx).input_focus_handle(cx)
     }
 
+    fn should_focus_composer(&self, cx: &App) -> bool {
+        self.active_chat_id.is_some()
+            && !self.pending_trust.is_open()
+            && !self.overlays.read(cx).has_blocking_modal()
+    }
+
+    fn schedule_focus_composer(&self, cx: &mut Context<Self>) {
+        let weak_self = cx.weak_entity();
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let Some(this) = weak_self.upgrade() else {
+                return;
+            };
+
+            let focus_handle = {
+                let view = this.read(cx);
+
+                if !view.should_focus_composer(cx) {
+                    return;
+                }
+
+                view.composer.read(cx).input_focus_handle(cx)
+            };
+
+            let _ = window_handle.update(cx, |_root, window, cx| {
+                window.focus(&focus_handle, cx);
+            });
+        });
+    }
+
     pub(crate) fn has_pending_trust_modal(&self) -> bool {
         self.pending_trust.is_open()
     }
@@ -518,6 +549,8 @@ impl WorkspaceView {
             self.attach_chat_entry(&chat, cx);
         }
 
+        let chat_switched = self.active_chat_id.as_ref() != Some(&chat_id);
+
         self.active_chat_id = Some(chat_id.clone());
 
         if let Some(entry) = self.cached_views.get(&chat_id) {
@@ -565,6 +598,10 @@ impl WorkspaceView {
                 bar.set_phase(phase, cx);
                 bar.set_metrics(metrics, cx);
             });
+
+            if chat_switched {
+                self.schedule_focus_composer(cx);
+            }
         }
 
         if runtime_ready
@@ -1500,6 +1537,9 @@ impl WorkspaceView {
                     });
                 }
             }
+            ChatViewEvent::FocusComposer => {
+                self.schedule_focus_composer(cx);
+            }
         }
     }
 
@@ -1530,6 +1570,8 @@ impl WorkspaceView {
                 seq,
                 row_index,
             } => {
+                self.schedule_focus_composer(cx);
+
                 if let Some(ix) = *row_index {
                     self.minimap_jump_task = None;
 

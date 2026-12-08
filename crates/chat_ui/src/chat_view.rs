@@ -118,6 +118,7 @@ pub enum ChatViewEvent {
         chat_id: ChatId,
         state: MinimapSyncState,
     },
+    FocusComposer,
 }
 
 /// Identifies which message currently owns the single visible bottom quick-action bar.
@@ -807,8 +808,6 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle, cx);
-
         let had_overlay = self.link_menu.take().is_some() || self.selection_menu_open;
 
         self.selection_menu_open = false;
@@ -829,6 +828,8 @@ impl ChatView {
             if let Some(sel) = expanded {
                 self.selection = Some(sel);
                 self.selection_menu_open = !self.selected_text().trim().is_empty();
+
+                window.focus(&self.focus_handle, cx);
 
                 cx.notify();
 
@@ -950,13 +951,18 @@ impl ChatView {
         }
     }
 
-    fn handle_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.dragging_selection {
             return;
         }
 
         if event.pressed_button != Some(MouseButton::Left) {
-            self.finish_drag(event.position, event.modifiers.platform, cx);
+            self.finish_drag(event.position, event.modifiers.platform, window, cx);
 
             return;
         }
@@ -976,12 +982,17 @@ impl ChatView {
         self.sync_drag_auto_scroll(event.position, cx);
     }
 
-    fn handle_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn handle_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.dragging_selection && self.drag_origin.is_none() {
             return;
         }
 
-        self.finish_drag(event.position, event.modifiers.platform, cx);
+        self.finish_drag(event.position, event.modifiers.platform, window, cx);
     }
 
     fn update_drag_focus(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1071,7 +1082,13 @@ impl ChatView {
         }));
     }
 
-    fn finish_drag(&mut self, pos: Point<Pixels>, platform_modifier: bool, cx: &mut Context<Self>) {
+    fn finish_drag(
+        &mut self,
+        pos: Point<Pixels>,
+        platform_modifier: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let origin = self.drag_origin.take();
 
         self.dragging_selection = false;
@@ -1093,6 +1110,8 @@ impl ChatView {
 
             let link_hit = self.selection_registry.borrow().hit_test_link(pos);
 
+            let mut opened_link_menu = false;
+
             if let Some((href, anchor_bounds)) = link_hit
                 && let Some(target) = classify_markdown_href(href.as_ref())
             {
@@ -1100,7 +1119,15 @@ impl ChatView {
                     self.open_detected_target(&target, cx);
                 } else {
                     self.open_link_menu(target, anchor_bounds);
+
+                    opened_link_menu = true;
                 }
+            }
+
+            if opened_link_menu {
+                window.focus(&self.focus_handle, cx);
+            } else {
+                cx.emit(ChatViewEvent::FocusComposer);
             }
 
             cx.notify();
@@ -1119,9 +1146,13 @@ impl ChatView {
             && !text.trim().is_empty()
         {
             self.selection_menu_open = true;
+
+            window.focus(&self.focus_handle, cx);
         } else {
             self.selection = None;
             self.selection_menu_open = false;
+
+            cx.emit(ChatViewEvent::FocusComposer);
         }
 
         cx.notify();
@@ -1145,6 +1176,7 @@ impl ChatView {
             if self.link_menu.take().is_some() {
                 cx.stop_propagation();
 
+                cx.emit(ChatViewEvent::FocusComposer);
                 cx.notify();
 
                 return;
@@ -1153,6 +1185,8 @@ impl ChatView {
             if self.selection.is_some() || self.selection_menu_open {
                 cx.stop_propagation();
                 self.clear_selection(cx);
+
+                cx.emit(ChatViewEvent::FocusComposer);
 
                 return;
             }
@@ -2385,6 +2419,7 @@ impl ChatView {
 
         self.remeasure_row_by_key(&key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2402,6 +2437,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&group_id);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2419,6 +2455,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&step_id);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2436,6 +2473,7 @@ impl ChatView {
 
         self.remeasure_row_by_key(&key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2487,6 +2525,7 @@ impl ChatView {
 
         self.remeasure_row_by_key(&key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2500,6 +2539,8 @@ impl ChatView {
 
             cx.notify();
         }
+
+        cx.emit(ChatViewEvent::FocusComposer);
     }
 
     pub fn toggle_diff_file(&mut self, file_key: SharedString, cx: &mut Context<Self>) {
@@ -2516,6 +2557,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&file_key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2530,6 +2572,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&card_key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2544,6 +2587,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&block_key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -2558,6 +2602,7 @@ impl ChatView {
 
         self.remeasure_row_by_prefix(&block_key);
 
+        cx.emit(ChatViewEvent::FocusComposer);
         cx.notify();
     }
 
@@ -3125,7 +3170,18 @@ impl Render for ChatView {
         let entity = cx.entity();
 
         if self.grouper.is_empty() && !self.loading_older_history {
-            let mut empty = div().relative().flex().flex_col().size_full().px(px(24.0));
+            let mut empty = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .px(px(24.0))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|_this, _event: &MouseUpEvent, _window, cx| {
+                        cx.emit(ChatViewEvent::FocusComposer);
+                    }),
+                );
 
             if let Some(fork_info) = &self.fork_info {
                 let mut banner_col = div().w_full().mx_auto().pt(px(12.0));
@@ -3213,13 +3269,13 @@ impl Render for ChatView {
                     this.handle_right_mouse_down(event, window, cx);
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                this.handle_mouse_move(event, cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.handle_mouse_move(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.handle_mouse_up(event, cx);
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.handle_mouse_up(event, window, cx);
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
@@ -3515,6 +3571,8 @@ impl Render for ChatView {
                             })
                             .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                                 this.scroll_to_bottom(cx);
+
+                                cx.emit(ChatViewEvent::FocusComposer);
                             }))
                             .child(
                                 Icon::new(IconName::ArrowDown)

@@ -16407,3 +16407,192 @@ async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
         0
     );
 }
+
+#[gpui::test]
+async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let (chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/focus-flow-repo".to_string(),
+                Some("FocusFlow".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
+            .expect("create chat A");
+
+        let b = store
+            .create_chat(Some(ws.id), None, Some("Tab B".to_string()), cx)
+            .expect("create chat B");
+
+        (a, b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer_handle = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_focus_handle(cx)
+    });
+
+    let root_handle = view.read_with(visual_cx, |v, cx| v.focus_handle(cx));
+
+    // 1. Creating and activating Tab B must focus the composer input.
+    assert!(
+        visual_cx.update(|window, _| composer_handle.is_focused(window)),
+        "activating a new chat tab must focus the composer input"
+    );
+
+    // 2. Move focus away, then click inside empty chat content area -> focus returns to composer.
+    visual_cx.update(|window, cx| {
+        window.focus(&root_handle, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|window, _| composer_handle.is_focused(window)));
+
+    let viewport = visual_cx.update(|window, _| window.viewport_size());
+    let chat_center = point(viewport.width * 0.65, viewport.height * 0.35);
+
+    visual_cx.simulate_click(chat_center, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|window, _| composer_handle.is_focused(window)),
+        "clicking inside an empty chat view must focus the composer input"
+    );
+
+    // 3. Move focus away, then switch tabs to Tab A -> composer input receives focus.
+    visual_cx.update(|window, cx| {
+        window.focus(&root_handle, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!visual_cx.update(|window, _| composer_handle.is_focused(window)));
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|window, _| composer_handle.is_focused(window)),
+        "switching to another chat tab must focus the composer input"
+    );
+
+    // 4. Populate Tab A with transcript rows, drag-select text (ChatView keeps focus for Cmd/Ctrl+C),
+    //    then single-click anywhere in the transcript -> focus returns to composer input.
+    let chat_view = view
+        .read_with(visual_cx, |v, cx| {
+            v.workspace_view().read(cx).active_chat_view()
+        })
+        .expect("active chat view");
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_a.chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                        id: TranscriptItemId::from("focus-u1"),
+                        turn: 1,
+                        text: "Check focus behavior".to_string(),
+                        attachments: Vec::new(),
+                        references: None,
+                        created_at_ms: 1_750_000_000_000,
+                    })),
+                    TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                        id: TranscriptItemId::from("focus-a1"),
+                        turn: 1,
+                        text: "Selectable reply line for verifying click focus.".to_string(),
+                        images: None,
+                        streaming: false,
+                        created_at_ms: 1_750_000_001_000,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Tab A".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let reply_bounds = chat_view
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
+        .expect("reply segment bounds");
+
+    let drag_start = point(reply_bounds.left() + px(2.0), reply_bounds.center().y);
+    let drag_end = point(reply_bounds.right() - px(2.0), reply_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let chat_focus_handle = chat_view.read_with(visual_cx, |pane, cx| pane.focus_handle(cx));
+
+    assert!(
+        visual_cx.update(|window, _| chat_focus_handle.is_focused(window)),
+        "drag-selecting text must keep ChatView focused so copy shortcuts work"
+    );
+
+    // Single-clicking on the message clears selection and returns focus to composer.
+    visual_cx.simulate_click(reply_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|window, _| composer_handle.is_focused(window)),
+        "single-clicking in the transcript area must return focus to composer input"
+    );
+
+    // 5. Hibernating Tab B, switching to it, and resuming it focuses composer input.
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_b.chat_id, cx);
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        window.focus(&root_handle, cx);
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.resume_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.update(|window, _| composer_handle.is_focused(window)),
+        "resuming a hibernated chat tab must focus the composer input"
+    );
+}
