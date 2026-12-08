@@ -9552,6 +9552,260 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 }
 
 #[gpui::test]
+async fn settings_status_bar_dual_lane_drag_drop_reorder_and_quick_toggle(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog, status_bar) = view.read_with(visual_cx, |v, cx| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.settings_dialog().clone(),
+            v.workspace_view().read(cx).status_bar().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.set_section_for_test(SettingsSection::Appearance, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    settings_dialog.update(visual_cx, |d, cx| {
+        d.scroll_to_bottom_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let available_lane = visual_cx
+        .debug_bounds("status-bar-lane:available")
+        .expect("available status bar lane");
+
+    let active_lane = visual_cx
+        .debug_bounds("status-bar-lane:active")
+        .expect("active status bar lane");
+
+    assert!(
+        available_lane.size.height >= px(48.0),
+        "empty available lane must keep drop target height"
+    );
+    assert!(
+        active_lane.size.height >= px(48.0),
+        "active lane must have valid drop target height"
+    );
+    assert!(
+        available_lane.center().y < active_lane.center().y,
+        "available lane must render above active lane"
+    );
+
+    let simulate_drag = |visual_cx: &mut gpui::VisualTestContext,
+                         from: gpui::Point<gpui::Pixels>,
+                         to: gpui::Point<gpui::Pixels>| {
+        visual_cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+
+        visual_cx.simulate_mouse_move(
+            point(from.x + px(10.0), from.y),
+            Some(MouseButton::Left),
+            Modifiers::none(),
+        );
+
+        visual_cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+        visual_cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        visual_cx.run_until_parked();
+    };
+
+    let active_ids = |visual_cx: &mut gpui::VisualTestContext| -> Vec<StatusBarItemId> {
+        store.read_with(visual_cx, |s, _| {
+            s.preferences()
+                .status_bar_items
+                .iter()
+                .filter(|item| item.visible)
+                .map(|item| item.id)
+                .collect()
+        })
+    };
+
+    let available_ids = |visual_cx: &mut gpui::VisualTestContext| -> Vec<StatusBarItemId> {
+        store.read_with(visual_cx, |s, _| {
+            s.preferences()
+                .status_bar_items
+                .iter()
+                .filter(|item| !item.visible)
+                .map(|item| item.id)
+                .collect()
+        })
+    };
+
+    // 1. Drag TTFT from Active lane into empty Available lane to hide it.
+    let ttft_chip = visual_cx
+        .debug_bounds("status-bar-chip:ttft")
+        .expect("ttft chip in active lane");
+
+    assert!(
+        active_lane.contains(&ttft_chip.center()),
+        "ttft chip should start inside active lane"
+    );
+
+    simulate_drag(
+        visual_cx,
+        point(ttft_chip.origin.x + px(14.0), ttft_chip.center().y),
+        available_lane.center(),
+    );
+
+    assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::Ttft]);
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::GitBranch,
+            StatusBarItemId::CacheHitRate,
+            StatusBarItemId::TokensPerSec,
+        ]
+    );
+
+    let ttft_in_available = visual_cx
+        .debug_bounds("status-bar-chip:ttft")
+        .expect("ttft chip after moving to available lane");
+
+    let available_lane_after = visual_cx
+        .debug_bounds("status-bar-lane:available")
+        .expect("available lane after drop");
+
+    assert!(
+        available_lane_after.contains(&ttft_in_available.center()),
+        "ttft chip must now render inside the available lane"
+    );
+
+    // 2. Reorder within Active lane: drag TokensPerSec onto the left half of GitBranch.
+    let tps_chip = visual_cx
+        .debug_bounds("status-bar-chip:tokens-per-sec")
+        .expect("tokens-per-sec chip");
+
+    let git_chip = visual_cx
+        .debug_bounds("status-bar-chip:git-branch")
+        .expect("git-branch chip");
+
+    simulate_drag(
+        visual_cx,
+        point(tps_chip.origin.x + px(14.0), tps_chip.center().y),
+        point(git_chip.origin.x + px(6.0), git_chip.center().y),
+    );
+
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::TokensPerSec,
+            StatusBarItemId::GitBranch,
+            StatusBarItemId::CacheHitRate,
+        ]
+    );
+
+    // 3. Reorder forward within Active lane: drag TokensPerSec onto the right half of CacheHitRate.
+    let tps_chip = visual_cx
+        .debug_bounds("status-bar-chip:tokens-per-sec")
+        .expect("tokens-per-sec chip at index 0");
+
+    let cache_chip = visual_cx
+        .debug_bounds("status-bar-chip:cache-hit-rate")
+        .expect("cache-hit-rate chip at index 2");
+
+    simulate_drag(
+        visual_cx,
+        point(tps_chip.origin.x + px(14.0), tps_chip.center().y),
+        point(cache_chip.right() - px(6.0), cache_chip.center().y),
+    );
+
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::GitBranch,
+            StatusBarItemId::CacheHitRate,
+            StatusBarItemId::TokensPerSec,
+        ]
+    );
+
+    // 4. Drag TTFT from Available lane back into Active lane right before CacheHitRate.
+    let ttft_chip = visual_cx
+        .debug_bounds("status-bar-chip:ttft")
+        .expect("ttft chip in available lane");
+
+    let cache_chip = visual_cx
+        .debug_bounds("status-bar-chip:cache-hit-rate")
+        .expect("cache-hit-rate chip in active lane");
+
+    simulate_drag(
+        visual_cx,
+        point(ttft_chip.origin.x + px(14.0), ttft_chip.center().y),
+        point(cache_chip.origin.x + px(6.0), cache_chip.center().y),
+    );
+
+    assert!(available_ids(visual_cx).is_empty());
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::GitBranch,
+            StatusBarItemId::Ttft,
+            StatusBarItemId::CacheHitRate,
+            StatusBarItemId::TokensPerSec,
+        ]
+    );
+
+    // Verify live StatusBar reflects the exact active order.
+    let live_ids: Vec<StatusBarItemId> = status_bar
+        .read_with(visual_cx, |bar, cx| bar.item_displays_for_test(cx))
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+
+    assert_eq!(live_ids, active_ids(visual_cx));
+
+    // 5. Quick-click x removes GitBranch to Available, and clicking + appends it back to Active.
+    let git_remove_btn = visual_cx
+        .debug_bounds("status-bar-chip-action:git-branch")
+        .expect("git-branch quick remove button");
+
+    visual_cx.simulate_click(git_remove_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(available_ids(visual_cx), vec![StatusBarItemId::GitBranch]);
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::Ttft,
+            StatusBarItemId::CacheHitRate,
+            StatusBarItemId::TokensPerSec,
+        ]
+    );
+
+    let git_add_btn = visual_cx
+        .debug_bounds("status-bar-chip-action:git-branch")
+        .expect("git-branch quick add button");
+
+    visual_cx.simulate_click(git_add_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(available_ids(visual_cx).is_empty());
+    assert_eq!(
+        active_ids(visual_cx),
+        vec![
+            StatusBarItemId::Ttft,
+            StatusBarItemId::CacheHitRate,
+            StatusBarItemId::TokensPerSec,
+            StatusBarItemId::GitBranch,
+        ]
+    );
+}
+
+#[gpui::test]
 async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut TestAppContext) {
     let temp_dir = TempDir::new().expect("temp data dir");
     let workspace_dir = temp_dir.path().join("settings-ws");
