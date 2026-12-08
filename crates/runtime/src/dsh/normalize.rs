@@ -1514,6 +1514,7 @@ fn parse_dsh_token_usage_sample(raw: &Value) -> Option<TurnUsageMetricsSample> {
         cache_write_tokens,
         output_tokens: Some(output_tokens),
         cumulative_output_tokens: None,
+        thought_tokens: None,
         api_ttft_ms: None,
     })
 }

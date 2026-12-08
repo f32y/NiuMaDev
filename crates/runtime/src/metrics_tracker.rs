@@ -11,6 +11,9 @@ pub const DEFAULT_METRICS_EMIT_THROTTLE_MS: u64 = 400;
 const IDLE_BURST_GAP_MS: u64 = 2_000;
 const MIN_STREAMING_TOKENS_FOR_RATE: u64 = 3;
 const MIN_GENERATION_MS_FOR_RATE: u64 = 150;
+const MIN_TTFT_MS_FOR_UNSTREAMED_FALLBACK: u64 = 1_000;
+const UNSTREAMED_RATE_SANITY_THRESHOLD_TPS: f64 = 400.0;
+const UNSTREAMED_TOKEN_RATIO_THRESHOLD: f64 = 3.0;
 
 /// Action returned by `SessionMetricsTracker` to tell `ActiveChat` whether to publish immediately
 /// or arm a single coalesced wakeup timer.
@@ -87,16 +90,25 @@ struct ActiveTurnState {
     turn: u32,
     started_at_ms: u64,
     first_output_at_ms: Option<u64>,
+    first_output_was_tool_call: bool,
+    had_tool_calls: bool,
     ttft_ms: Option<u64>,
     api_ttft_ms: Option<u64>,
     active_burst_start_ms: Option<u64>,
     last_chunk_at_ms: Option<u64>,
     accumulated_generation_ms: u64,
+    external_wait_start_ms: Option<u64>,
+    accumulated_external_wait_ms: u64,
+    post_ttft_external_wait_ms: u64,
     estimated_output_tokens: f64,
+    estimated_thought_tokens: f64,
+    streamed_thought_chunks: u32,
     pending_step_estimated_tokens: f64,
     step_output_by_call_id: HashMap<String, u64>,
     unkeyed_step_output_tokens: u64,
     exact_turn_output_tokens: Option<u64>,
+    exact_turn_thought_tokens: Option<u64>,
+    reported_step_thought_tokens: u64,
     turn_start_cumulative_output_tokens: Option<u64>,
     cache_hit_rate: Option<f64>,
     cached_read_tokens: Option<u64>,
@@ -164,16 +176,25 @@ impl SessionMetricsTracker {
             turn,
             started_at_ms,
             first_output_at_ms: None,
+            first_output_was_tool_call: false,
+            had_tool_calls: false,
             ttft_ms: None,
             api_ttft_ms: None,
             active_burst_start_ms: None,
             last_chunk_at_ms: None,
             accumulated_generation_ms: 0,
+            external_wait_start_ms: None,
+            accumulated_external_wait_ms: 0,
+            post_ttft_external_wait_ms: 0,
             estimated_output_tokens: 0.0,
+            estimated_thought_tokens: 0.0,
+            streamed_thought_chunks: 0,
             pending_step_estimated_tokens: 0.0,
             step_output_by_call_id: HashMap::new(),
             unkeyed_step_output_tokens: 0,
             exact_turn_output_tokens: None,
+            exact_turn_thought_tokens: None,
+            reported_step_thought_tokens: 0,
             turn_start_cumulative_output_tokens: self.last_known_cumulative_output_tokens,
             cache_hit_rate: None,
             cached_read_tokens: None,
@@ -190,6 +211,23 @@ impl SessionMetricsTracker {
     }
 
     pub fn record_model_text_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
+        self.record_generation_chunk(text, timestamp_ms, false)
+    }
+
+    pub fn record_thought_text_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
+        self.record_generation_chunk(text, timestamp_ms, true)
+    }
+
+    pub fn record_tool_input_chunk(&mut self, text: &str, timestamp_ms: u64) -> MetricsUpdate {
+        self.record_generation_chunk(text, timestamp_ms, false)
+    }
+
+    fn record_generation_chunk(
+        &mut self,
+        text: &str,
+        timestamp_ms: u64,
+        is_thought: bool,
+    ) -> MetricsUpdate {
         let Some(active) = self.active_turn.as_mut() else {
             return MetricsUpdate::None;
         };
@@ -197,6 +235,8 @@ impl SessionMetricsTracker {
         if text.is_empty() {
             return MetricsUpdate::None;
         }
+
+        end_external_wait(active, timestamp_ms);
 
         let mut emit_immediately = false;
 
@@ -226,6 +266,11 @@ impl SessionMetricsTracker {
 
         active.estimated_output_tokens += chunk_estimate;
         active.pending_step_estimated_tokens += chunk_estimate;
+
+        if is_thought {
+            active.streamed_thought_chunks = active.streamed_thought_chunks.saturating_add(1);
+            active.estimated_thought_tokens += chunk_estimate;
+        }
 
         if emit_immediately {
             let snapshot = build_snapshot(active, true, timestamp_ms);
@@ -265,15 +310,19 @@ impl SessionMetricsTracker {
             return MetricsUpdate::None;
         };
 
+        active.had_tool_calls = true;
+
         let mut emit_immediately = false;
 
         if active.first_output_at_ms.is_none() {
             active.first_output_at_ms = Some(timestamp_ms);
+            active.first_output_was_tool_call = true;
             active.ttft_ms = Some(timestamp_ms.saturating_sub(active.started_at_ms));
             emit_immediately = true;
         }
 
         pause_active_burst(active, timestamp_ms);
+        begin_external_wait(active, timestamp_ms);
 
         if emit_immediately {
             let snapshot = build_snapshot(active, true, timestamp_ms);
@@ -286,9 +335,23 @@ impl SessionMetricsTracker {
         }
     }
 
+    pub fn set_external_wait(&mut self, waiting: bool, timestamp_ms: u64) {
+        let Some(active) = self.active_turn.as_mut() else {
+            return;
+        };
+
+        if waiting {
+            pause_active_burst(active, timestamp_ms);
+            begin_external_wait(active, timestamp_ms);
+        } else {
+            end_external_wait(active, timestamp_ms);
+        }
+    }
+
     pub fn pause_generation(&mut self, timestamp_ms: u64) {
         if let Some(active) = self.active_turn.as_mut() {
             pause_active_burst(active, timestamp_ms);
+            begin_external_wait(active, timestamp_ms);
         }
     }
 
@@ -328,6 +391,7 @@ impl SessionMetricsTracker {
         };
 
         pause_active_burst(&mut active, timestamp_ms);
+        end_external_wait(&mut active, timestamp_ms);
 
         let had_signal = active.first_output_at_ms.is_some()
             || active.cache_hit_rate.is_some()
@@ -390,21 +454,41 @@ fn apply_output_token_sample(
     active: &mut ActiveTurnState,
     sample: &TurnUsageMetricsSample,
 ) -> Option<u64> {
-    if let Some(cumulative) = sample.cumulative_output_tokens {
-        let baseline = match active.turn_start_cumulative_output_tokens {
-            Some(existing) => existing,
-            None => match sample.output_tokens {
-                Some(output) if cumulative >= output => cumulative - output,
-                _ => 0,
-            },
-        };
+    if let Some(thought) = sample.thought_tokens {
+        if sample.scope == TurnUsageMetricsScope::Turn {
+            active.exact_turn_thought_tokens = Some(thought);
+        } else {
+            active.reported_step_thought_tokens = active.reported_step_thought_tokens.max(thought);
+        }
+    }
 
+    if let Some(cumulative) = sample.cumulative_output_tokens {
         if active.turn_start_cumulative_output_tokens.is_none() {
-            active.turn_start_cumulative_output_tokens = Some(baseline);
+            if let Some(output) = sample.output_tokens {
+                let baseline = if active.turn > 1 && active.first_output_at_ms.is_none() {
+                    cumulative
+                } else {
+                    cumulative.saturating_sub(output)
+                };
+
+                active.turn_start_cumulative_output_tokens = Some(baseline);
+            } else if active.turn > 1 {
+                active.turn_start_cumulative_output_tokens = Some(cumulative);
+
+                return Some(cumulative);
+            } else {
+                active.turn_start_cumulative_output_tokens = Some(0);
+            }
         }
 
+        let baseline = active.turn_start_cumulative_output_tokens.unwrap_or(0);
+
         if cumulative >= baseline {
-            active.exact_turn_output_tokens = Some(cumulative - baseline);
+            let delta = cumulative - baseline;
+
+            if delta > 0 || active.exact_turn_output_tokens.is_some() {
+                active.exact_turn_output_tokens = Some(delta);
+            }
         } else if let Some(output) = sample.output_tokens {
             active.exact_turn_output_tokens = Some(output);
         }
@@ -510,6 +594,140 @@ fn resolve_output_tokens(active: &ActiveTurnState, streaming: bool) -> (Option<u
     (None, false)
 }
 
+fn begin_external_wait(active: &mut ActiveTurnState, timestamp_ms: u64) {
+    if active.external_wait_start_ms.is_none() {
+        active.external_wait_start_ms = Some(timestamp_ms);
+    }
+}
+
+fn end_external_wait(active: &mut ActiveTurnState, timestamp_ms: u64) {
+    let Some(wait_start) = active.external_wait_start_ms.take() else {
+        return;
+    };
+
+    active.accumulated_external_wait_ms = active
+        .accumulated_external_wait_ms
+        .saturating_add(timestamp_ms.saturating_sub(wait_start));
+
+    if let Some(first_output) = active.first_output_at_ms {
+        let post_start = wait_start.max(first_output);
+
+        active.post_ttft_external_wait_ms = active
+            .post_ttft_external_wait_ms
+            .saturating_add(timestamp_ms.saturating_sub(post_start));
+    }
+}
+
+fn compute_wait_totals(active: &ActiveTurnState, now_ms: u64) -> (u64, u64) {
+    let (live_total_wait, live_post_ttft_wait) = match active.external_wait_start_ms {
+        Some(wait_start) => {
+            let total = now_ms.saturating_sub(wait_start);
+
+            let post = match active.first_output_at_ms {
+                Some(first_output) => now_ms.saturating_sub(wait_start.max(first_output)),
+                None => 0,
+            };
+
+            (total, post)
+        }
+        None => (0, 0),
+    };
+
+    (
+        active
+            .accumulated_external_wait_ms
+            .saturating_add(live_total_wait),
+        active
+            .post_ttft_external_wait_ms
+            .saturating_add(live_post_ttft_wait),
+    )
+}
+
+fn unstreamed_thought_token_count(active: &ActiveTurnState) -> u64 {
+    let reported_thought = active.exact_turn_thought_tokens.or_else(|| {
+        (active.reported_step_thought_tokens > 0).then_some(active.reported_step_thought_tokens)
+    });
+
+    let Some(reported) = reported_thought.filter(|&count| count > 0) else {
+        return 0;
+    };
+
+    if active.streamed_thought_chunks <= 1 {
+        return reported;
+    }
+
+    let streamed_est = active.estimated_thought_tokens.round().max(0.0) as u64;
+
+    reported.saturating_sub(streamed_est)
+}
+
+fn resolve_generation_ms(
+    active: &ActiveTurnState,
+    now_ms: u64,
+    streamed_burst_ms: u64,
+    output_tokens: Option<u64>,
+    estimated: bool,
+) -> u64 {
+    if estimated {
+        return streamed_burst_ms;
+    }
+
+    let Some(exact_tokens) = output_tokens.filter(|&tokens| tokens > 0) else {
+        return streamed_burst_ms;
+    };
+
+    let (total_wait_ms, post_ttft_wait_ms) = compute_wait_totals(active, now_ms);
+
+    let model_active_ms = now_ms
+        .saturating_sub(active.started_at_ms)
+        .saturating_sub(total_wait_ms)
+        .max(streamed_burst_ms);
+
+    let post_ttft_model_active_ms = match active.first_output_at_ms {
+        Some(first_output) => now_ms
+            .saturating_sub(first_output)
+            .saturating_sub(post_ttft_wait_ms)
+            .max(streamed_burst_ms),
+        None => streamed_burst_ms,
+    };
+
+    let unstreamed_thought = unstreamed_thought_token_count(active);
+
+    let has_significant_unstreamed_thought =
+        unstreamed_thought > 0 && unstreamed_thought.saturating_mul(4) >= exact_tokens;
+
+    let exact_far_exceeds_streamed = exact_tokens as f64
+        >= active.estimated_output_tokens.max(1.0) * UNSTREAMED_TOKEN_RATIO_THRESHOLD;
+
+    let post_ttft_basis = if active.had_tool_calls
+        || has_significant_unstreamed_thought
+        || exact_far_exceeds_streamed
+    {
+        post_ttft_model_active_ms
+    } else {
+        streamed_burst_ms
+    };
+
+    let post_ttft_rate_unrealistic = exact_far_exceeds_streamed
+        && active
+            .ttft_ms
+            .is_some_and(|ttft| ttft >= MIN_TTFT_MS_FOR_UNSTREAMED_FALLBACK)
+        && (post_ttft_basis == 0
+            || round_rate(
+                exact_tokens,
+                post_ttft_basis.max(MIN_GENERATION_MS_FOR_RATE),
+            ) > UNSTREAMED_RATE_SANITY_THRESHOLD_TPS);
+
+    if active.first_output_was_tool_call
+        || has_significant_unstreamed_thought
+        || post_ttft_rate_unrealistic
+    {
+        return model_active_ms.max(post_ttft_basis);
+    }
+
+    post_ttft_basis
+}
+
 fn build_snapshot(active: &ActiveTurnState, streaming: bool, now_ms: u64) -> ChatTurnMetrics {
     let live_burst_ms = match active.active_burst_start_ms {
         Some(burst_start) => {
@@ -525,11 +743,14 @@ fn build_snapshot(active: &ActiveTurnState, streaming: bool, now_ms: u64) -> Cha
         None => 0,
     };
 
-    let raw_generation_ms = active
+    let streamed_burst_ms = active
         .accumulated_generation_ms
         .saturating_add(live_burst_ms);
 
     let (output_tokens, estimated) = resolve_output_tokens(active, streaming);
+
+    let raw_generation_ms =
+        resolve_generation_ms(active, now_ms, streamed_burst_ms, output_tokens, estimated);
 
     let mut tokens_per_sec = None;
 
@@ -636,6 +857,7 @@ mod tests {
                 cache_write_tokens: Some(100),
                 output_tokens: Some(50),
                 cumulative_output_tokens: None,
+                thought_tokens: None,
                 api_ttft_ms: Some(420),
             },
             22_500,
@@ -664,6 +886,7 @@ mod tests {
                 cache_write_tokens: Some(100),
                 output_tokens: Some(100),
                 cumulative_output_tokens: None,
+                thought_tokens: None,
                 api_ttft_ms: Some(420),
             },
             23_500,
@@ -795,6 +1018,7 @@ mod tests {
         assert_eq!(codex.cached_read_tokens, Some(1_500));
         assert_eq!(codex.output_tokens, Some(90));
         assert_eq!(codex.cumulative_output_tokens, Some(240));
+        assert_eq!(codex.thought_tokens, Some(90));
 
         let dsh = extract_dsh_assistant_usage_metrics(&json!({
             "stream": [
@@ -832,6 +1056,22 @@ mod tests {
         assert_eq!(acp_additive.total_input_tokens, Some(1_000));
         assert_eq!(acp_additive.cached_read_tokens, Some(800));
         assert_eq!(acp_additive.output_tokens, Some(80));
+        assert_eq!(acp_additive.thought_tokens, Some(30));
+
+        // Antigravity ACP format where outputTokens already includes thoughtTokens.
+        let acp_antigravity = extract_acp_prompt_usage_metrics(&json!({
+            "inputTokens": 13_969,
+            "cachedReadTokens": 11_496,
+            "outputTokens": 309,
+            "thoughtTokens": 276,
+            "totalTokens": 25_774
+        }))
+        .expect("acp antigravity sample");
+
+        assert_eq!(acp_antigravity.total_input_tokens, Some(25_465));
+        assert_eq!(acp_antigravity.cached_read_tokens, Some(11_496));
+        assert_eq!(acp_antigravity.output_tokens, Some(309));
+        assert_eq!(acp_antigravity.thought_tokens, Some(276));
 
         // ACP agent reporting inputTokens inclusive of cachedReadTokens.
         let acp_inclusive = extract_acp_prompt_usage_metrics(&json!({
@@ -845,5 +1085,317 @@ mod tests {
         assert_eq!(acp_inclusive.total_input_tokens, Some(1_000));
         assert_eq!(acp_inclusive.cached_read_tokens, Some(800));
         assert_eq!(acp_inclusive.output_tokens, Some(50));
+        assert_eq!(acp_inclusive.thought_tokens, None);
+    }
+
+    #[test]
+    fn unstreamed_thought_tokens_include_pre_ttft_model_time() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(4, 1_000);
+        // Silent thinking lasts 9.02s before a single dumped thought chunk and short visible reply.
+        let _ = tracker.record_thought_text_chunk("Short thought summary.", 10_020);
+        let _ = tracker.record_model_text_chunk("Concise answer to the follow-up.", 10_300);
+        let _ = tracker.record_model_text_chunk(" Done.", 10_740);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                total_input_tokens: Some(100_000),
+                cached_read_tokens: Some(99_500),
+                output_tokens: Some(1_411),
+                thought_tokens: Some(1_350),
+                ..TurnUsageMetricsSample::default()
+            },
+            10_740,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 10_740)
+        else {
+            panic!("expected settled snapshot");
+        };
+
+        assert_eq!(settled.ttft_ms, Some(9_020));
+        assert_eq!(settled.output_tokens, Some(1_411));
+        assert_eq!(settled.generation_ms, Some(9_740));
+        assert_eq!(settled.tokens_per_sec, Some(144.9));
+        assert!(!settled.tokens_per_sec_estimated);
+    }
+
+    #[test]
+    fn multi_step_tool_turn_counts_inter_step_model_time_and_excludes_tool_wait() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(6, 0);
+
+        // Step 1: silent thinking and tool call generation for 7.47s, then tool runs for 20s.
+        let _ = tracker.record_tool_call_activity(7_470);
+
+        tracker.set_external_wait(false, 27_470);
+
+        // Step 2: model thinks and prepares second tool call for 30s, then tool runs for 20s.
+        let _ = tracker.record_tool_call_activity(57_470);
+
+        tracker.set_external_wait(false, 77_470);
+
+        // Step 3: model works for 62.53s, then streams visible final summary over 3.27s.
+        let _ = tracker.record_model_text_chunk("Finished all updates across ", 140_000);
+        let _ = tracker.record_model_text_chunk("the requested modules.", 143_270);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                total_input_tokens: Some(200_000),
+                cached_read_tokens: Some(194_000),
+                output_tokens: Some(13_825),
+                thought_tokens: Some(10_500),
+                ..TurnUsageMetricsSample::default()
+            },
+            143_270,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 143_270)
+        else {
+            panic!("expected settled multi-step snapshot");
+        };
+
+        // 143,270ms elapsed minus 40,000ms of tool wait = 103,270ms active model time.
+        assert_eq!(settled.ttft_ms, Some(7_470));
+        assert_eq!(settled.generation_ms, Some(103_270));
+        assert_eq!(settled.output_tokens, Some(13_825));
+        assert_eq!(settled.tokens_per_sec, Some(133.9));
+        assert!(!settled.tokens_per_sec_estimated);
+    }
+
+    #[test]
+    fn hidden_thinking_without_thought_tokens_field_avoids_inflated_rate() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(3, 0);
+        let _ = tracker.record_model_text_chunk("Fixed the bug.", 8_500);
+        let _ = tracker.record_model_text_chunk(" All tests pass.", 9_000);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                output_tokens: Some(1_200),
+                thought_tokens: None,
+                ..TurnUsageMetricsSample::default()
+            },
+            9_000,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 9_000)
+        else {
+            panic!("expected settled snapshot");
+        };
+
+        assert_eq!(settled.generation_ms, Some(9_000));
+        assert_eq!(settled.tokens_per_sec, Some(133.3));
+    }
+
+    #[test]
+    fn fast_streaming_model_preserves_high_visible_throughput() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(1, 0);
+
+        // Stream ~600 estimated tokens across 0.75s after a 300ms prefill TTFT.
+        let chunk = "abcd".repeat(60);
+
+        for idx in 0..10u64 {
+            let ts = 300 + idx * 75;
+            let _ = tracker.record_model_text_chunk(&chunk, ts);
+        }
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                output_tokens: Some(600),
+                thought_tokens: Some(0),
+                ..TurnUsageMetricsSample::default()
+            },
+            1_050,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 1_050)
+        else {
+            panic!("expected settled fast streaming snapshot");
+        };
+
+        assert_eq!(settled.generation_ms, Some(750));
+        assert_eq!(settled.tokens_per_sec, Some(800.0));
+    }
+
+    #[test]
+    fn streamed_thinking_excludes_initial_prefill_ttft() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(1, 0);
+
+        let thought_chunk = "abcd".repeat(20);
+
+        for idx in 0..10u64 {
+            let _ = tracker.record_thought_text_chunk(&thought_chunk, 1_500 + idx * 250);
+        }
+
+        let reply_chunk = "abcd".repeat(25);
+
+        let _ = tracker.record_model_text_chunk(&reply_chunk, 4_000);
+        let _ = tracker.record_model_text_chunk(&reply_chunk, 4_500);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                output_tokens: Some(260),
+                thought_tokens: Some(205),
+                ..TurnUsageMetricsSample::default()
+            },
+            4_500,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 4_500)
+        else {
+            panic!("expected settled streamed thinking snapshot");
+        };
+
+        assert_eq!(settled.generation_ms, Some(3_000));
+        assert_eq!(settled.tokens_per_sec, Some(86.7));
+    }
+
+    #[test]
+    fn tool_input_streaming_resumes_generation_timing_before_execution_wait() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        let _ = tracker.begin_turn(1, 0);
+        // Claude starts tool_use block, streams JSON arguments for 5s, executes tool for 10s,
+        // then replies over 1s.
+        let _ = tracker.record_tool_call_activity(1_000);
+
+        let json_chunk = "abcd".repeat(50);
+
+        for idx in 0..10u64 {
+            let _ = tracker.record_tool_input_chunk(&json_chunk, 1_000 + idx * 500);
+        }
+
+        let _ = tracker.record_tool_input_chunk("done", 6_000);
+
+        tracker.set_external_wait(true, 6_000);
+        tracker.set_external_wait(false, 16_000);
+
+        let _ = tracker.record_model_text_chunk("Saved file.", 16_000);
+        let _ = tracker.record_model_text_chunk(" Ready.", 17_000);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Turn,
+                output_tokens: Some(520),
+                ..TurnUsageMetricsSample::default()
+            },
+            17_000,
+        );
+
+        let MetricsUpdate::EmitNow(Some(settled)) =
+            tracker.settle_turn(TurnOutcome::Completed, 17_000)
+        else {
+            panic!("expected settled tool input snapshot");
+        };
+
+        // 17s total minus 10s tool execution wait = 7s active model time.
+        assert_eq!(settled.generation_ms, Some(7_000));
+        assert_eq!(settled.tokens_per_sec, Some(74.3));
+    }
+
+    #[test]
+    fn resumed_session_cumulative_usage_anchors_baseline_without_historical_spike() {
+        let mut tracker = SessionMetricsTracker::new(None);
+
+        // Resumed historical turn (turn 5) receives a pre-output stale cumulative sample.
+        let _ = tracker.begin_turn(5, 1_000);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Step,
+                output_tokens: Some(1_350),
+                cumulative_output_tokens: Some(1_350),
+                ..TurnUsageMetricsSample::default()
+            },
+            1_050,
+        );
+
+        let _ = tracker.record_model_text_chunk("Follow-up reply", 1_500);
+
+        let _ = tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Step,
+                output_tokens: Some(61),
+                cumulative_output_tokens: Some(1_411),
+                ..TurnUsageMetricsSample::default()
+            },
+            2_500,
+        );
+
+        let MetricsUpdate::EmitNow(Some(turn5)) =
+            tracker.settle_turn(TurnOutcome::Completed, 2_500)
+        else {
+            panic!("expected resumed turn 5 metrics");
+        };
+
+        assert_eq!(turn5.output_tokens, Some(61));
+        assert!(!turn5.tokens_per_sec_estimated);
+
+        // Resumed turn receiving only cumulative total (no step output_tokens) anchors baseline
+        // and uses the streaming estimate instead of attributing historical tokens to the turn.
+        let mut unkeyed_tracker = SessionMetricsTracker::new(None);
+
+        let _ = unkeyed_tracker.begin_turn(8, 1_000);
+        let _ = unkeyed_tracker.record_model_text_chunk("Short resumed reply.", 1_500);
+
+        let _ = unkeyed_tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Step,
+                output_tokens: None,
+                cumulative_output_tokens: Some(4_500),
+                ..TurnUsageMetricsSample::default()
+            },
+            2_500,
+        );
+
+        let MetricsUpdate::EmitNow(Some(turn8)) =
+            unkeyed_tracker.settle_turn(TurnOutcome::Completed, 2_500)
+        else {
+            panic!("expected resumed turn 8 metrics");
+        };
+
+        assert_eq!(turn8.output_tokens, Some(5));
+        assert!(turn8.tokens_per_sec_estimated);
+
+        // Next turn subtracts the anchored 4,500 baseline for exact delta.
+        let _ = unkeyed_tracker.begin_turn(9, 5_000);
+        let _ = unkeyed_tracker.record_model_text_chunk("Next reply text.", 5_500);
+
+        let _ = unkeyed_tracker.record_usage_sample(
+            &TurnUsageMetricsSample {
+                scope: TurnUsageMetricsScope::Step,
+                output_tokens: None,
+                cumulative_output_tokens: Some(4_580),
+                ..TurnUsageMetricsSample::default()
+            },
+            6_500,
+        );
+
+        let MetricsUpdate::EmitNow(Some(turn9)) =
+            unkeyed_tracker.settle_turn(TurnOutcome::Completed, 6_500)
+        else {
+            panic!("expected resumed turn 9 metrics");
+        };
+
+        assert_eq!(turn9.output_tokens, Some(80));
+        assert!(!turn9.tokens_per_sec_estimated);
     }
 }

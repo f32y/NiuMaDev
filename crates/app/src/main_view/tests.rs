@@ -12391,6 +12391,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
                     cache_write_tokens: Some(500),
                     output_tokens: Some(120),
                     cumulative_output_tokens: None,
+                    thought_tokens: None,
                     api_ttft_ms: Some(340),
                 }));
 

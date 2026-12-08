@@ -297,6 +297,18 @@ impl ChatCore {
         self.publisher.has_in_progress_tool_calls()
     }
 
+    fn is_metrics_external_wait_active(&self) -> bool {
+        self.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+            || (self.waiting_for_background_work && self.has_awaited_background_work())
+    }
+
+    fn sync_metrics_external_wait(&mut self, now: u64) {
+        let waiting = self.is_metrics_external_wait_active();
+
+        self.metrics_tracker.set_external_wait(waiting, now);
+    }
+
     fn reactive_settle_plan(&self, delay_ms: u64) -> Option<(u64, u64)> {
         if self.closed
             || self.turn_in_flight
@@ -1353,6 +1365,7 @@ impl ActiveChat {
 
             let _ = pending.responder.send(decision);
 
+            core.sync_metrics_external_wait(now_ms());
             core.sync_pending_slots();
             core.publisher.flush();
 
@@ -1394,6 +1407,7 @@ impl ActiveChat {
             core.publisher
                 .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
 
+            core.sync_metrics_external_wait(now_ms());
             core.sync_pending_slots();
             core.publisher.flush();
 
@@ -1451,6 +1465,7 @@ impl ActiveChat {
                 core.publisher
                     .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
 
+                core.sync_metrics_external_wait(now_ms());
                 core.sync_pending_slots();
                 core.publisher.flush();
 
@@ -2874,6 +2889,8 @@ impl ActiveChat {
                 core.waiting_for_background_work = true;
                 core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
+                core.sync_metrics_external_wait(ended_at_ms);
+
                 let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
 
                 core.publisher
@@ -3234,7 +3251,8 @@ impl ActiveChat {
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
 
-                    let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
+                    let metrics_update =
+                        core.metrics_tracker.record_thought_text_chunk(&delta, now);
 
                     apply_metrics_update(
                         &mut core,
@@ -3252,6 +3270,16 @@ impl ActiveChat {
                     flush_immediately |= outcome.flush_immediately;
                     schedule_coalesced_flush |= outcome.schedule_coalesced_flush;
                     checkpoint_needed |= outcome.checkpoint_needed;
+                }
+                ClientEvent::ToolInputDelta { delta } => {
+                    let metrics_update = core.metrics_tracker.record_tool_input_chunk(&delta, now);
+
+                    apply_metrics_update(
+                        &mut core,
+                        metrics_update,
+                        &mut flush_immediately,
+                        &mut schedule_metrics_delay_ms,
+                    );
                 }
                 ClientEvent::ToolCallStarted {
                     tool_call_id,
@@ -3283,6 +3311,8 @@ impl ActiveChat {
                         now,
                     );
 
+                    core.sync_metrics_external_wait(now);
+
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
 
@@ -3296,6 +3326,8 @@ impl ActiveChat {
                         persisted_images,
                         now,
                     );
+
+                    core.sync_metrics_external_wait(now);
 
                     reactive_settle_action =
                         core.note_reactive_model_activity(now, &mut flush_immediately);
@@ -3390,6 +3422,8 @@ impl ActiveChat {
 
                     subagents.upsert(delta, main_turn, now, publisher, &self.db);
 
+                    core.sync_metrics_external_wait(now);
+
                     reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
 
@@ -3454,6 +3488,8 @@ impl ActiveChat {
                 }
                 ClientEvent::BackgroundTaskUpserted(task) => {
                     upsert_background_task(&mut core, task, now);
+
+                    core.sync_metrics_external_wait(now);
 
                     reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
@@ -3534,6 +3570,7 @@ impl ActiveChat {
                     core.pending_urls
                         .retain(|entry| entry.prompt.elicitation_id != elicitation_id);
 
+                    core.sync_metrics_external_wait(now);
                     core.sync_pending_slots();
 
                     if let Some((epoch, delay_ms)) =
@@ -5505,5 +5542,283 @@ mod tests {
         );
 
         daemon_active.close().await;
+    }
+
+    #[tokio::test]
+    async fn active_chat_multi_step_tool_turn_tracks_model_time_without_inflated_tps() {
+        use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
+
+        struct MultiStepMetricsClient {
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+        }
+
+        impl AgentClient for MultiStepMetricsClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: Some("MockAntigravity".to_string()),
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-multi-step"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let events_tx = self.events_tx.clone();
+
+                Box::pin(async move {
+                    // Step 1: silent thinking + tool call generation (~120ms).
+                    sleep(Duration::from_millis(120)).await;
+
+                    let _ = events_tx.send(ClientEvent::ToolCallStarted {
+                        tool_call_id: ToolCallId::from("call-1"),
+                        name: "read_file".to_string(),
+                        title: "Read Cargo.toml".to_string(),
+                        tool_kind: ToolCallKind::Read,
+                        status: ToolCallStatus::InProgress,
+                        locations: Vec::new(),
+                    });
+
+                    // Tool execution wait (~20ms).
+                    sleep(Duration::from_millis(20)).await;
+
+                    let _ = events_tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
+                        tool_call_id: ToolCallId::from("call-1"),
+                        name: None,
+                        title: None,
+                        tool_kind: None,
+                        status: Some(ToolCallStatus::Completed),
+                        locations: Vec::new(),
+                        diffs: Vec::new(),
+                        images: Vec::new(),
+                        output_text: Some("ok".to_string()),
+                        exit_code: Some(0),
+                    }));
+
+                    // Step 2: silent thinking (~160ms), then brief visible reply (~20ms).
+                    sleep(Duration::from_millis(160)).await;
+
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "12".to_string(),
+                    });
+
+                    sleep(Duration::from_millis(20)).await;
+
+                    let _ = events_tx.send(ClientEvent::TurnUsageMetrics(TurnUsageMetricsSample {
+                        scope: TurnUsageMetricsScope::Turn,
+                        call_id: None,
+                        total_input_tokens: Some(25_465),
+                        cached_read_tokens: Some(11_496),
+                        cache_write_tokens: Some(0),
+                        output_tokens: Some(309),
+                        cumulative_output_tokens: None,
+                        thought_tokens: Some(276),
+                        api_ttft_ms: None,
+                    }));
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("tempdir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from("ws-multi-step"),
+            name: "MultiStep".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        db.lock()
+            .upsert_workspace(&workspace, None)
+            .expect("workspace");
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(MultiStepMetricsClient { events_tx });
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-multi-step"),
+            workspace_id: workspace.id.clone(),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-multi-step"),
+            cwd: workspace.root_path.clone(),
+            title: "Multi-step metrics".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        db.lock().upsert_chat(&record).expect("chat");
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+        });
+
+        active
+            .submit_prompt("Read Cargo.toml".to_string(), Vec::new(), Vec::new())
+            .expect("submit");
+
+        for _ in 0..80 {
+            if active.attach(None).0.slots.phase == ChatPhase::Ready
+                && active
+                    .attach(None)
+                    .0
+                    .slots
+                    .turn_metrics
+                    .as_ref()
+                    .is_some_and(|m| !m.streaming)
+            {
+                break;
+            }
+
+            sleep(Duration::from_millis(15)).await;
+        }
+
+        let settled = active
+            .attach(None)
+            .0
+            .slots
+            .turn_metrics
+            .expect("settled turn metrics");
+
+        assert!(!settled.streaming);
+        assert_eq!(settled.output_tokens, Some(309));
+        // Must include both Step 1 (~120ms) and Step 2 (~180ms) model active time (~300ms),
+        // not only the final 20ms text chunk.
+        assert!(
+            settled.generation_ms.unwrap_or(0) >= 200,
+            "expected multi-step active generation_ms >= 200ms, got {:?}",
+            settled.generation_ms
+        );
+
+        active.close().await;
     }
 }

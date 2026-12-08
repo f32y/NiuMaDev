@@ -388,6 +388,7 @@ pub struct TurnUsageMetricsSample {
     pub cache_write_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cumulative_output_tokens: Option<u64>,
+    pub thought_tokens: Option<u64>,
     pub api_ttft_ms: Option<u64>,
 }
 
@@ -470,6 +471,9 @@ pub enum ClientEvent {
     },
     AssistantImage(InlineImageSource),
     ThoughtTextDelta {
+        delta: String,
+    },
+    ToolInputDelta {
         delta: String,
     },
     ToolCallStarted {

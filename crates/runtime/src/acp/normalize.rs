@@ -1073,7 +1073,7 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
 
     let total_tokens = acp_u64(obj.get("totalTokens").or_else(|| obj.get("total_tokens")));
 
-    let mut output_tokens = raw_output;
+    let mut output_tokens = raw_output.or_else(|| thought_tokens.filter(|&val| val > 0));
 
     if let (Some(raw_out), Some(thought), Some(total), Some(raw_in)) =
         (raw_output, thought_tokens, total_tokens, raw_input)
@@ -1126,6 +1126,7 @@ pub fn extract_acp_prompt_usage_metrics(usage: &Value) -> Option<TurnUsageMetric
         cache_write_tokens: cached_write,
         output_tokens,
         cumulative_output_tokens: None,
+        thought_tokens,
         api_ttft_ms: None,
     })
 }

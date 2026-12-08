@@ -2073,6 +2073,16 @@ fn handle_stream_event(
                             });
                         }
                     }
+                    Some("input_json_delta") => {
+                        if let Some(partial_json) =
+                            delta.get("partial_json").and_then(Value::as_str)
+                            && !partial_json.is_empty()
+                        {
+                            let _ = events_tx.send(ClientEvent::ToolInputDelta {
+                                delta: partial_json.to_string(),
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3427,6 +3437,36 @@ mod error_dedup_tests {
                 );
             }
             _ => panic!("expected PermissionRequested"),
+        }
+    }
+
+    #[test]
+    fn stream_input_json_delta_emits_tool_input_delta_event() {
+        let core = test_core("claude-input-json-delta");
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_stream_event(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": "{\"path\":\"Cargo.toml\"}"
+                    }
+                }
+            }),
+        );
+
+        match events_rx.try_recv().expect("tool input delta") {
+            ClientEvent::ToolInputDelta { delta } => {
+                assert_eq!(delta, "{\"path\":\"Cargo.toml\"}");
+            }
+            _ => panic!("expected ToolInputDelta"),
         }
     }
 }
