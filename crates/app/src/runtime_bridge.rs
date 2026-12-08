@@ -2825,7 +2825,9 @@ impl RuntimeBridge {
                 match result {
                     Ok((record, outcome)) => {
                         if outcome.already_existed {
-                            batch.reopened_chat_ids.push(outcome.chat_id);
+                            if outcome.restored_from_lifecycle.is_some() {
+                                batch.reopened_chat_ids.push(outcome.chat_id);
+                            }
                         } else {
                             batch.imported_chat_ids.push(outcome.chat_id);
                         }

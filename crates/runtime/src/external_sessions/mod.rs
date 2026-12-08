@@ -445,12 +445,13 @@ mod tests {
         assert_eq!(preview.messages.len(), 2);
         assert_eq!(preview.messages[0].text, "Inspect main.rs");
 
-        // Import Claude session lazily into SQLite and verify hydrated items.
+        // Import Claude session lazily into SQLite history (Closed) and verify hydrated items.
         let (record, outcome) =
             import_external_chat_into_db(&db, &blobs, &workspace, &p_claude, claude_cand)
                 .expect("import claude");
 
         assert!(!outcome.already_existed);
+        assert_eq!(record.lifecycle, ChatLifecycle::Closed);
         assert_eq!(outcome.imported_item_count, 4);
 
         let stored_page = db.get_transcript_tail(&record.chat_id, 50).unwrap();
@@ -477,6 +478,8 @@ mod tests {
         // Import Antigravity and verify Thought + ToolCall reconstruction.
         let (ag_rec, _) =
             import_external_chat_into_db(&db, &blobs, &workspace, &p_ag, ag_cand).expect("ag");
+
+        assert_eq!(ag_rec.lifecycle, ChatLifecycle::Closed);
 
         let ag_page = db.get_transcript_tail(&ag_rec.chat_id, 50).unwrap();
 
@@ -553,12 +556,13 @@ mod tests {
         assert!(!deleted_cand.already_imported);
         assert_eq!(deleted_cand.existing_lifecycle, None);
 
-        // Re-importing clears the tombstone cleanly.
-        let (_, reimported) =
+        // Re-importing clears the tombstone cleanly without opening the session.
+        let (reimported_rec, reimported) =
             import_external_chat_into_db(&db, &blobs, &workspace, &p_claude, deleted_cand)
                 .expect("reimport");
 
         assert!(!reimported.already_existed);
+        assert_eq!(reimported_rec.lifecycle, ChatLifecycle::Closed);
         assert!(
             !db.is_chat_deleted(p_claude.kind(), &deleted_cand.external_chat_id)
                 .unwrap()
@@ -615,11 +619,24 @@ mod tests {
                 .unwrap();
 
         assert!(!out1.already_existed);
+        assert_eq!(first.lifecycle, ChatLifecycle::Closed);
 
+        // Re-importing an already-closed chat deduplicates and keeps it closed.
+        let (closed_again, out_closed) =
+            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
+                .unwrap();
+
+        assert!(out_closed.already_existed);
+        assert_eq!(out_closed.restored_from_lifecycle, None);
+        assert_eq!(closed_again.chat_id, first.chat_id);
+        assert_eq!(closed_again.lifecycle, ChatLifecycle::Closed);
+
+        // Re-importing an archived chat restores it into history (Closed) without auto-opening.
         db.update_chat(
             &first.chat_id,
             &ChatRecordPatch {
                 lifecycle: Some(ChatLifecycle::Archived),
+                archived_at_ms: Some(Some(now_ms())),
                 ..Default::default()
             },
         )
@@ -632,7 +649,27 @@ mod tests {
         assert!(out2.already_existed);
         assert_eq!(out2.restored_from_lifecycle, Some(ChatLifecycle::Archived));
         assert_eq!(second.chat_id, first.chat_id);
-        assert_eq!(second.lifecycle, ChatLifecycle::Open);
+        assert_eq!(second.lifecycle, ChatLifecycle::Closed);
+        assert_eq!(second.archived_at_ms, None);
+
+        // Re-importing an already-open chat preserves its Open lifecycle.
+        db.update_chat(
+            &first.chat_id,
+            &ChatRecordPatch {
+                lifecycle: Some(ChatLifecycle::Open),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (third, out3) =
+            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &candidates[0])
+                .unwrap();
+
+        assert!(out3.already_existed);
+        assert_eq!(out3.restored_from_lifecycle, None);
+        assert_eq!(third.chat_id, first.chat_id);
+        assert_eq!(third.lifecycle, ChatLifecycle::Open);
     }
 
     #[test]

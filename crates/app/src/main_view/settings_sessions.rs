@@ -606,15 +606,23 @@ impl ExternalSessionsSettingsPanel {
                         Ok((record, outcome)) => {
                             let chat_id = outcome.chat_id.clone();
 
-                            this.store.update(cx, |store, cx| {
-                                store.integrate_imported_chats(
-                                    vec![record],
-                                    should_open_after.then_some(&chat_id),
-                                    cx,
-                                );
-                            });
+                            if should_open_after {
+                                this.store.update(cx, |store, cx| {
+                                    if record.lifecycle == ChatLifecycle::Open {
+                                        store.integrate_imported_chats(vec![record], None, cx);
+                                    }
 
-                            let toast_text = if outcome.already_existed {
+                                    let _ = store.reopen_chat_from_history(&chat_id, cx);
+                                });
+                            } else if record.lifecycle == ChatLifecycle::Open {
+                                this.store.update(cx, |store, cx| {
+                                    store.integrate_imported_chats(vec![record], None, cx);
+                                });
+                            }
+
+                            let toast_text = if outcome.already_existed
+                                && (should_open_after || outcome.restored_from_lifecycle.is_some())
+                            {
                                 tr!(cx, "external_sessions.toast_reopened", title = title_label)
                             } else {
                                 tr!(cx, "external_sessions.toast_imported", title = title_label)
@@ -668,11 +676,7 @@ impl ExternalSessionsSettingsPanel {
         } else {
             self.filtered_candidates()
                 .into_iter()
-                .filter(|c| {
-                    c.cwd_matches_workspace
-                        && !c.was_deleted
-                        && c.existing_lifecycle != Some(ChatLifecycle::Open)
-                })
+                .filter(|c| c.cwd_matches_workspace && !c.was_deleted && !c.already_imported)
                 .collect()
         };
 
@@ -712,9 +716,14 @@ impl ExternalSessionsSettingsPanel {
                     this.checked_keys
                         .retain(|(_, external_id)| failed_ids.contains(external_id));
 
-                    if !records.is_empty() {
+                    let open_records: Vec<_> = records
+                        .into_iter()
+                        .filter(|record| record.lifecycle == ChatLifecycle::Open)
+                        .collect();
+
+                    if !open_records.is_empty() {
                         this.store.update(cx, |store, cx| {
-                            store.integrate_imported_chats(records, None, cx);
+                            store.integrate_imported_chats(open_records, None, cx);
                         });
                     }
 
@@ -1128,7 +1137,7 @@ impl ExternalSessionsSettingsPanel {
             .filter(|c| {
                 c.cwd_matches_workspace
                     && !c.was_deleted
-                    && c.existing_lifecycle != Some(ChatLifecycle::Open)
+                    && !c.already_imported
                     && !self.matching_providers(c, cx).is_empty()
             })
             .count();

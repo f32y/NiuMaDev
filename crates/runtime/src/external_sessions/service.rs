@@ -641,8 +641,11 @@ pub fn hydrate_external_chat_file(
     }
 }
 
-/// Performs lazy SQLite-only import (or re-open/restore of an existing chat) without spawning
-/// any agent subprocess.
+/// Performs lazy SQLite-only import into history (`ChatLifecycle::Closed`) without spawning any
+/// agent subprocess or automatically opening a tab.
+///
+/// Re-importing an existing conversation keeps `Open`/`Closed` lifecycles intact and unarchives
+/// `Archived` records back to `Closed`.
 pub fn import_external_chat_into_db(
     db: &SqliteDatabase,
     blobs: &BlobStore,
@@ -705,8 +708,17 @@ pub fn import_external_chat_into_db(
             }
         }
 
-        existing.lifecycle = ChatLifecycle::Open;
-        existing.hibernated = false;
+        let next_lifecycle = match prev_lifecycle {
+            ChatLifecycle::Open => ChatLifecycle::Open,
+            ChatLifecycle::Closed | ChatLifecycle::Archived => ChatLifecycle::Closed,
+        };
+
+        existing.lifecycle = next_lifecycle;
+
+        if next_lifecycle != ChatLifecycle::Open {
+            existing.hibernated = false;
+        }
+
         existing.archived_at_ms = None;
 
         if existing.provider_id.is_none() {
@@ -719,8 +731,8 @@ pub fn import_external_chat_into_db(
             &existing.chat_id,
             &ChatRecordPatch {
                 provider_id: Some(existing.provider_id.clone()),
-                lifecycle: Some(ChatLifecycle::Open),
-                hibernated: Some(false),
+                lifecycle: Some(next_lifecycle),
+                hibernated: (next_lifecycle != ChatLifecycle::Open).then_some(false),
                 archived_at_ms: Some(None),
                 backend_meta: Some(existing.backend_meta.clone()),
                 updated_at_ms: Some(existing.updated_at_ms),
@@ -731,7 +743,7 @@ pub fn import_external_chat_into_db(
         let outcome = ExternalChatImportOutcome {
             chat_id: existing.chat_id.clone(),
             already_existed: true,
-            restored_from_lifecycle: (prev_lifecycle != ChatLifecycle::Open)
+            restored_from_lifecycle: (prev_lifecycle == ChatLifecycle::Archived)
                 .then_some(prev_lifecycle),
             imported_item_count,
         };
@@ -822,7 +834,7 @@ pub fn import_external_chat_into_db(
         external_chat_id: candidate.external_chat_id.clone(),
         cwd: workspace.root_path.clone(),
         title,
-        lifecycle: ChatLifecycle::Open,
+        lifecycle: ChatLifecycle::Closed,
         hibernated: false,
         chat_kind: ChatKind::Main,
         parent_chat_id: None,

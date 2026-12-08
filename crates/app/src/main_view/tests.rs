@@ -16978,7 +16978,7 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     let default_provider =
         store.read_with(visual_cx, |s, _| s.default_provider().map(|p| p.id.clone()));
 
-    let _blank_chat = store
+    let blank_chat = store
         .update(visual_cx, |s, cx| {
             s.create_chat(Some(ws.id.clone()), default_provider, None, cx)
         })
@@ -17098,12 +17098,20 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     for _ in 0..80 {
         visual_cx.run_until_parked();
 
-        imported_claude_id = store.read_with(visual_cx, |s, _| {
-            s.chats()
-                .iter()
-                .find(|c| c.title.contains("Inspect the build script"))
-                .map(|c| c.chat_id.clone())
-        });
+        imported_claude_id = bridge
+            .list_workspace_history_chats(&ws.id)
+            .expect("list workspace history")
+            .into_iter()
+            .find(|c| c.title.contains("Inspect the build script"))
+            .map(|c| {
+                assert_eq!(
+                    c.lifecycle,
+                    ChatLifecycle::Closed,
+                    "newly imported external session must be saved as Closed"
+                );
+
+                c.chat_id
+            });
 
         if imported_claude_id.is_some() {
             break;
@@ -17115,19 +17123,21 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
             .await;
     }
 
-    let claude_chat_id = imported_claude_id.expect("claude-ext-1 must be imported into AppStore");
+    let claude_chat_id =
+        imported_claude_id.expect("claude-ext-1 must be imported into SQLite history");
 
-    let claude_phase = store.read_with(visual_cx, |s, _| {
-        s.chats()
-            .iter()
-            .find(|c| c.chat_id == claude_chat_id)
-            .map(|c| c.phase)
-    });
-
-    assert_eq!(
-        claude_phase,
-        Some(ChatPhase::Idle),
-        "lazy import must populate SQLite without starting a live subprocess"
+    assert!(
+        store.read_with(visual_cx, |s, _| {
+            !s.chats().iter().any(|c| c.chat_id == claude_chat_id)
+                && s.active_chat_id() == Some(&blank_chat.chat_id)
+        }),
+        "single import must not automatically open the imported session"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("settings-external-sessions-panel")
+            .is_some(),
+        "Settings External Sessions panel must remain open after importing"
     );
 
     // 4. Batch import remaining Codex session via Import All button.
@@ -17167,14 +17177,26 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     for _ in 0..80 {
         visual_cx.run_until_parked();
 
-        imported_codex_id = store.read_with(visual_cx, |s, _| {
-            s.chats()
-                .iter()
-                .find(|c| c.title.contains("Summarize codex history"))
-                .map(|c| c.chat_id.clone())
-        });
+        imported_codex_id = bridge
+            .list_workspace_history_chats(&ws.id)
+            .expect("list workspace history")
+            .into_iter()
+            .find(|c| c.title.contains("Summarize codex history"))
+            .map(|c| {
+                assert_eq!(
+                    c.lifecycle,
+                    ChatLifecycle::Closed,
+                    "batch-imported external session must be saved as Closed"
+                );
 
-        if imported_codex_id.is_some() {
+                c.chat_id
+            });
+
+        if imported_codex_id.is_some()
+            && visual_cx
+                .debug_bounds("external-sessions-import-all-btn")
+                .is_none()
+        {
             break;
         }
 
@@ -17185,6 +17207,21 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     }
 
     let codex_chat_id = imported_codex_id.expect("codex-ext-1 must be batch-imported");
+
+    assert!(
+        visual_cx
+            .debug_bounds("external-sessions-import-all-btn")
+            .is_none(),
+        "Import All button must hide once all workspace sessions are imported"
+    );
+    assert!(
+        store.read_with(visual_cx, |s, _| {
+            !s.chats().iter().any(|c| c.chat_id == claude_chat_id)
+                && !s.chats().iter().any(|c| c.chat_id == codex_chat_id)
+                && s.active_chat_id() == Some(&blank_chat.chat_id)
+        }),
+        "batch import must not automatically open imported sessions"
+    );
 
     // 5. Delete imported Codex chat -> tombstone excludes it from Import All until Clear Deleted is clicked.
     store
@@ -17259,14 +17296,29 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
         "clearing deleted tombstones must hide Clear Deleted and re-enable Import All for codex-ext-1"
     );
 
-    // 6. Close settings, activate imported Claude chat, and verify hydrated transcript renders.
+    // 6. Close settings, manually reopen imported Claude chat from history, and verify hydrated transcript renders.
     view.update(visual_cx, |v, cx| {
         v.overlays().update(cx, |o, cx| o.dismiss_dialogs(cx));
     });
 
-    store.update(visual_cx, |s, cx| {
-        s.select_chat(&claude_chat_id, cx);
+    store
+        .update(visual_cx, |s, cx| {
+            s.reopen_chat_from_history(&claude_chat_id, cx)
+        })
+        .expect("reopen imported claude chat from history");
+
+    let claude_phase = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == claude_chat_id)
+            .map(|c| c.phase)
     });
+
+    assert_eq!(
+        claude_phase,
+        Some(ChatPhase::Idle),
+        "reopening an imported session must stay idle without starting a live subprocess"
+    );
 
     visual_cx.run_until_parked();
 

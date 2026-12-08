@@ -32,7 +32,9 @@ use nmt_protocol::terminal::{
 use nmt_protocol::theme::{
     CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
-use nmt_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig};
+use nmt_protocol::workspace::{
+    ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
+};
 use nmt_runtime::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
@@ -2342,24 +2344,28 @@ impl AppStore {
         }
     }
 
-    /// Integrates newly imported or reopened external chat records into the open shell list.
+    /// Integrates open external chat records into the shell list and optionally activates one.
     pub fn integrate_imported_chats(
         &mut self,
         records: Vec<ChatRecord>,
         activate_chat_id: Option<&ChatId>,
         cx: &mut Context<Self>,
     ) {
-        if records.is_empty() && activate_chat_id.is_none() {
+        let open_records: Vec<ChatRecord> = records
+            .into_iter()
+            .filter(|record| record.lifecycle == ChatLifecycle::Open)
+            .collect();
+
+        if open_records.is_empty() && activate_chat_id.is_none() {
             return;
         }
 
         let mut affected_workspaces = HashSet::new();
 
-        for record in records {
+        for record in open_records {
             let summary = ChatSummary::from(record);
 
             affected_workspaces.insert(summary.workspace_id.clone());
-            self.collapsed_workspaces.remove(&summary.workspace_id);
             self.external_sync_statuses.remove(&summary.chat_id);
 
             if let Some(existing) = self
@@ -2370,10 +2376,11 @@ impl AppStore {
                 existing.title = summary.title;
                 existing.provider_id = summary.provider_id;
                 existing.provider_kind = summary.provider_kind;
-                existing.hibernated = false;
+                existing.hibernated = summary.hibernated;
                 existing.has_external_update = false;
                 existing.updated_at_ms = summary.updated_at_ms;
             } else {
+                self.collapsed_workspaces.remove(&summary.workspace_id);
                 self.chats.insert(0, summary);
             }
         }
