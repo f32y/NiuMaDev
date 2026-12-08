@@ -10,11 +10,12 @@ use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
 };
 use nmt_protocol::chat::{
-    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BlobRef, ChatConfigOption, ChatPatch,
-    ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
-    NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
-    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary,
+    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BlobRef,
+    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline,
+    FileReference, NoticeItem, NoticeLevel, PermissionOptionKind, PermissionPrompt,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason, QueuedPromptItem,
+    RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentStatus, SubagentSummary,
     ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
     TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
     derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output, has_active_plan,
@@ -73,6 +74,9 @@ pub struct RewindRuntimeOutcome {
     pub deletions: Option<u64>,
 }
 
+const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
+const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
+
 struct PendingPermission {
     prompt: PermissionPrompt,
     responder: oneshot::Sender<PermissionDecision>,
@@ -107,6 +111,9 @@ struct ChatCore {
     pending_steer: Option<QueuedPromptItem>,
     turn_counter: u32,
     active_turn_started_at_ms: Option<u64>,
+    turn_in_flight: bool,
+    waiting_for_background_work: bool,
+    reactive_activity_epoch: u64,
     active_assistant: Option<ActiveStreamSlot>,
     active_thought: Option<ActiveStreamSlot>,
     tool_indices: HashMap<ToolCallId, usize>,
@@ -283,6 +290,168 @@ impl ChatCore {
 
         self.sync_pending_slots();
     }
+
+    fn has_pending_interactions(&self) -> bool {
+        !self.pending_permissions.is_empty()
+            || !self.pending_questions.is_empty()
+            || !self.pending_urls.is_empty()
+    }
+
+    fn has_awaited_background_work(&self) -> bool {
+        let has_active_bg = self
+            .background_tasks
+            .values()
+            .any(BackgroundTask::is_active_awaited);
+
+        let has_active_subagent = self.subagents.values().any(|sub| {
+            matches!(
+                sub.status,
+                SubagentStatus::Pending | SubagentStatus::Running
+            )
+        });
+
+        has_active_bg || has_active_subagent
+    }
+
+    fn has_in_progress_tool_calls(&self) -> bool {
+        self.tool_indices.values().any(|&index| {
+            matches!(
+                self.publisher.items().get(index),
+                Some(TranscriptItem::ToolCall(tc))
+                    if matches!(tc.status, ToolCallStatus::Pending | ToolCallStatus::InProgress)
+            )
+        })
+    }
+
+    fn reactive_settle_plan(&self, delay_ms: u64) -> Option<(u64, u64)> {
+        if self.closed
+            || self.turn_in_flight
+            || !self.waiting_for_background_work
+            || self.has_awaited_background_work()
+            || self.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            return None;
+        }
+
+        Some((self.reactive_activity_epoch, delay_ms))
+    }
+
+    fn note_reactive_model_activity(
+        &mut self,
+        now: u64,
+        flush_immediately: &mut bool,
+    ) -> ReactiveSettleAction {
+        if self.turn_in_flight {
+            return ReactiveSettleAction::None;
+        }
+
+        if !self.waiting_for_background_work {
+            if self.provider_kind != ProviderKind::Antigravity
+                || self.publisher.slots().phase != ChatPhase::Ready
+            {
+                return ReactiveSettleAction::None;
+            }
+
+            self.waiting_for_background_work = true;
+            self.active_turn_started_at_ms = Some(now);
+
+            self.publisher
+                .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(Some(now)));
+
+            self.publisher
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+            *flush_immediately = true;
+        }
+
+        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
+
+        if self.has_awaited_background_work()
+            || self.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            ReactiveSettleAction::Cancel
+        } else {
+            ReactiveSettleAction::Schedule {
+                epoch: self.reactive_activity_epoch,
+                delay_ms: REACTIVE_STREAM_IDLE_SETTLE_MS,
+            }
+        }
+    }
+
+    fn note_background_work_updated(&mut self) -> ReactiveSettleAction {
+        if self.turn_in_flight || !self.waiting_for_background_work {
+            return ReactiveSettleAction::None;
+        }
+
+        self.reactive_activity_epoch = self.reactive_activity_epoch.saturating_add(1);
+
+        if self.has_awaited_background_work()
+            || self.has_in_progress_tool_calls()
+            || self.has_pending_interactions()
+        {
+            ReactiveSettleAction::Cancel
+        } else {
+            ReactiveSettleAction::Schedule {
+                epoch: self.reactive_activity_epoch,
+                delay_ms: REACTIVE_AFTER_TASK_SETTLE_MS,
+            }
+        }
+    }
+
+    fn settle_active_background_work(
+        &mut self,
+        bg_status: BackgroundTaskStatus,
+        subagent_status: SubagentStatus,
+        now: u64,
+    ) {
+        let active_bg_ids: Vec<BackgroundTaskId> = self
+            .background_tasks
+            .iter()
+            .filter(|(_, task)| task.is_active_awaited())
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for task_id in active_bg_ids {
+            if let Some(mut task) = self.background_tasks.get(&task_id).cloned() {
+                task.status = bg_status;
+                task.settled_at_ms = Some(now);
+                task.duration_ms = Some(now.saturating_sub(task.started_at_ms));
+                task.can_stop = Some(false);
+
+                upsert_background_task(self, task, now);
+            }
+        }
+
+        let active_sub_ids: Vec<SubagentId> = self
+            .subagents
+            .iter()
+            .filter(|(_, sub)| {
+                matches!(
+                    sub.status,
+                    SubagentStatus::Pending | SubagentStatus::Running
+                )
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        for sub_id in active_sub_ids {
+            if let Some(mut sub) = self.subagents.get(&sub_id).cloned() {
+                sub.status = subagent_status;
+                sub.settled_at_ms = Some(now);
+                sub.can_stop = Some(false);
+
+                upsert_subagent(self, sub, now);
+            }
+        }
+    }
+}
+
+enum ReactiveSettleAction {
+    None,
+    Cancel,
+    Schedule { epoch: u64, delay_ms: u64 },
 }
 
 pub struct ActiveChatInit {
@@ -311,6 +480,7 @@ pub struct ActiveChat {
     blobs: Arc<BlobStore>,
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
+    reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ActiveChat {
@@ -425,6 +595,9 @@ impl ActiveChat {
             pending_steer: None,
             turn_counter,
             active_turn_started_at_ms: None,
+            turn_in_flight: false,
+            waiting_for_background_work: false,
+            reactive_activity_epoch: 0,
             active_assistant: None,
             active_thought: None,
             tool_indices,
@@ -453,6 +626,7 @@ impl ActiveChat {
             blobs,
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
+            reactive_settle_task: Mutex::new(None),
         });
 
         if let Some(rx) = events_rx {
@@ -704,7 +878,9 @@ impl ActiveChat {
     }
 
     pub async fn cancel_turn(&self) -> Result<(), RuntimeError> {
-        let (client, external_chat_id) = {
+        self.cancel_reactive_settle();
+
+        let (client, external_chat_id, settled_background_wait) = {
             let mut core = self.core.lock();
 
             let Some(client) = core.client.clone() else {
@@ -719,121 +895,204 @@ impl ActiveChat {
 
             core.cancel_all_pending_interactions();
 
-            core.publisher
-                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+            if core.waiting_for_background_work && !core.turn_in_flight {
+                let ended_at_ms = now_ms();
+                let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
+                let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+                let turn = core.turn_counter;
 
-            core.publisher.flush();
+                core.waiting_for_background_work = false;
+                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
-            (client, core.external_chat_id.clone())
+                core.finish_streaming_blocks();
+
+                core.settle_active_background_work(
+                    BackgroundTaskStatus::Stopped,
+                    SubagentStatus::Stopped,
+                    ended_at_ms,
+                );
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                core.publisher
+                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        status: TurnOutcome::Cancelled,
+                        started_at_ms,
+                        ended_at_ms,
+                        duration_ms,
+                        created_at_ms: ended_at_ms,
+                    })));
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                if let MetricsUpdate::EmitNow(metrics) = core
+                    .metrics_tracker
+                    .settle_turn(TurnOutcome::Cancelled, ended_at_ms)
+                {
+                    core.metrics_emit_scheduled = false;
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                }
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+                core.queue.pause(QueuePauseReason::Cancelled);
+                core.sync_queue_slots();
+                core.publisher.flush();
+
+                (client, core.external_chat_id.clone(), true)
+            } else {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+                core.publisher.flush();
+
+                (client, core.external_chat_id.clone(), false)
+            }
         };
+
+        if settled_background_wait {
+            self.checkpoint_to_storage();
+        }
 
         client.cancel_turn(external_chat_id).await
     }
 
     pub fn respond_permission(
-        &self,
+        self: &Arc<Self>,
         permission_request_id: &str,
         decision: PermissionDecision,
     ) -> Result<(), RuntimeError> {
-        let mut core = self.core.lock();
+        let reschedule = {
+            let mut core = self.core.lock();
 
-        let Some(pos) = core
-            .pending_permissions
-            .iter()
-            .position(|entry| entry.prompt.permission_request_id == permission_request_id)
-        else {
-            return Err(RuntimeError::already_resolved(
-                "Permission request already resolved",
-            ));
+            let Some(pos) = core
+                .pending_permissions
+                .iter()
+                .position(|entry| entry.prompt.permission_request_id == permission_request_id)
+            else {
+                return Err(RuntimeError::already_resolved(
+                    "Permission request already resolved",
+                ));
+            };
+
+            let pending = core.pending_permissions.remove(pos);
+
+            let _ = pending.responder.send(decision);
+
+            core.sync_pending_slots();
+            core.publisher.flush();
+
+            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
         };
 
-        let pending = core.pending_permissions.remove(pos);
-
-        let _ = pending.responder.send(decision);
-
-        core.sync_pending_slots();
-        core.publisher.flush();
+        if let Some((epoch, delay_ms)) = reschedule {
+            self.schedule_reactive_settle(epoch, delay_ms);
+        }
 
         Ok(())
     }
 
     pub fn respond_question(
-        &self,
+        self: &Arc<Self>,
         question_request_id: &str,
         decision: QuestionDecision,
     ) -> Result<(), RuntimeError> {
-        let mut core = self.core.lock();
+        let reschedule = {
+            let mut core = self.core.lock();
 
-        let Some(pos) = core
-            .pending_questions
-            .iter()
-            .position(|entry| entry.prompt.question_request_id == question_request_id)
-        else {
-            return Err(RuntimeError::already_resolved(
-                "Question request already resolved",
-            ));
+            let Some(pos) = core
+                .pending_questions
+                .iter()
+                .position(|entry| entry.prompt.question_request_id == question_request_id)
+            else {
+                return Err(RuntimeError::already_resolved(
+                    "Question request already resolved",
+                ));
+            };
+
+            let pending = core.pending_questions.remove(pos);
+            let receipt = build_question_receipt(&pending.prompt, &decision, core.turn_counter);
+
+            let _ = pending.responder.send(decision);
+
+            core.publisher
+                .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+
+            core.sync_pending_slots();
+            core.publisher.flush();
+
+            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
         };
 
-        let pending = core.pending_questions.remove(pos);
-        let receipt = build_question_receipt(&pending.prompt, &decision, core.turn_counter);
-
-        let _ = pending.responder.send(decision);
-
-        core.publisher
-            .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
-
-        core.sync_pending_slots();
-        core.publisher.flush();
+        if let Some((epoch, delay_ms)) = reschedule {
+            self.schedule_reactive_settle(epoch, delay_ms);
+        }
 
         Ok(())
     }
 
     pub fn respond_url(
-        &self,
+        self: &Arc<Self>,
         elicitation_request_id: &str,
         decision: UrlDecision,
     ) -> Result<(), RuntimeError> {
-        let mut core = self.core.lock();
+        let reschedule =
+            {
+                let mut core = self.core.lock();
 
-        let Some(pos) = core
-            .pending_urls
-            .iter()
-            .position(|entry| entry.prompt.elicitation_request_id == elicitation_request_id)
-        else {
-            return Err(RuntimeError::already_resolved(
-                "URL request already resolved",
-            ));
-        };
+                let Some(pos) = core.pending_urls.iter().position(|entry| {
+                    entry.prompt.elicitation_request_id == elicitation_request_id
+                }) else {
+                    return Err(RuntimeError::already_resolved(
+                        "URL request already resolved",
+                    ));
+                };
 
-        let pending = core.pending_urls.remove(pos);
+                let pending = core.pending_urls.remove(pos);
 
-        let outcome = match decision {
-            UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,
-            UrlDecision::Declined => QuestionAnswerOutcome::Declined,
-            UrlDecision::Cancelled => QuestionAnswerOutcome::Cancelled,
-        };
+                let outcome = match decision {
+                    UrlDecision::Accepted => QuestionAnswerOutcome::Accepted,
+                    UrlDecision::Declined => QuestionAnswerOutcome::Declined,
+                    UrlDecision::Cancelled => QuestionAnswerOutcome::Cancelled,
+                };
 
-        let receipt = QuestionAnswerItem {
-            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-            turn: core.turn_counter,
-            request_kind: QuestionAnswerRequestKind::Url,
-            title: Some(pending.prompt.message.clone()),
-            entries: Vec::new(),
-            outcome,
-            url: Some(pending.prompt.url.clone()),
-            display_host: Some(pending.prompt.display_host.clone()),
-            elicitation_id: Some(pending.prompt.elicitation_id.clone()),
-            completed_at_ms: Some(now_ms()),
-            created_at_ms: now_ms(),
-        };
+                let receipt = QuestionAnswerItem {
+                    id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                    turn: core.turn_counter,
+                    request_kind: QuestionAnswerRequestKind::Url,
+                    title: Some(pending.prompt.message.clone()),
+                    entries: Vec::new(),
+                    outcome,
+                    url: Some(pending.prompt.url.clone()),
+                    display_host: Some(pending.prompt.display_host.clone()),
+                    elicitation_id: Some(pending.prompt.elicitation_id.clone()),
+                    completed_at_ms: Some(now_ms()),
+                    created_at_ms: now_ms(),
+                };
 
-        let _ = pending.responder.send(decision);
+                let _ = pending.responder.send(decision);
 
-        core.publisher
-            .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
+                core.publisher
+                    .push_item(TranscriptItem::QuestionAnswer(Box::new(receipt)));
 
-        core.sync_pending_slots();
-        core.publisher.flush();
+                core.sync_pending_slots();
+                core.publisher.flush();
+
+                core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+            };
+
+        if let Some((epoch, delay_ms)) = reschedule {
+            self.schedule_reactive_settle(epoch, delay_ms);
+        }
 
         Ok(())
     }
@@ -1659,19 +1918,31 @@ impl ActiveChat {
                         return Ok(());
                     };
 
-                    core.pending_steer = Some(item);
-
                     core.cancel_all_pending_interactions();
 
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+                    if core.waiting_for_background_work && !core.turn_in_flight {
+                        core.waiting_for_background_work = false;
 
-                    core.sync_queue_slots();
-                    core.publisher.flush();
+                        core.reactive_activity_epoch =
+                            core.reactive_activity_epoch.saturating_add(1);
 
-                    SteerPlan::CancelThenRun {
-                        client,
-                        external_chat_id: core.external_chat_id.clone(),
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        SteerPlan::StartNow(item)
+                    } else {
+                        core.pending_steer = Some(item);
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::Phase(ChatPhase::Cancelling));
+
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        SteerPlan::CancelThenRun {
+                            client,
+                            external_chat_id: core.external_chat_id.clone(),
+                        }
                     }
                 }
                 ChatPhase::Cancelling | ChatPhase::Starting | ChatPhase::Replaying => {
@@ -1747,6 +2018,19 @@ impl ActiveChat {
             if matches!(phase, ChatPhase::Prompting | ChatPhase::AwaitingPermission)
                 && core.pending_steer.is_none()
             {
+                if core.waiting_for_background_work && !core.turn_in_flight {
+                    core.waiting_for_background_work = false;
+                    core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+                    core.cancel_all_pending_interactions();
+
+                    drop(core);
+
+                    self.cancel_reactive_settle();
+
+                    return self.start_turn(text, attachments, references);
+                }
+
                 let item = QueuedPromptItem {
                     id: Uuid::new_v4().to_string(),
                     text,
@@ -1862,6 +2146,8 @@ impl ActiveChat {
         mark_closed: bool,
         persist_checkpoint: bool,
     ) {
+        self.cancel_reactive_settle();
+
         if let Some(handle) = self.turn_task.lock().take() {
             handle.abort();
         }
@@ -1875,9 +2161,18 @@ impl ActiveChat {
 
             core.closed = mark_closed;
             core.pending_steer = None;
+            core.turn_in_flight = false;
+            core.waiting_for_background_work = false;
+            core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
 
             core.cancel_all_pending_interactions();
             core.finish_streaming_blocks();
+
+            core.settle_active_background_work(
+                BackgroundTaskStatus::Stopped,
+                SubagentStatus::Stopped,
+                now_ms(),
+            );
 
             if let Some(handoff) = core.handoff_in_flight.take()
                 && core.pending_handoff_text.is_none()
@@ -1923,6 +2218,8 @@ impl ActiveChat {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), RuntimeError> {
+        self.cancel_reactive_settle();
+
         let started_at_ms = now_ms();
 
         let (client, external_chat_id, images, submission_text) = {
@@ -1934,6 +2231,9 @@ impl ActiveChat {
 
             let encoded_images = load_prompt_images(&self.blobs, &attachments);
 
+            core.turn_in_flight = true;
+            core.waiting_for_background_work = false;
+            core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
             core.turn_counter = core.turn_counter.saturating_add(1);
 
             let turn = core.turn_counter;
@@ -2016,118 +2316,61 @@ impl ActiveChat {
         Ok(())
     }
 
-    fn finish_turn(
-        self: &Arc<Self>,
-        result: Result<PromptOutcome, RuntimeError>,
-        started_at_ms: u64,
-    ) {
-        let ended_at_ms = now_ms();
-        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+    fn cancel_reactive_settle(&self) {
+        if let Some(handle) = self.reactive_settle_task.lock().take() {
+            handle.abort();
+        }
+    }
 
-        let (next_queued, clear_persisted_handoff_chat) = {
+    fn schedule_reactive_settle(self: &Arc<Self>, expected_epoch: u64, delay_ms: u64) {
+        self.cancel_reactive_settle();
+
+        let active = Arc::clone(self);
+
+        let handle = tokio::spawn(async move {
+            sleep(Duration::from_millis(delay_ms)).await;
+
+            active.try_settle_reactive_turn(expected_epoch);
+        });
+
+        *self.reactive_settle_task.lock() = Some(handle);
+    }
+
+    fn try_settle_reactive_turn(self: &Arc<Self>, expected_epoch: u64) {
+        let ended_at_ms = now_ms();
+
+        let (settled, next_queued, clear_persisted_handoff_chat) = {
             let mut core = self.core.lock();
 
-            if core.closed {
+            if core.closed
+                || core.turn_in_flight
+                || !core.waiting_for_background_work
+                || core.reactive_activity_epoch != expected_epoch
+                || core.has_awaited_background_work()
+                || core.has_in_progress_tool_calls()
+                || core.has_pending_interactions()
+            {
                 return;
             }
 
-            core.finish_streaming_blocks();
-            core.cancel_all_pending_interactions();
+            core.waiting_for_background_work = false;
 
-            core.active_turn_started_at_ms = None;
+            core.finish_streaming_blocks();
+
+            let started_at_ms = core.active_turn_started_at_ms.take().unwrap_or(ended_at_ms);
+            let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+            let turn = core.turn_counter;
 
             core.publisher
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
-            let turn = core.turn_counter;
-            let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
-
-            let (turn_outcome, next_phase, pause_reason) = match result {
-                Ok(outcome) => {
-                    if let Some(usage) = outcome.usage {
-                        core.publisher
-                            .replace_slot(ViewSlotPatch::Usage(Some(usage)));
-                    }
-
-                    if matches!(outcome.stop_reason, PromptStopReason::Cancelled) || was_cancelling
-                    {
-                        (
-                            TurnOutcome::Cancelled,
-                            ChatPhase::Ready,
-                            Some(QueuePauseReason::Cancelled),
-                        )
-                    } else {
-                        (TurnOutcome::Completed, ChatPhase::Ready, None)
-                    }
-                }
-                Err(error) => {
-                    let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
-
-                    let phase = if is_auth_required {
-                        ChatPhase::AuthRequired
-                    } else {
-                        ChatPhase::Error
-                    };
-
-                    let error_message = error.user_message();
-
-                    core.publisher
-                        .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
-
-                    let duplicate_assistant_index =
-                        core.publisher.items().last().and_then(|last| {
-                            if let TranscriptItem::AssistantMessage(msg) = last
-                                && msg.turn == turn
-                                && msg.images.as_ref().is_none_or(Vec::is_empty)
-                                && is_duplicate_error_text(&msg.text, &error_message)
-                            {
-                                Some(core.publisher.items().len() - 1)
-                            } else {
-                                None
-                            }
-                        });
-
-                    if is_auth_required {
-                        if let Some(index) = duplicate_assistant_index {
-                            core.publisher.truncate_from(index);
-                        }
-                    } else {
-                        let notice = TranscriptItem::Notice(Box::new(NoticeItem {
-                            id: TranscriptItemId::from(Uuid::new_v4().to_string()),
-                            turn,
-                            level: NoticeLevel::Error,
-                            message: error_message,
-                            created_at_ms: ended_at_ms,
-                        }));
-
-                        if let Some(index) = duplicate_assistant_index {
-                            core.publisher.replace_item(index, notice);
-                        } else {
-                            core.publisher.push_item(notice);
-                        }
-                    }
-
-                    (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
-                }
-            };
-
-            let clear_handoff_chat = if turn_outcome == TurnOutcome::Completed {
-                core.handoff_in_flight.take().map(|_| core.chat_id.clone())
-            } else {
-                if let Some(handoff) = core.handoff_in_flight.take()
-                    && core.pending_handoff_text.is_none()
-                {
-                    core.pending_handoff_text = Some(handoff);
-                }
-
-                None
-            };
+            let clear_handoff_chat = core.handoff_in_flight.take().map(|_| core.chat_id.clone());
 
             core.publisher
                 .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                     turn,
-                    status: turn_outcome,
+                    status: TurnOutcome::Completed,
                     started_at_ms,
                     ended_at_ms,
                     duration_ms,
@@ -2136,8 +2379,9 @@ impl ActiveChat {
 
             let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
 
-            if let MetricsUpdate::EmitNow(metrics) =
-                core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
+            if let MetricsUpdate::EmitNow(metrics) = core
+                .metrics_tracker
+                .settle_turn(TurnOutcome::Completed, ended_at_ms)
             {
                 core.metrics_emit_scheduled = false;
 
@@ -2149,41 +2393,244 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
 
             core.publisher
-                .replace_slot(ViewSlotPatch::Phase(next_phase));
+                .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
 
-            let popped = if let Some(steered) = core.pending_steer.take() {
-                if turn_outcome == TurnOutcome::Error {
-                    core.queue.push_front(steered);
-                    core.queue.pause(QueuePauseReason::Error);
+            let popped = core.queue.pop_next();
+
+            core.sync_queue_slots();
+            core.publisher.flush();
+
+            (true, popped, clear_handoff_chat)
+        };
+
+        if !settled {
+            return;
+        }
+
+        self.checkpoint_to_storage();
+
+        if let Some(chat_id) = clear_persisted_handoff_chat {
+            let patch = ChatRecordPatch {
+                pending_handoff_text: Some(None),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = self.db.lock().update_chat(&chat_id, &patch);
+        }
+
+        if let Some(item) = next_queued {
+            let _ = self.start_turn(
+                item.text,
+                item.attachments,
+                item.references.unwrap_or_default(),
+            );
+        }
+    }
+
+    fn finish_turn(
+        self: &Arc<Self>,
+        result: Result<PromptOutcome, RuntimeError>,
+        started_at_ms: u64,
+    ) {
+        let ended_at_ms = now_ms();
+        let duration_ms = ended_at_ms.saturating_sub(started_at_ms);
+
+        let (next_queued, clear_persisted_handoff_chat, held_for_background) = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return;
+            }
+
+            core.turn_in_flight = false;
+
+            core.finish_streaming_blocks();
+            core.cancel_all_pending_interactions();
+
+            let turn = core.turn_counter;
+            let was_cancelling = core.publisher.slots().phase == ChatPhase::Cancelling;
+
+            if let Ok(outcome) = &result
+                && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
+                && !was_cancelling
+                && core.pending_steer.is_none()
+                && core.provider_kind == ProviderKind::Antigravity
+                && core.has_awaited_background_work()
+            {
+                if let Some(usage) = outcome.usage {
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                }
+
+                core.waiting_for_background_work = true;
+                core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Prompting));
+
+                core.publisher.flush();
+
+                (None, None, true)
+            } else {
+                core.waiting_for_background_work = false;
+                core.active_turn_started_at_ms = None;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
+
+                let (turn_outcome, next_phase, pause_reason) = match result {
+                    Ok(outcome) => {
+                        if let Some(usage) = outcome.usage {
+                            core.publisher
+                                .replace_slot(ViewSlotPatch::Usage(Some(usage)));
+                        }
+
+                        if matches!(outcome.stop_reason, PromptStopReason::Cancelled)
+                            || was_cancelling
+                        {
+                            (
+                                TurnOutcome::Cancelled,
+                                ChatPhase::Ready,
+                                Some(QueuePauseReason::Cancelled),
+                            )
+                        } else {
+                            (TurnOutcome::Completed, ChatPhase::Ready, None)
+                        }
+                    }
+                    Err(error) => {
+                        let is_auth_required = error.code() == DomainErrorCode::AuthRequired;
+
+                        let phase = if is_auth_required {
+                            ChatPhase::AuthRequired
+                        } else {
+                            ChatPhase::Error
+                        };
+
+                        let error_message = error.user_message();
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::LastError(Some(error_message.clone())));
+
+                        let duplicate_assistant_index =
+                            core.publisher.items().last().and_then(|last| {
+                                if let TranscriptItem::AssistantMessage(msg) = last
+                                    && msg.turn == turn
+                                    && msg.images.as_ref().is_none_or(Vec::is_empty)
+                                    && is_duplicate_error_text(&msg.text, &error_message)
+                                {
+                                    Some(core.publisher.items().len() - 1)
+                                } else {
+                                    None
+                                }
+                            });
+
+                        if is_auth_required {
+                            if let Some(index) = duplicate_assistant_index {
+                                core.publisher.truncate_from(index);
+                            }
+                        } else {
+                            let notice = TranscriptItem::Notice(Box::new(NoticeItem {
+                                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                                turn,
+                                level: NoticeLevel::Error,
+                                message: error_message,
+                                created_at_ms: ended_at_ms,
+                            }));
+
+                            if let Some(index) = duplicate_assistant_index {
+                                core.publisher.replace_item(index, notice);
+                            } else {
+                                core.publisher.push_item(notice);
+                            }
+                        }
+
+                        (TurnOutcome::Error, phase, Some(QueuePauseReason::Error))
+                    }
+                };
+
+                let clear_handoff_chat = if turn_outcome == TurnOutcome::Completed {
+                    core.handoff_in_flight.take().map(|_| core.chat_id.clone())
+                } else {
+                    if let Some(handoff) = core.handoff_in_flight.take()
+                        && core.pending_handoff_text.is_none()
+                    {
+                        core.pending_handoff_text = Some(handoff);
+                    }
+
+                    None
+                };
+
+                core.publisher
+                    .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                        turn,
+                        status: turn_outcome,
+                        started_at_ms,
+                        ended_at_ms,
+                        duration_ms,
+                        created_at_ms: ended_at_ms,
+                    })));
+
+                let next_model_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
+                if let MetricsUpdate::EmitNow(metrics) =
+                    core.metrics_tracker.settle_turn(turn_outcome, ended_at_ms)
+                {
+                    core.metrics_emit_scheduled = false;
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
+                }
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(next_model_activity));
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Phase(next_phase));
+
+                let popped = if let Some(steered) = core.pending_steer.take() {
+                    if turn_outcome == TurnOutcome::Error {
+                        core.queue.push_front(steered);
+                        core.queue.pause(QueuePauseReason::Error);
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        None
+                    } else {
+                        core.sync_queue_slots();
+                        core.publisher.flush();
+
+                        Some(steered)
+                    }
+                } else if let Some(reason) = pause_reason {
+                    core.queue.pause(reason);
                     core.sync_queue_slots();
                     core.publisher.flush();
 
                     None
                 } else {
+                    let next = core.queue.pop_next();
+
                     core.sync_queue_slots();
                     core.publisher.flush();
 
-                    Some(steered)
-                }
-            } else if let Some(reason) = pause_reason {
-                core.queue.pause(reason);
-                core.sync_queue_slots();
-                core.publisher.flush();
+                    next
+                };
 
-                None
-            } else {
-                let next = core.queue.pop_next();
-
-                core.sync_queue_slots();
-                core.publisher.flush();
-
-                next
-            };
-
-            (popped, clear_handoff_chat)
+                (popped, clear_handoff_chat, false)
+            }
         };
 
         self.checkpoint_to_storage();
+
+        if held_for_background {
+            return;
+        }
 
         if let Some(chat_id) = clear_persisted_handoff_chat {
             let patch = ChatRecordPatch {
@@ -2277,6 +2724,7 @@ impl ActiveChat {
         let mut schedule_coalesced_flush = false;
         let mut schedule_metrics_delay_ms: Option<u64> = None;
         let mut checkpoint_needed = false;
+        let mut reactive_settle_action = ReactiveSettleAction::None;
 
         let persisted_assistant_image = match &event {
             ClientEvent::AssistantImage(source) => {
@@ -2314,6 +2762,9 @@ impl ActiveChat {
 
             match event {
                 ClientEvent::AssistantTextDelta { delta } => {
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
+
                     let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
 
                     apply_metrics_update(
@@ -2356,6 +2807,9 @@ impl ActiveChat {
                 }
                 ClientEvent::AssistantImage(_) => {
                     if let Some(blob) = persisted_assistant_image {
+                        reactive_settle_action =
+                            core.note_reactive_model_activity(now, &mut flush_immediately);
+
                         if let Some(thought) = core.active_thought.take() {
                             core.publisher
                                 .set_streaming(thought.index, &thought.item_id, false);
@@ -2398,6 +2852,9 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::ThoughtTextDelta { delta } => {
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
+
                     let metrics_update = core.metrics_tracker.record_model_text_chunk(&delta, now);
 
                     apply_metrics_update(
@@ -2499,6 +2956,9 @@ impl ActiveChat {
                         core.tool_indices.insert(tool_call_id, index);
                     }
 
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
+
                     schedule_coalesced_flush = true;
                 }
                 ClientEvent::ToolCallUpdated(update) => {
@@ -2514,6 +2974,9 @@ impl ActiveChat {
                     let has_images = !persisted_tool_images.is_empty();
 
                     apply_tool_call_update(&mut core, update, persisted_tool_images, now);
+
+                    reactive_settle_action =
+                        core.note_reactive_model_activity(now, &mut flush_immediately);
 
                     if is_terminal || has_images {
                         flush_immediately = true;
@@ -2599,11 +3062,13 @@ impl ActiveChat {
                 ClientEvent::SubagentUpserted(summary) => {
                     upsert_subagent(&mut core, summary, now);
 
+                    reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
                 }
                 ClientEvent::BackgroundTaskUpserted(task) => {
                     upsert_background_task(&mut core, task, now);
 
+                    reactive_settle_action = core.note_background_work_updated();
                     flush_immediately = true;
                 }
                 ClientEvent::PermissionRequested { prompt, responder } => {
@@ -2630,6 +3095,7 @@ impl ActiveChat {
 
                         core.sync_pending_slots();
 
+                        reactive_settle_action = ReactiveSettleAction::Cancel;
                         flush_immediately = true;
                     }
                 }
@@ -2641,6 +3107,7 @@ impl ActiveChat {
 
                     core.sync_pending_slots();
 
+                    reactive_settle_action = ReactiveSettleAction::Cancel;
                     flush_immediately = true;
                 }
                 ClientEvent::UrlRequested { prompt, responder } => {
@@ -2649,6 +3116,7 @@ impl ActiveChat {
                     core.pending_urls.push(PendingUrl { prompt, responder });
                     core.sync_pending_slots();
 
+                    reactive_settle_action = ReactiveSettleAction::Cancel;
                     flush_immediately = true;
                 }
                 ClientEvent::UrlCompleted { elicitation_id } => {
@@ -2656,6 +3124,12 @@ impl ActiveChat {
                         .retain(|entry| entry.prompt.elicitation_id != elicitation_id);
 
                     core.sync_pending_slots();
+
+                    if let Some((epoch, delay_ms)) =
+                        core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+                    {
+                        reactive_settle_action = ReactiveSettleAction::Schedule { epoch, delay_ms };
+                    }
 
                     flush_immediately = true;
                 }
@@ -2688,8 +3162,20 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::Disconnected { reason } => {
+                    core.turn_in_flight = false;
+                    core.waiting_for_background_work = false;
+                    core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
                     core.cancel_all_pending_interactions();
                     core.finish_streaming_blocks();
+
+                    core.settle_active_background_work(
+                        BackgroundTaskStatus::Stopped,
+                        SubagentStatus::Stopped,
+                        now,
+                    );
+
+                    reactive_settle_action = ReactiveSettleAction::Cancel;
 
                     if let MetricsUpdate::EmitNow(metrics) =
                         core.metrics_tracker.settle_turn(TurnOutcome::Error, now)
@@ -2760,6 +3246,14 @@ impl ActiveChat {
                         active.flush_now();
                     });
                 }
+            }
+        }
+
+        match reactive_settle_action {
+            ReactiveSettleAction::None => {}
+            ReactiveSettleAction::Cancel => self.cancel_reactive_settle(),
+            ReactiveSettleAction::Schedule { epoch, delay_ms } => {
+                self.schedule_reactive_settle(epoch, delay_ms);
             }
         }
 
@@ -3255,8 +3749,8 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{ChatBackendMeta, ViewOp};
-    use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
+    use nmt_protocol::chat::{BackgroundTaskKind, ChatBackendMeta, ViewOp};
+    use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use tempfile::TempDir;
 
     use super::*;
@@ -4211,5 +4705,470 @@ mod tests {
         );
 
         active.close().await;
+    }
+
+    struct BackgroundTurnClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        is_daemon: bool,
+        task_id: String,
+    }
+
+    impl AgentClient for BackgroundTurnClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities::default(),
+                    agent_name: Some("MockAntigravity".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-bg"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::unsupported("not used")) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+            let is_daemon = self.is_daemon;
+            let task_id = self.task_id.clone();
+
+            Box::pin(async move {
+                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+                    task_id: BackgroundTaskId::from(task_id),
+                    group_id: "default".to_string(),
+                    turn: 1,
+                    task_kind: BackgroundTaskKind::Command,
+                    label: "cargo test".to_string(),
+                    command: Some("cargo test".to_string()),
+                    cwd: None,
+                    status: BackgroundTaskStatus::Running,
+                    started_at_ms: now_ms(),
+                    settled_at_ms: None,
+                    duration_ms: None,
+                    exit_code: None,
+                    progress: None,
+                    summary: None,
+                    error: None,
+                    output_preview: None,
+                    output_file: None,
+                    resource_links: None,
+                    parent_tool_call_id: None,
+                    parent_subagent_id: None,
+                    can_stop: Some(false),
+                    has_output: Some(false),
+                    is_daemon: Some(is_daemon),
+                }));
+
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "Waiting for background task to finish...".to_string(),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test]
+    async fn background_task_keeps_phase_prompting_until_reactive_followup_settles() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(BackgroundTurnClient {
+            events_tx: events_tx.clone(),
+            is_daemon: false,
+            task_id: "conv-1/task-42".to_string(),
+        });
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from("ws-bg"),
+            name: "Bg".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        db.lock().upsert_workspace(&workspace, None).expect("ws");
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-bg-hold"),
+            workspace_id: workspace.id.clone(),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-bg"),
+            cwd: workspace.root_path.clone(),
+            title: "Bg Hold".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        db.lock().upsert_chat(&record).expect("chat");
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+        });
+
+        active
+            .submit_prompt("Run tests".to_string(), Vec::new(), Vec::new())
+            .expect("submit prompt");
+
+        // Allow send_prompt to resolve with EndTurn and drain events.
+        sleep(Duration::from_millis(80)).await;
+
+        let (snap_waiting, _) = active.attach(None);
+
+        assert_eq!(
+            snap_waiting.slots.phase,
+            ChatPhase::Prompting,
+            "phase must stay Prompting while a non-daemon background task is running"
+        );
+
+        // Settle the background task and emit a reactive follow-up reply.
+        let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+            task_id: BackgroundTaskId::from("conv-1/task-42"),
+            group_id: "default".to_string(),
+            turn: 1,
+            task_kind: BackgroundTaskKind::Command,
+            label: "cargo test".to_string(),
+            command: Some("cargo test".to_string()),
+            cwd: None,
+            status: BackgroundTaskStatus::Completed,
+            started_at_ms: now_ms(),
+            settled_at_ms: Some(now_ms()),
+            duration_ms: Some(100),
+            exit_code: Some(0),
+            progress: None,
+            summary: None,
+            error: None,
+            output_preview: None,
+            output_file: None,
+            resource_links: None,
+            parent_tool_call_id: None,
+            parent_subagent_id: None,
+            can_stop: Some(false),
+            has_output: Some(false),
+            is_daemon: Some(false),
+        }));
+
+        sleep(Duration::from_millis(30)).await;
+
+        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+            delta: "All tests passed!".to_string(),
+        });
+
+        sleep(Duration::from_millis(50)).await;
+
+        let (snap_streaming, _) = active.attach(None);
+
+        assert_eq!(
+            snap_streaming.slots.phase,
+            ChatPhase::Prompting,
+            "phase must stay Prompting during reactive follow-up streaming"
+        );
+
+        // Wait for the reactive idle settle window to finish cleanly.
+        let mut settled = false;
+
+        for _ in 0..40 {
+            let (snap, _) = active.attach(None);
+
+            if snap.slots.phase == ChatPhase::Ready {
+                settled = true;
+
+                break;
+            }
+
+            sleep(Duration::from_millis(100)).await;
+        }
+
+        assert!(
+            settled,
+            "phase must return to Ready after reactive follow-up finishes"
+        );
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn background_wait_cancel_and_daemon_task_return_to_ready() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from("ws-bg-2"),
+            name: "Bg2".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        db.lock().upsert_workspace(&workspace, None).expect("ws");
+
+        // 1. Clicking Stop while awaiting a background task returns immediately to Ready.
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(BackgroundTurnClient {
+            events_tx,
+            is_daemon: false,
+            task_id: "conv-2/task-stop".to_string(),
+        });
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-bg-cancel"),
+            workspace_id: workspace.id.clone(),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-bg-cancel"),
+            cwd: workspace.root_path.clone(),
+            title: "Bg Cancel".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        db.lock().upsert_chat(&record).expect("chat");
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs: Arc::clone(&blobs),
+            thought_level_memory: None,
+        });
+
+        active
+            .submit_prompt("Run long job".to_string(), Vec::new(), Vec::new())
+            .expect("submit");
+
+        sleep(Duration::from_millis(80)).await;
+
+        assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Prompting);
+
+        active.cancel_turn().await.expect("cancel turn");
+
+        assert_eq!(active.attach(None).0.slots.phase, ChatPhase::Ready);
+
+        active.close().await;
+
+        // Long-lived daemons (IsDaemon: true) must not hold the chat in Prompting after EndTurn.
+        let (daemon_tx, daemon_rx) = mpsc::unbounded_channel();
+
+        let daemon_client: SharedAgentClient = Arc::new(BackgroundTurnClient {
+            events_tx: daemon_tx,
+            is_daemon: true,
+            task_id: "conv-2/task-daemon".to_string(),
+        });
+
+        let daemon_record = ChatRecord {
+            chat_id: ChatId::from("chat-bg-daemon"),
+            workspace_id: workspace.id.clone(),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-bg-daemon"),
+            cwd: workspace.root_path.clone(),
+            title: "Bg Daemon".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        db.lock().upsert_chat(&daemon_record).expect("daemon chat");
+
+        let daemon_active = ActiveChat::open(ActiveChatInit {
+            record: daemon_record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(daemon_client),
+            events_rx: Some(daemon_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+        });
+
+        daemon_active
+            .submit_prompt("Start dev server".to_string(), Vec::new(), Vec::new())
+            .expect("submit daemon");
+
+        sleep(Duration::from_millis(80)).await;
+
+        assert_eq!(
+            daemon_active.attach(None).0.slots.phase,
+            ChatPhase::Ready,
+            "daemon background tasks must not keep the composer locked in Prompting"
+        );
+
+        daemon_active.close().await;
     }
 }

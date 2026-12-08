@@ -1851,6 +1851,7 @@ pub fn normalize_dsh_job_view(raw: &Value) -> Option<BackgroundTask> {
                     .and_then(Value::as_u64)
                     .is_some_and(|total| total > 0),
         ),
+        is_daemon: None,
     })
 }
 

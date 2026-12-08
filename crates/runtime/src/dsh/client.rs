@@ -1804,6 +1804,7 @@ fn handle_session_event(
                     parent_subagent_id: None,
                     can_stop: Some(is_active),
                     has_output: Some(true),
+                    is_daemon: None,
                 };
 
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, schema as acp};
@@ -18,6 +19,9 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
+use crate::acp::background_tasks::{
+    AntigravityBackgroundTaskObserver, normalize_summary_only_acp_background_task,
+};
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, extract_acp_prompt_usage_metrics,
@@ -72,6 +76,8 @@ pub struct AcpClient {
     dialect: AcpDialect,
     mcp_bridge_binary: Option<String>,
     negotiated: Mutex<NegotiatedState>,
+    replaying: Arc<AtomicBool>,
+    background_observer: Arc<Mutex<AntigravityBackgroundTaskObserver>>,
     process: Mutex<Option<ManagedProcess>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     driver_task: Mutex<Option<JoinHandle<()>>>,
@@ -153,6 +159,14 @@ impl AcpClient {
         let notif_tx = events_tx.clone();
         let client_events_tx = events_tx.clone();
         let close_tx = events_tx;
+
+        let replaying = Arc::new(AtomicBool::new(false));
+
+        let background_observer =
+            Arc::new(Mutex::new(AntigravityBackgroundTaskObserver::default()));
+
+        let notif_replaying = Arc::clone(&replaying);
+        let notif_observer = Arc::clone(&background_observer);
 
         let driver_task = tokio::spawn(async move {
             let mut conn_tx = Some(conn_tx);
@@ -244,6 +258,9 @@ impl AcpClient {
                         handle_untyped_notification(
                             &notification.method,
                             &notification.params,
+                            dialect,
+                            notif_replaying.load(Ordering::Relaxed),
+                            &notif_observer,
                             &notif_tx,
                         );
 
@@ -287,6 +304,8 @@ impl AcpClient {
                 dialect,
                 mcp_bridge_binary,
                 negotiated: Mutex::new(NegotiatedState::default()),
+                replaying,
+                background_observer,
                 process: Mutex::new(process),
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
                 driver_task: Mutex::new(Some(driver_task)),
@@ -484,6 +503,8 @@ impl AgentClient for AcpClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
+            self.replaying.store(true, Ordering::Relaxed);
+
             let request = acp::LoadSessionRequest::new(
                 acp::SessionId::new(external_chat_id.as_str()),
                 PathBuf::from(&cwd),
@@ -491,12 +512,17 @@ impl AgentClient for AcpClient {
             .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
             .mcp_servers(self.map_mcp_servers(&mcp_servers));
 
-            let response = self
+            let result = self
                 .connection
                 .send_request(request)
                 .block_task()
                 .await
-                .map_err(map_acp_error)?;
+                .map_err(map_acp_error);
+
+            self.replaying.store(false, Ordering::Relaxed);
+            self.background_observer.lock().clear();
+
+            let response = result?;
 
             let config_options = normalize_session_setup_config(
                 response.modes.as_ref(),
@@ -747,6 +773,8 @@ impl AgentClient for AcpClient {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            self.background_observer.lock().clear();
+
             if let Some(tx) = self.shutdown_tx.lock().take() {
                 let _ = tx.send(());
             }
@@ -767,11 +795,42 @@ impl AgentClient for AcpClient {
 fn handle_untyped_notification(
     method: &str,
     params: &Value,
+    dialect: AcpDialect,
+    is_replay: bool,
+    background_observer: &Mutex<AntigravityBackgroundTaskObserver>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) {
     match method {
         "session/update" => {
-            for event in normalize_session_update_params(params) {
+            if let Some(update) = params.get("update").and_then(Value::as_object)
+                && let Some(bg_task) = normalize_summary_only_acp_background_task(update)
+            {
+                let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task));
+
+                return;
+            }
+
+            let normalized = normalize_session_update_params(params);
+
+            let (before, after) = if dialect == AcpDialect::Antigravity
+                && let Some(update) = params.get("update").and_then(Value::as_object)
+            {
+                background_observer
+                    .lock()
+                    .observe_session_update(update, &normalized, is_replay)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+            for event in before {
+                let _ = events_tx.send(event);
+            }
+
+            for event in normalized {
+                let _ = events_tx.send(event);
+            }
+
+            for event in after {
                 let _ = events_tx.send(event);
             }
         }
@@ -825,9 +884,14 @@ mod tests {
     fn untyped_notification_handles_elicitation_complete() {
         let (tx, mut rx) = mpsc::unbounded_channel();
 
+        let observer = Mutex::new(AntigravityBackgroundTaskObserver::default());
+
         handle_untyped_notification(
             "elicitation/complete",
             &json!({ "elicitationId": "elicit-42" }),
+            AcpDialect::Generic,
+            false,
+            &observer,
             &tx,
         );
 
@@ -841,6 +905,9 @@ mod tests {
         handle_untyped_notification(
             "session/complete_elicitation",
             &json!({ "elicitationId": "legacy-ignored" }),
+            AcpDialect::Generic,
+            false,
+            &observer,
             &tx,
         );
 

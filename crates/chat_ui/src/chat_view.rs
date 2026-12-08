@@ -2329,9 +2329,11 @@ impl ChatView {
             }
             ViewSlotPatch::Subagents(subagents) => {
                 self.slots.subagents = Some(subagents.clone());
+                summary.composer_slots_changed = true;
             }
             ViewSlotPatch::BackgroundTasks(tasks) => {
                 self.slots.background_tasks = Some(tasks.clone());
+                summary.composer_slots_changed = true;
             }
             ViewSlotPatch::CanBackgroundTools(can_bg) => {
                 self.slots.can_background_tools = Some(*can_bg);

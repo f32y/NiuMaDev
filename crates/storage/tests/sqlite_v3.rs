@@ -689,6 +689,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
         parent_subagent_id: None,
         can_stop: Some(false),
         has_output: Some(false),
+        is_daemon: None,
     };
 
     db.upsert_chat_background_task(&source.chat_id, &bg_task, Some(180))

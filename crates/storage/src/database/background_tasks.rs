@@ -70,6 +70,7 @@ fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTas
         parent_subagent_id: parent_subagent_id.map(SubagentId::from),
         can_stop: Some(can_stop != 0),
         has_output: Some(has_output != 0),
+        is_daemon: None,
     };
 
     Ok(StoredBackgroundTaskRecord {

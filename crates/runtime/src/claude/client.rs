@@ -231,6 +231,7 @@ struct ClaudeClientCore {
     incoming_control_cancels: HashMap<String, oneshot::Sender<()>>,
     active_turn: Option<ActiveTurnState>,
     stream_tracker: StreamTrackerState,
+    subagent_task_ids: HashSet<String>,
     closed: bool,
 }
 
@@ -279,6 +280,7 @@ impl ClaudeClient {
             incoming_control_cancels: HashMap::new(),
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
+            subagent_task_ids: HashSet::new(),
             closed: false,
         }));
 
@@ -1646,13 +1648,14 @@ fn handle_system_message(
             }
         }
         "task_started" | "task_progress" | "task_updated" | "task_notification" => {
-            handle_task_system_event(events_tx, subtype, message);
+            handle_task_system_event(core, events_tx, subtype, message);
         }
         _ => {}
     }
 }
 
 fn handle_task_system_event(
+    core: &Arc<Mutex<ClaudeClientCore>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     subtype: &str,
     message: &Value,
@@ -1670,21 +1673,49 @@ fn handle_task_system_event(
         .and_then(Value::as_str)
         .unwrap_or("");
 
+    let is_explicit_subagent = matches!(
+        task_type,
+        "local_agent" | "remote_agent" | "in_process_teammate"
+    );
+
+    let is_subagent = if is_explicit_subagent {
+        core.lock().subagent_task_ids.insert(task_id.to_string());
+
+        true
+    } else if task_type.is_empty() {
+        core.lock().subagent_task_ids.contains(task_id)
+    } else {
+        false
+    };
+
+    let raw_status = message
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
     let now = now_ms();
 
-    if task_type == "local_agent"
-        || task_type == "remote_agent"
-        || task_type == "in_process_teammate"
-    {
-        let status = match (
-            subtype,
-            message.get("status").and_then(Value::as_str).unwrap_or(""),
-        ) {
-            ("task_notification", "completed") => SubagentStatus::Completed,
-            ("task_notification", "failed") => SubagentStatus::Failed,
-            ("task_notification", "stopped") => SubagentStatus::Stopped,
+    if is_subagent {
+        let status = match raw_status.as_str() {
+            "completed" | "done" | "succeeded" => SubagentStatus::Completed,
+            "failed" | "error" => SubagentStatus::Failed,
+            "stopped" | "killed" | "cancelled" | "canceled" | "aborted" => SubagentStatus::Stopped,
+            "pending" => SubagentStatus::Pending,
+            "running" | "in_progress" => SubagentStatus::Running,
+            _ if subtype == "task_notification" => SubagentStatus::Completed,
             _ => SubagentStatus::Running,
         };
+
+        let is_terminal = matches!(
+            status,
+            SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped
+        );
+
+        if is_terminal {
+            core.lock().subagent_task_ids.remove(task_id);
+        }
 
         let label = message
             .get("description")
@@ -1700,16 +1731,12 @@ fn handle_task_system_event(
             group_id: "default".to_string(),
             turn: 0,
             label,
-            agent_type: Some(task_type.to_string()),
+            agent_type: (!task_type.is_empty()).then(|| task_type.to_string()),
             model: None,
             effort: None,
             status,
             started_at_ms: now,
-            settled_at_ms: matches!(
-                status,
-                SubagentStatus::Completed | SubagentStatus::Failed | SubagentStatus::Stopped
-            )
-            .then_some(now),
+            settled_at_ms: is_terminal.then_some(now),
             tokens: None,
             current_operation: None,
             can_stop: Some(status == SubagentStatus::Running),
@@ -1719,13 +1746,16 @@ fn handle_task_system_event(
         return;
     }
 
-    let status = match (
-        subtype,
-        message.get("status").and_then(Value::as_str).unwrap_or(""),
-    ) {
-        ("task_notification", "completed") => BackgroundTaskStatus::Completed,
-        ("task_notification", "failed") => BackgroundTaskStatus::Failed,
-        ("task_notification", "stopped") => BackgroundTaskStatus::Stopped,
+    let status = match raw_status.as_str() {
+        "completed" | "done" | "succeeded" => BackgroundTaskStatus::Completed,
+        "failed" | "error" => BackgroundTaskStatus::Failed,
+        "stopped" | "killed" | "cancelled" | "canceled" | "aborted" => {
+            BackgroundTaskStatus::Stopped
+        }
+        "pending" => BackgroundTaskStatus::Pending,
+        "stopping" => BackgroundTaskStatus::Stopping,
+        "running" | "in_progress" => BackgroundTaskStatus::Running,
+        _ if subtype == "task_notification" => BackgroundTaskStatus::Completed,
         _ => BackgroundTaskStatus::Running,
     };
 
@@ -1778,6 +1808,7 @@ fn handle_task_system_event(
         parent_subagent_id: None,
         can_stop: Some(status == BackgroundTaskStatus::Running),
         has_output: Some(message.get("output_file").is_some()),
+        is_daemon: None,
     }));
 }
 
@@ -2456,6 +2487,7 @@ mod error_dedup_tests {
             incoming_control_cancels: HashMap::new(),
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
+            subagent_task_ids: HashSet::new(),
             closed: false,
         }));
 
@@ -2511,5 +2543,109 @@ mod error_dedup_tests {
 
         assert_eq!(err.code(), DomainErrorCode::AuthRequired);
         assert_eq!(err.user_message(), error_text);
+    }
+
+    #[test]
+    fn task_system_events_settle_subagents_without_task_type_and_task_updated_terminals() {
+        let core = Arc::new(Mutex::new(ClaudeClientCore {
+            session_id: "claude-task-test".to_string(),
+            transport: None,
+            process: None,
+            config: ClaudeConfigSnapshot {
+                permission_mode: CLAUDE_DEFAULT_PERMISSION_MODE.to_string(),
+                models: Vec::new(),
+                current_model: None,
+                current_effort: None,
+                fast_mode: false,
+                thinking_enabled: true,
+                allow_bypass_permissions: false,
+            },
+            known_commands: Vec::new(),
+            pending_control_requests: HashMap::new(),
+            incoming_control_cancels: HashMap::new(),
+            active_turn: None,
+            stream_tracker: StreamTrackerState::new(),
+            subagent_task_ids: HashSet::new(),
+            closed: false,
+        }));
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        // 1. Subagent starts with task_type, then settles via task_notification omitting task_type.
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_started",
+            &json!({
+                "task_id": "sub-1",
+                "task_type": "local_agent",
+                "description": "Research agent"
+            }),
+        );
+
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_notification",
+            &json!({
+                "task_id": "sub-1",
+                "status": "completed",
+                "summary": "Finished research"
+            }),
+        );
+
+        match events_rx.try_recv().expect("started event") {
+            ClientEvent::SubagentUpserted(sub) => {
+                assert_eq!(sub.subagent_id.as_str(), "sub-1");
+                assert_eq!(sub.status, SubagentStatus::Running);
+            }
+            _ => panic!("expected SubagentUpserted start"),
+        }
+
+        match events_rx.try_recv().expect("settled event") {
+            ClientEvent::SubagentUpserted(sub) => {
+                assert_eq!(sub.subagent_id.as_str(), "sub-1");
+                assert_eq!(sub.status, SubagentStatus::Completed);
+            }
+            _ => panic!("expected SubagentUpserted settlement even when task_type is omitted"),
+        }
+
+        // 2. Background command task settles via task_updated with status = "killed".
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_started",
+            &json!({
+                "task_id": "bash-1",
+                "task_type": "local_bash",
+                "description": "cargo test"
+            }),
+        );
+
+        handle_task_system_event(
+            &core,
+            &events_tx,
+            "task_updated",
+            &json!({
+                "task_id": "bash-1",
+                "status": "killed"
+            }),
+        );
+
+        match events_rx.try_recv().expect("bg start") {
+            ClientEvent::BackgroundTaskUpserted(task) => {
+                assert_eq!(task.task_id.as_str(), "bash-1");
+                assert_eq!(task.status, BackgroundTaskStatus::Running);
+            }
+            _ => panic!("expected BackgroundTaskUpserted start"),
+        }
+
+        match events_rx.try_recv().expect("bg killed") {
+            ClientEvent::BackgroundTaskUpserted(task) => {
+                assert_eq!(task.task_id.as_str(), "bash-1");
+                assert_eq!(task.status, BackgroundTaskStatus::Stopped);
+            }
+            _ => panic!("expected BackgroundTaskUpserted Stopped from task_updated"),
+        }
     }
 }

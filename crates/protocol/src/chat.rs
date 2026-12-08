@@ -357,6 +357,22 @@ pub struct BackgroundTask {
     pub can_stop: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_output: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_daemon: Option<bool>,
+}
+
+impl BackgroundTask {
+    /// Returns whether this background task is still running and expected to finish
+    /// (excluding long-lived daemons such as dev servers or standing cron jobs).
+    pub fn is_active_awaited(&self) -> bool {
+        self.is_daemon != Some(true)
+            && matches!(
+                self.status,
+                BackgroundTaskStatus::Pending
+                    | BackgroundTaskStatus::Running
+                    | BackgroundTaskStatus::Stopping
+            )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
