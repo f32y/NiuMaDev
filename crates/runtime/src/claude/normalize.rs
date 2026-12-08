@@ -8,6 +8,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::ToolCallId;
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmt_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -86,7 +87,7 @@ pub fn map_ui_mode_to_claude(mode_id: &str) -> Option<&'static str> {
 }
 
 pub fn is_valid_effort_level(value: &str) -> bool {
-    matches!(value, "low" | "medium" | "high" | "xhigh" | "max")
+    !value.trim().is_empty()
 }
 
 pub fn is_claude_auth_error(raw: &str) -> bool {
@@ -243,13 +244,20 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
     }];
 
     if !snapshot.models.is_empty() {
-        let active_model = snapshot
+        let matched_model = snapshot
             .current_model
             .as_deref()
-            .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug))
-            .unwrap_or(&snapshot.models[0]);
+            .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug));
 
-        let model_choices = snapshot
+        let current_model_slug = snapshot
+            .current_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| snapshot.models[0].value.clone());
+
+        let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
             .iter()
             .map(|model| ConfigSelectOption {
@@ -261,42 +269,67 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             })
             .collect();
 
+        if matched_model.is_none() {
+            model_choices.push(ConfigSelectOption {
+                value: current_model_slug.clone(),
+                name: current_model_slug.clone(),
+                description: None,
+                is_custom: Some(true),
+                is_favorite: None,
+            });
+        }
+
         options.push(ChatConfigOption {
             id: "model".to_string(),
             name: "Model".to_string(),
             category: Some("model".to_string()),
             description: None,
             option_type: ChatConfigOptionType::Select,
-            current_value: active_model.value.clone(),
+            current_value: current_model_slug,
             options: model_choices,
         });
 
-        if !active_model.supported_efforts.is_empty() {
-            let effort_choices: Vec<ConfigSelectOption> = active_model
-                .supported_efforts
+        let active_efforts: Vec<String> = matched_model
+            .map(|model| model.supported_efforts.clone())
+            .unwrap_or_default();
+
+        let custom_current_effort = snapshot
+            .current_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string);
+
+        if !active_efforts.is_empty() || custom_current_effort.is_some() {
+            let mut effort_choices: Vec<ConfigSelectOption> = active_efforts
                 .iter()
                 .map(|lvl| ConfigSelectOption {
                     value: lvl.clone(),
-                    name: effort_display_name(lvl).to_string(),
-                    description: Some(effort_description(lvl).to_string()),
+                    name: format_thought_level_label(lvl),
+                    description: thought_level_description(lvl).map(str::to_string),
                     is_custom: None,
                     is_favorite: None,
                 })
                 .collect();
 
-            let current_effort = snapshot
-                .current_effort
-                .clone()
-                .filter(|val| active_model.supported_efforts.contains(val))
+            if let Some(ref current) = custom_current_effort
+                && !effort_choices.iter().any(|choice| choice.value == *current)
+            {
+                effort_choices.push(ConfigSelectOption {
+                    value: current.clone(),
+                    name: format_thought_level_label(current),
+                    description: thought_level_description(current).map(str::to_string),
+                    is_custom: None,
+                    is_favorite: None,
+                });
+            }
+
+            let current_effort = custom_current_effort
                 .or_else(|| {
-                    if active_model
-                        .supported_efforts
-                        .iter()
-                        .any(|lvl| lvl == "high")
-                    {
+                    if active_efforts.iter().any(|lvl| lvl == "high") {
                         Some("high".to_string())
                     } else {
-                        active_model.supported_efforts.first().cloned()
+                        active_efforts.first().cloned()
                     }
                 })
                 .unwrap_or_default();
@@ -322,7 +355,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             options: Vec::new(),
         });
 
-        if active_model.supports_adaptive_thinking {
+        if matched_model.is_none_or(|model| model.supports_adaptive_thinking) {
             options.push(ChatConfigOption {
                 id: "thinking".to_string(),
                 name: "Thinking".to_string(),
@@ -1480,28 +1513,6 @@ fn normalize_anthropic_image_media_type(raw: &str) -> Option<&'static str> {
         "image/gif" => Some("image/gif"),
         "image/webp" => Some("image/webp"),
         _ => None,
-    }
-}
-
-fn effort_display_name(level: &str) -> &'static str {
-    match level {
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra High",
-        "max" => "Max",
-        _ => "Default",
-    }
-}
-
-fn effort_description(level: &str) -> &'static str {
-    match level {
-        "low" => "Faster responses with minimal reasoning.",
-        "medium" => "Balanced reasoning depth and latency.",
-        "high" => "Deeper reasoning for complex tasks.",
-        "xhigh" => "Extended reasoning for demanding problems.",
-        "max" => "Maximum reasoning effort supported by the model.",
-        _ => "Model default reasoning effort.",
     }
 }
 

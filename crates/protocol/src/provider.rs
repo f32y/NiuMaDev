@@ -112,6 +112,164 @@ pub enum ModelOptionDescriptor {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardThoughtLevel {
+    pub value: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+pub const STANDARD_THOUGHT_LEVELS: &[StandardThoughtLevel] = &[
+    StandardThoughtLevel {
+        value: "none",
+        label: "None",
+        description: "Disable extended reasoning for fastest responses.",
+    },
+    StandardThoughtLevel {
+        value: "minimal",
+        label: "Minimal",
+        description: "Minimal reasoning overhead for simple tasks.",
+    },
+    StandardThoughtLevel {
+        value: "low",
+        label: "Low",
+        description: "Light reasoning for straightforward requests.",
+    },
+    StandardThoughtLevel {
+        value: "medium",
+        label: "Medium",
+        description: "Balanced reasoning depth and latency.",
+    },
+    StandardThoughtLevel {
+        value: "high",
+        label: "High",
+        description: "Deep reasoning for complex engineering tasks.",
+    },
+    StandardThoughtLevel {
+        value: "xhigh",
+        label: "Extra High",
+        description: "Very high reasoning depth for difficult problems.",
+    },
+    StandardThoughtLevel {
+        value: "max",
+        label: "Max",
+        description: "Maximum available reasoning budget.",
+    },
+];
+
+pub fn format_thought_level_label(value: &str) -> String {
+    let trimmed = value.trim();
+
+    if let Some(found) = STANDARD_THOUGHT_LEVELS
+        .iter()
+        .find(|entry| entry.value.eq_ignore_ascii_case(trimmed))
+    {
+        return found.label.to_string();
+    }
+
+    let mut words = Vec::new();
+
+    for segment in trimmed.split(['_', '-']).filter(|part| !part.is_empty()) {
+        let mut chars = segment.chars();
+
+        if let Some(first) = chars.next() {
+            let mut word = String::new();
+
+            for upper in first.to_uppercase() {
+                word.push(upper);
+            }
+
+            word.push_str(chars.as_str());
+            words.push(word);
+        }
+    }
+
+    if words.is_empty() {
+        trimmed.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+pub fn thought_level_description(value: &str) -> Option<&'static str> {
+    let trimmed = value.trim();
+
+    STANDARD_THOUGHT_LEVELS
+        .iter()
+        .find(|entry| entry.value.eq_ignore_ascii_case(trimmed))
+        .map(|entry| entry.description)
+}
+
+pub fn thought_level_sort_rank(value: &str) -> usize {
+    let trimmed = value.trim();
+
+    STANDARD_THOUGHT_LEVELS
+        .iter()
+        .position(|entry| entry.value.eq_ignore_ascii_case(trimmed))
+        .unwrap_or(usize::MAX)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThoughtLevelOption {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl ThoughtLevelOption {
+    pub fn display_label(&self) -> String {
+        self.label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format_thought_level_label(&self.value))
+    }
+
+    pub fn display_description(&self) -> Option<String> {
+        self.description
+            .as_deref()
+            .map(str::trim)
+            .filter(|desc| !desc.is_empty())
+            .map(str::to_string)
+            .or_else(|| thought_level_description(&self.value).map(str::to_string))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ModelThoughtLevelsPolicy {
+    #[default]
+    Inherit,
+    Disabled,
+    Custom {
+        levels: Vec<ThoughtLevelOption>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelThoughtLevelSpec {
+    #[serde(default)]
+    pub supported: ModelThoughtLevelsPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_level: Option<String>,
+}
+
+impl ModelThoughtLevelSpec {
+    pub fn is_default(&self) -> bool {
+        self.supported == ModelThoughtLevelsPolicy::Inherit
+            && self
+                .default_level
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomModelEntry {
@@ -131,8 +289,8 @@ pub struct ProviderModelSettings {
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_thought_level: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_thought_levels: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_thought_specs: BTreeMap<String, ModelThoughtLevelSpec>,
     #[serde(default)]
     pub custom_models: Vec<CustomModelEntry>,
     #[serde(default)]
@@ -141,6 +299,18 @@ pub struct ProviderModelSettings {
     pub favorite_models: Vec<String>,
     #[serde(default)]
     pub model_order: Vec<String>,
+}
+
+impl ProviderModelSettings {
+    pub fn thought_level_spec(&self, slug: &str) -> Option<&ModelThoughtLevelSpec> {
+        let trimmed = slug.trim();
+
+        if trimmed.is_empty() {
+            return None;
+        }
+
+        self.model_thought_specs.get(trimmed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -405,3 +575,78 @@ pub const ACP_PRESETS: &[AcpPreset] = &[
         default_args: &[],
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thought_level_formatting_and_ordering_cover_standard_and_custom() {
+        assert_eq!(format_thought_level_label("xhigh"), "Extra High");
+        assert_eq!(format_thought_level_label("minimal"), "Minimal");
+        assert_eq!(format_thought_level_label("budget_16k"), "Budget 16k");
+        assert_eq!(format_thought_level_label("ultra-deep"), "Ultra Deep");
+
+        assert!(thought_level_sort_rank("none") < thought_level_sort_rank("minimal"));
+        assert!(thought_level_sort_rank("minimal") < thought_level_sort_rank("low"));
+        assert!(thought_level_sort_rank("high") < thought_level_sort_rank("xhigh"));
+        assert!(thought_level_sort_rank("xhigh") < thought_level_sort_rank("max"));
+        assert_eq!(thought_level_sort_rank("custom_budget"), usize::MAX);
+    }
+
+    #[test]
+    fn model_thought_level_spec_round_trips_three_modes() {
+        let mut settings = ProviderModelSettings::default();
+
+        settings.model_thought_specs.insert(
+            "claude-opus-4-6".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![
+                        ThoughtLevelOption {
+                            value: "low".to_string(),
+                            label: None,
+                            description: None,
+                        },
+                        ThoughtLevelOption {
+                            value: "xhigh".to_string(),
+                            label: Some("Extra High".to_string()),
+                            description: None,
+                        },
+                    ],
+                },
+                default_level: Some("xhigh".to_string()),
+            },
+        );
+
+        settings.model_thought_specs.insert(
+            "gpt-5-mini".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: None,
+            },
+        );
+
+        settings.model_thought_specs.insert(
+            "claude-sonnet-4-6".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("medium".to_string()),
+            },
+        );
+
+        let encoded = serde_json::to_string(&settings).expect("serialize settings");
+
+        let decoded: ProviderModelSettings =
+            serde_json::from_str(&encoded).expect("deserialize settings");
+
+        assert_eq!(decoded, settings);
+        assert!(ModelThoughtLevelSpec::default().is_default());
+        assert!(
+            !decoded
+                .thought_level_spec("gpt-5-mini")
+                .unwrap()
+                .is_default()
+        );
+    }
+}

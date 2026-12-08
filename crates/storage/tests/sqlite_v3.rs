@@ -15,8 +15,9 @@ use nmt_protocol::id::{
 };
 use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
-    ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, PromptCacheTtl,
-    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
+    ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, ModelThoughtLevelSpec,
+    ModelThoughtLevelsPolicy, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
+    ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
 };
 use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use nmt_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
@@ -38,9 +39,28 @@ use serde_json::json;
 use tempfile::tempdir;
 
 fn make_claude_provider(id: &str) -> ProviderConfig {
-    let mut model_thought_levels = BTreeMap::new();
+    let mut model_thought_specs = BTreeMap::new();
 
-    model_thought_levels.insert("claude-opus-4-6".to_string(), "high".to_string());
+    model_thought_specs.insert(
+        "claude-opus-4-6".to_string(),
+        ModelThoughtLevelSpec {
+            supported: ModelThoughtLevelsPolicy::Custom {
+                levels: vec![
+                    ThoughtLevelOption {
+                        value: "low".to_string(),
+                        label: None,
+                        description: None,
+                    },
+                    ThoughtLevelOption {
+                        value: "xhigh".to_string(),
+                        label: Some("Extra High".to_string()),
+                        description: None,
+                    },
+                ],
+            },
+            default_level: Some("xhigh".to_string()),
+        },
+    );
 
     ProviderConfig {
         id: ProviderId::from(id),
@@ -60,7 +80,7 @@ fn make_claude_provider(id: &str) -> ProviderConfig {
         models: Some(ProviderModelSettings {
             default_model: Some("claude-opus-4-6".to_string()),
             default_thought_level: Some("high".to_string()),
-            model_thought_levels: Some(model_thought_levels),
+            model_thought_specs,
             ..ProviderModelSettings::default()
         }),
         prompt_cache_ttl: Some(PromptCacheTtl::FiveMinutes),

@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use nmt_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
 use nmt_protocol::provider::{
-    ACP_PRESETS, DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig,
-    ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
-    ProviderStatusState, is_valid_provider_env_name,
+    ACP_PRESETS, DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor,
+    ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings,
+    ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, format_thought_level_label,
+    is_valid_provider_env_name,
 };
 use nmt_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
 use tokio::process::Command;
@@ -890,7 +891,7 @@ pub fn codex_models_to_discovered(models: &[CodexModelDescriptor]) -> Vec<Discov
                     .iter()
                     .map(|effort| ModelOptionChoice {
                         value: effort.clone(),
-                        label: format_effort_label(effort),
+                        label: format_thought_level_label(effort),
                         description: None,
                         is_default: Some(entry.default_effort.as_deref() == Some(effort.as_str())),
                     })
@@ -1016,19 +1017,6 @@ pub fn extract_discovered_models_from_config_options(
             options: thought_opt.clone(),
         })
         .collect()
-}
-
-fn format_effort_label(effort: &str) -> String {
-    match effort {
-        "none" => "None".to_string(),
-        "minimal" => "Minimal".to_string(),
-        "low" => "Low".to_string(),
-        "medium" => "Medium".to_string(),
-        "high" => "High".to_string(),
-        "xhigh" => "Extra High".to_string(),
-        "max" => "Max".to_string(),
-        other => other.to_string(),
-    }
 }
 
 /// Returns `true` when the chat is actively running or starting a turn, during which
@@ -1401,71 +1389,141 @@ fn is_thought_opt(opt: &ChatConfigOption) -> bool {
     is_thought_level_option(opt)
 }
 
-fn find_thought_option_for_model(
+/// Unified resolver for a model's thinking intensity selector across pre-start, pending overlay,
+/// and live session curation. Honors per-model `ModelThoughtLevelsPolicy` (`Inherit`, `Disabled`,
+/// or `Custom`) while preserving the native option ID (e.g. `"reasoning_effort"` on ACP backends).
+pub fn resolve_effective_thought_option(
     model_slug: &str,
-    provider: &ProviderConfig,
+    native_option: Option<&ChatConfigOption>,
     discovered_models: &[DiscoveredProviderModel],
-    preferred_effort: Option<&str>,
+    provider_settings: Option<&ProviderModelSettings>,
+    preferred_value: Option<&str>,
 ) -> Option<ChatConfigOption> {
-    let settings = provider.models.as_ref();
+    let clean_slug = model_slug.trim();
 
-    let model_options = settings
-        .and_then(|s| {
-            s.custom_models
-                .iter()
-                .find(|entry| entry.slug == model_slug)
-        })
+    if clean_slug.is_empty() {
+        return None;
+    }
+
+    let spec = provider_settings.and_then(|s| s.thought_level_spec(clean_slug));
+
+    let discovered_thought = discovered_models
+        .iter()
+        .find(|entry| entry.slug == clean_slug)
         .and_then(|entry| entry.options.as_deref())
+        .and_then(|opts| {
+            opts.iter().find_map(|desc| match desc {
+                ModelOptionDescriptor::Select {
+                    id,
+                    label,
+                    description,
+                    choices,
+                } if is_thought_level_option_id(id) && !choices.is_empty() => {
+                    Some((id, label, description, choices))
+                }
+                _ => None,
+            })
+        });
+
+    let option_id = native_option
+        .map(|opt| opt.id.clone())
+        .or_else(|| discovered_thought.map(|(id, _, _, _)| id.clone()))
+        .unwrap_or_else(|| "thought_level".to_string());
+
+    let option_name = native_option
+        .map(|opt| opt.name.clone())
+        .filter(|name| !name.trim().is_empty())
         .or_else(|| {
-            discovered_models
-                .iter()
-                .find(|entry| entry.slug == model_slug)
-                .and_then(|entry| entry.options.as_deref())
-        })?;
-
-    let (id, label, description, choices) = model_options.iter().find_map(|desc| match desc {
-        ModelOptionDescriptor::Select {
-            id,
-            label,
-            description,
-            choices,
-        } if id.eq_ignore_ascii_case("thought_level") && !choices.is_empty() => {
-            Some((id, label, description, choices))
-        }
-        _ => None,
-    })?;
-
-    let select_choices: Vec<ConfigSelectOption> = choices
-        .iter()
-        .map(|choice| ConfigSelectOption {
-            value: choice.value.clone(),
-            name: choice.label.clone(),
-            description: choice.description.clone(),
-            is_custom: None,
-            is_favorite: None,
+            discovered_thought
+                .map(|(_, label, _, _)| label.clone())
+                .filter(|label| !label.trim().is_empty())
         })
-        .collect();
+        .unwrap_or_else(|| "Effort".to_string());
 
-    let configured_for_model = settings
-        .and_then(|s| s.model_thought_levels.as_ref())
-        .and_then(|map| map.get(model_slug))
-        .map(String::as_str);
+    let option_description = native_option
+        .and_then(|opt| opt.description.clone())
+        .or_else(|| discovered_thought.and_then(|(_, _, desc, _)| desc.clone()));
 
-    let default_effort = settings.and_then(|s| s.default_thought_level.as_deref());
+    let (select_choices, fallback_model_default): (Vec<ConfigSelectOption>, Option<String>) =
+        match spec.map(|s| &s.supported) {
+            Some(ModelThoughtLevelsPolicy::Disabled) => return None,
+            Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
+                let mut seen = HashSet::new();
+                let mut built = Vec::new();
 
-    let model_default = choices
-        .iter()
-        .find(|choice| choice.is_default == Some(true))
-        .map(|choice| choice.value.as_str());
+                for level in levels {
+                    let trimmed = level.value.trim();
+
+                    if trimmed.is_empty() || !seen.insert(trimmed.to_string()) {
+                        continue;
+                    }
+
+                    built.push(ConfigSelectOption {
+                        value: trimmed.to_string(),
+                        name: level.display_label(),
+                        description: level.display_description(),
+                        is_custom: None,
+                        is_favorite: None,
+                    });
+                }
+
+                if built.is_empty() {
+                    return None;
+                }
+
+                (built, None)
+            }
+            Some(ModelThoughtLevelsPolicy::Inherit) | None => {
+                if let Some(native) = native_option
+                    && !native.options.is_empty()
+                {
+                    let native_current = (!native.current_value.trim().is_empty())
+                        .then(|| native.current_value.clone());
+
+                    (native.options.clone(), native_current)
+                } else if let Some((_, _, _, choices)) = discovered_thought {
+                    let mapped: Vec<ConfigSelectOption> = choices
+                        .iter()
+                        .map(|choice| ConfigSelectOption {
+                            value: choice.value.clone(),
+                            name: choice.label.clone(),
+                            description: choice.description.clone(),
+                            is_custom: None,
+                            is_favorite: None,
+                        })
+                        .collect();
+
+                    let model_default = choices
+                        .iter()
+                        .find(|choice| choice.is_default == Some(true))
+                        .map(|choice| choice.value.clone());
+
+                    (mapped, model_default)
+                } else {
+                    return None;
+                }
+            }
+        };
+
+    let per_model_default = spec.and_then(|s| s.default_level.as_deref());
+    let provider_default = provider_settings.and_then(|s| s.default_thought_level.as_deref());
+
+    let native_current = native_option
+        .map(|opt| opt.current_value.as_str())
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
 
     let current_value = [
-        preferred_effort,
-        configured_for_model,
-        default_effort,
-        model_default,
+        preferred_value,
+        per_model_default,
+        provider_default,
+        native_current,
+        fallback_model_default.as_deref(),
     ]
     .into_iter()
     .flatten()
+    .map(str::trim)
+    .filter(|candidate| !candidate.is_empty())
     .find(|candidate| {
         select_choices
             .iter()
@@ -1476,14 +1534,10 @@ fn find_thought_option_for_model(
     .unwrap_or_default();
 
     Some(ChatConfigOption {
-        id: id.clone(),
-        name: if label.trim().is_empty() {
-            "Effort".to_string()
-        } else {
-            label.clone()
-        },
+        id: option_id,
+        name: option_name,
         category: Some("thought_level".to_string()),
-        description: description.clone(),
+        description: option_description,
         option_type: ChatConfigOptionType::Select,
         current_value,
         options: select_choices,
@@ -1602,16 +1656,19 @@ fn curate_model_choices(
 }
 
 /// Applies provider settings curation (ensuring Full access mode availability, custom models,
-/// model order, favorites, and hidden models) onto a set of composer `ChatConfigOption` slots.
+/// model order, favorites, hidden models, and per-model thinking intensity policy) onto a set
+/// of composer `ChatConfigOption` slots.
 pub fn apply_provider_model_curation(
     options: Vec<ChatConfigOption>,
     provider: &ProviderConfig,
-    _discovered_models: &[DiscoveredProviderModel],
+    discovered_models: &[DiscoveredProviderModel],
 ) -> Vec<ChatConfigOption> {
     let provider_kind = provider.kind();
     let settings = provider.models.as_ref();
 
-    options
+    let mut active_model_slug: Option<String> = None;
+
+    let mut curated_options: Vec<ChatConfigOption> = options
         .into_iter()
         .map(|mut opt| {
             if is_mode_opt(&opt) {
@@ -1627,12 +1684,53 @@ pub fn apply_provider_model_curation(
                     opt.current_value = curated[0].value.clone();
                 }
 
+                active_model_slug = Some(opt.current_value.clone());
                 opt.options = curated;
             }
 
             opt
         })
-        .collect()
+        .collect();
+
+    if let Some(model_slug) = active_model_slug.as_deref()
+        && !model_slug.trim().is_empty()
+    {
+        let existing_idx = curated_options.iter().position(is_thought_opt);
+        let native_thought = existing_idx.map(|idx| curated_options[idx].clone());
+
+        let native_current = native_thought
+            .as_ref()
+            .map(|opt| opt.current_value.as_str())
+            .filter(|val| !val.trim().is_empty());
+
+        let resolved = resolve_effective_thought_option(
+            model_slug,
+            native_thought.as_ref(),
+            discovered_models,
+            settings,
+            native_current,
+        );
+
+        match (existing_idx, resolved) {
+            (Some(idx), Some(opt)) => {
+                curated_options[idx] = opt;
+            }
+            (Some(idx), None) => {
+                curated_options.remove(idx);
+            }
+            (None, Some(opt)) => {
+                let insert_at = curated_options
+                    .iter()
+                    .position(is_model_opt)
+                    .map_or(curated_options.len(), |idx| idx + 1);
+
+                curated_options.insert(insert_at, opt);
+            }
+            (None, None) => {}
+        }
+    }
+
+    curated_options
 }
 
 /// Builds immediate pre-start `ChatConfigOption` slots (permission mode, curated models,
@@ -1750,17 +1848,17 @@ pub fn build_prestart_config_options(
     ];
 
     if !resolved_model_slug.is_empty() {
-        if let Some(thought_opt) = find_thought_option_for_model(
+        let template_thought =
+            template_options.and_then(|opts| opts.iter().find(|opt| is_thought_opt(opt)));
+
+        if let Some(thought_opt) = resolve_effective_thought_option(
             &resolved_model_slug,
-            provider,
+            template_thought,
             discovered_models,
+            settings,
             saved_thought_level,
         ) {
             options.push(thought_opt);
-        } else if let Some(template_thought) =
-            template_options.and_then(|opts| opts.iter().find(|opt| is_thought_opt(opt)).cloned())
-        {
-            options.push(template_thought);
         }
     }
 
@@ -1863,10 +1961,15 @@ fn refresh_thought_option_for_model(
     discovered_models: &[DiscoveredProviderModel],
     preferred_effort: Option<&str>,
 ) {
-    let next_thought =
-        find_thought_option_for_model(model_slug, provider, discovered_models, preferred_effort);
-
     let existing_idx = options.iter().position(is_thought_opt);
+
+    let next_thought = resolve_effective_thought_option(
+        model_slug,
+        None,
+        discovered_models,
+        provider.models.as_ref(),
+        preferred_effort,
+    );
 
     match (existing_idx, next_thought) {
         (Some(idx), Some(opt)) => {
@@ -2292,7 +2395,7 @@ mod tests {
                 "claude-opus-4".to_string(),
                 "custom-model".to_string(),
             ],
-            model_thought_levels: None,
+            model_thought_specs: BTreeMap::new(),
         });
 
         let discovered = vec![
@@ -2551,6 +2654,159 @@ mod tests {
                 .unwrap()
                 .current_value,
             "workspace-write"
+        );
+    }
+
+    #[test]
+    fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_id() {
+        use nmt_protocol::provider::{
+            ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ThoughtLevelOption,
+        };
+
+        use super::{apply_provider_model_curation, resolve_effective_thought_option};
+
+        let native_acp_opt = ChatConfigOption {
+            id: "reasoning_effort".to_string(),
+            name: "Reasoning".to_string(),
+            category: Some("thought_level".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "medium".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "low".to_string(),
+                    name: "Low".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "medium".to_string(),
+                    name: "Medium".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        };
+
+        let mut specs = BTreeMap::new();
+
+        specs.insert(
+            "model-custom".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![
+                        ThoughtLevelOption {
+                            value: "minimal".to_string(),
+                            label: None,
+                            description: None,
+                        },
+                        ThoughtLevelOption {
+                            value: "turbo_budget".to_string(),
+                            label: Some("Turbo".to_string()),
+                            description: None,
+                        },
+                    ],
+                },
+                default_level: Some("turbo_budget".to_string()),
+            },
+        );
+
+        specs.insert(
+            "model-disabled".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: None,
+            },
+        );
+
+        specs.insert(
+            "model-inherit".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("low".to_string()),
+            },
+        );
+
+        let settings = ProviderModelSettings {
+            default_thought_level: Some("medium".to_string()),
+            model_thought_specs: specs,
+            ..ProviderModelSettings::default()
+        };
+
+        // Custom preserves native ACP option ID (`reasoning_effort`) and applies custom levels + default.
+        let custom = resolve_effective_thought_option(
+            "model-custom",
+            Some(&native_acp_opt),
+            &[],
+            Some(&settings),
+            None,
+        )
+        .expect("custom option");
+
+        assert_eq!(custom.id, "reasoning_effort");
+        assert_eq!(custom.current_value, "turbo_budget");
+        assert_eq!(custom.options.len(), 2);
+        assert_eq!(custom.options[0].name, "Minimal");
+        assert_eq!(custom.options[1].name, "Turbo");
+
+        // Disabled removes the selector completely.
+        assert!(
+            resolve_effective_thought_option(
+                "model-disabled",
+                Some(&native_acp_opt),
+                &[],
+                Some(&settings),
+                Some("low"),
+            )
+            .is_none()
+        );
+
+        // Inherit keeps native options and respects per-model default_level.
+        let inherited = resolve_effective_thought_option(
+            "model-inherit",
+            Some(&native_acp_opt),
+            &[],
+            Some(&settings),
+            None,
+        )
+        .expect("inherited option");
+
+        assert_eq!(inherited.current_value, "low");
+        assert_eq!(inherited.options.len(), 2);
+
+        // Live curation removes thought option when active model is Disabled.
+        let mut provider = sample_claude_provider();
+
+        provider.models = Some(settings);
+
+        let curated = apply_provider_model_curation(
+            vec![
+                ChatConfigOption {
+                    id: "model".to_string(),
+                    name: "Model".to_string(),
+                    category: Some("model".to_string()),
+                    description: None,
+                    option_type: ChatConfigOptionType::Select,
+                    current_value: "model-disabled".to_string(),
+                    options: vec![ConfigSelectOption {
+                        value: "model-disabled".to_string(),
+                        name: "Disabled Model".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    }],
+                },
+                native_acp_opt,
+            ],
+            &provider,
+            &[],
+        );
+
+        assert!(
+            !curated.iter().any(|opt| opt.id == "reasoning_effort"),
+            "live curation must hide thought option for Disabled models"
         );
     }
 }

@@ -850,21 +850,23 @@ impl AgentClient for ClaudeClient {
                     Ok(build_claude_config_options(&core.config))
                 }
                 "thought_level" | "effort" => {
-                    if !is_valid_effort_level(&value) {
-                        return Err(RuntimeError::invalid_request(format!(
-                            "Unsupported Claude effort level: {value}"
-                        )));
+                    let trimmed = value.trim();
+
+                    if !is_valid_effort_level(trimmed) {
+                        return Err(RuntimeError::invalid_request(
+                            "Claude effort level cannot be empty".to_string(),
+                        ));
                     }
 
                     self.send_control_request(json!({
                         "subtype": "apply_flag_settings",
-                        "settings": { "effortLevel": value },
+                        "settings": { "effortLevel": trimmed },
                     }))
                     .await?;
 
                     let mut core = self.core.lock();
 
-                    core.config.current_effort = Some(value);
+                    core.config.current_effort = Some(trimmed.to_string());
 
                     Ok(build_claude_config_options(&core.config))
                 }

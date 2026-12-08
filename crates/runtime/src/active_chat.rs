@@ -26,7 +26,7 @@ use nmt_protocol::id::{
     WorkspaceId,
 };
 use nmt_protocol::mcp::McpServerConfig;
-use nmt_protocol::provider::ProviderKind;
+use nmt_protocol::provider::{ModelThoughtLevelsPolicy, ProviderKind};
 use nmt_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::{ChatRecord, ChatRecordPatch};
@@ -1267,17 +1267,47 @@ impl ActiveChat {
                     .seed_if_absent(active_model.as_deref(), Some(&value));
             }
         } else if is_model_change && sync_thought_on_model_switch {
-            let follow_up_plan = {
+            let provider_settings = self
+                .db
+                .lock()
+                .get_provider(&provider_id)
+                .ok()
+                .flatten()
+                .and_then(|provider| provider.models);
+
+            let spec = provider_settings
+                .as_ref()
+                .and_then(|settings| settings.thought_level_spec(&value));
+
+            let is_disabled =
+                spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled);
+
+            let custom_supported: Option<Vec<String>> = match spec.map(|s| &s.supported) {
+                Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
+                    let values: Vec<String> = levels
+                        .iter()
+                        .map(|opt| opt.value.trim().to_string())
+                        .filter(|val| !val.is_empty())
+                        .collect();
+
+                    (!values.is_empty()).then_some(values)
+                }
+                _ => None,
+            };
+
+            let follow_up_plan = if is_disabled {
+                None
+            } else {
                 let mut core = self.core.lock();
 
-                let thought_snapshot = core
+                let native_thought = core
                     .publisher
                     .slots()
                     .config_options
                     .iter()
                     .find(|opt| is_thought_level_option(opt))
                     .map(|thought_opt| {
-                        let supported = if thought_opt.options.is_empty() {
+                        let native_supported = if thought_opt.options.is_empty() {
                             None
                         } else {
                             Some(
@@ -1292,11 +1322,24 @@ impl ActiveChat {
                         (
                             thought_opt.id.clone(),
                             thought_opt.current_value.clone(),
-                            supported,
+                            native_supported,
                         )
                     });
 
-                thought_snapshot.map(|(thought_id, current_thought, supported)| {
+                let effective_target = match (native_thought, custom_supported) {
+                    (Some((thought_id, current_thought, _)), Some(custom)) => {
+                        Some((thought_id, current_thought, Some(custom)))
+                    }
+                    (Some((thought_id, current_thought, native_supported)), None) => {
+                        Some((thought_id, current_thought, native_supported))
+                    }
+                    (None, Some(custom)) => {
+                        Some(("thought_level".to_string(), String::new(), Some(custom)))
+                    }
+                    (None, None) => None,
+                };
+
+                effective_target.map(|(thought_id, current_thought, supported)| {
                     let sticky = core.thought_level_tracker.get_sticky(Some(&value));
 
                     (thought_id, current_thought, sticky, supported)
@@ -1304,14 +1347,6 @@ impl ActiveChat {
             };
 
             if let Some((thought_id, current_thought, sticky, supported)) = follow_up_plan {
-                let provider_settings = self
-                    .db
-                    .lock()
-                    .get_provider(&provider_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|provider| provider.models);
-
                 let target_thought = resolve_model_switch_thought_level(
                     Some(&value),
                     provider_settings.as_ref(),

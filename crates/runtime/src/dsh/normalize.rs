@@ -11,6 +11,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{BackgroundTaskId, ToolCallId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmt_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -1109,10 +1110,17 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
                 options: model_choices,
             });
 
+            let custom_current_effort = snapshot
+                .current_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
             if let Some(model) = matched_entry
-                && !model.efforts.is_empty()
+                && (!model.efforts.is_empty() || custom_current_effort.is_some())
             {
-                let effort_choices: Vec<ConfigSelectOption> = model
+                let mut effort_choices: Vec<ConfigSelectOption> = model
                     .efforts
                     .iter()
                     .map(|effort| ConfigSelectOption {
@@ -1124,10 +1132,19 @@ pub fn build_dsh_config_options(snapshot: &DshConfigSnapshot) -> Vec<ChatConfigO
                     })
                     .collect();
 
-                let current_effort = snapshot
-                    .current_effort
-                    .clone()
-                    .filter(|val| model.efforts.iter().any(|e| e.id == *val))
+                if let Some(ref current) = custom_current_effort
+                    && !effort_choices.iter().any(|choice| choice.value == *current)
+                {
+                    effort_choices.push(ConfigSelectOption {
+                        value: current.clone(),
+                        name: format_thought_level_label(current),
+                        description: thought_level_description(current).map(str::to_string),
+                        is_custom: None,
+                        is_favorite: None,
+                    });
+                }
+
+                let current_effort = custom_current_effort
                     .or_else(|| model.default_effort.clone())
                     .or_else(|| model.efforts.first().map(|e| e.id.clone()))
                     .unwrap_or_default();

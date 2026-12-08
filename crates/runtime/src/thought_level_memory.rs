@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use nmt_protocol::chat::ChatConfigOption;
 use nmt_protocol::id::ProviderId;
-use nmt_protocol::provider::ProviderModelSettings;
+use nmt_protocol::provider::{ModelThoughtLevelsPolicy, ProviderModelSettings};
 use parking_lot::Mutex;
 
 const MAX_RUNTIME_STICKY_ENTRIES: usize = 256;
@@ -249,7 +249,8 @@ impl SessionThoughtLevelTracker {
 /// Resolves the thinking intensity to apply when switching models mid-session or pre-start.
 ///
 /// Precedence:
-/// `sticky_thought_level > settings.model_thought_levels[model_slug] > settings.default_thought_level > custom_default > native_default`.
+/// `sticky_thought_level > spec.default_level > settings.default_thought_level > custom_default > native_default`.
+/// Returns `None` when the target model policy is `ModelThoughtLevelsPolicy::Disabled`.
 /// When `supported_values` is `Some`, candidates not present in that slice are skipped.
 pub fn resolve_model_switch_thought_level(
     model_slug: Option<&str>,
@@ -261,10 +262,15 @@ pub fn resolve_model_switch_thought_level(
 ) -> Option<String> {
     let clean_slug = model_slug.map(str::trim).filter(|val| !val.is_empty());
 
-    let per_model = clean_slug
-        .and_then(|slug| settings?.model_thought_levels.as_ref()?.get(slug))
-        .map(String::as_str);
+    let spec = clean_slug.and_then(|slug| settings?.thought_level_spec(slug));
 
+    if let Some(model_spec) = spec
+        && model_spec.supported == ModelThoughtLevelsPolicy::Disabled
+    {
+        return None;
+    }
+
+    let per_model = spec.and_then(|model_spec| model_spec.default_level.as_deref());
     let provider_default = settings.and_then(|s| s.default_thought_level.as_deref());
 
     pick_first_valid_thought_level(
@@ -300,14 +306,14 @@ fn pick_first_valid_thought_level<const N: usize>(
     None
 }
 
-/// Collects every model slug whose per-model `model_thought_levels` entry was added, changed,
+/// Collects every model slug whose per-model `ModelThoughtLevelSpec` was added, changed,
 /// or removed between `previous` and `next`.
 pub fn collect_changed_model_thought_level_slugs(
     previous: Option<&ProviderModelSettings>,
     next: Option<&ProviderModelSettings>,
 ) -> Vec<String> {
-    let prev_map = previous.and_then(|s| s.model_thought_levels.as_ref());
-    let next_map = next.and_then(|s| s.model_thought_levels.as_ref());
+    let prev_map = previous.map(|s| &s.model_thought_specs);
+    let next_map = next.map(|s| &s.model_thought_specs);
 
     let mut changed = BTreeSet::new();
 
@@ -430,13 +436,29 @@ mod tests {
 
     #[test]
     fn resolve_model_switch_respects_precedence_and_supported_values() {
+        use nmt_protocol::provider::ModelThoughtLevelSpec;
+
         let mut per_model = BTreeMap::new();
 
-        per_model.insert("model-a".to_string(), "high".to_string());
+        per_model.insert(
+            "model-a".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("high".to_string()),
+            },
+        );
+
+        per_model.insert(
+            "model-disabled".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: Some("high".to_string()),
+            },
+        );
 
         let settings = ProviderModelSettings {
             default_thought_level: Some("medium".to_string()),
-            model_thought_levels: Some(per_model),
+            model_thought_specs: per_model,
             ..ProviderModelSettings::default()
         };
 
@@ -469,6 +491,19 @@ mod tests {
             Some("high")
         );
 
+        // Disabled policy skips thought-level sync completely.
+        assert_eq!(
+            resolve_model_switch_thought_level(
+                Some("model-disabled"),
+                Some(&settings),
+                Some("low"),
+                None,
+                Some("medium"),
+                Some(&allowed),
+            ),
+            None
+        );
+
         // Without per-model override, falls through to provider default.
         assert_eq!(
             resolve_model_switch_thought_level(
@@ -486,24 +521,65 @@ mod tests {
 
     #[test]
     fn collects_changed_per_model_thought_level_slugs() {
+        use nmt_protocol::provider::{ModelThoughtLevelSpec, ThoughtLevelOption};
+
         let mut prev_map = BTreeMap::new();
 
-        prev_map.insert("a".to_string(), "low".to_string());
-        prev_map.insert("b".to_string(), "high".to_string());
+        prev_map.insert(
+            "a".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("low".to_string()),
+            },
+        );
+
+        prev_map.insert(
+            "b".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("high".to_string()),
+            },
+        );
 
         let mut next_map = BTreeMap::new();
 
-        next_map.insert("a".to_string(), "low".to_string());
-        next_map.insert("b".to_string(), "max".to_string());
-        next_map.insert("c".to_string(), "medium".to_string());
+        next_map.insert(
+            "a".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("low".to_string()),
+            },
+        );
+
+        next_map.insert(
+            "b".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Custom {
+                    levels: vec![ThoughtLevelOption {
+                        value: "xhigh".to_string(),
+                        label: None,
+                        description: None,
+                    }],
+                },
+                default_level: Some("high".to_string()),
+            },
+        );
+
+        next_map.insert(
+            "c".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Disabled,
+                default_level: None,
+            },
+        );
 
         let prev = ProviderModelSettings {
-            model_thought_levels: Some(prev_map),
+            model_thought_specs: prev_map,
             ..ProviderModelSettings::default()
         };
 
         let next = ProviderModelSettings {
-            model_thought_levels: Some(next_map),
+            model_thought_specs: next_map,
             ..ProviderModelSettings::default()
         };
 

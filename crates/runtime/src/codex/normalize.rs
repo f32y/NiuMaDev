@@ -9,6 +9,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{SubagentId, ToolCallId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmt_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -281,14 +282,26 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
     }];
 
     if !snapshot.models.is_empty() {
-        let active_model = snapshot
+        let matched_model = snapshot
             .current_model
             .as_deref()
-            .and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug))
-            .or_else(|| snapshot.models.iter().find(|m| m.is_default))
+            .and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug));
+
+        let fallback_model = snapshot
+            .models
+            .iter()
+            .find(|m| m.is_default)
             .unwrap_or(&snapshot.models[0]);
 
-        let model_choices: Vec<ConfigSelectOption> = snapshot
+        let current_model_slug = snapshot
+            .current_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| fallback_model.slug.clone());
+
+        let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
             .iter()
             .map(|m| ConfigSelectOption {
@@ -300,33 +313,61 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             })
             .collect();
 
+        if matched_model.is_none() {
+            model_choices.push(ConfigSelectOption {
+                value: current_model_slug.clone(),
+                name: current_model_slug.clone(),
+                description: None,
+                is_custom: Some(true),
+                is_favorite: None,
+            });
+        }
+
         options.push(ChatConfigOption {
             id: "model".to_string(),
             name: "Model".to_string(),
             category: Some("model".to_string()),
             description: None,
             option_type: ChatConfigOptionType::Select,
-            current_value: active_model.slug.clone(),
+            current_value: current_model_slug,
             options: model_choices,
         });
 
-        if !active_model.supported_efforts.is_empty() {
-            let effort_choices: Vec<ConfigSelectOption> = active_model
+        let active_model = matched_model.unwrap_or(fallback_model);
+
+        let custom_current_effort = snapshot
+            .current_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+            .map(str::to_string);
+
+        if !active_model.supported_efforts.is_empty() || custom_current_effort.is_some() {
+            let mut effort_choices: Vec<ConfigSelectOption> = active_model
                 .supported_efforts
                 .iter()
                 .map(|effort| ConfigSelectOption {
                     value: effort.clone(),
-                    name: effort_label(effort).to_string(),
-                    description: None,
+                    name: format_thought_level_label(effort),
+                    description: thought_level_description(effort).map(str::to_string),
                     is_custom: None,
                     is_favorite: None,
                 })
                 .collect();
 
-            let current_effort = snapshot
-                .current_effort
-                .clone()
-                .filter(|val| active_model.supported_efforts.contains(val))
+            if let Some(ref current) = custom_current_effort
+                && !effort_choices.iter().any(|choice| choice.value == *current)
+            {
+                effort_choices.push(ConfigSelectOption {
+                    value: current.clone(),
+                    name: format_thought_level_label(current),
+                    description: thought_level_description(current).map(str::to_string),
+                    is_custom: None,
+                    is_favorite: None,
+                });
+            }
+
+            let current_effort = custom_current_effort
                 .or_else(|| active_model.default_effort.clone())
                 .or_else(|| active_model.supported_efforts.first().cloned())
                 .unwrap_or_default();
@@ -1786,19 +1827,6 @@ fn normalize_codex_subagent_item(item: &Map<String, Value>) -> Option<SubagentSu
         can_stop: Some(status == SubagentStatus::Running),
         has_transcript: Some(true),
     })
-}
-
-fn effort_label(effort: &str) -> &'static str {
-    match effort {
-        "minimal" => "Minimal",
-        "low" => "Low",
-        "medium" => "Medium",
-        "high" => "High",
-        "xhigh" => "Extra High",
-        "max" => "Max",
-        "ultra" => "Ultra",
-        _ => "Default",
-    }
 }
 
 fn validate_http_url_host(url: &str) -> Option<String> {

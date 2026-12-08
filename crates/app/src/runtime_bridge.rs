@@ -21,8 +21,8 @@ use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmt_protocol::provider::{
-    DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderStatusSnapshot,
-    ProviderStatusState,
+    DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
+    ProviderStatusSnapshot, ProviderStatusState,
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
@@ -2743,10 +2743,6 @@ async fn apply_configured_default_thought_level(
 
     let live_options = active.config_options();
 
-    let Some(thought_opt) = live_options.iter().find(|opt| is_thought_level_option(opt)) else {
-        return;
-    };
-
     let active_model = live_options
         .iter()
         .find(|opt| {
@@ -2758,9 +2754,35 @@ async fn apply_configured_default_thought_level(
         })
         .map(|opt| opt.current_value.as_str());
 
-    let desired = active_model
-        .and_then(|slug| settings.model_thought_levels.as_ref()?.get(slug))
-        .map(String::as_str)
+    let spec = active_model.and_then(|slug| settings.thought_level_spec(slug));
+
+    if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
+        return;
+    }
+
+    let custom_allowed: Option<Vec<String>> = match spec.map(|s| &s.supported) {
+        Some(ModelThoughtLevelsPolicy::Custom { levels }) => {
+            let values: Vec<String> = levels
+                .iter()
+                .map(|entry| entry.value.trim().to_string())
+                .filter(|val| !val.is_empty())
+                .collect();
+
+            (!values.is_empty()).then_some(values)
+        }
+        _ => None,
+    };
+
+    let thought_opt = live_options.iter().find(|opt| is_thought_level_option(opt));
+
+    let (thought_id, current_value) = match thought_opt {
+        Some(opt) => (opt.id.clone(), opt.current_value.as_str()),
+        None if custom_allowed.is_some() => ("thought_level".to_string(), ""),
+        None => return,
+    };
+
+    let desired = spec
+        .and_then(|s| s.default_level.as_deref())
         .or(settings.default_thought_level.as_deref())
         .map(str::trim)
         .filter(|val| !val.is_empty());
@@ -2769,12 +2791,17 @@ async fn apply_configured_default_thought_level(
         return;
     };
 
-    if thought_opt.current_value == desired_effort {
+    if current_value == desired_effort {
         return;
     }
 
-    if !thought_opt.options.is_empty()
-        && !thought_opt
+    if let Some(allowed) = &custom_allowed {
+        if !allowed.iter().any(|choice| choice == desired_effort) {
+            return;
+        }
+    } else if let Some(opt) = thought_opt
+        && !opt.options.is_empty()
+        && !opt
             .options
             .iter()
             .any(|choice| choice.value == desired_effort)
@@ -2784,7 +2811,7 @@ async fn apply_configured_default_thought_level(
 
     if let Err(err) = active
         .set_config_option_with_options(
-            thought_opt.id.clone(),
+            thought_id.clone(),
             desired_effort.to_string(),
             false,
             false,
@@ -2792,7 +2819,7 @@ async fn apply_configured_default_thought_level(
         .await
     {
         warn!(
-            config_id = thought_opt.id.as_str(),
+            config_id = thought_id.as_str(),
             effort = desired_effort,
             error = %err,
             "failed to apply configured default thought level"
