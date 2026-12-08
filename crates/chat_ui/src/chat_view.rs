@@ -19,7 +19,7 @@ use nmt_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
     FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities,
     SubagentStatus, TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
-    format_assistant_reply_preview,
+    format_assistant_reply_preview, has_active_plan,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 use nmt_protocol::state::{
@@ -1544,7 +1544,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if self.slots.plan.is_empty() {
+        if !has_active_plan(&self.slots.plan) {
             self.set_plan_docked(false, cx);
         }
 
@@ -1777,7 +1777,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if self.slots.plan.is_empty() {
+        if !has_active_plan(&self.slots.plan) {
             self.set_plan_docked(false, cx);
         }
 
@@ -2040,7 +2040,7 @@ impl ChatView {
                 self.deferred_minimap_dirty = true;
             }
 
-            if self.slots.plan.is_empty() {
+            if !has_active_plan(&self.slots.plan) {
                 self.set_plan_docked(false, cx);
             }
 
@@ -2103,7 +2103,7 @@ impl ChatView {
             self.reconcile_selection_after_rows_changed();
             self.sync_elapsed_ticker(cx);
 
-            if self.slots.plan.is_empty() {
+            if !has_active_plan(&self.slots.plan) {
                 self.set_plan_docked(false, cx);
             }
         }

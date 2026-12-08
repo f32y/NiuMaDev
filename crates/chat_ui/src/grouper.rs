@@ -11,7 +11,7 @@ use nmt_protocol::chat::{
     AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, FileReference,
     NoticeItem, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentStatus, ThoughtItem, ToolCallItem,
-    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
+    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId};
 
@@ -374,22 +374,31 @@ impl TranscriptGrouper {
             }
         }
 
-        let plan_total = plan.len();
+        let plan_visible = has_active_plan(plan);
 
-        let plan_completed = plan
-            .iter()
-            .filter(|step| step.status == PlanStepStatus::Completed)
-            .count();
+        let (plan_completed, plan_total) = if plan_visible {
+            let completed = plan
+                .iter()
+                .filter(|step| step.status == PlanStepStatus::Completed)
+                .count();
+
+            (completed, plan.len())
+        } else {
+            (0, 0)
+        };
 
         let latest_turn = pending_users
             .last()
             .map(|user| user.turn)
             .or_else(|| items.last().map(TranscriptItem::turn));
 
-        let active_plan_step = plan
-            .iter()
-            .find(|step| step.status == PlanStepStatus::InProgress)
-            .map(|step| step.content.as_str());
+        let active_plan_step = if plan_visible {
+            plan.iter()
+                .find(|step| step.status == PlanStepStatus::InProgress)
+                .map(|step| step.content.as_str())
+        } else {
+            None
+        };
 
         let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len() + 2);
 
@@ -818,9 +827,7 @@ impl TranscriptGrouper {
         }
 
         // Insert the inline task checklist card for the latest turn right below its user message.
-        if !plan.is_empty()
-            && let Some(plan_turn) = latest_turn
-        {
+        if plan_visible && let Some(plan_turn) = latest_turn {
             let plan_cached = build_or_reuse_plan_card(plan_turn, plan, turn_active, &prev_by_key);
             let insert_pos = find_plan_card_insert_index(&next_cached, plan_turn);
 

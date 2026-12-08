@@ -1799,6 +1799,42 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         .expect("fallback turn 2 work group");
 
     assert_eq!(fallback_work.focus_label.as_ref(), "Add inline task card");
+
+    // Once every step is Completed, the inline PlanCard and work-group plan counters disappear.
+    let all_done_plan = vec![
+        PlanStep {
+            content: "Build approval cards".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Add inline task card".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+    ];
+
+    grouper.reconcile(&fallback_items, &all_done_plan, true);
+
+    assert!(
+        !grouper
+            .rows()
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_))),
+        "inline PlanCard must disappear once all steps are completed"
+    );
+
+    let done_work = grouper
+        .rows()
+        .iter()
+        .find_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) if wg.turn == 2 => Some(wg),
+            _ => None,
+        })
+        .expect("done turn 2 work group");
+
+    assert_eq!(done_work.plan_total, 0);
+    assert_eq!(done_work.plan_completed, 0);
 }
 
 #[gpui::test]
@@ -1941,7 +1977,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
         "PlanBar must remain docked when inline PlanCard is below the viewport"
     );
 
-    // Clearing the plan must undock immediately.
+    // Completing all steps must unmount inline PlanCard and undock PlanBar immediately.
     pane.update(visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
@@ -1949,7 +1985,18 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
                 from_revision: 2,
                 to_revision: 3,
                 ops: vec![ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Plan(Vec::new()),
+                    slot: ViewSlotPatch::Plan(vec![
+                        PlanStep {
+                            content: "Analyze task".to_string(),
+                            status: PlanStepStatus::Completed,
+                            priority: None,
+                        },
+                        PlanStep {
+                            content: "Stream long response".to_string(),
+                            status: PlanStepStatus::Completed,
+                            priority: None,
+                        },
+                    ]),
                 }],
             }],
             cx,
@@ -1960,11 +2007,11 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
 
     assert!(
         pane.read_with(visual_cx, |pane, _| pane.inline_plan_row_index().is_none()),
-        "inline PlanCard must unmount when plan becomes empty"
+        "inline PlanCard must unmount when all plan steps complete"
     );
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
-        "PlanBar must undock when plan becomes empty"
+        "PlanBar must undock when all plan steps complete"
     );
     assert!(
         docked_events.lock().as_slice() == [true, false],

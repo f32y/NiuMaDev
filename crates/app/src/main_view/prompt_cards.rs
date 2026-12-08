@@ -17,7 +17,7 @@ use nmt_chat_ui::{
 };
 use nmt_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
 };
 use nmt_protocol::id::{ChatId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
@@ -2565,7 +2565,7 @@ pub(crate) fn render_plan_bar(
     on_height_change: PlanHeightChangeFn,
     cx: &App,
 ) -> Option<AnyElement> {
-    if steps.is_empty() {
+    if !has_active_plan(steps) {
         return None;
     }
 
@@ -2585,11 +2585,6 @@ pub(crate) fn render_plan_bar(
 
     let leading_indicator: AnyElement = if active_step.is_some() {
         render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary, cx)
-    } else if completed == total {
-        Icon::new(IconName::CircleCheck)
-            .size(px(13.5))
-            .color(theme.ok)
-            .into_any_element()
     } else {
         Icon::new(IconName::Layers)
             .size(px(13.0))
@@ -2611,13 +2606,7 @@ pub(crate) fn render_plan_bar(
                 .text_color(theme.fg_secondary)
                 .child(tr!(cx, "prompt.plan_title")),
         )
-        .child(
-            Badge::new(format!("{completed}/{total}")).tone(if completed == total {
-                UiTone::Ok
-            } else {
-                UiTone::Neutral
-            }),
-        );
+        .child(Badge::new(format!("{completed}/{total}")).tone(UiTone::Neutral));
 
     if !open && let Some(step) = active_step {
         header_left = header_left.child(
@@ -3215,7 +3204,7 @@ pub(crate) fn estimate_prompt_stack_height(
         extra += 8.0;
     }
 
-    if plan_docked && !plan.is_empty() {
+    if plan_docked && has_active_plan(plan) {
         extra += 40.0 + plan_steps_height_px.max(0.0);
     }
 

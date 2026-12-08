@@ -17,7 +17,7 @@ use nmt_protocol::chat::{
     QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary,
     ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
     TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
-    derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
+    derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output, has_active_plan,
     is_builtin_html_render_tool_name,
 };
 use nmt_protocol::error::DomainErrorCode;
@@ -351,6 +351,10 @@ impl ActiveChat {
         }
 
         let mut initial_slots = initial_slots;
+
+        if !has_active_plan(&initial_slots.plan) {
+            initial_slots.plan.clear();
+        }
 
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
@@ -2519,7 +2523,13 @@ impl ActiveChat {
                     }
                 }
                 ClientEvent::PlanUpdated(steps) => {
-                    core.publisher.replace_slot(ViewSlotPatch::Plan(steps));
+                    let next_plan = if has_active_plan(&steps) {
+                        steps
+                    } else {
+                        Vec::new()
+                    };
+
+                    core.publisher.replace_slot(ViewSlotPatch::Plan(next_plan));
 
                     flush_immediately = true;
                 }

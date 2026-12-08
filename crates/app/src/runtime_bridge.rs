@@ -15,7 +15,7 @@ use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_
 use nmt_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, RewindCapabilities, RewindScope, SlashCommand,
-    TranscriptItem, ViewCursor, ViewSlots, derive_last_model_activity_at_ms,
+    TranscriptItem, ViewCursor, ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
@@ -1738,7 +1738,11 @@ impl RuntimeBridge {
             slots: ViewSlots {
                 phase: ChatPhase::Idle,
                 title: record.title,
-                plan: record.plan,
+                plan: if has_active_plan(&record.plan) {
+                    record.plan
+                } else {
+                    Vec::new()
+                },
                 usage: record.usage,
                 turn_metrics,
                 last_model_activity_at_ms,

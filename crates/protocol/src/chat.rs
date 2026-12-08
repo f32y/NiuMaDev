@@ -924,6 +924,14 @@ pub struct PlanStep {
     pub priority: Option<PlanStepPriority>,
 }
 
+/// Returns whether a plan still has at least one incomplete step to display.
+/// Empty plans and plans whose steps are all `Completed` are hidden.
+pub fn has_active_plan(steps: &[PlanStep]) -> bool {
+    steps
+        .iter()
+        .any(|step| step.status != PlanStepStatus::Completed)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SlashCommandKind {
@@ -1708,7 +1716,7 @@ pub fn extract_html_render_ref_from_tool_output(output_text: &str) -> Option<Htm
 
 #[cfg(test)]
 mod tests {
-    use super::{SlashCommand, SlashCommandKind};
+    use super::{PlanStep, PlanStepStatus, SlashCommand, SlashCommandKind, has_active_plan};
 
     #[test]
     fn slash_command_serde_roundtrip_and_legacy_defaults() {
@@ -1739,5 +1747,48 @@ mod tests {
             serde_json::from_value(encoded).expect("deserialize skill roundtrip");
 
         assert_eq!(decoded, skill);
+    }
+
+    #[test]
+    fn has_active_plan_hides_empty_and_all_completed_plans() {
+        assert!(!has_active_plan(&[]));
+
+        let all_completed = vec![
+            PlanStep {
+                content: "Step 1".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+        ];
+
+        assert!(!has_active_plan(&all_completed));
+
+        let with_pending = vec![
+            PlanStep {
+                content: "Step 1".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2".to_string(),
+                status: PlanStepStatus::Pending,
+                priority: None,
+            },
+        ];
+
+        assert!(has_active_plan(&with_pending));
+
+        let with_in_progress = vec![PlanStep {
+            content: "Step 1".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        }];
+
+        assert!(has_active_plan(&with_in_progress));
     }
 }

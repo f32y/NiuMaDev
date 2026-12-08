@@ -22,7 +22,7 @@ use nmt_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format
 use nmt_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
     FileReference, FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots,
+    QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots, has_active_plan,
 };
 use nmt_protocol::id::{ChatId, ProviderId};
 use nmt_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
@@ -1246,7 +1246,7 @@ impl ComposerView {
 
             self.sync_question_draft(cx);
 
-            if self.session.plan.is_empty() || !self.session.plan_docked {
+            if !has_active_plan(&self.session.plan) || !self.session.plan_docked {
                 self.plan_disclosure.clear();
 
                 self.plan_steps_height_px = 0.0;
