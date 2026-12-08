@@ -1509,8 +1509,17 @@ impl AppStore {
     pub fn resume_chat(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
         let mut found_workspace = None;
 
+        let saved_options = self.bridge.chat_saved_options(chat_id);
+
         if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
             chat.hibernated = false;
+
+            if let Some((last_mode_id, last_model_id, last_thought_level)) = saved_options {
+                chat.last_mode_id = last_mode_id;
+                chat.last_model_id = last_model_id;
+                chat.last_thought_level = last_thought_level;
+            }
+
             found_workspace = Some(chat.workspace_id.clone());
         }
 

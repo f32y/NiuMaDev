@@ -18240,3 +18240,549 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
         notes[0].body
     );
 }
+
+#[gpui::test]
+async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_options(
+    cx: &mut TestAppContext,
+) {
+    use nmt_protocol::provider::{
+        ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
+    };
+
+    struct AntigravityDefaultsClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        call_log: Arc<Mutex<Vec<String>>>,
+        options: Arc<Mutex<Vec<ChatConfigOption>>>,
+    }
+
+    impl AgentClient for AntigravityDefaultsClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("MockAntigravity".to_string()),
+                    agent_version: Some("1.5.25".to_string()),
+                    capabilities: ClientCapabilities {
+                        supports_images: true,
+                        supports_load: true,
+                        supports_resume: true,
+                        supports_fork: true,
+                        supports_list: true,
+                        supports_additional_dirs: true,
+                        supports_rewind_conversation: false,
+                        supports_rewind_files: false,
+                        steering_mode: None,
+                    },
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let initial_options = self.options.lock().clone();
+
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("agy-fresh-1"),
+                    config_options: initial_options,
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let initial_options = self.options.lock().clone();
+
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: initial_options,
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let call_log = Arc::clone(&self.call_log);
+            let tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                call_log
+                    .lock()
+                    .push(format!("send_prompt:{}", submission.text));
+
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "ok".to_string(),
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            let call_log = Arc::clone(&self.call_log);
+            let options = Arc::clone(&self.options);
+            let tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                call_log.lock().push(format!("set_mode:{mode_id}"));
+
+                let snapshot = {
+                    let mut guard = options.lock();
+
+                    for opt in guard.iter_mut() {
+                        if opt.id == "mode" {
+                            opt.current_value = mode_id.clone();
+                        }
+                    }
+
+                    guard.clone()
+                };
+
+                let _ = tx.send(ClientEvent::ModeChanged { mode_id });
+                let _ = tx.send(ClientEvent::ConfigOptionsUpdated(snapshot));
+
+                Ok(())
+            })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            config_id: String,
+            value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            let call_log = Arc::clone(&self.call_log);
+            let options = Arc::clone(&self.options);
+            let tx = self.events_tx.clone();
+
+            Box::pin(async move {
+                call_log
+                    .lock()
+                    .push(format!("set_config:{config_id}={value}"));
+
+                let snapshot = {
+                    let mut guard = options.lock();
+
+                    for opt in guard.iter_mut() {
+                        if opt.id == config_id {
+                            opt.current_value = value.clone();
+                        }
+                    }
+
+                    guard.clone()
+                };
+
+                let _ = tx.send(ClientEvent::ConfigOptionsUpdated(snapshot.clone()));
+
+                Ok(snapshot)
+            })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct AntigravityDefaultsFactory {
+        call_log: Arc<Mutex<Vec<String>>>,
+        harness_defaults: Vec<ChatConfigOption>,
+    }
+
+    impl AgentClientFactory for AntigravityDefaultsFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            let call_log = Arc::clone(&self.call_log);
+            let initial_options = self.harness_defaults.clone();
+
+            Box::pin(async move {
+                let (tx, rx) = mpsc::unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(AntigravityDefaultsClient {
+                    events_tx: tx,
+                    call_log,
+                    options: Arc::new(Mutex::new(initial_options)),
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    let temp_dir = TempDir::new().expect("temp dir");
+    let workspace_dir = temp_dir.path().join("agy-defaults-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("create workspace dir");
+
+    let call_log = Arc::new(Mutex::new(Vec::new()));
+
+    let harness_defaults = vec![
+        ChatConfigOption {
+            id: "model".to_string(),
+            name: "Model".to_string(),
+            category: Some("model".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "gemini-4-neon".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "gemini-4-neon".to_string(),
+                    name: "Gemini 4 Neon".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "claude-opus-5-5".to_string(),
+                    name: "Claude Opus 5.5".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+        ChatConfigOption {
+            id: "thought_level".to_string(),
+            name: "Thinking Level".to_string(),
+            category: Some("thought_level".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "high".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "low".to_string(),
+                    name: "Low".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "high".to_string(),
+                    name: "High".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "xhigh".to_string(),
+                    name: "Extra".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+        ChatConfigOption {
+            id: "mode".to_string(),
+            name: "Mode".to_string(),
+            category: Some("mode".to_string()),
+            description: None,
+            option_type: ChatConfigOptionType::Select,
+            current_value: "default".to_string(),
+            options: vec![
+                ConfigSelectOption {
+                    value: "default".to_string(),
+                    name: "Default".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "accept-edits".to_string(),
+                    name: "Accept edits".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "auto".to_string(),
+                    name: "Auto".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "plan".to_string(),
+                    name: "Plan".to_string(),
+                    description: None,
+                    is_custom: None,
+                    is_favorite: None,
+                },
+            ],
+        },
+    ];
+
+    let factory = Arc::new(AntigravityDefaultsFactory {
+        call_log: Arc::clone(&call_log),
+        harness_defaults,
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+        .expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, composer) = view.read_with(visual_cx, |main_view, cx| {
+        (
+            main_view.store().clone(),
+            main_view.workspace_view().read(cx).composer_view().clone(),
+        )
+    });
+
+    // Configure Antigravity with default_mode = None (UI Auto) and per-model Extra thought level.
+    let ws_id = store.update(visual_cx, |s, cx| {
+        let mut antigravity = s
+            .provider_by_id(&ProviderId::from("antigravity"))
+            .cloned()
+            .expect("builtin antigravity");
+
+        let mut specs = BTreeMap::new();
+
+        specs.insert(
+            "gemini-4-neon".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("xhigh".to_string()),
+            },
+        );
+
+        antigravity.models = Some(ProviderModelSettings {
+            default_mode: None,
+            model_thought_specs: specs,
+            ..ProviderModelSettings::default()
+        });
+
+        s.save_provider(antigravity, cx).expect("save antigravity");
+
+        s.set_provider_discovered_models(
+            ProviderId::from("antigravity"),
+            vec![DiscoveredProviderModel {
+                slug: "gemini-4-neon".to_string(),
+                name: "Gemini 4 Neon".to_string(),
+                description: None,
+                is_default: Some(true),
+                options: Some(vec![ModelOptionDescriptor::Select {
+                    id: "thought_level".to_string(),
+                    label: "Thinking Level".to_string(),
+                    description: None,
+                    choices: vec![
+                        ModelOptionChoice {
+                            value: "low".to_string(),
+                            label: "Low".to_string(),
+                            description: None,
+                            is_default: Some(false),
+                        },
+                        ModelOptionChoice {
+                            value: "high".to_string(),
+                            label: "High".to_string(),
+                            description: None,
+                            is_default: Some(true),
+                        },
+                        ModelOptionChoice {
+                            value: "xhigh".to_string(),
+                            label: "Extra".to_string(),
+                            description: None,
+                            is_default: Some(false),
+                        },
+                    ],
+                }]),
+            }],
+            cx,
+        );
+
+        s.add_workspace(workspace_dir.to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace")
+            .id
+    });
+
+    // 1. Fresh Antigravity tab must show Auto + Extra before start and preserve them after start.
+    let fresh_chat_id = store
+        .update(visual_cx, |s, cx| {
+            s.create_chat(
+                Some(ws_id.clone()),
+                Some(ProviderId::from("antigravity")),
+                None,
+                cx,
+            )
+            .expect("create fresh antigravity chat")
+        })
+        .chat_id;
+
+    visual_cx.run_until_parked();
+
+    let option_value = |vcx: &mut VisualTestContext, id: &str| -> Option<String> {
+        composer.read_with(vcx, |c, _| {
+            c.session_config_options_for_test()
+                .iter()
+                .find(|opt| opt.id == id)
+                .map(|opt| opt.current_value.clone())
+        })
+    };
+
+    assert_eq!(option_value(visual_cx, "mode").as_deref(), Some("auto"));
+    assert_eq!(
+        option_value(visual_cx, "thought_level").as_deref(),
+        Some("xhigh")
+    );
+
+    composer.update(visual_cx, |_c, cx| {
+        cx.emit(ComposerEvent::SubmitPrompt {
+            text: "first".to_string(),
+            attachments: Vec::new(),
+            references: Vec::new(),
+            steer: false,
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            call_log
+                .lock()
+                .iter()
+                .any(|entry| entry == "send_prompt:first")
+        })
+        .await,
+        "fresh Antigravity prompt must complete"
+    );
+
+    assert_eq!(
+        *call_log.lock(),
+        vec![
+            "set_mode:auto".to_string(),
+            "set_config:thought_level=xhigh".to_string(),
+            "send_prompt:first".to_string(),
+        ],
+        "fresh Antigravity start must push Auto mode and Extra thought level before prompt"
+    );
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            option_value(vcx, "mode").as_deref() == Some("auto")
+                && option_value(vcx, "thought_level").as_deref() == Some("xhigh")
+        })
+        .await,
+        "live composer must remain on Auto and Extra after fresh start"
+    );
+
+    // 2. Hibernating and resuming an existing Antigravity chat (non-local external_chat_id)
+    //    must restore saved selections instead of resetting to harness defaults (default/high).
+    composer.update(visual_cx, |_c, cx| {
+        cx.emit(ComposerEvent::SetMode("accept-edits".to_string()));
+
+        cx.emit(ComposerEvent::SetConfigOption {
+            config_id: "thought_level".to_string(),
+            value: "low".to_string(),
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            option_value(vcx, "mode").as_deref() == Some("accept-edits")
+                && option_value(vcx, "thought_level").as_deref() == Some("low")
+        })
+        .await,
+        "manual live option switches must apply before hibernation"
+    );
+
+    call_log.lock().clear();
+
+    store.update(visual_cx, |s, cx| {
+        s.hibernate_chat(&fresh_chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| !bridge.is_chat_live(&fresh_chat_id)).await,
+        "hibernated chat must detach live client"
+    );
+
+    store.update(visual_cx, |s, cx| {
+        s.resume_chat(&fresh_chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            call_log.lock().len() >= 2
+                && call_log.lock().iter().any(|e| e == "set_mode:accept-edits")
+                && call_log
+                    .lock()
+                    .iter()
+                    .any(|e| e == "set_config:thought_level=low")
+        })
+        .await,
+        "resumed Antigravity warm-up must reconcile saved accept-edits + low onto harness"
+    );
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            option_value(vcx, "mode").as_deref() == Some("accept-edits")
+                && option_value(vcx, "thought_level").as_deref() == Some("low")
+        })
+        .await,
+        "composer must stay on saved accept-edits + low after resume warm-up"
+    );
+}

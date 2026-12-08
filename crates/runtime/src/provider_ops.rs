@@ -1285,16 +1285,26 @@ pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfig
                     value: "auto".to_string(),
                     name: "Auto".to_string(),
                     description: Some(
-                        "Automatically approve safe tool actions and ask when needed.".to_string(),
+                        "Approve edits and safe commands; ask before irreversible actions."
+                            .to_string(),
                     ),
                     is_custom: None,
                     is_favorite: None,
                 },
                 ConfigSelectOption {
-                    value: "ask".to_string(),
-                    name: "Ask".to_string(),
+                    value: "default".to_string(),
+                    name: "Default".to_string(),
                     description: Some(
-                        "Ask for confirmation before executing sensitive actions.".to_string(),
+                        "Ask before edits and commands, per your permission settings.".to_string(),
+                    ),
+                    is_custom: None,
+                    is_favorite: None,
+                },
+                ConfigSelectOption {
+                    value: "accept-edits".to_string(),
+                    name: "Accept edits".to_string(),
+                    description: Some(
+                        "Approve file edits in the workspace without asking.".to_string(),
                     ),
                     is_custom: None,
                     is_favorite: None,
@@ -1302,9 +1312,7 @@ pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfig
                 ConfigSelectOption {
                     value: "plan".to_string(),
                     name: "Plan".to_string(),
-                    description: Some(
-                        "Design and review a plan before making workspace edits.".to_string(),
-                    ),
+                    description: Some("Plan carefully before executing a task.".to_string()),
                     is_custom: None,
                     is_favorite: None,
                 },
@@ -1367,6 +1375,77 @@ pub fn default_mode_option_for_provider(provider: &ProviderConfig) -> ChatConfig
             }
         }
     }
+}
+
+/// Normalizes legacy provider-specific mode identifiers (for example Antigravity's old `"ask"`
+/// placeholder into its real `"default"` ACP mode).
+pub fn normalize_provider_mode_id(provider_kind: ProviderKind, raw_mode: &str) -> Option<String> {
+    let trimmed = raw_mode.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if provider_kind == ProviderKind::Antigravity && trimmed.eq_ignore_ascii_case("ask") {
+        return Some("default".to_string());
+    }
+
+    Some(trimmed.to_string())
+}
+
+/// Resolves the effective default permission mode for a provider.
+/// Uses the configured `default_mode` when set; otherwise returns `"auto"` for
+/// providers whose built-in default permission mode is `"auto"` (Claude, Codex, Antigravity),
+/// and `None` for providers whose unset state defers to the harness default (DeepSeek, ACP).
+pub fn resolve_provider_default_mode(provider: &ProviderConfig) -> Option<String> {
+    let provider_kind = provider.kind();
+
+    if let Some(configured) = provider
+        .models
+        .as_ref()
+        .and_then(|s| s.default_mode.as_deref())
+        .and_then(|raw| normalize_provider_mode_id(provider_kind, raw))
+    {
+        return Some(configured);
+    }
+
+    match provider_kind {
+        ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity => {
+            Some("auto".to_string())
+        }
+        ProviderKind::Dsh | ProviderKind::Acp => None,
+    }
+}
+
+/// Resolves a persisted `last_model_id` against a list of available model choices.
+/// Handles Antigravity imported slugs that include a trailing effort suffix (such as
+/// `"gemini-4-neon-xhigh"` matching `"gemini-4-neon"`).
+pub fn resolve_saved_model_choice<'a>(
+    provider_kind: ProviderKind,
+    saved_model: &str,
+    choices: &'a [ConfigSelectOption],
+) -> Option<&'a str> {
+    let trimmed = saved_model.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(exact) = choices.iter().find(|choice| choice.value == trimmed) {
+        return Some(exact.value.as_str());
+    }
+
+    if provider_kind == ProviderKind::Antigravity {
+        for suffix in ["-xhigh", "-high", "-medium", "-low", "-max", "-minimal"] {
+            if let Some(base) = trimmed.strip_suffix(suffix)
+                && let Some(matched) = choices.iter().find(|choice| choice.value == base)
+            {
+                return Some(matched.value.as_str());
+            }
+        }
+    }
+
+    None
 }
 
 fn is_mode_opt(opt: &ChatConfigOption) -> bool {
@@ -1756,15 +1835,14 @@ pub fn build_prestart_config_options(
 
     ensure_full_access_mode_choice(&mut mode_opt, provider_kind);
 
-    let configured_default_mode = settings
-        .and_then(|s| s.default_mode.as_deref())
-        .map(str::trim)
-        .filter(|val| !val.is_empty());
+    let configured_default_mode = resolve_provider_default_mode(provider);
 
-    let preferred_mode = saved_mode
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .or(configured_default_mode);
+    let normalized_saved_mode =
+        saved_mode.and_then(|raw| normalize_provider_mode_id(provider_kind, raw));
+
+    let preferred_mode = normalized_saved_mode
+        .as_deref()
+        .or(configured_default_mode.as_deref());
 
     if let Some(target_mode) = preferred_mode
         && mode_opt
@@ -1814,25 +1892,39 @@ pub fn build_prestart_config_options(
         .find(|entry| entry.is_default == Some(true))
         .map(|entry| entry.slug.as_str());
 
-    let preferred_model = saved_model
-        .filter(|val| !val.trim().is_empty())
+    let matched_saved_base = saved_model.and_then(|raw| {
+        resolve_saved_model_choice(provider_kind, raw, &base_model_choices).or_else(|| {
+            let trimmed = raw.trim();
+
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+    });
+
+    let curation_current = matched_saved_base
         .or(configured_default_model)
         .or(discovered_default_model)
         .unwrap_or("");
 
-    let curated_models = curate_model_choices(&base_model_choices, preferred_model, settings);
+    let curated_models = curate_model_choices(&base_model_choices, curation_current, settings);
 
-    let resolved_model_slug = if !preferred_model.is_empty()
-        && curated_models
+    let matched_saved_curated =
+        saved_model.and_then(|raw| resolve_saved_model_choice(provider_kind, raw, &curated_models));
+
+    let resolved_model_slug = [
+        matched_saved_curated,
+        configured_default_model,
+        discovered_default_model,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|candidate| {
+        curated_models
             .iter()
-            .any(|choice| choice.value == preferred_model)
-    {
-        preferred_model.to_string()
-    } else if let Some(first) = curated_models.first() {
-        first.value.clone()
-    } else {
-        configured_default_model.unwrap_or("").to_string()
-    };
+            .any(|choice| choice.value == *candidate)
+    })
+    .map(str::to_string)
+    .or_else(|| curated_models.first().map(|choice| choice.value.clone()))
+    .unwrap_or_else(|| configured_default_model.unwrap_or("").to_string());
 
     let mut options = vec![
         mode_opt,
@@ -2807,6 +2899,234 @@ mod tests {
         assert!(
             !curated.iter().any(|opt| opt.id == "reasoning_effort"),
             "live curation must hide thought option for Disabled models"
+        );
+    }
+
+    #[test]
+    fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
+        use nmt_protocol::provider::{
+            AcpProviderOptions, AntigravityProviderOptions, ModelThoughtLevelSpec,
+            ModelThoughtLevelsPolicy, ProviderKind,
+        };
+
+        use super::{
+            default_mode_option_for_provider, resolve_provider_default_mode,
+            resolve_saved_model_choice,
+        };
+
+        let mut specs = BTreeMap::new();
+
+        specs.insert(
+            "gemini-4-neon".to_string(),
+            ModelThoughtLevelSpec {
+                supported: ModelThoughtLevelsPolicy::Inherit,
+                default_level: Some("xhigh".to_string()),
+            },
+        );
+
+        let antigravity = ProviderConfig {
+            id: ProviderId::from("antigravity"),
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+                binary_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: Some(ProviderModelSettings {
+                default_mode: None,
+                model_thought_specs: specs,
+                ..ProviderModelSettings::default()
+            }),
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let mode_opt = default_mode_option_for_provider(&antigravity);
+
+        assert_eq!(mode_opt.current_value, "auto");
+        assert_eq!(
+            mode_opt
+                .options
+                .iter()
+                .map(|c| c.value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["auto", "default", "accept-edits", "plan", "full-access"]
+        );
+
+        assert_eq!(
+            resolve_provider_default_mode(&antigravity).as_deref(),
+            Some("auto")
+        );
+
+        // Legacy saved "ask" on Antigravity normalizes to its real "default" mode.
+        let mut agy_legacy_ask = antigravity.clone();
+
+        if let Some(ref mut settings) = agy_legacy_ask.models {
+            settings.default_mode = Some("ask".to_string());
+        }
+
+        assert_eq!(
+            resolve_provider_default_mode(&agy_legacy_ask).as_deref(),
+            Some("default")
+        );
+
+        // Generic ACP with unset default_mode still defers to the harness default.
+        let generic_acp = ProviderConfig {
+            id: ProviderId::from("custom-acp"),
+            name: "Custom ACP".to_string(),
+            icon: "acp".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Acp(AcpProviderOptions {
+                preset: None,
+                command: "agent".to_string(),
+                args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 5,
+        };
+
+        assert_eq!(resolve_provider_default_mode(&generic_acp), None);
+
+        // A cached live template whose current mode was "default" must not override Antigravity's
+        // configured "auto" default or per-model "xhigh" default thought level.
+        let live_template = vec![
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "default".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "default".to_string(),
+                        name: "Default".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "accept-edits".to_string(),
+                        name: "Accept edits".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "auto".to_string(),
+                        name: "Auto".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "plan".to_string(),
+                        name: "Plan".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            },
+            ChatConfigOption {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                category: Some("model".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "gemini-4-neon".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "gemini-4-carbon".to_string(),
+                        name: "Gemini 4 Carbon".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "gemini-4-neon".to_string(),
+                        name: "Gemini 4 Neon".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            },
+            ChatConfigOption {
+                id: "thought_level".to_string(),
+                name: "Thinking Level".to_string(),
+                category: Some("thought_level".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "high".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "high".to_string(),
+                        name: "High".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "xhigh".to_string(),
+                        name: "Extra".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            },
+        ];
+
+        assert_eq!(
+            resolve_saved_model_choice(
+                ProviderKind::Antigravity,
+                "gemini-4-neon-xhigh",
+                &live_template[1].options
+            ),
+            Some("gemini-4-neon")
+        );
+
+        let prestart = build_prestart_config_options(
+            &antigravity,
+            &[],
+            Some(&live_template),
+            None,
+            Some("gemini-4-neon-xhigh"),
+            None,
+        );
+
+        assert_eq!(
+            prestart
+                .iter()
+                .find(|opt| opt.id == "mode")
+                .map(|opt| opt.current_value.as_str()),
+            Some("auto")
+        );
+        assert_eq!(
+            prestart
+                .iter()
+                .find(|opt| opt.id == "model")
+                .map(|opt| opt.current_value.as_str()),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            prestart
+                .iter()
+                .find(|opt| opt.id == "thought_level")
+                .map(|opt| opt.current_value.as_str()),
+            Some("xhigh")
         );
     }
 }

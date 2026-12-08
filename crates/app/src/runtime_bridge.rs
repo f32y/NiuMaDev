@@ -60,7 +60,8 @@ use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::provider_ops::{
     PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
-    resolve_effective_provider_env, verify_provider_draft as run_verify_provider_draft,
+    normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
+    resolve_saved_model_choice, verify_provider_draft as run_verify_provider_draft,
 };
 use nmt_runtime::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
@@ -92,7 +93,7 @@ use nmt_storage::secret_cipher::{
 use nmt_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use parking_lot::Mutex;
 use tokio::net::TcpStream;
-use tokio::sync::broadcast;
+use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
@@ -185,6 +186,7 @@ struct RuntimeBridgeInner {
     runtime_error: Mutex<Option<String>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     pending_warm_chats: Mutex<HashSet<ChatId>>,
+    chat_start_locks: Arc<Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
@@ -301,6 +303,7 @@ impl RuntimeBridge {
                 runtime_error: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 pending_warm_chats: Mutex::new(HashSet::new()),
+                chat_start_locks: Arc::new(Mutex::new(HashMap::new())),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
                 thought_level_memory: Arc::new(Mutex::new(ModelThoughtLevelMemory::new())),
@@ -1265,6 +1268,7 @@ impl RuntimeBridge {
     pub fn delete_chat_record(&self, chat_id: &ChatId, cx: &mut App) -> Result<bool> {
         self.clear_pending_chat_options(chat_id);
         self.inner.pending_warm_chats.lock().remove(chat_id);
+        self.inner.chat_start_locks.lock().remove(chat_id);
 
         if let Some(runtime) = self.runtime() {
             let target = chat_id.clone();
@@ -1291,6 +1295,9 @@ impl RuntimeBridge {
         cx: &App,
     ) -> Result<ChatRecord> {
         let old_pending = self.inner.pending_options.lock().remove(chat_id);
+
+        self.inner.chat_start_locks.lock().remove(chat_id);
+
         let active_chat = self.runtime().and_then(|rt| rt.get_active_chat(chat_id));
 
         let (live_has_items, live_options) = if let Some(active) = active_chat.as_ref() {
@@ -1592,8 +1599,11 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let start_lock = self.chat_start_lock(&chat_id);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+        let tokio_task = Tokio::spawn(cx, async move {
+            let _start_guard = start_lock.lock().await;
+
             if runtime
                 .get_active_chat(&chat_id)
                 .is_some_and(|chat| chat.is_live())
@@ -1668,6 +1678,29 @@ impl RuntimeBridge {
 
     pub fn clear_pending_chat_options(&self, chat_id: &ChatId) {
         self.inner.pending_options.lock().remove(chat_id);
+    }
+
+    pub fn chat_saved_options(
+        &self,
+        chat_id: &ChatId,
+    ) -> Option<(Option<String>, Option<String>, Option<String>)> {
+        let record = self.inner.db.lock().get_chat(chat_id).ok().flatten()?;
+
+        Some((
+            record.last_mode_id,
+            record.last_model_id,
+            record.last_thought_level,
+        ))
+    }
+
+    fn chat_start_lock(&self, chat_id: &ChatId) -> Arc<AsyncMutex<()>> {
+        Arc::clone(
+            self.inner
+                .chat_start_locks
+                .lock()
+                .entry(chat_id.clone())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
     }
 
     pub fn cache_provider_option_template(
@@ -1820,32 +1853,52 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let start_lock = self.chat_start_lock(&chat_id);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+        let tokio_task = Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
                 return Err(PromptActionError::generic("Runtime is still starting"));
             };
 
-            let existing = runtime.get_active_chat(&chat_id);
+            let active = {
+                let _start_guard = start_lock.lock().await;
+                let existing = runtime.get_active_chat(&chat_id);
 
-            let active = match existing {
-                Some(chat) if chat.is_live() && chat.phase() != ChatPhase::AuthRequired => chat,
-                maybe_chat => {
-                    let force_reconnect = maybe_chat
-                        .as_ref()
-                        .is_some_and(|chat| chat.phase() == ChatPhase::AuthRequired);
+                match existing {
+                    Some(chat) if chat.is_live() && chat.phase() != ChatPhase::AuthRequired => {
+                        if pending_options_map.lock().contains_key(&chat_id) {
+                            let pre_start = PreStartChatOptions::default();
 
-                    start_or_reconnect_chat(
-                        &runtime,
-                        &db,
-                        &pending_options_map,
-                        &template_cache,
-                        &chat_id,
-                        &workspace_id,
-                        &provider,
-                        force_reconnect,
-                    )
-                    .await?
+                            flush_pending_options_after_start(
+                                &chat,
+                                &chat_id,
+                                &provider,
+                                &pre_start,
+                                false,
+                                &pending_options_map,
+                            )
+                            .await;
+                        }
+
+                        chat
+                    }
+                    maybe_chat => {
+                        let force_reconnect = maybe_chat
+                            .as_ref()
+                            .is_some_and(|chat| chat.phase() == ChatPhase::AuthRequired);
+
+                        start_or_reconnect_chat(
+                            &runtime,
+                            &db,
+                            &pending_options_map,
+                            &template_cache,
+                            &chat_id,
+                            &workspace_id,
+                            &provider,
+                            force_reconnect,
+                        )
+                        .await?
+                    }
                 }
             };
 
@@ -1894,11 +1947,14 @@ impl RuntimeBridge {
         let db = Arc::clone(&self.inner.db);
         let pending_options_map = Arc::clone(&self.inner.pending_options);
         let template_cache = Arc::clone(&self.inner.provider_option_templates);
+        let start_lock = self.chat_start_lock(&chat_id);
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+        let tokio_task = Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
                 return Err(PromptActionError::generic("Runtime is still starting"));
             };
+
+            let _start_guard = start_lock.lock().await;
 
             let started = start_or_reconnect_chat(
                 &runtime,
@@ -3050,6 +3106,132 @@ fn seed_default_providers_if_empty(db: &SqliteDatabase) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Debug, Default)]
+struct PreStartChatOptions {
+    saved_mode: Option<String>,
+    saved_model: Option<String>,
+    saved_thought_level: Option<String>,
+}
+
+fn load_prestart_chat_options(
+    db: &Arc<Mutex<SqliteDatabase>>,
+    chat_id: &ChatId,
+) -> PreStartChatOptions {
+    let Some(record) = db.lock().get_chat(chat_id).ok().flatten() else {
+        return PreStartChatOptions::default();
+    };
+
+    let clean = |val: Option<String>| {
+        val.and_then(|raw| {
+            let trimmed = raw.trim();
+
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+    };
+
+    PreStartChatOptions {
+        saved_mode: clean(record.last_mode_id),
+        saved_model: clean(record.last_model_id),
+        saved_thought_level: clean(record.last_thought_level),
+    }
+}
+
+fn resolve_startup_mode_target(
+    provider: &ProviderConfig,
+    pre_start: &PreStartChatOptions,
+    live_options: &[ChatConfigOption],
+) -> Option<String> {
+    let provider_kind = provider.kind();
+
+    let desired = pre_start
+        .saved_mode
+        .as_deref()
+        .and_then(|raw| normalize_provider_mode_id(provider_kind, raw))
+        .or_else(|| resolve_provider_default_mode(provider))?;
+
+    if desired == "full-access" {
+        return Some(desired);
+    }
+
+    let live_mode_opt = live_options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case("mode")
+            || opt
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+    });
+
+    if let Some(mode_opt) = live_mode_opt
+        && !mode_opt.options.is_empty()
+        && !mode_opt
+            .options
+            .iter()
+            .any(|choice| choice.value == desired)
+    {
+        return None;
+    }
+
+    Some(desired)
+}
+
+fn resolve_startup_model_target(
+    provider: &ProviderConfig,
+    pre_start: &PreStartChatOptions,
+    live_options: &[ChatConfigOption],
+) -> Option<String> {
+    let live_model_opt = live_options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case("model")
+            || opt
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+    });
+
+    let custom_models = provider
+        .models
+        .as_ref()
+        .map(|s| s.custom_models.as_slice())
+        .unwrap_or(&[]);
+
+    let is_allowed = |candidate: &str| -> bool {
+        let Some(model_opt) = live_model_opt else {
+            return true;
+        };
+
+        model_opt.options.is_empty()
+            || model_opt
+                .options
+                .iter()
+                .any(|choice| choice.value == candidate)
+            || custom_models
+                .iter()
+                .any(|custom| custom.slug.trim() == candidate)
+    };
+
+    if let Some(saved) = pre_start.saved_model.as_deref() {
+        if let Some(model_opt) = live_model_opt
+            && !model_opt.options.is_empty()
+            && let Some(matched) =
+                resolve_saved_model_choice(provider.kind(), saved, &model_opt.options)
+        {
+            return Some(matched.to_string());
+        }
+
+        if is_allowed(saved) {
+            return Some(saved.to_string());
+        }
+    }
+
+    let configured_default = provider
+        .models
+        .as_ref()
+        .and_then(|s| s.default_model.as_deref())
+        .map(str::trim)
+        .filter(|val| !val.is_empty())?;
+
+    is_allowed(configured_default).then(|| configured_default.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_or_reconnect_chat(
     runtime: &Arc<AppRuntime>,
@@ -3061,12 +3243,7 @@ async fn start_or_reconnect_chat(
     provider: &ProviderConfig,
     force_reconnect: bool,
 ) -> Result<Arc<ActiveChat>, PromptActionError> {
-    let is_fresh_chat = db
-        .lock()
-        .get_chat(chat_id)
-        .ok()
-        .flatten()
-        .is_some_and(|record| record.external_chat_id.as_str().starts_with("local-"));
+    let pre_start = load_prestart_chat_options(db, chat_id);
 
     let mcp_servers = runtime
         .effective_mcp_servers(workspace_id)
@@ -3091,22 +3268,23 @@ async fn start_or_reconnect_chat(
             .map_err(PromptActionError::from_runtime)?
     };
 
-    let started_options = started.config_options();
-
-    if !started_options.is_empty() {
-        template_cache
-            .lock()
-            .insert(provider.id.clone(), started_options);
-    }
-
     flush_pending_options_after_start(
         &started,
         chat_id,
         provider,
-        is_fresh_chat,
+        &pre_start,
+        true,
         pending_options_map,
     )
     .await;
+
+    let final_options = started.config_options();
+
+    if !final_options.is_empty() {
+        template_cache
+            .lock()
+            .insert(provider.id.clone(), final_options);
+    }
 
     Ok(started)
 }
@@ -3115,11 +3293,12 @@ async fn flush_pending_options_after_start(
     active: &Arc<ActiveChat>,
     chat_id: &ChatId,
     provider: &ProviderConfig,
-    is_fresh_chat: bool,
+    pre_start: &PreStartChatOptions,
+    reconcile_defaults: bool,
     pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
 ) {
-    let mut applied_defaults = !is_fresh_chat;
-    let mut applied_default_thought = !is_fresh_chat;
+    let mut applied_defaults = !reconcile_defaults;
+    let mut applied_default_thought = !reconcile_defaults;
 
     for _pass in 0..4 {
         let mut pending = pending_options_map
@@ -3132,39 +3311,38 @@ async fn flush_pending_options_after_start(
         if !applied_defaults {
             applied_defaults = true;
 
-            if let Some(settings) = provider.models.as_ref() {
-                if pending.mode.is_none()
-                    && let Some(default_mode) = settings
-                        .default_mode
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                {
-                    pending.set_mode(default_mode.to_string());
-                }
+            let live_options = active.config_options();
 
-                let has_queued_model = pending
-                    .config_options
-                    .iter()
-                    .any(|(id, _)| id.eq_ignore_ascii_case("model"));
+            if pending.mode.is_none()
+                && let Some(target_mode) =
+                    resolve_startup_mode_target(provider, pre_start, &live_options)
+            {
+                pending.set_mode(target_mode);
+            }
 
-                if !has_queued_model
-                    && let Some(default_model) = settings
-                        .default_model
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|val| !val.is_empty())
-                {
-                    pending.set_config_option("model".to_string(), default_model.to_string());
+            let has_queued_model = pending
+                .config_options
+                .iter()
+                .any(|(id, _)| id.eq_ignore_ascii_case("model"));
 
-                    auto_injected_default_model = true;
-                }
+            if !has_queued_model
+                && let Some(target_model) =
+                    resolve_startup_model_target(provider, pre_start, &live_options)
+            {
+                pending.set_config_option("model".to_string(), target_model);
+
+                auto_injected_default_model = true;
             }
         }
 
         if pending.is_empty() && applied_defaults {
             if !applied_default_thought {
-                apply_configured_default_thought_level(active, provider).await;
+                apply_configured_default_thought_level(
+                    active,
+                    provider,
+                    pre_start.saved_thought_level.as_deref(),
+                )
+                .await;
             }
 
             break;
@@ -3253,7 +3431,12 @@ async fn flush_pending_options_after_start(
         {
             applied_default_thought = true;
 
-            apply_configured_default_thought_level(active, provider).await;
+            apply_configured_default_thought_level(
+                active,
+                provider,
+                pre_start.saved_thought_level.as_deref(),
+            )
+            .await;
         } else if had_explicit_thought || synced_thought_during_model_switch {
             applied_default_thought = true;
         }
@@ -3267,11 +3450,9 @@ async fn flush_pending_options_after_start(
 async fn apply_configured_default_thought_level(
     active: &Arc<ActiveChat>,
     provider: &ProviderConfig,
+    saved_thought_level: Option<&str>,
 ) {
-    let Some(settings) = provider.models.as_ref() else {
-        return;
-    };
-
+    let settings = provider.models.as_ref();
     let live_options = active.config_options();
 
     let active_model = live_options
@@ -3285,7 +3466,7 @@ async fn apply_configured_default_thought_level(
         })
         .map(|opt| opt.current_value.as_str());
 
-    let spec = active_model.and_then(|slug| settings.thought_level_spec(slug));
+    let spec = settings.and_then(|s| active_model.and_then(|slug| s.thought_level_spec(slug)));
 
     if spec.is_some_and(|s| s.supported == ModelThoughtLevelsPolicy::Disabled) {
         return;
@@ -3312,31 +3493,34 @@ async fn apply_configured_default_thought_level(
         None => return,
     };
 
-    let desired = spec
-        .and_then(|s| s.default_level.as_deref())
-        .or(settings.default_thought_level.as_deref())
-        .map(str::trim)
-        .filter(|val| !val.is_empty());
+    let is_choice_allowed = |candidate: &str| -> bool {
+        if let Some(allowed) = &custom_allowed {
+            allowed.iter().any(|choice| choice == candidate)
+        } else if let Some(opt) = thought_opt
+            && !opt.options.is_empty()
+        {
+            opt.options.iter().any(|choice| choice.value == candidate)
+        } else {
+            true
+        }
+    };
+
+    let desired = [
+        saved_thought_level,
+        spec.and_then(|s| s.default_level.as_deref()),
+        settings.and_then(|s| s.default_thought_level.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|val| !val.is_empty())
+    .find(|candidate| is_choice_allowed(candidate));
 
     let Some(desired_effort) = desired else {
         return;
     };
 
     if current_value == desired_effort {
-        return;
-    }
-
-    if let Some(allowed) = &custom_allowed {
-        if !allowed.iter().any(|choice| choice == desired_effort) {
-            return;
-        }
-    } else if let Some(opt) = thought_opt
-        && !opt.options.is_empty()
-        && !opt
-            .options
-            .iter()
-            .any(|choice| choice.value == desired_effort)
-    {
         return;
     }
 
@@ -3471,4 +3655,185 @@ fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<S
         })
         .map(|opt| opt.current_value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use nmt_protocol::chat::{ChatConfigOptionType, ConfigSelectOption};
+    use nmt_protocol::provider::{
+        AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
+    };
+
+    use super::*;
+
+    fn sample_antigravity_live_options() -> Vec<ChatConfigOption> {
+        vec![
+            ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                category: Some("mode".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "default".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "default".to_string(),
+                        name: "Default".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "accept-edits".to_string(),
+                        name: "Accept edits".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "auto".to_string(),
+                        name: "Auto".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "plan".to_string(),
+                        name: "Plan".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            },
+            ChatConfigOption {
+                id: "model".to_string(),
+                name: "Model".to_string(),
+                category: Some("model".to_string()),
+                description: None,
+                option_type: ChatConfigOptionType::Select,
+                current_value: "gemini-4-neon".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "gemini-4-neon".to_string(),
+                        name: "Gemini 4 Neon".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "claude-opus-5-5".to_string(),
+                        name: "Claude Opus 5.5".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            },
+        ]
+    }
+
+    #[test]
+    fn startup_targets_reconcile_antigravity_defaults_imported_models_and_acp_safety() {
+        let antigravity = ProviderConfig {
+            id: ProviderId::from("antigravity"),
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: true,
+            options: ProviderOptions::Antigravity(AntigravityProviderOptions {
+                binary_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: Some(ProviderModelSettings {
+                default_mode: None,
+                default_model: Some("claude-opus-5-5".to_string()),
+                ..ProviderModelSettings::default()
+            }),
+            prompt_cache_ttl: None,
+            sort_order: 0,
+        };
+
+        let live = sample_antigravity_live_options();
+
+        // Imported Antigravity chat with no saved mode and suffixed model slug resolves to
+        // effective Auto mode and base model slug without dispatching an invalid suffixed slug.
+        let imported = PreStartChatOptions {
+            saved_mode: None,
+            saved_model: Some("gemini-4-neon-xhigh".to_string()),
+            saved_thought_level: None,
+        };
+
+        assert_eq!(
+            resolve_startup_mode_target(&antigravity, &imported, &live).as_deref(),
+            Some("auto")
+        );
+        assert_eq!(
+            resolve_startup_model_target(&antigravity, &imported, &live).as_deref(),
+            Some("gemini-4-neon")
+        );
+
+        // Legacy saved "ask" normalizes to Antigravity's real "default" mode.
+        let legacy_ask = PreStartChatOptions {
+            saved_mode: Some("ask".to_string()),
+            saved_model: None,
+            saved_thought_level: None,
+        };
+
+        assert_eq!(
+            resolve_startup_mode_target(&antigravity, &legacy_ask, &live).as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            resolve_startup_model_target(&antigravity, &legacy_ask, &live).as_deref(),
+            Some("claude-opus-5-5")
+        );
+
+        // Generic ACP provider with unsupported saved mode skips dispatching invalid mode ID.
+        let generic_acp = ProviderConfig {
+            id: ProviderId::from("opencode"),
+            name: "OpenCode".to_string(),
+            icon: "opencode".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Acp(AcpProviderOptions {
+                preset: Some("opencode".to_string()),
+                command: "opencode".to_string(),
+                args: vec!["acp".to_string()],
+                debug_log: false,
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 5,
+        };
+
+        let unsupported_mode = PreStartChatOptions {
+            saved_mode: Some("nonexistent-mode".to_string()),
+            saved_model: None,
+            saved_thought_level: None,
+        };
+
+        assert_eq!(
+            resolve_startup_mode_target(&generic_acp, &unsupported_mode, &live),
+            None
+        );
+
+        // Client-side full-access mode is always permitted even when not listed in live options.
+        let full_access = PreStartChatOptions {
+            saved_mode: Some("full-access".to_string()),
+            saved_model: None,
+            saved_thought_level: None,
+        };
+
+        assert_eq!(
+            resolve_startup_mode_target(&antigravity, &full_access, &live).as_deref(),
+            Some("full-access")
+        );
+    }
 }

@@ -27,6 +27,7 @@ use nmt_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
 use nmt_runtime::provider_ops::{
     build_command_preview, default_mode_option_for_provider, format_shell_args,
     is_provider_runtime_equal, is_sensitive_env_name, parse_dotenv, parse_shell_args,
+    resolve_provider_default_mode,
 };
 use nmt_runtime::thought_level_memory::is_thought_level_option_id;
 use nmt_ui::{
@@ -3184,23 +3185,13 @@ impl ProvidersSettingsPanel {
             let is_full = is_full_access_mode(&choice.value, Some(&choice.name));
 
             perm_options.push(opt.warn_highlight(is_full));
-
-            if has_native_auto && choice.value.eq_ignore_ascii_case("auto") {
-                perm_values.push(None);
-            } else {
-                perm_values.push(Some(choice.value.clone()));
-            }
+            perm_values.push(Some(choice.value.clone()));
         }
 
-        let configured_default_mode = draft
-            .base
-            .models
-            .as_ref()
-            .and_then(|s| s.default_mode.as_deref())
-            .map(str::trim)
-            .filter(|val| !val.is_empty());
+        let effective_default_mode = resolve_provider_default_mode(&draft.base);
 
-        let selected_perm_index = configured_default_mode
+        let selected_perm_index = effective_default_mode
+            .as_deref()
             .and_then(|target| {
                 perm_values
                     .iter()
