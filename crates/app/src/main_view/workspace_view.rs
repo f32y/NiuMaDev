@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -25,7 +25,9 @@ use nmt_protocol::state::StatusBarItemId;
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_protocol::workspace::{
+    ExternalChatSource, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
+};
 use nmt_runtime::active_chat::RewoundPromptDraft;
 use nmt_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
@@ -33,8 +35,9 @@ use nmt_runtime::provider_ops::{
 };
 use nmt_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
 use nmt_ui::{
-    ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Icon, IconName, InsetCanvas,
-    OverlayMotion, PaneSlot, ProviderLogo, Selectable, Theme, ToastTone, UiLocale, UiTone, tr,
+    ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Disableable, Icon, IconName,
+    InsetCanvas, OverlayMotion, PaneSlot, ProviderLogo, Selectable, Theme, ToastTone, UiLocale,
+    UiSize, UiTone, tr,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -50,6 +53,7 @@ use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAG
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
+const EXTERNAL_SYNC_FOCUS_THROTTLE: Duration = Duration::from_secs(2);
 
 struct CachedChatEntry {
     pane: Entity<ChatView>,
@@ -94,6 +98,8 @@ pub(crate) struct WorkspaceView {
     pending_trust_checks: HashMap<ChatId, PendingTrustCheck>,
     pending_trust_approvals: HashMap<ChatId, Task<()>>,
     next_trust_check_gen: u64,
+    reloading_external_chats: HashSet<ChatId>,
+    last_external_sync_check_at: Option<Instant>,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
     git_poll_task: Option<Task<()>>,
@@ -185,6 +191,8 @@ impl WorkspaceView {
             pending_trust_checks: HashMap::new(),
             pending_trust_approvals: HashMap::new(),
             next_trust_check_gen: 0,
+            reloading_external_chats: HashSet::new(),
+            last_external_sync_check_at: None,
             active_chat_id: None,
             last_git_cwd: None,
             git_poll_task: None,
@@ -199,6 +207,7 @@ impl WorkspaceView {
         };
 
         pane.sync_active_chat(cx);
+        pane.check_external_sync_in_background(true, cx);
 
         pane
     }
@@ -220,6 +229,7 @@ impl WorkspaceView {
 
         if active && self.window_visible {
             self.refresh_active_git_branch(cx);
+            self.check_external_sync_in_background(false, cx);
         }
 
         self.sync_git_branch_polling(cx);
@@ -480,6 +490,11 @@ impl WorkspaceView {
     }
 
     #[cfg(test)]
+    pub(crate) fn trigger_external_sync_check_for_test(&mut self, cx: &mut Context<Self>) {
+        self.check_external_sync_in_background(true, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn minimap_view(&self) -> &Entity<MinimapView> {
         &self.minimap
     }
@@ -615,10 +630,20 @@ impl WorkspaceView {
 
             if chat_switched {
                 self.schedule_focus_composer(cx);
+                self.check_external_sync_in_background(true, cx);
             }
         }
 
+        let has_pending_external_update = self
+            .last_slice
+            .active_chat_external_sync
+            .as_ref()
+            .is_some_and(|sync| {
+                sync.chat_id == chat_id && sync.status == ExternalChatSyncState::Modified
+            });
+
         if runtime_ready
+            && !has_pending_external_update
             && self
                 .store
                 .read(cx)
@@ -2308,6 +2333,18 @@ impl WorkspaceView {
                     });
                 }
             }
+            ClientSlashCommand::Import => {
+                let workspace_id = self
+                    .last_slice
+                    .active_workspace
+                    .as_ref()
+                    .map(|ws| ws.id.clone())
+                    .or_else(|| self.store.read(cx).active_workspace_id().cloned());
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.open_external_sessions_settings(workspace_id, cx);
+                });
+            }
             ClientSlashCommand::SideChat { .. } => {}
         }
     }
@@ -3373,13 +3410,266 @@ impl WorkspaceView {
             )
     }
 
-    fn render_active_chat(&self, chat: &ChatSummary) -> impl IntoElement {
+    fn check_external_sync_in_background(&mut self, force: bool, cx: &mut Context<Self>) {
+        let now = Instant::now();
+
+        if !force
+            && self.last_external_sync_check_at.is_some_and(|last| {
+                now.saturating_duration_since(last) < EXTERNAL_SYNC_FOCUS_THROTTLE
+            })
+        {
+            return;
+        }
+
+        self.last_external_sync_check_at = Some(now);
+
+        let (bridge, chat_ids) = {
+            let store = self.store.read(cx);
+
+            (store.bridge().clone(), store.open_awake_chat_ids())
+        };
+
+        if chat_ids.is_empty() {
+            return;
+        }
+
+        let store_weak = self.store.downgrade();
+
+        bridge.check_external_sync_for_chats(chat_ids, cx, move |statuses, async_cx| {
+            if statuses.is_empty() {
+                return;
+            }
+
+            let _ = store_weak.update(async_cx, |store, cx| {
+                store.apply_external_sync_statuses(statuses, cx);
+            });
+        });
+    }
+
+    fn reload_external_chat(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        if !self.reloading_external_chats.insert(chat_id.clone()) {
+            return;
+        }
+
+        let (bridge, provider) = {
+            let store = self.store.read(cx);
+
+            let provider = store
+                .chats()
+                .iter()
+                .find(|chat| chat.chat_id == chat_id)
+                .and_then(|chat| store.provider_by_id(&chat.provider_id))
+                .cloned();
+
+            (store.bridge().clone(), provider)
+        };
+
+        cx.notify();
+
+        let weak_self = cx.weak_entity();
+        let target_chat_id = chat_id.clone();
+
+        bridge.reload_external_chat(chat_id, provider, cx, move |result, async_cx| {
+            let _ = weak_self.update(async_cx, |this, cx| {
+                this.reloading_external_chats.remove(&target_chat_id);
+
+                match result {
+                    Ok((record, status)) => {
+                        this.store.update(cx, |store, cx| {
+                            store.apply_external_sync_statuses(vec![status], cx);
+                        });
+
+                        let summary = ChatSummary::from(record);
+
+                        this.cached_views.remove(&target_chat_id);
+                        this.attach_chat_entry(&summary, cx);
+
+                        if this.active_chat_id.as_ref() == Some(&target_chat_id) {
+                            this.sync_composer_for_active_chat(cx);
+                        }
+
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Success,
+                                tr!(cx, "external_sessions.toast_reloaded"),
+                                None,
+                                cx,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "external_sessions.toast_reload_failed"),
+                                Some(SharedString::from(err)),
+                                cx,
+                            );
+                        });
+                    }
+                }
+
+                cx.notify();
+            });
+        });
+    }
+
+    fn dismiss_external_sync(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        let bridge = self.store.read(cx).bridge().clone();
+        let store_weak = self.store.downgrade();
+
+        bridge.dismiss_external_sync(chat_id, cx, move |result, async_cx| {
+            if let Ok(Some(status)) = result {
+                let _ = store_weak.update(async_cx, |store, cx| {
+                    store.apply_external_sync_statuses(vec![status], cx);
+                });
+            }
+        });
+    }
+
+    fn render_external_sync_banner(
+        &self,
+        sync: &ExternalChatSyncStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let reloading = self.reloading_external_chats.contains(&sync.chat_id);
+
+        let source_name = match sync.source {
+            Some(ExternalChatSource::Antigravity) => "Antigravity",
+            Some(ExternalChatSource::Claude) => "Claude Code",
+            Some(ExternalChatSource::Codex) => "Codex",
+            Some(ExternalChatSource::Acp) | None => "External CLI",
+        };
+
+        let detail = if let Some(delta) = sync.size_delta_bytes.filter(|&d| d != 0) {
+            let formatted = format_byte_delta(delta);
+
+            tr!(
+                cx,
+                "external_sessions.banner_detail_delta",
+                delta = formatted
+            )
+        } else {
+            tr!(cx, "external_sessions.banner_detail_generic")
+        };
+
+        let chat_id_reload = sync.chat_id.clone();
+        let chat_id_dismiss = sync.chat_id.clone();
+
+        div()
+            .debug_selector(|| "external-sync-banner".to_string())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .w_full()
+            .px(px(16.0))
+            .py(px(8.0))
+            .border_b_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_control)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::RefreshCw)
+                            .size(px(14.0))
+                            .color(theme.warn),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.fg_primary)
+                                    .child(tr!(
+                                        cx,
+                                        "external_sessions.banner_title",
+                                        source = source_name
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.fg_secondary)
+                                    .child(detail),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .debug_selector(|| "external-sync-dismiss-btn".to_string())
+                            .child(
+                                Button::new(
+                                    "external-sync-dismiss",
+                                    tr!(cx, "external_sessions.banner_dismiss"),
+                                )
+                                .size(UiSize::Xs)
+                                .ghost()
+                                .disabled(reloading)
+                                .on_click(cx.listener(
+                                    move |this, _ev, _window, cx| {
+                                        this.dismiss_external_sync(chat_id_dismiss.clone(), cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "external-sync-reload-btn".to_string())
+                            .child(
+                                Button::new(
+                                    "external-sync-reload",
+                                    if reloading {
+                                        tr!(cx, "external_sessions.banner_reloading")
+                                    } else {
+                                        tr!(cx, "external_sessions.banner_reload")
+                                    },
+                                )
+                                .size(UiSize::Xs)
+                                .primary()
+                                .icon(IconName::RefreshCw)
+                                .disabled(reloading)
+                                .on_click(cx.listener(
+                                    move |this, _ev, _window, cx| {
+                                        this.reload_external_chat(chat_id_reload.clone(), cx);
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_active_chat(&self, chat: &ChatSummary, cx: &mut Context<Self>) -> impl IntoElement {
         let chat_view = self
             .cached_views
             .get(&chat.chat_id)
             .map(|entry| entry.pane.clone());
 
         let mut column = div().flex().flex_col().size_full().overflow_hidden();
+
+        if let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
+            && sync.chat_id == chat.chat_id
+            && sync.status == ExternalChatSyncState::Modified
+        {
+            column = column.child(self.render_external_sync_banner(sync, cx));
+        }
 
         if let Some(pane) = chat_view {
             let stage = div()
@@ -3420,7 +3710,7 @@ impl Render for WorkspaceView {
             Some(chat) if chat.hibernated => self
                 .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
                 .into_any_element(),
-            Some(chat) => self.render_active_chat(chat).into_any_element(),
+            Some(chat) => self.render_active_chat(chat, cx).into_any_element(),
         };
 
         let mut root = div()
@@ -3484,5 +3774,19 @@ impl Render for WorkspaceView {
         }
 
         root
+    }
+}
+
+fn format_byte_delta(delta: i64) -> String {
+    let sign = if delta >= 0 { "+" } else { "-" };
+
+    let abs = delta.unsigned_abs();
+
+    if abs >= 1024 * 1024 {
+        format!("{sign}{:.1} MB", abs as f64 / (1024.0 * 1024.0))
+    } else if abs >= 1024 {
+        format!("{sign}{:.1} KB", abs as f64 / 1024.0)
+    } else {
+        format!("{sign}{abs} B")
     }
 }

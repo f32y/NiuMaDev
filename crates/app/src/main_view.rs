@@ -15,6 +15,7 @@ mod settings_appearance;
 mod settings_dialog;
 mod settings_mcp;
 mod settings_providers;
+mod settings_sessions;
 mod settings_shortcuts;
 mod settings_workspaces;
 mod sidebar_view;
@@ -68,8 +69,8 @@ use crate::app_store::{
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
-    AddWorkspace, CloseWindow, NavigateBack, NavigateForward, NewChat, OpenSettings, QuickSearch,
-    Quit, ToggleAppearance, ToggleSidebar,
+    AddWorkspace, CloseWindow, ImportSessions, NavigateBack, NavigateForward, NewChat,
+    OpenSettings, QuickSearch, Quit, ToggleAppearance, ToggleSidebar,
 };
 use crate::update::{UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
@@ -147,6 +148,7 @@ pub(crate) struct ShellOverlayState {
     settings: AnimatedPresence<()>,
     settings_provider_request: Option<(u64, ProviderId)>,
     settings_workspace_request: Option<(u64, WorkspaceId)>,
+    settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
     settings_request_seq: u64,
     image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<ConfirmTarget>,
@@ -167,6 +169,7 @@ impl ShellOverlayState {
             settings: AnimatedPresence::closed(),
             settings_provider_request: None,
             settings_workspace_request: None,
+            settings_sessions_request: None,
             settings_request_seq: 0,
             image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
@@ -230,6 +233,12 @@ impl ShellOverlayState {
         self.settings_workspace_request
             .as_ref()
             .map(|(seq, id)| (*seq, id))
+    }
+
+    pub fn settings_sessions_request(&self) -> Option<(u64, Option<&WorkspaceId>)> {
+        self.settings_sessions_request
+            .as_ref()
+            .map(|(seq, id)| (*seq, id.as_ref()))
     }
 
     pub fn is_image_lightbox_open(&self) -> bool {
@@ -338,6 +347,24 @@ impl ShellOverlayState {
 
         self.settings_request_seq = self.settings_request_seq.saturating_add(1);
         self.settings_workspace_request = Some((self.settings_request_seq, workspace_id));
+
+        self.settings.open((), cx);
+    }
+
+    pub fn open_external_sessions_settings(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+
+        self.settings_request_seq = self.settings_request_seq.saturating_add(1);
+        self.settings_sessions_request = Some((self.settings_request_seq, workspace_id));
 
         self.settings.open((), cx);
     }
@@ -2513,6 +2540,13 @@ impl Render for MainView {
                     } else {
                         overlays.open_settings(cx);
                     }
+                });
+            }))
+            .on_action(cx.listener(|this, _: &ImportSessions, _window, cx| {
+                let active_ws = this.store.read(cx).active_workspace_id().cloned();
+
+                this.overlays.update(cx, |overlays, cx| {
+                    overlays.open_external_sessions_settings(active_ws, cx);
                 });
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _window, cx| {

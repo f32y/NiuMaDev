@@ -7,6 +7,7 @@ pub mod claude;
 pub mod codex;
 pub mod dsh;
 pub mod error;
+pub mod external_sessions;
 pub mod handoff;
 pub mod json_rpc;
 pub mod login_env;

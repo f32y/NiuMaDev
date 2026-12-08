@@ -26,6 +26,7 @@ use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
+use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
 use crate::app_store::AppStore;
@@ -43,6 +44,7 @@ pub(crate) enum SettingsSection {
     Shortcuts,
     Workspaces,
     Providers,
+    Sessions,
     Mcp,
     Diagnostics,
     About,
@@ -57,16 +59,16 @@ impl SettingsSection {
         Self::Workspaces,
     ];
 
-    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Mcp];
+    const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Sessions, Self::Mcp];
 
     const BOTTOM_SECTIONS: &[Self] = &[Self::Diagnostics, Self::About];
 
     const fn is_agent_child(self) -> bool {
-        matches!(self, Self::Providers | Self::Mcp)
+        matches!(self, Self::Providers | Self::Sessions | Self::Mcp)
     }
 
     const fn is_full_bleed(self) -> bool {
-        matches!(self, Self::Providers | Self::Workspaces)
+        matches!(self, Self::Providers | Self::Sessions | Self::Workspaces)
     }
 
     const fn icon(self) -> IconName {
@@ -77,6 +79,7 @@ impl SettingsSection {
             Self::Shortcuts => IconName::Keyboard,
             Self::Workspaces => IconName::Folder,
             Self::Providers => IconName::Layers,
+            Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
             Self::Diagnostics => IconName::Cpu,
             Self::About => IconName::Info,
@@ -91,6 +94,7 @@ impl SettingsSection {
             Self::Shortcuts => tr!(cx, "settings.shortcuts"),
             Self::Workspaces => tr!(cx, "settings.workspaces"),
             Self::Providers => tr!(cx, "settings.providers"),
+            Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
             Self::Diagnostics => tr!(cx, "settings.diagnostics"),
             Self::About => tr!(cx, "settings.about"),
@@ -105,6 +109,7 @@ pub(crate) struct SettingsDialog {
     shortcuts_panel: Entity<ShortcutsSettingsPanel>,
     workspaces_panel: Entity<WorkspacesSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
+    sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
     about_panel: Entity<AboutSettingsPanel>,
     focus_handle: FocusHandle,
@@ -113,6 +118,7 @@ pub(crate) struct SettingsDialog {
     frame_rate_select_open: bool,
     applied_provider_request_seq: u64,
     applied_workspace_request_seq: u64,
+    applied_sessions_request_seq: u64,
     was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
@@ -150,6 +156,9 @@ impl SettingsDialog {
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
+        let sessions_panel =
+            cx.new(|cx| ExternalSessionsSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
         let mcp_panel = cx.new(|cx| McpSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let about_panel =
@@ -158,7 +167,7 @@ impl SettingsDialog {
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
         let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let (is_open, provider_request, workspace_request) = {
+            let (is_open, provider_request, workspace_request, sessions_request) = {
                 let state = overlays.read(cx);
 
                 (
@@ -169,6 +178,9 @@ impl SettingsDialog {
                     state
                         .settings_workspace_request()
                         .map(|(seq, id)| (seq, id.clone())),
+                    state
+                        .settings_sessions_request()
+                        .map(|(seq, id)| (seq, id.cloned())),
                 )
             };
 
@@ -204,6 +216,21 @@ impl SettingsDialog {
                 applied_target = true;
             }
 
+            if is_open
+                && let Some((seq, workspace_id)) = sessions_request
+                && seq != this.applied_sessions_request_seq
+            {
+                this.applied_sessions_request_seq = seq;
+
+                this.select_section(SettingsSection::Sessions, cx);
+
+                this.sessions_panel.update(cx, |panel, cx| {
+                    panel.activate(workspace_id, cx);
+                });
+
+                applied_target = true;
+            }
+
             if this.was_open != is_open {
                 let was_open = this.was_open;
 
@@ -232,6 +259,7 @@ impl SettingsDialog {
             shortcuts_panel,
             workspaces_panel,
             providers_panel,
+            sessions_panel,
             mcp_panel,
             about_panel,
             focus_handle: cx.focus_handle(),
@@ -240,6 +268,7 @@ impl SettingsDialog {
             frame_rate_select_open: false,
             applied_provider_request_seq: 0,
             applied_workspace_request_seq: 0,
+            applied_sessions_request_seq: 0,
             was_open: false,
             cold_start_duration,
             memory_snapshot,
@@ -261,6 +290,10 @@ impl SettingsDialog {
             SettingsSection::Providers => {
                 self.providers_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Sessions => {
+                self.sessions_panel
+                    .update(cx, |panel, cx| panel.activate(None, cx));
             }
             SettingsSection::Workspaces => {
                 self.workspaces_panel
@@ -290,6 +323,9 @@ impl SettingsDialog {
         self.workspaces_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
 
+        self.sessions_panel
+            .update(cx, |panel, cx| panel.close_popovers(cx));
+
         self.mcp_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
     }
@@ -316,6 +352,10 @@ impl SettingsDialog {
             SettingsSection::Providers => {
                 self.providers_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Sessions => {
+                self.sessions_panel
+                    .update(cx, |panel, cx| panel.activate(None, cx));
             }
             SettingsSection::Workspaces => {
                 self.workspaces_panel
@@ -1071,6 +1111,7 @@ impl Render for SettingsDialog {
         let content_body: AnyElement = if self.section.is_full_bleed() {
             let full_bleed_panel: AnyElement = match self.section {
                 SettingsSection::Workspaces => self.workspaces_panel.clone().into_any_element(),
+                SettingsSection::Sessions => self.sessions_panel.clone().into_any_element(),
                 _ => self.providers_panel.clone().into_any_element(),
             };
 
@@ -1089,9 +1130,9 @@ impl Render for SettingsDialog {
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
                 SettingsSection::About => self.about_panel.clone().into_any_element(),
-                SettingsSection::Providers | SettingsSection::Workspaces => {
-                    div().into_any_element()
-                }
+                SettingsSection::Providers
+                | SettingsSection::Sessions
+                | SettingsSection::Workspaces => div().into_any_element(),
             };
 
             div()

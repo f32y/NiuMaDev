@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use nmt_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmt_protocol::provider::ProviderKind;
@@ -605,6 +607,27 @@ impl SqliteDatabase {
         self.incremental_vacuum(200);
 
         Ok(deleted)
+    }
+
+    pub fn list_deleted_tombstones(
+        &self,
+    ) -> Result<HashSet<(ProviderKind, ExternalChatId)>, StorageError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT provider_kind, external_chat_id FROM deleted_chats")?;
+
+        let rows = statement.query_map([], |row| {
+            let kind_raw: String = row.get(0)?;
+            let external_id: String = row.get(1)?;
+
+            Ok((
+                ProviderKind::parse(&kind_raw).unwrap_or(ProviderKind::Acp),
+                ExternalChatId::from(external_id),
+            ))
+        })?;
+
+        rows.collect::<Result<HashSet<_>, _>>()
+            .map_err(StorageError::from)
     }
 
     pub fn is_chat_deleted(

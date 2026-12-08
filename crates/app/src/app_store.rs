@@ -1,7 +1,7 @@
 //! Narrow desktop shell state store coordinating workspaces, chat summaries, navigation history,
 //! background view LRU eviction, and persisted preferences.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::Path;
 use std::time::Duration;
@@ -24,7 +24,7 @@ use nmt_protocol::state::{
 use nmt_protocol::theme::{
     CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
+use nmt_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig};
 use nmt_runtime::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
@@ -328,6 +328,7 @@ pub struct ActiveContentSlice {
     pub active_surface: ActiveSurface,
     pub active_workspace: Option<WorkspaceConfig>,
     pub active_chat: Option<ChatSummary>,
+    pub active_chat_external_sync: Option<ExternalChatSyncStatus>,
     pub parent_chat_title: Option<String>,
     pub parent_chat_available: bool,
     pub provider_name: Option<String>,
@@ -367,6 +368,7 @@ pub struct AppStore {
     providers_last_checked_ms: Option<u64>,
     providers_revision: u64,
     chats: Vec<ChatSummary>,
+    external_sync_statuses: HashMap<ChatId, ExternalChatSyncStatus>,
     collapsed_workspaces: HashSet<WorkspaceId>,
     workspace_tab_order: BTreeMap<WorkspaceId, Vec<String>>,
     active_workspace_id: Option<WorkspaceId>,
@@ -480,6 +482,7 @@ impl AppStore {
             providers_last_checked_ms: None,
             providers_revision: 0,
             chats,
+            external_sync_statuses: HashMap::new(),
             collapsed_workspaces,
             workspace_tab_order,
             active_workspace_id,
@@ -804,10 +807,16 @@ impl AppStore {
             .and_then(|chat| self.provider_by_id(&chat.provider_id))
             .map(|provider| provider.name.clone());
 
+        let active_chat_external_sync = active_chat
+            .as_ref()
+            .and_then(|chat| self.external_sync_statuses.get(&chat.chat_id))
+            .cloned();
+
         ActiveContentSlice {
             active_surface: self.active_surface,
             active_workspace: self.active_workspace().cloned(),
             active_chat,
+            active_chat_external_sync,
             parent_chat_title,
             parent_chat_available,
             provider_name,
@@ -1759,6 +1768,119 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn external_sync_status(&self, chat_id: &ChatId) -> Option<&ExternalChatSyncStatus> {
+        self.external_sync_statuses.get(chat_id)
+    }
+
+    pub fn open_awake_chat_ids(&self) -> Vec<ChatId> {
+        self.chats
+            .iter()
+            .filter(|chat| !chat.hibernated)
+            .map(|chat| chat.chat_id.clone())
+            .collect()
+    }
+
+    /// Merges background External Sync disk status checks into store state with diff guarding.
+    pub fn apply_external_sync_statuses(
+        &mut self,
+        statuses: Vec<ExternalChatSyncStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+
+        for status in statuses {
+            let chat_id = status.chat_id.clone();
+            let has_update = status.status == ExternalChatSyncState::Modified;
+
+            let prev = self.external_sync_statuses.get(&chat_id);
+
+            if prev != Some(&status) {
+                self.external_sync_statuses.insert(chat_id.clone(), status);
+
+                changed = true;
+            }
+
+            if let Some(chat) = self.chats.iter_mut().find(|chat| chat.chat_id == chat_id)
+                && chat.has_external_update != has_update
+            {
+                chat.has_external_update = has_update;
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    /// Integrates newly imported or reopened external chat records into the open shell list.
+    pub fn integrate_imported_chats(
+        &mut self,
+        records: Vec<ChatRecord>,
+        activate_chat_id: Option<&ChatId>,
+        cx: &mut Context<Self>,
+    ) {
+        if records.is_empty() && activate_chat_id.is_none() {
+            return;
+        }
+
+        let mut affected_workspaces = HashSet::new();
+
+        for record in records {
+            let summary = ChatSummary::from(record);
+
+            affected_workspaces.insert(summary.workspace_id.clone());
+            self.collapsed_workspaces.remove(&summary.workspace_id);
+            self.external_sync_statuses.remove(&summary.chat_id);
+
+            if let Some(existing) = self
+                .chats
+                .iter_mut()
+                .find(|chat| chat.chat_id == summary.chat_id)
+            {
+                existing.title = summary.title;
+                existing.provider_id = summary.provider_id;
+                existing.provider_kind = summary.provider_kind;
+                existing.hibernated = false;
+                existing.has_external_update = false;
+                existing.updated_at_ms = summary.updated_at_ms;
+            } else {
+                self.chats.insert(0, summary);
+            }
+        }
+
+        for ws_id in affected_workspaces {
+            self.sync_workspace_tab_order_for(&ws_id);
+        }
+
+        if let Some(target_id) = activate_chat_id
+            && let Some(target) = self
+                .chats
+                .iter()
+                .find(|chat| &chat.chat_id == target_id)
+                .cloned()
+        {
+            self.collapsed_workspaces.remove(&target.workspace_id);
+
+            self.active_workspace_id = Some(target.workspace_id.clone());
+            self.active_chat_id = Some(target.chat_id.clone());
+            self.active_surface = ActiveSurface::Workspace;
+            self.last_evicted_chat_id = self.background_views.touch(target.chat_id.clone());
+
+            self.nav_history.push(self.current_nav_target());
+        }
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            active_workspace_id: Some(self.active_workspace_id.clone()),
+            active_chat_id: Some(self.active_chat_id.clone()),
+            collapsed_workspace_ids: Some(self.collapsed_workspaces.iter().cloned().collect()),
+            workspace_tab_order: Some(self.workspace_tab_order.clone()),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
     pub fn set_confirm_before_close_tab(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.preferences.confirm_before_close_tab == enabled {
             return;
@@ -1827,6 +1949,7 @@ impl AppStore {
             .map(|chat| chat.workspace_id.clone());
 
         self.chats.retain(|chat| &chat.chat_id != chat_id);
+        self.external_sync_statuses.remove(chat_id);
         self.background_views.remove(chat_id);
         self.nav_history.remove_chat(chat_id);
 

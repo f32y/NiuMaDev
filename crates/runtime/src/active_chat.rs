@@ -33,6 +33,7 @@ use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
 use serde_json::Value;
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -44,6 +45,8 @@ use crate::agent_client::{
     SharedAgentClient, ToolCallUpdateData, TurnCheckpointKind, UrlDecision,
 };
 use crate::error::RuntimeError;
+use crate::external_sessions::jsonl::read_file_watermark;
+use crate::external_sessions::{EXTERNAL_WATERMARK_FOLLOWUP_MS, refresh_chat_sync_watermark};
 use crate::metrics_tracker::{
     MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics, write_cached_turn_metrics,
 };
@@ -648,6 +651,13 @@ impl ActiveChat {
         let mut core = self.core.lock();
 
         core.pending_handoff_text = None;
+        core.handoff_in_flight = None;
+    }
+
+    pub fn set_pending_handoff(&self, text: Option<String>) {
+        let mut core = self.core.lock();
+
+        core.pending_handoff_text = text;
         core.handoff_in_flight = None;
     }
 
@@ -3286,6 +3296,7 @@ impl ActiveChat {
             )
         };
 
+        let checkpoint_now = now_ms();
         let db = self.db.lock();
         let _ = db.replace_transcript(&chat_id, &items);
 
@@ -3302,6 +3313,23 @@ impl ActiveChat {
 
         write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
 
+        let has_external_file = if let Some(import_meta) = next_meta.external_import.as_mut() {
+            import_meta.last_local_write_at_ms = Some(checkpoint_now);
+
+            if let Some(file_path) = import_meta.file_path.as_deref() {
+                if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                    import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                    import_meta.synced_size_bytes = Some(disk.size_bytes);
+                }
+
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
         let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
         let patch = ChatRecordPatch {
@@ -3309,11 +3337,24 @@ impl ActiveChat {
             usage: Some(usage),
             plan: Some(plan),
             backend_meta,
-            updated_at_ms: Some(now_ms()),
+            updated_at_ms: Some(checkpoint_now),
             ..ChatRecordPatch::default()
         };
 
         let _ = db.update_chat(&chat_id, &patch);
+
+        drop(db);
+
+        if has_external_file && let Ok(handle) = TokioHandle::try_current() {
+            let followup_db = Arc::clone(&self.db);
+            let followup_chat_id = chat_id;
+
+            handle.spawn(async move {
+                sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS)).await;
+
+                let _ = refresh_chat_sync_watermark(&followup_db.lock(), &followup_chat_id, false);
+            });
+        }
     }
 }
 

@@ -25,6 +25,7 @@ actions!(
         Zoom,
         ToggleFullScreen,
         OpenSettings,
+        ImportSessions,
         QuickSearch,
         ToggleSidebar,
         ToggleAppearance,
@@ -46,6 +47,7 @@ pub const ACTION_WORKSPACE_ADD: &str = "workspace.add";
 pub const ACTION_NAV_QUICK_SEARCH: &str = "nav.quickSearch";
 pub const ACTION_NAV_TOGGLE_SIDEBAR: &str = "nav.toggleSidebar";
 pub const ACTION_NAV_OPEN_SETTINGS: &str = "nav.openSettings";
+pub const ACTION_NAV_IMPORT_SESSIONS: &str = "nav.importSessions";
 pub const ACTION_NAV_BACK: &str = "nav.back";
 pub const ACTION_NAV_FORWARD: &str = "nav.forward";
 pub const ACTION_VIEW_TOGGLE_APPEARANCE: &str = "view.toggleAppearance";
@@ -149,6 +151,18 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default: PlatformShortcut::Unified("secondary-,"),
         context: None,
         build_action: || Box::new(OpenSettings),
+    },
+    ShortcutSpec {
+        id: ACTION_NAV_IMPORT_SESSIONS,
+        category: ShortcutCategory::Navigation,
+        label_key: "menu.import_sessions",
+        default: PlatformShortcut::PerPlatform {
+            macos: None,
+            windows: None,
+            linux: None,
+        },
+        context: None,
+        build_action: || Box::new(ImportSessions),
     },
     ShortcutSpec {
         id: ACTION_NAV_BACK,

@@ -8,6 +8,7 @@ use crate::id::{
     is_valid_sha256_hex,
 };
 use crate::provider::ProviderKind;
+use crate::workspace::ExternalChatSource;
 
 pub const OUTLINE_PREVIEW_MAX_CHARS: usize = 240;
 pub const HTML_RENDER_MIN_HEIGHT: u32 = 80;
@@ -720,6 +721,27 @@ pub struct PendingNativeFork {
     pub source_last_item_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalImportMeta {
+    pub source: ExternalChatSource,
+    pub imported_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_mtime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_mtime_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_local_write_at_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatBackendMeta {
@@ -729,6 +751,8 @@ pub struct ChatBackendMeta {
     pub pending_native_fork: Option<PendingNativeFork>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_metrics: Option<ChatTurnMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_import: Option<ExternalImportMeta>,
 }
 
 impl ChatBackendMeta {
@@ -736,6 +760,7 @@ impl ChatBackendMeta {
         self.turn_checkpoints.is_empty()
             && self.pending_native_fork.is_none()
             && self.last_turn_metrics.is_none()
+            && self.external_import.is_none()
     }
 }
 

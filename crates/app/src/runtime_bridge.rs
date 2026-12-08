@@ -33,7 +33,11 @@ use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
     WorkspaceTrustPrepareResult,
 };
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig, WorkspaceGitBranch};
+use nmt_protocol::workspace::{
+    ChatKind, ChatLifecycle, ExternalChatBatchImportFailure, ExternalChatBatchImportOutcome,
+    ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource,
+    ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
+};
 use nmt_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
 use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmt_runtime::app_runtime::{
@@ -42,6 +46,13 @@ use nmt_runtime::app_runtime::{
 };
 use nmt_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmt_runtime::error::RuntimeError;
+use nmt_runtime::external_sessions::jsonl::read_file_watermark;
+use nmt_runtime::external_sessions::{
+    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, commit_external_scan_cache_updates,
+    dismiss_chat_external_sync, hydrate_external_chat_file, import_external_chat_into_db,
+    inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
+    preview_external_chat_file, run_parallel_external_disk_scan,
+};
 use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::provider_ops::{
@@ -166,6 +177,7 @@ struct RuntimeBridgeInner {
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     desired_coalesce_ms: AtomicU64,
+    external_scan_roots_override: Arc<Mutex<Option<ExternalScanRootsOverride>>>,
 }
 
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
@@ -281,6 +293,7 @@ impl RuntimeBridge {
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
                 thought_level_memory: Arc::new(Mutex::new(ModelThoughtLevelMemory::new())),
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
+                external_scan_roots_override: Arc::new(Mutex::new(None)),
             }),
         })
     }
@@ -2322,6 +2335,375 @@ impl RuntimeBridge {
             agent_home,
             env: env_map,
         }
+    }
+
+    /// Overrides the local scan root directories for external session discovery (used in tests).
+    pub fn set_external_scan_roots_override(&self, overrides: Option<ExternalScanRootsOverride>) {
+        *self.inner.external_scan_roots_override.lock() = overrides;
+    }
+
+    /// Scans local Claude Code, Codex, and Antigravity session directories off the UI thread.
+    pub fn scan_external_chats_disk(
+        &self,
+        workspace: WorkspaceConfig,
+        providers: Vec<ProviderConfig>,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
+    ) {
+        let db = Arc::clone(&self.inner.db);
+        let overrides = self.inner.external_scan_roots_override.lock().clone();
+
+        let bg_task = cx.background_executor().spawn(async move {
+            let snapshot = {
+                let guard = db.lock();
+
+                load_external_scan_db_snapshot(&guard)
+            };
+
+            let (candidates, cache_updates) = run_parallel_external_disk_scan(
+                &snapshot,
+                &workspace,
+                &providers,
+                overrides.as_ref(),
+                DEFAULT_MAX_FILES_PER_SOURCE,
+            );
+
+            {
+                let guard = db.lock();
+
+                commit_external_scan_cache_updates(&guard, &cache_updates);
+            }
+
+            candidates
+        });
+
+        cx.spawn(async move |cx| {
+            let candidates = bg_task.await;
+
+            on_result(candidates, cx);
+        })
+        .detach();
+    }
+
+    /// Queries enabled ACP and DSH providers via `list_chats` and merges results with disk candidates.
+    pub fn sync_remote_external_chats(
+        &self,
+        workspace: WorkspaceConfig,
+        providers: Vec<ProviderConfig>,
+        current_candidates: Vec<ExternalChatCandidate>,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<ExternalChatCandidate>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return current_candidates;
+            };
+
+            let remote = runtime
+                .list_remote_external_chats(&providers, workspace.root_path.clone())
+                .await;
+
+            let guard = db.lock();
+
+            merge_remote_external_chats(current_candidates, remote, &guard, &workspace)
+        });
+
+        cx.spawn(async move |cx| {
+            if let Ok(merged) = tokio_task.await {
+                on_result(merged, cx);
+            }
+        })
+        .detach();
+    }
+
+    /// Reads bounded preview messages from an external session file off the UI thread.
+    pub fn preview_external_chat(
+        &self,
+        source: ExternalChatSource,
+        external_chat_id: ExternalChatId,
+        file_path: String,
+        max_messages: usize,
+        cx: &mut App,
+        on_result: impl FnOnce(Option<ExternalChatPreview>, &mut AsyncApp) + 'static,
+    ) {
+        let bg_task = cx.background_executor().spawn(async move {
+            preview_external_chat_file(
+                source,
+                &external_chat_id,
+                Path::new(&file_path),
+                max_messages,
+            )
+        });
+
+        cx.spawn(async move |cx| {
+            let preview = bg_task.await;
+
+            on_result(preview, cx);
+        })
+        .detach();
+    }
+
+    /// Lazily imports a single external session into SQLite without starting any harness subprocess.
+    pub fn import_external_chat(
+        &self,
+        workspace: WorkspaceConfig,
+        provider: ProviderConfig,
+        candidate: ExternalChatCandidate,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(ChatRecord, ExternalChatImportOutcome), String>, &mut AsyncApp)
+        + 'static,
+    ) {
+        let db = Arc::clone(&self.inner.db);
+        let blobs = Arc::clone(&self.inner.blobs);
+
+        let bg_task = cx.background_executor().spawn(async move {
+            let guard = db.lock();
+
+            import_external_chat_into_db(&guard, &blobs, &workspace, &provider, &candidate)
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = bg_task.await;
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    /// Lazily imports a batch of external sessions into SQLite off the UI thread.
+    pub fn import_external_chats_batch(
+        &self,
+        workspace: WorkspaceConfig,
+        items: Vec<(ProviderConfig, ExternalChatCandidate)>,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<ChatRecord>, ExternalChatBatchImportOutcome, &mut AsyncApp) + 'static,
+    ) {
+        let db = Arc::clone(&self.inner.db);
+        let blobs = Arc::clone(&self.inner.blobs);
+
+        let bg_task = cx.background_executor().spawn(async move {
+            let mut records = Vec::new();
+            let mut batch = ExternalChatBatchImportOutcome::default();
+
+            for (provider, candidate) in items {
+                let result = {
+                    let guard = db.lock();
+
+                    import_external_chat_into_db(&guard, &blobs, &workspace, &provider, &candidate)
+                };
+
+                match result {
+                    Ok((record, outcome)) => {
+                        if outcome.already_existed {
+                            batch.reopened_chat_ids.push(outcome.chat_id);
+                        } else {
+                            batch.imported_chat_ids.push(outcome.chat_id);
+                        }
+
+                        records.push(record);
+                    }
+                    Err(err) => {
+                        batch.failed.push(ExternalChatBatchImportFailure {
+                            external_chat_id: candidate.external_chat_id,
+                            title: candidate.title,
+                            error: err.to_string(),
+                        });
+                    }
+                }
+            }
+
+            (records, batch)
+        });
+
+        cx.spawn(async move |cx| {
+            let (records, batch) = bg_task.await;
+
+            on_result(records, batch, cx);
+        })
+        .detach();
+    }
+
+    /// Returns the number of deleted external session tombstones recorded in SQLite.
+    pub fn deleted_tombstone_count(&self) -> u64 {
+        self.inner
+            .db
+            .lock()
+            .get_storage_stats()
+            .map_or(0, |stats| stats.deleted_tombstone_count)
+    }
+
+    /// Checks external disk change status for the given chat IDs off the UI thread.
+    pub fn check_external_sync_for_chats(
+        &self,
+        chat_ids: Vec<ChatId>,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<ExternalChatSyncStatus>, &mut AsyncApp) + 'static,
+    ) {
+        let db = Arc::clone(&self.inner.db);
+
+        let bg_task = cx.background_executor().spawn(async move {
+            let check_now = now_ms();
+
+            let mut records = Vec::new();
+
+            {
+                let guard = db.lock();
+
+                for chat_id in chat_ids {
+                    if let Ok(Some(record)) = guard.get_chat(&chat_id)
+                        && record.backend_meta.external_import.is_some()
+                    {
+                        records.push(record);
+                    }
+                }
+            }
+
+            records
+                .iter()
+                .map(|record| inspect_chat_external_sync(record, check_now))
+                .collect()
+        });
+
+        cx.spawn(async move |cx| {
+            let statuses = bg_task.await;
+
+            on_result(statuses, cx);
+        })
+        .detach();
+    }
+
+    /// Reloads an imported chat from its external JSONL file and updates its sync watermark.
+    pub fn reload_external_chat(
+        &self,
+        chat_id: ChatId,
+        provider: Option<ProviderConfig>,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<(ChatRecord, ExternalChatSyncStatus), String>, &mut AsyncApp)
+        + 'static,
+    ) {
+        let runtime = self.runtime();
+        let db = Arc::clone(&self.inner.db);
+        let blobs = Arc::clone(&self.inner.blobs);
+
+        if let Some(runtime) = runtime {
+            let mcp_servers = {
+                let guard = db.lock();
+
+                guard
+                    .list_mcp_servers(&self.inner.cipher)
+                    .unwrap_or_default()
+            };
+
+            let tokio_task = Tokio::spawn(cx, async move {
+                runtime
+                    .reload_external_chat(&chat_id, provider, mcp_servers)
+                    .await
+                    .map_err(|err| err.to_string())
+            });
+
+            cx.spawn(async move |cx| {
+                let outcome = match tokio_task.await {
+                    Ok(res) => res,
+                    Err(err) => Err(format!("Reload task failed: {err}")),
+                };
+
+                on_result(outcome, cx);
+            })
+            .detach();
+
+            return;
+        }
+
+        // Fallback when runtime is still initializing: hydrate directly into SQLite.
+        let bg_task = cx.background_executor().spawn(async move {
+            let guard = db.lock();
+
+            let mut record = guard
+                .get_chat(&chat_id)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "Conversation not found".to_string())?;
+
+            let import_meta =
+                record.backend_meta.external_import.clone().ok_or_else(|| {
+                    "Conversation is not an imported external session".to_string()
+                })?;
+
+            let file_path = import_meta
+                .file_path
+                .clone()
+                .ok_or_else(|| "External session has no local file".to_string())?;
+
+            let items =
+                hydrate_external_chat_file(import_meta.source, Path::new(&file_path), &blobs);
+
+            if !items.is_empty() {
+                guard
+                    .replace_transcript(&chat_id, &items)
+                    .map_err(|err| err.to_string())?;
+            }
+
+            if let Some(meta) = record.backend_meta.external_import.as_mut() {
+                if let Some(disk) = read_file_watermark(Path::new(&file_path)) {
+                    meta.synced_mtime_ms = Some(disk.mtime_ms);
+                    meta.synced_size_bytes = Some(disk.size_bytes);
+                }
+
+                meta.dismissed_mtime_ms = None;
+                meta.dismissed_size_bytes = None;
+                meta.last_local_write_at_ms = None;
+            }
+
+            let reload_now = now_ms();
+
+            record.updated_at_ms = record.updated_at_ms.max(reload_now);
+
+            guard
+                .update_chat(
+                    &chat_id,
+                    &ChatRecordPatch {
+                        backend_meta: Some(record.backend_meta.clone()),
+                        updated_at_ms: Some(record.updated_at_ms),
+                        ..ChatRecordPatch::default()
+                    },
+                )
+                .map_err(|err| err.to_string())?;
+
+            let status = inspect_chat_external_sync(&record, now_ms());
+
+            Ok((record, status))
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = bg_task.await;
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    /// Persists the current disk watermark as dismissed for `chat_id`.
+    pub fn dismiss_external_sync(
+        &self,
+        chat_id: ChatId,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<Option<ExternalChatSyncStatus>, String>, &mut AsyncApp) + 'static,
+    ) {
+        let db = Arc::clone(&self.inner.db);
+
+        let bg_task = cx.background_executor().spawn(async move {
+            dismiss_chat_external_sync(&db.lock(), &chat_id).map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = bg_task.await;
+
+            on_result(outcome, cx);
+        })
+        .detach();
     }
 
     /// Reads the Git branch for `cwd` once on GPUI's background executor without spawning a subprocess.

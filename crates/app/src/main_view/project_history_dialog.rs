@@ -552,6 +552,35 @@ impl Render for ProjectHistoryDialog {
             }
         }
 
+        let import_ws_id = self.workspace_id.clone();
+        let overlays_import = self.overlays.clone();
+
+        let filter_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .child(filter_bar)
+            .child(
+                div()
+                    .debug_selector(|| "project-history-import-external-btn".to_string())
+                    .child(
+                        Button::new(
+                            "project-history-import-external",
+                            tr!(cx, "external_sessions.import_from_history"),
+                        )
+                        .size(UiSize::Xs)
+                        .outline()
+                        .icon(IconName::History)
+                        .on_click(move |_ev, _window, cx| {
+                            overlays_import.update(cx, |overlays, cx| {
+                                overlays.open_external_sessions_settings(import_ws_id.clone(), cx);
+                            });
+                        }),
+                    ),
+            );
+
         let body = div()
             .flex()
             .flex_col()
@@ -566,7 +595,7 @@ impl Render for ProjectHistoryDialog {
                 }
             }))
             .child(self.search_input.clone())
-            .child(filter_bar)
+            .child(filter_row)
             .child(
                 div()
                     .relative()

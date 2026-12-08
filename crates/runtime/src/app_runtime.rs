@@ -16,12 +16,13 @@ use nmt_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
     ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions,
-    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
+    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
+    ProviderStatusSnapshot,
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncStatus, WorkspaceConfig};
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
@@ -50,6 +51,11 @@ use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConn
 use crate::dsh::normalize::compute_dsh_mcp_fingerprint;
 use crate::dsh::{DshClient, DshPoolKey, DshProcessPool, ProcessDshConnector};
 use crate::error::RuntimeError;
+use crate::external_sessions::jsonl::read_file_watermark;
+use crate::external_sessions::{
+    DiscoveredRemoteChat, hydrate_external_chat_file, inspect_chat_external_sync,
+    resolve_resume_cwd,
+};
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::provider_ops::{
     codex_models_to_discovered, dsh_catalog_to_discovered,
@@ -1565,7 +1571,7 @@ impl AppRuntime {
                 None
             };
 
-        let (session_start, used_native_fork) = if is_local_placeholder {
+        let (session_start, used_native_fork, imported_handoff_fallback) = if is_local_placeholder {
             if let Some(source_external_id) = native_fork_source_id {
                 match client
                     .fork_chat(
@@ -1576,7 +1582,7 @@ impl AppRuntime {
                     )
                     .await
                 {
-                    Ok(started) => (started, true),
+                    Ok(started) => (started, true, None),
                     Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                         client.close().await;
                         self.mcp_server.revoke_chat(&request.chat_id);
@@ -1595,7 +1601,7 @@ impl AppRuntime {
                             .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
                             .await
                         {
-                            Ok(fallback) => (fallback, false),
+                            Ok(fallback) => (fallback, false, None),
                             Err(start_error) => {
                                 client.close().await;
                                 self.mcp_server.revoke_chat(&request.chat_id);
@@ -1611,7 +1617,7 @@ impl AppRuntime {
                     .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
                     .await
                 {
-                    Ok(started) => (started, false),
+                    Ok(started) => (started, false, None),
                     Err(error) => {
                         client.close().await;
                         self.mcp_server.revoke_chat(&request.chat_id);
@@ -1622,11 +1628,13 @@ impl AppRuntime {
                 }
             }
         } else {
+            let resume_cwd = resolve_resume_cwd(&record);
+
             let resume_attempt = if init_outcome.capabilities.supports_resume {
                 client
                     .resume_chat(
                         record.external_chat_id.clone(),
-                        record.cwd.clone(),
+                        resume_cwd,
                         additional_dirs.clone(),
                         merged_mcp.clone(),
                     )
@@ -1635,7 +1643,7 @@ impl AppRuntime {
                 client
                     .load_chat(
                         record.external_chat_id.clone(),
-                        record.cwd.clone(),
+                        resume_cwd,
                         additional_dirs.clone(),
                         merged_mcp.clone(),
                     )
@@ -1650,8 +1658,8 @@ impl AppRuntime {
                     .await
             };
 
-            let started = match resume_attempt {
-                Ok(started) => started,
+            let (started, fallback_handoff) = match resume_attempt {
+                Ok(started) => (started, None),
                 Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                     client.close().await;
                     self.mcp_server.revoke_chat(&request.chat_id);
@@ -1659,22 +1667,45 @@ impl AppRuntime {
 
                     return Err(error);
                 }
-                Err(_) => match client
-                    .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
-                    .await
-                {
-                    Ok(fallback) => fallback,
-                    Err(error) => {
-                        client.close().await;
-                        self.mcp_server.revoke_chat(&request.chat_id);
-                        self.record_resume_auth_failure(&request.chat_id, &error);
+                Err(error) => {
+                    warn!(
+                        chat_id = request.chat_id.as_str(),
+                        error = %error,
+                        "native session resume failed; starting fresh session"
+                    );
 
-                        return Err(error);
-                    }
-                },
+                    let fallback = match client
+                        .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
+                        .await
+                    {
+                        Ok(fallback) => fallback,
+                        Err(start_error) => {
+                            client.close().await;
+                            self.mcp_server.revoke_chat(&request.chat_id);
+                            self.record_resume_auth_failure(&request.chat_id, &start_error);
+
+                            return Err(start_error);
+                        }
+                    };
+
+                    let handoff = if record.backend_meta.external_import.is_some()
+                        && !persisted_items.is_empty()
+                    {
+                        build_fork_handoff_digest(
+                            &record.title,
+                            &persisted_items,
+                            record.chat_kind,
+                            DEFAULT_HANDOFF_CHAR_BUDGET,
+                        )
+                    } else {
+                        None
+                    };
+
+                    (fallback, handoff)
+                }
             };
 
-            (started, false)
+            (started, false, fallback_handoff)
         };
 
         let updated_record = {
@@ -1700,6 +1731,11 @@ impl AppRuntime {
                     }
 
                     if used_native_fork && latest.pending_handoff_text.take().is_some() {
+                        dirty = true;
+                    }
+
+                    if let Some(ref digest) = imported_handoff_fallback {
+                        latest.pending_handoff_text = Some(digest.clone());
                         dirty = true;
                     }
 
@@ -1733,6 +1769,8 @@ impl AppRuntime {
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
             if used_native_fork {
                 dormant.clear_pending_handoff();
+            } else if let Some(digest) = imported_handoff_fallback {
+                dormant.set_pending_handoff(Some(digest));
             }
 
             dormant.attach_client(
@@ -2515,6 +2553,167 @@ impl AppRuntime {
         self.prune_unused_lifecycle_state(chat_id, &lock);
 
         Ok(deleted)
+    }
+
+    /// Queries enabled ACP and DSH providers via their native `list_chats` RPC.
+    pub async fn list_remote_external_chats(
+        &self,
+        providers: &[ProviderConfig],
+        cwd: String,
+    ) -> Vec<DiscoveredRemoteChat> {
+        let mut results = Vec::new();
+
+        for provider in providers {
+            if !provider.enabled
+                || !matches!(provider.kind(), ProviderKind::Acp | ProviderKind::Dsh)
+            {
+                continue;
+            }
+
+            let Ok((env_overrides, unset_env)) = self.resolve_provider_env(provider) else {
+                continue;
+            };
+
+            let debug_log_path = self.resolve_debug_log_path(provider);
+
+            let spawn_res = timeout(
+                MODEL_DISCOVERY_TIMEOUT,
+                self.client_factory.spawn_client(ClientSpawnRequest {
+                    provider: provider.clone(),
+                    cwd: PathBuf::from(&cwd),
+                    additional_dirs: Vec::new(),
+                    env_overrides,
+                    unset_env,
+                    mcp_servers: Vec::new(),
+                    mcp_bridge_binary: self.mcp_bridge_binary.clone(),
+                    debug_log_path,
+                }),
+            )
+            .await;
+
+            let Ok(Ok((client, _events_rx))) = spawn_res else {
+                continue;
+            };
+
+            let listed = match timeout(MODEL_DISCOVERY_TIMEOUT, client.initialize()).await {
+                Ok(Ok(_)) => match timeout(
+                    MODEL_DISCOVERY_TIMEOUT,
+                    client.list_chats(Some(cwd.clone())),
+                )
+                .await
+                {
+                    Ok(Ok(chats)) => chats,
+                    _ => Vec::new(),
+                },
+                _ => Vec::new(),
+            };
+
+            client.close().await;
+
+            for chat in listed {
+                results.push(DiscoveredRemoteChat {
+                    provider_id: provider.id.clone(),
+                    provider_kind: provider.kind(),
+                    chat,
+                });
+            }
+        }
+
+        results
+    }
+
+    /// Reloads an imported chat's transcript from its external JSONL file on disk,
+    /// refreshes its sync watermark, and reconnects the live agent process if active.
+    pub async fn reload_external_chat(
+        &self,
+        chat_id: &ChatId,
+        provider: Option<ProviderConfig>,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<(ChatRecord, ExternalChatSyncStatus), RuntimeError> {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let _guard = lock.lock().await;
+
+        let was_live = self
+            .get_active_chat(chat_id)
+            .is_some_and(|active| active.is_live());
+
+        let record = self.db.lock().get_chat(chat_id)?.ok_or_else(|| {
+            RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
+        })?;
+
+        let import_meta = record.backend_meta.external_import.clone().ok_or_else(|| {
+            RuntimeError::invalid_request("Chat is not an imported external session")
+        })?;
+
+        let file_path = import_meta
+            .file_path
+            .clone()
+            .ok_or_else(|| RuntimeError::invalid_request("External session has no local file"))?;
+
+        let items =
+            hydrate_external_chat_file(import_meta.source, Path::new(&file_path), &self.blobs);
+
+        let disk_watermark = read_file_watermark(Path::new(&file_path));
+
+        // Close any active instance without overwriting SQLite with stale in-memory items.
+        self.close_chat_locked(chat_id, false).await;
+
+        let updated_record = {
+            let db = self.db.lock();
+
+            if !items.is_empty() {
+                db.replace_transcript(chat_id, &items)?;
+            }
+
+            let mut next_record = db.get_chat(chat_id)?.ok_or_else(|| {
+                RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str()))
+            })?;
+
+            if let Some(meta) = next_record.backend_meta.external_import.as_mut() {
+                if let Some(disk) = disk_watermark {
+                    meta.synced_mtime_ms = Some(disk.mtime_ms);
+                    meta.synced_size_bytes = Some(disk.size_bytes);
+                }
+
+                meta.dismissed_mtime_ms = None;
+                meta.dismissed_size_bytes = None;
+                meta.last_local_write_at_ms = None;
+            }
+
+            let reload_now = now_ms();
+
+            next_record.updated_at_ms = next_record.updated_at_ms.max(reload_now);
+
+            db.update_chat(
+                chat_id,
+                &ChatRecordPatch {
+                    backend_meta: Some(next_record.backend_meta.clone()),
+                    updated_at_ms: Some(next_record.updated_at_ms),
+                    ..ChatRecordPatch::default()
+                },
+            )?;
+
+            next_record
+        };
+
+        if was_live && let Some(provider_cfg) = provider {
+            let _ = self
+                .resume_chat_locked(ResumeChatRequest {
+                    chat_id: chat_id.clone(),
+                    provider: provider_cfg,
+                    mcp_servers,
+                    allow_html_file_read: false,
+                })
+                .await;
+        }
+
+        let sync_status = inspect_chat_external_sync(&updated_record, now_ms());
+
+        drop(_guard);
+
+        self.prune_unused_lifecycle_state(chat_id, &lock);
+
+        Ok((updated_record, sync_status))
     }
 
     pub async fn shutdown(&self) {

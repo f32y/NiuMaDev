@@ -193,6 +193,7 @@ pub struct ExternalChatPreviewMessage {
 #[serde(rename_all = "camelCase")]
 pub struct ExternalChatCandidate {
     pub source: ExternalChatSource,
+    pub provider_kind: ProviderKind,
     #[serde(rename = "harnessId")]
     pub backend_id: String,
     #[serde(rename = "externalSessionId")]
@@ -204,10 +205,14 @@ pub struct ExternalChatCandidate {
     pub updated_at_ms: u64,
     pub message_count: Option<u64>,
     pub preview_snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
     pub file_path: Option<String>,
     pub file_size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub acp_provider_ids: Option<Vec<ProviderId>>,
+    pub matched_provider_ids: Option<Vec<ProviderId>>,
     pub already_imported: bool,
     #[serde(rename = "existingSessionId")]
     pub existing_chat_id: Option<ChatId>,
@@ -254,6 +259,31 @@ pub struct ExternalChatPreview {
     pub message_count: u64,
     pub messages: Vec<ExternalChatPreviewMessage>,
     pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalChatImportOutcome {
+    pub chat_id: ChatId,
+    pub already_existed: bool,
+    pub restored_from_lifecycle: Option<ChatLifecycle>,
+    pub imported_item_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalChatBatchImportFailure {
+    pub external_chat_id: ExternalChatId,
+    pub title: String,
+    pub error: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalChatBatchImportOutcome {
+    pub imported_chat_ids: Vec<ChatId>,
+    pub reopened_chat_ids: Vec<ChatId>,
+    pub failed: Vec<ExternalChatBatchImportFailure>,
 }
 
 pub fn does_backend_require_cwd_match(backend_id: &str) -> bool {

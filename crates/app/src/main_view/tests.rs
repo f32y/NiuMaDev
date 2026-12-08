@@ -50,6 +50,7 @@ use nmt_runtime::agent_client::{
 };
 use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
 use nmt_runtime::error::RuntimeError;
+use nmt_runtime::external_sessions::ExternalScanRootsOverride;
 use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
@@ -2939,7 +2940,7 @@ async fn composer_at_mention_slash_completion_and_image_attachments_roundtrip(
     );
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
-        6
+        7
     );
     assert!(
         visual_cx
@@ -13408,8 +13409,8 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         v.workspace_view().read(cx).composer_view().clone()
     });
 
-    // 1. Blank session with zero agent commands shows built-in `/new`, `/clear`, `/fork`, `/resume`
-    //    with Built-in badges (and excludes `/import`, `/btw`, `/side`).
+    // 1. Blank session with zero agent commands shows built-in `/new`, `/clear`, `/fork`, `/resume`,
+    //    `/import` with Built-in badges (and excludes `/btw`, `/side`).
     composer.update_in(visual_cx, |composer, window, cx| {
         composer.set_draft_text("/", window, cx);
     });
@@ -13423,7 +13424,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     );
     assert_eq!(
         composer.read_with(visual_cx, |c, _| c.completion_item_count()),
-        4
+        5
     );
     assert!(
         visual_cx
@@ -13447,12 +13448,12 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
     );
     assert!(
         visual_cx
-            .debug_bounds("completion-builtin-badge:btw")
-            .is_none()
+            .debug_bounds("completion-builtin-badge:import")
+            .is_some()
     );
     assert!(
         visual_cx
-            .debug_bounds("completion-builtin-badge:import")
+            .debug_bounds("completion-builtin-badge:btw")
             .is_none()
     );
 
@@ -16828,4 +16829,654 @@ async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_d
         ]
     );
     assert_eq!(turn_2_phase, ChatPhase::Prompting);
+}
+
+#[gpui::test]
+async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundtrip(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = TempDir::new().expect("workspace dir");
+    let other_dir = TempDir::new().expect("other dir");
+    let claude_root = TempDir::new().expect("claude root");
+    let codex_root = TempDir::new().expect("codex root");
+
+    let ws_cwd = workspace_dir.path().to_string_lossy().to_string();
+    let other_cwd = other_dir.path().to_string_lossy().to_string();
+
+    // Seed Claude session matching workspace + one from another folder.
+    let claude_proj_dir = claude_root.path().join("projects").join("demo-ws");
+
+    fs::create_dir_all(&claude_proj_dir).expect("create claude projects dir");
+
+    let claude_file = claude_proj_dir.join("claude-ext-1.jsonl");
+
+    let claude_lines = [
+        serde_json::json!({
+            "type": "user",
+            "cwd": ws_cwd,
+            "gitBranch": "main",
+            "timestamp": "2026-04-10T10:00:00Z",
+            "message": { "role": "user", "content": "Inspect the build script" }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "assistant",
+            "cwd": ws_cwd,
+            "timestamp": "2026-04-10T10:00:05Z",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [
+                    { "type": "thinking", "thinking": "Reading build config" },
+                    { "type": "text", "text": "The build script looks healthy." }
+                ]
+            }
+        })
+        .to_string(),
+    ];
+
+    fs::write(&claude_file, format!("{}\n", claude_lines.join("\n"))).expect("write claude jsonl");
+
+    let claude_other_file = claude_proj_dir.join("claude-other-1.jsonl");
+
+    let claude_other_line = serde_json::json!({
+        "type": "user",
+        "cwd": other_cwd,
+        "timestamp": "2026-04-09T09:00:00Z",
+        "message": { "role": "user", "content": "Unrelated repository work" }
+    })
+    .to_string();
+
+    fs::write(&claude_other_file, format!("{claude_other_line}\n"))
+        .expect("write other claude jsonl");
+
+    // Seed Codex session matching workspace.
+    let codex_day_dir = codex_root
+        .path()
+        .join("sessions")
+        .join("2026")
+        .join("04")
+        .join("11");
+
+    fs::create_dir_all(&codex_day_dir).expect("create codex sessions dir");
+
+    let codex_file = codex_day_dir.join("rollout-2026-04-11T12-00-00-codex-ext-1.jsonl");
+
+    let codex_lines = [
+        serde_json::json!({
+            "type": "session_meta",
+            "timestamp": "2026-04-11T12:00:00Z",
+            "payload": {
+                "id": "codex-ext-1",
+                "cwd": ws_cwd,
+                "git": { "branch": "feat/import" }
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-04-11T12:00:02Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Summarize codex history" }]
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "response_item",
+            "timestamp": "2026-04-11T12:00:06Z",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "Codex history is ready." }]
+            }
+        })
+        .to_string(),
+    ];
+
+    fs::write(&codex_file, format!("{}\n", codex_lines.join("\n"))).expect("write codex jsonl");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    bridge.set_external_scan_roots_override(Some(ExternalScanRootsOverride {
+        claude_dirs: Some(vec![claude_root.path().to_path_buf()]),
+        codex_dirs: Some(vec![codex_root.path().to_path_buf()]),
+        antigravity_dirs: Some(Vec::new()),
+    }));
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    // Add workspace + an initial blank chat so composer `/import` is active.
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store
+        .update(visual_cx, |s, cx| {
+            s.add_workspace(ws_cwd.clone(), Some("Demo Repo".to_string()), cx)
+        })
+        .expect("add workspace");
+
+    let default_provider =
+        store.read_with(visual_cx, |s, _| s.default_provider().map(|p| p.id.clone()));
+
+    let _blank_chat = store
+        .update(visual_cx, |s, cx| {
+            s.create_chat(Some(ws.id.clone()), default_provider, None, cx)
+        })
+        .expect("create initial chat");
+
+    visual_cx.run_until_parked();
+
+    // 1. Trigger `/import` from composer -> Settings opens on External Sessions and scans disk.
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("/import", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    let mut scanned = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("external-session-row:claude-ext-1")
+            .is_some()
+            && visual_cx
+                .debug_bounds("external-session-row:codex-ext-1")
+                .is_some()
+        {
+            scanned = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        visual_cx
+            .debug_bounds("settings-external-sessions-panel")
+            .is_some(),
+        "/import must open Settings directly to the External Sessions panel"
+    );
+    assert!(
+        scanned,
+        "workspace-scoped scan must list both claude-ext-1 and codex-ext-1"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("external-session-row:claude-other-1")
+            .is_none(),
+        "unrelated folder session must be hidden until All folders is toggled"
+    );
+
+    // 2. Toggle All folders -> unrelated session appears; toggle back off.
+    let all_folders_btn = visual_cx
+        .debug_bounds("external-sessions-all-folders-toggle")
+        .expect("all folders toggle bounds");
+
+    visual_cx.simulate_click(all_folders_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("external-session-row:claude-other-1")
+            .is_some(),
+        "toggling All folders must reveal sessions from other directories"
+    );
+
+    let all_folders_btn = visual_cx
+        .debug_bounds("external-sessions-all-folders-toggle")
+        .expect("all folders toggle bounds");
+
+    visual_cx.simulate_click(all_folders_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("external-session-row:claude-other-1")
+            .is_none()
+    );
+
+    // 3. Select Claude candidate, wait for preview, and run single lazy import.
+    let claude_row = visual_cx
+        .debug_bounds("external-session-row:claude-ext-1")
+        .expect("claude candidate row");
+
+    visual_cx.simulate_click(claude_row.center(), Modifiers::none());
+
+    for _ in 0..60 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("external-sessions-primary-action-btn")
+            .is_some()
+        {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let import_btn = visual_cx
+        .debug_bounds("external-sessions-primary-action-btn")
+        .expect("primary import action button");
+
+    visual_cx.simulate_click(import_btn.center(), Modifiers::none());
+
+    let mut imported_claude_id: Option<ChatId> = None;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        imported_claude_id = store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.title.contains("Inspect the build script"))
+                .map(|c| c.chat_id.clone())
+        });
+
+        if imported_claude_id.is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let claude_chat_id = imported_claude_id.expect("claude-ext-1 must be imported into AppStore");
+
+    let claude_phase = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == claude_chat_id)
+            .map(|c| c.phase)
+    });
+
+    assert_eq!(
+        claude_phase,
+        Some(ChatPhase::Idle),
+        "lazy import must populate SQLite without starting a live subprocess"
+    );
+
+    // 4. Batch import remaining Codex session via Import All button.
+    let mut batch_ready = false;
+
+    for _ in 0..60 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("external-sessions-import-all-btn")
+            .is_some()
+        {
+            batch_ready = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        batch_ready,
+        "Import All button must be visible for remaining codex session"
+    );
+
+    let batch_btn = visual_cx
+        .debug_bounds("external-sessions-import-all-btn")
+        .expect("import all button");
+
+    visual_cx.simulate_click(batch_btn.center(), Modifiers::none());
+
+    let mut imported_codex_id: Option<ChatId> = None;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        imported_codex_id = store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.title.contains("Summarize codex history"))
+                .map(|c| c.chat_id.clone())
+        });
+
+        if imported_codex_id.is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let codex_chat_id = imported_codex_id.expect("codex-ext-1 must be batch-imported");
+
+    // 5. Delete imported Codex chat -> tombstone excludes it from Import All until Clear Deleted is clicked.
+    store
+        .update(visual_cx, |s, cx| s.delete_chat(&codex_chat_id, cx))
+        .expect("delete imported codex chat");
+
+    let refresh_btn = visual_cx
+        .debug_bounds("external-sessions-refresh-btn")
+        .expect("refresh button");
+
+    visual_cx.simulate_click(refresh_btn.center(), Modifiers::none());
+
+    let mut tombstone_visible = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("external-sessions-clear-deleted-btn")
+            .is_some()
+            && visual_cx
+                .debug_bounds("external-sessions-import-all-btn")
+                .is_none()
+        {
+            tombstone_visible = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        tombstone_visible,
+        "deleted imported session must be tombstoned (excluded from Import All) and show Clear Deleted button"
+    );
+
+    let clear_btn = visual_cx
+        .debug_bounds("external-sessions-clear-deleted-btn")
+        .expect("clear deleted tombstones button");
+
+    visual_cx.simulate_click(clear_btn.center(), Modifiers::none());
+
+    let mut codex_restored = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx
+            .debug_bounds("external-sessions-clear-deleted-btn")
+            .is_none()
+            && visual_cx
+                .debug_bounds("external-sessions-import-all-btn")
+                .is_some()
+        {
+            codex_restored = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        codex_restored,
+        "clearing deleted tombstones must hide Clear Deleted and re-enable Import All for codex-ext-1"
+    );
+
+    // 6. Close settings, activate imported Claude chat, and verify hydrated transcript renders.
+    view.update(visual_cx, |v, cx| {
+        v.overlays().update(cx, |o, cx| o.dismiss_dialogs(cx));
+    });
+
+    store.update(visual_cx, |s, cx| {
+        s.select_chat(&claude_chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let initial_assistant_texts: Vec<String> = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active imported chat view")
+            .read(cx)
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::AssistantMarkdown(msg) => Some(msg.raw_text.to_string()),
+                _ => None,
+            })
+            .collect()
+    });
+
+    assert!(
+        initial_assistant_texts
+            .iter()
+            .any(|text| text.contains("The build script looks healthy.")),
+        "hydrated Claude assistant message must render in ChatView: {initial_assistant_texts:?}"
+    );
+
+    // 7. External Sync detection: append a new external turn on disk -> banner + sidebar amber dot.
+    {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&claude_file)
+            .expect("open claude jsonl for append");
+
+        let appended_user = serde_json::json!({
+            "type": "user",
+            "cwd": ws_cwd,
+            "timestamp": "2026-04-10T10:05:00Z",
+            "message": { "role": "user", "content": "Run clippy too" }
+        });
+
+        let appended_assistant = serde_json::json!({
+            "type": "assistant",
+            "cwd": ws_cwd,
+            "timestamp": "2026-04-10T10:05:05Z",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [{ "type": "text", "text": "Clippy passed with zero warnings." }]
+            }
+        });
+
+        writeln!(file, "{appended_user}").expect("append user line");
+        writeln!(file, "{appended_assistant}").expect("append assistant line");
+    }
+
+    let ws_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+
+    ws_view.update(visual_cx, |ws, cx| {
+        ws.trigger_external_sync_check_for_test(cx);
+    });
+
+    let mut banner_appeared = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("external-sync-banner").is_some() {
+            banner_appeared = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        banner_appeared,
+        "external file modification must surface external-sync-banner"
+    );
+
+    let has_sidebar_dot = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == claude_chat_id)
+            .is_some_and(|c| c.has_external_update)
+    });
+
+    assert!(
+        has_sidebar_dot,
+        "external file modification must set has_external_update for sidebar dot"
+    );
+
+    // 8. Dismiss hides banner & clears dot until another external write arrives.
+    let dismiss_btn = visual_cx
+        .debug_bounds("external-sync-dismiss-btn")
+        .expect("external sync dismiss button");
+
+    visual_cx.simulate_click(dismiss_btn.center(), Modifiers::none());
+
+    for _ in 0..60 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("external-sync-banner").is_none() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "dismissing external sync must hide the banner"
+    );
+    assert!(
+        !store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == claude_chat_id)
+                .is_some_and(|c| c.has_external_update)
+        }),
+        "dismissing external sync must clear sidebar amber dot"
+    );
+
+    // 9. Another external write supersedes dismissed watermark -> Reload hot-reloads transcript!
+    {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&claude_file)
+            .expect("open claude jsonl for second append");
+
+        let second_assistant = serde_json::json!({
+            "type": "assistant",
+            "cwd": ws_cwd,
+            "timestamp": "2026-04-10T10:06:00Z",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-6",
+                "content": [{ "type": "text", "text": "Final hot-reloaded external message." }]
+            }
+        });
+
+        writeln!(file, "{second_assistant}").expect("append second assistant line");
+    }
+
+    ws_view.update(visual_cx, |ws, cx| {
+        ws.trigger_external_sync_check_for_test(cx);
+    });
+
+    let mut banner_reappeared = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("external-sync-banner").is_some() {
+            banner_reappeared = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        banner_reappeared,
+        "newer external write must supersede dismissed watermark and show banner again"
+    );
+
+    let reload_btn = visual_cx
+        .debug_bounds("external-sync-reload-btn")
+        .expect("external sync reload button");
+
+    visual_cx.simulate_click(reload_btn.center(), Modifiers::none());
+
+    let mut reloaded_rendered = false;
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let texts: Vec<String> = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .map(|chat_view| {
+                    chat_view
+                        .read(cx)
+                        .rows()
+                        .iter()
+                        .filter_map(|row| match row.as_ref() {
+                            PreparedRow::AssistantMarkdown(msg) => Some(msg.raw_text.to_string()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+
+        if texts
+            .iter()
+            .any(|text| text.contains("Final hot-reloaded external message."))
+            && visual_cx.debug_bounds("external-sync-banner").is_none()
+        {
+            reloaded_rendered = true;
+
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(
+        reloaded_rendered,
+        "clicking Reload must re-hydrate the updated external transcript and clear the banner"
+    );
 }

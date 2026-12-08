@@ -12,6 +12,7 @@ pub(crate) struct ClientCommandCapabilities {
     pub allow_reset: bool,
     pub allow_fork: bool,
     pub allow_resume: bool,
+    pub allow_import: bool,
     pub allow_side: bool,
 }
 
@@ -33,6 +34,7 @@ pub(crate) enum ClientSlashCommand {
     Reset(ResetCommandKind),
     Fork,
     Resume,
+    Import,
     SideChat {
         kind: SideCommandKind,
         prompt: String,
@@ -53,6 +55,7 @@ pub(crate) struct ClientCommandDescriptions {
     pub clear: String,
     pub fork: String,
     pub resume: String,
+    pub import: String,
     pub btw: String,
     pub side: String,
 }
@@ -64,6 +67,7 @@ impl ClientCommandDescriptions {
             clear: tr!(cx, "composer.slash_cmd_clear").to_string(),
             fork: tr!(cx, "composer.slash_cmd_fork").to_string(),
             resume: tr!(cx, "composer.slash_cmd_resume").to_string(),
+            import: tr!(cx, "composer.slash_cmd_import").to_string(),
             btw: tr!(cx, "composer.slash_cmd_btw").to_string(),
             side: tr!(cx, "composer.slash_cmd_side").to_string(),
         }
@@ -75,7 +79,10 @@ impl ClientCommandDescriptions {
 pub(crate) fn is_immediate_builtin_command(name: &str) -> bool {
     let normalized = name.trim().trim_start_matches('/').to_ascii_lowercase();
 
-    matches!(normalized.as_str(), "new" | "clear" | "fork" | "resume")
+    matches!(
+        normalized.as_str(),
+        "new" | "clear" | "fork" | "resume" | "import"
+    )
 }
 
 /// Parses a composer draft into a built-in client slash command when enabled by `caps`.
@@ -106,6 +113,7 @@ pub(crate) fn parse_client_command(
         }
         "fork" if caps.allow_fork && rest.is_empty() => Some(ClientSlashCommand::Fork),
         "resume" if caps.allow_resume && rest.is_empty() => Some(ClientSlashCommand::Resume),
+        "import" if caps.allow_import && rest.is_empty() => Some(ClientSlashCommand::Import),
         "btw" if caps.allow_side => Some(ClientSlashCommand::SideChat {
             kind: SideCommandKind::Btw,
             prompt: rest.to_string(),
@@ -151,6 +159,10 @@ pub(crate) fn merge_slash_commands(
         push_builtin("resume", &descriptions.resume);
     }
 
+    if caps.allow_import {
+        push_builtin("import", &descriptions.import);
+    }
+
     if caps.allow_side {
         push_builtin("btw", &descriptions.btw);
         push_builtin("side", &descriptions.side);
@@ -184,6 +196,7 @@ mod tests {
             allow_reset: true,
             allow_fork: true,
             allow_resume: true,
+            allow_import: true,
             allow_side: true,
         }
     }
@@ -210,7 +223,10 @@ mod tests {
             parse_client_command("/resume", caps),
             Some(ClientSlashCommand::Resume)
         );
-        assert_eq!(parse_client_command("/import", caps), None);
+        assert_eq!(
+            parse_client_command("/import", caps),
+            Some(ClientSlashCommand::Import)
+        );
         assert_eq!(
             parse_client_command("/btw what does this do?", caps),
             Some(ClientSlashCommand::SideChat {
@@ -230,6 +246,7 @@ mod tests {
             allow_reset: true,
             allow_fork: true,
             allow_resume: true,
+            allow_import: true,
             allow_side: false,
         };
 
@@ -244,6 +261,7 @@ mod tests {
         assert!(is_immediate_builtin_command("clear"));
         assert!(is_immediate_builtin_command("fork"));
         assert!(is_immediate_builtin_command("resume"));
+        assert!(is_immediate_builtin_command("import"));
         assert!(!is_immediate_builtin_command("btw"));
         assert!(!is_immediate_builtin_command("side"));
     }
@@ -254,6 +272,7 @@ mod tests {
             allow_reset: true,
             allow_fork: true,
             allow_resume: true,
+            allow_import: false,
             allow_side: false,
         };
 
@@ -262,6 +281,7 @@ mod tests {
             clear: "Clear stream".to_string(),
             fork: "Branch chat".to_string(),
             resume: "Resume saved".to_string(),
+            import: "Import external".to_string(),
             btw: "Side question".to_string(),
             side: "Side chat".to_string(),
         };
