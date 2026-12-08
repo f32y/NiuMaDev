@@ -329,6 +329,7 @@ pub struct ActiveContentSlice {
     pub active_workspace: Option<WorkspaceConfig>,
     pub active_chat: Option<ChatSummary>,
     pub active_chat_external_sync: Option<ExternalChatSyncStatus>,
+    pub monitor_external_session_changes: bool,
     pub parent_chat_title: Option<String>,
     pub parent_chat_available: bool,
     pub provider_name: Option<String>,
@@ -807,16 +808,21 @@ impl AppStore {
             .and_then(|chat| self.provider_by_id(&chat.provider_id))
             .map(|provider| provider.name.clone());
 
-        let active_chat_external_sync = active_chat
-            .as_ref()
-            .and_then(|chat| self.external_sync_statuses.get(&chat.chat_id))
-            .cloned();
+        let active_chat_external_sync = if self.preferences.monitor_external_session_changes {
+            active_chat
+                .as_ref()
+                .and_then(|chat| self.external_sync_statuses.get(&chat.chat_id))
+                .cloned()
+        } else {
+            None
+        };
 
         ActiveContentSlice {
             active_surface: self.active_surface,
             active_workspace: self.active_workspace().cloned(),
             active_chat,
             active_chat_external_sync,
+            monitor_external_session_changes: self.preferences.monitor_external_session_changes,
             parent_chat_title,
             parent_chat_available,
             provider_name,
@@ -1795,6 +1801,10 @@ impl AppStore {
         statuses: Vec<ExternalChatSyncStatus>,
         cx: &mut Context<Self>,
     ) {
+        if !self.preferences.monitor_external_session_changes {
+            return;
+        }
+
         let mut changed = false;
 
         for status in statuses {
@@ -1815,6 +1825,30 @@ impl AppStore {
                 chat.has_external_update = has_update;
                 changed = true;
             }
+        }
+
+        if changed {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    /// Clears a stale `Modified` external sync banner and sidebar dot when a local turn starts.
+    pub fn clear_external_sync_modified(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if let Some(status) = self.external_sync_statuses.get_mut(chat_id)
+            && status.status == ExternalChatSyncState::Modified
+        {
+            status.status = ExternalChatSyncState::UpToDate;
+            status.size_delta_bytes = Some(0);
+            changed = true;
+        }
+
+        if let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id)
+            && chat.has_external_update
+        {
+            chat.has_external_update = false;
+            changed = true;
         }
 
         if changed {
@@ -2390,6 +2424,29 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             auto_pre_trust_workspaces: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_monitor_external_session_changes(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.monitor_external_session_changes == enabled {
+            return;
+        }
+
+        self.preferences.monitor_external_session_changes = enabled;
+
+        if !enabled {
+            self.external_sync_statuses.clear();
+
+            for chat in &mut self.chats {
+                chat.has_external_update = false;
+            }
+        }
+
+        self.persist_preferences(AppPreferencesPatch {
+            monitor_external_session_changes: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

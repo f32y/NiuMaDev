@@ -18,8 +18,8 @@ use nmt_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
 use nmt_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
     OVERLAY_PRIORITY_DIALOG, ProviderIcon, ProviderLogo, Scrollbar, Select, SelectAlign,
-    SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize,
-    UiTone, tr,
+    SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale,
+    UiSize, UiTone, tr,
 };
 
 use super::ShellOverlayState;
@@ -927,6 +927,61 @@ impl ExternalSessionsSettingsPanel {
             );
         }
 
+        let monitor_external_sessions = self
+            .store
+            .read(cx)
+            .preferences()
+            .monitor_external_session_changes;
+
+        let store_monitor = self.store.clone();
+
+        let monitor_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .w_full()
+            .pt(px(6.0))
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .child(tr!(cx, "settings.monitor_external_session_changes")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "settings.monitor_external_session_changes_desc")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .debug_selector(|| "external-sessions-monitor-toggle".to_string())
+                    .child(
+                        ToggleSwitch::new(
+                            "external-sessions-monitor-toggle",
+                            monitor_external_sessions,
+                        )
+                        .on_toggle(move |&checked, _window, cx| {
+                            store_monitor.update(cx, |store, cx| {
+                                store.set_monitor_external_session_changes(checked, cx);
+                            });
+                        }),
+                    ),
+            );
+
         div()
             .flex()
             .flex_col()
@@ -937,6 +992,7 @@ impl ExternalSessionsSettingsPanel {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(top_row)
+            .child(monitor_row)
             .into_any_element()
     }
 

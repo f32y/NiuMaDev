@@ -10,10 +10,45 @@ use super::jsonl::read_file_watermark;
 use super::paths::now_ms;
 
 /// Suppresses external change detection right after NiumaTerm writes to the same session.
-pub const LOCAL_WRITE_SUPPRESSION_MS: u64 = 2_000;
+pub const LOCAL_WRITE_SUPPRESSION_MS: u64 = 5_000;
 
-/// Delay after a local turn finishes before refreshing the disk sync watermark.
+/// Initial delay after a local write finishes before refreshing the disk sync watermark.
 pub const EXTERNAL_WATERMARK_FOLLOWUP_MS: u64 = 1_500;
+
+/// Secondary follow-up delay to absorb slower asynchronous CLI log flushes.
+pub const EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS: u64 = 3_000;
+
+/// Builds an `UpToDate` status for an imported chat whose log file is actively managed by a
+/// live NiumaTerm session.
+pub fn build_local_activity_sync_status(record: &ChatRecord) -> ExternalChatSyncStatus {
+    let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
+        return ExternalChatSyncStatus {
+            chat_id: record.chat_id.clone(),
+            imported: false,
+            source: None,
+            file_path: None,
+            status: ExternalChatSyncState::NotImported,
+            current_mtime_ms: None,
+            current_size_bytes: None,
+            synced_mtime_ms: None,
+            synced_size_bytes: None,
+            size_delta_bytes: None,
+        };
+    };
+
+    ExternalChatSyncStatus {
+        chat_id: record.chat_id.clone(),
+        imported: true,
+        source: Some(import_meta.source),
+        file_path: import_meta.file_path.clone(),
+        status: ExternalChatSyncState::UpToDate,
+        current_mtime_ms: import_meta.synced_mtime_ms,
+        current_size_bytes: import_meta.synced_size_bytes,
+        synced_mtime_ms: import_meta.synced_mtime_ms,
+        synced_size_bytes: import_meta.synced_size_bytes,
+        size_delta_bytes: Some(0),
+    }
+}
 
 /// Evaluates whether an imported chat's underlying external log file changed on disk.
 pub fn inspect_chat_external_sync(
@@ -113,6 +148,25 @@ pub fn refresh_chat_sync_watermark(
     chat_id: &ChatId,
     mark_local_write: bool,
 ) -> Result<bool, StorageError> {
+    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, false)
+}
+
+/// Refreshes the persisted external file watermark only when disk metadata changed (or when
+/// `mark_local_write` is set). Returns `true` when the disk file watermark advanced.
+pub fn refresh_chat_sync_watermark_if_changed(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    mark_local_write: bool,
+) -> Result<bool, StorageError> {
+    refresh_chat_sync_watermark_inner(db, chat_id, mark_local_write, true)
+}
+
+fn refresh_chat_sync_watermark_inner(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    mark_local_write: bool,
+    only_when_disk_changed: bool,
+) -> Result<bool, StorageError> {
     let Some(mut record) = db.get_chat(chat_id)? else {
         return Ok(false);
     };
@@ -121,13 +175,25 @@ pub fn refresh_chat_sync_watermark(
         return Ok(false);
     };
 
-    if mark_local_write {
+    let disk = import_meta
+        .file_path
+        .as_deref()
+        .and_then(|file_path| read_file_watermark(Path::new(file_path)));
+
+    let disk_changed = disk.is_some_and(|wm| {
+        import_meta.synced_mtime_ms != Some(wm.mtime_ms)
+            || import_meta.synced_size_bytes != Some(wm.size_bytes)
+    });
+
+    if only_when_disk_changed && !disk_changed && !mark_local_write {
+        return Ok(false);
+    }
+
+    if mark_local_write || disk_changed {
         import_meta.last_local_write_at_ms = Some(now_ms());
     }
 
-    if let Some(file_path) = import_meta.file_path.as_deref()
-        && let Some(disk) = read_file_watermark(Path::new(file_path))
-    {
+    if let Some(disk) = disk {
         import_meta.synced_mtime_ms = Some(disk.mtime_ms);
         import_meta.synced_size_bytes = Some(disk.size_bytes);
         import_meta.dismissed_mtime_ms = None;
@@ -142,7 +208,11 @@ pub fn refresh_chat_sync_watermark(
         },
     )?;
 
-    Ok(true)
+    Ok(if only_when_disk_changed {
+        disk_changed
+    } else {
+        true
+    })
 }
 
 /// Records the current disk watermark as dismissed so the sync banner stays hidden

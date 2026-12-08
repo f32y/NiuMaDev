@@ -144,6 +144,9 @@ impl WorkspaceView {
             if this.last_slice != next {
                 let frame_rate_changed = this.last_slice.frame_rate_limit != next.frame_rate_limit;
 
+                let monitoring_enabled_now = !this.last_slice.monitor_external_session_changes
+                    && next.monitor_external_session_changes;
+
                 let frame_rate_only = frame_rate_changed && {
                     let mut normalized = next.clone();
 
@@ -160,6 +163,10 @@ impl WorkspaceView {
 
                 if !frame_rate_only {
                     this.sync_active_chat(cx);
+
+                    if monitoring_enabled_now {
+                        this.check_external_sync_in_background(true, cx);
+                    }
 
                     cx.notify();
                 }
@@ -822,6 +829,8 @@ impl WorkspaceView {
                             if this.active_chat_id.as_ref() == Some(&target_chat_id) {
                                 this.sync_composer_for_active_chat(cx);
                             }
+
+                            this.check_external_sync_in_background(true, cx);
                         }
                         Err(err) if err.is_auth_required => {
                             let existing_retry = this
@@ -1638,6 +1647,10 @@ impl WorkspaceView {
                             approval_subagent_label,
                             cx,
                         );
+
+                        if is_chat_phase_working(phase) {
+                            store.clear_external_sync_modified(chat_id, cx);
+                        }
                     });
 
                     if self.active_chat_id.as_ref() == Some(chat_id) {
@@ -2946,6 +2959,10 @@ impl WorkspaceView {
             steer,
         };
 
+        self.store.update(cx, |store, cx| {
+            store.clear_external_sync_modified(&chat_id, cx);
+        });
+
         bridge.submit_prompt(
             chat_id,
             workspace_id,
@@ -3529,6 +3546,15 @@ impl WorkspaceView {
     }
 
     fn check_external_sync_in_background(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !self
+            .store
+            .read(cx)
+            .preferences()
+            .monitor_external_session_changes
+        {
+            return;
+        }
+
         let now = Instant::now();
 
         if !force
@@ -3782,7 +3808,8 @@ impl WorkspaceView {
 
         let mut column = div().flex().flex_col().size_full().overflow_hidden();
 
-        if let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
+        if self.last_slice.monitor_external_session_changes
+            && let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
             && sync.chat_id == chat.chat_id
             && sync.status == ExternalChatSyncState::Modified
         {

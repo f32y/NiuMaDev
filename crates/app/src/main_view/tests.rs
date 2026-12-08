@@ -878,9 +878,17 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
         "selecting an accent color must not shift dropdown vertically: before={select_y_before}, after={select_y_after}"
     );
 
+    assert!(
+        !store.read_with(visual_cx, |s, _| {
+            s.preferences().monitor_external_session_changes
+        }),
+        "external session change monitoring must default to off"
+    );
+
     store.update(visual_cx, |store, cx| {
         store.set_auto_pre_trust_workspaces(false, cx);
         store.set_codex_merge_skills_in_slash(true, cx);
+        store.set_monitor_external_session_changes(true, cx);
         store.set_notify_on_turn_complete(true, cx);
         store.set_notify_on_approval(false, cx);
         store.set_reduce_motion(true, cx);
@@ -901,6 +909,7 @@ async fn settings_dialog_opens_as_modal_and_persists_preferences(cx: &mut TestAp
 
     assert!(!prefs.auto_pre_trust_workspaces);
     assert!(prefs.codex_merge_skills_in_slash);
+    assert!(prefs.monitor_external_session_changes);
     assert!(prefs.notify_on_turn_complete);
     assert!(!prefs.notify_on_approval);
     assert!(prefs.reduce_motion);
@@ -17313,8 +17322,41 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
 
     let ws_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
 
+    // Default preference is off: triggering sync check runs zero detection and shows no banner.
+    assert!(!store.read_with(visual_cx, |s, _| {
+        s.preferences().monitor_external_session_changes
+    }));
+
     ws_view.update(visual_cx, |ws, cx| {
         ws.trigger_external_sync_check_for_test(cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "external-sync-banner must stay hidden when monitoring toggle is off"
+    );
+    assert!(
+        !store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == claude_chat_id)
+                .is_some_and(|c| c.has_external_update)
+        }),
+        "sidebar amber dot must stay off when monitoring toggle is off"
+    );
+
+    // Enabling the preference immediately runs external sync detection and surfaces the banner.
+    store.update(visual_cx, |store, cx| {
+        store.set_monitor_external_session_changes(true, cx);
     });
 
     let mut banner_appeared = false;
@@ -17349,6 +17391,39 @@ async fn external_sessions_import_preview_batch_tombstones_and_hot_reload_roundt
     assert!(
         has_sidebar_dot,
         "external file modification must set has_external_update for sidebar dot"
+    );
+
+    // Turning monitoring back off clears the banner and dot immediately; re-enabling restores them.
+    store.update(visual_cx, |store, cx| {
+        store.set_monitor_external_session_changes(false, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "disabling monitoring must immediately hide active external-sync-banner"
+    );
+    assert!(
+        !store.read_with(visual_cx, |s, _| {
+            s.chats()
+                .iter()
+                .find(|c| c.chat_id == claude_chat_id)
+                .is_some_and(|c| c.has_external_update)
+        }),
+        "disabling monitoring must immediately clear sidebar amber dot"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.set_monitor_external_session_changes(true, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("external-sync-banner").is_some()
+        })
+        .await,
+        "re-enabling monitoring must re-detect unmodified pending external changes"
     );
 
     // 8. Dismiss hides banner & clears dot until another external write arrives.
@@ -19055,5 +19130,607 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
     assert!(
         composer.read_with(visual_cx, |c, _| c.references().is_empty()),
         "stale async file ref from cleared draft must not attach"
+    );
+}
+
+#[gpui::test]
+async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_sync_banner(
+    cx: &mut TestAppContext,
+) {
+    use nmt_protocol::chat::ExternalImportMeta;
+    use nmt_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
+    use nmt_runtime::external_sessions::jsonl::read_file_watermark;
+    use nmt_runtime::external_sessions::{LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync};
+    use nmt_storage::records::ChatRecordPatch;
+
+    init_test_app(cx);
+
+    struct ResumeWriteAntigravityClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        log_path: PathBuf,
+        resume_writes: Arc<AtomicUsize>,
+        turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    }
+
+    impl AgentClient for ResumeWriteAntigravityClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    capabilities: ClientCapabilities {
+                        supports_resume: true,
+                        supports_load: true,
+                        supports_images: true,
+                        ..ClientCapabilities::default()
+                    },
+                    agent_name: None,
+                    agent_version: None,
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ag-live-sync-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let log_path = self.log_path.clone();
+            let resume_writes = Arc::clone(&self.resume_writes);
+
+            Box::pin(async move {
+                let count = resume_writes.fetch_add(1, Ordering::SeqCst) + 1;
+                let pad = "r".repeat(2048);
+
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&log_path)
+                    .expect("open ag transcript during resume");
+
+                writeln!(
+                    file,
+                    "{{\"step_index\":{},\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"resume-{count}-{pad}\"}}",
+                    10 + count
+                )
+                .expect("append resume notice");
+
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let log_path = self.log_path.clone();
+            let tx = self.events_tx.clone();
+            let turn_release = Arc::clone(&self.turn_release);
+
+            Box::pin(async move {
+                let (release_tx, release_rx) = oneshot::channel();
+
+                *turn_release.lock() = Some(release_tx);
+
+                let pad = "w".repeat(2200);
+
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&log_path)
+                    .expect("open ag transcript during working turn");
+
+                writeln!(
+                    file,
+                    "{{\"step_index\":50,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"working-{pad}\"}}"
+                )
+                .expect("append working turn output");
+
+                let _ = tx.send(ClientEvent::AssistantTextDelta {
+                    delta: "Working on task...".to_string(),
+                });
+
+                let _ = release_rx.await;
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct ResumeWriteAntigravityFactory {
+        log_path: PathBuf,
+        resume_writes: Arc<AtomicUsize>,
+        turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    }
+
+    impl AgentClientFactory for ResumeWriteAntigravityFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            let log_path = self.log_path.clone();
+            let resume_writes = Arc::clone(&self.resume_writes);
+            let turn_release = Arc::clone(&self.turn_release);
+
+            Box::pin(async move {
+                let (tx, rx) = mpsc::unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(ResumeWriteAntigravityClient {
+                    events_tx: tx,
+                    log_path,
+                    resume_writes,
+                    turn_release,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    let data_dir = TempDir::new().expect("data dir");
+    let workspace_dir = data_dir.path().join("ag-sync-repo");
+
+    let logs_dir = data_dir
+        .path()
+        .join("brain")
+        .join("ag-live-sync-1")
+        .join(".system_generated")
+        .join("logs");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+    fs::create_dir_all(&logs_dir).expect("logs dir");
+
+    let log_path = logs_dir.join("transcript_full.jsonl");
+
+    fs::write(
+        &log_path,
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-08T10:00:00Z\",\"content\":\"<USER_REQUEST>\\nHello\\n</USER_REQUEST>\"}\n",
+    )
+    .expect("seed ag transcript");
+
+    let initial_watermark = read_file_watermark(&log_path).expect("initial watermark");
+    let resume_writes = Arc::new(AtomicUsize::new(0));
+    let turn_release: Arc<Mutex<Option<oneshot::Sender<()>>>> = Arc::new(Mutex::new(None));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(ResumeWriteAntigravityFactory {
+            log_path: log_path.clone(),
+            resume_writes: Arc::clone(&resume_writes),
+            turn_release: Arc::clone(&turn_release),
+        })),
+    )
+    .expect("open runtime bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            view.read_with(vcx, |v, cx| v.store().read(cx).runtime_ready())
+        })
+        .await,
+        "runtime must boot"
+    );
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ag_provider_id = store
+        .read_with(visual_cx, |s, _| {
+            s.providers()
+                .iter()
+                .find(|p| p.kind() == ProviderKind::Antigravity)
+                .map(|p| p.id.clone())
+        })
+        .expect("builtin antigravity provider");
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                workspace_dir.to_string_lossy().to_string(),
+                Some("AG Sync Repo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let imported_chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                Some(ag_provider_id.clone()),
+                Some("Imported Antigravity".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    let chat_id = imported_chat.chat_id.clone();
+
+    // Seed the chat record as an up-to-date imported Antigravity session.
+    {
+        let db = bridge.db_for_test();
+        let guard = db.lock();
+
+        let mut record = guard.get_chat(&chat_id).unwrap().unwrap();
+
+        record.external_chat_id = ExternalChatId::from("ag-live-sync-1");
+
+        record.backend_meta.external_import = Some(ExternalImportMeta {
+            source: ExternalChatSource::Antigravity,
+            imported_at_ms: now_ms(),
+            source_cwd: Some(workspace_dir.to_string_lossy().to_string()),
+            file_path: Some(log_path.to_string_lossy().to_string()),
+            synced_mtime_ms: Some(initial_watermark.mtime_ms),
+            synced_size_bytes: Some(initial_watermark.size_bytes),
+            dismissed_mtime_ms: None,
+            dismissed_size_bytes: None,
+            last_local_write_at_ms: None,
+        });
+
+        guard.upsert_chat(&record).unwrap();
+    }
+
+    // 0. With default monitoring off, resuming performs zero watermark disk sync or banner checks.
+    assert!(!store.read_with(visual_cx, |s, _| {
+        s.preferences().monitor_external_session_changes
+    }));
+
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        "chat must hibernate before off-mode resume"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.resume_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            resume_writes.load(Ordering::SeqCst) >= 1 && bridge.is_chat_live(&chat_id)
+        })
+        .await,
+        "off-mode resume must attach live client"
+    );
+
+    let off_mode_record = bridge
+        .db_for_test()
+        .lock()
+        .get_chat(&chat_id)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        off_mode_record
+            .backend_meta
+            .external_import
+            .as_ref()
+            .and_then(|meta| meta.synced_size_bytes),
+        Some(initial_watermark.size_bytes),
+        "with monitoring off, resume must not spend I/O refreshing synced watermark"
+    );
+
+    // Enabling monitoring live baselines the active chat without a false banner.
+    store.update(visual_cx, |store, cx| {
+        store.set_monitor_external_session_changes(true, cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "enabling monitoring on an already live chat must baseline it without false banner"
+    );
+
+    // 1. Resume/warm up the imported Antigravity chat with monitoring enabled: resume_chat appends
+    //    +2 KB to disk. Switching windows back must NOT trigger the external changes banner, and
+    //    the synced watermark in SQLite must match disk even well past the suppression window.
+    let resumes_before_monitored = resume_writes.load(Ordering::SeqCst);
+
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        "chat must hibernate before resume"
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store.resume_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            resume_writes.load(Ordering::SeqCst) > resumes_before_monitored
+                && bridge.is_chat_live(&chat_id)
+        })
+        .await,
+        "resuming imported Antigravity chat must run resume_chat and attach live client"
+    );
+
+    let ws_view = view.read_with(visual_cx, |v, _| v.workspace_view().clone());
+
+    ws_view.update(visual_cx, |ws, cx| {
+        ws.set_window_active(false, cx);
+        ws.set_window_active(true, cx);
+        ws.trigger_external_sync_check_for_test(cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "resume-induced disk write must not surface external-sync-banner on window focus"
+    );
+
+    let post_resume_record = bridge
+        .db_for_test()
+        .lock()
+        .get_chat(&chat_id)
+        .unwrap()
+        .unwrap();
+
+    let far_future_status = inspect_chat_external_sync(
+        &post_resume_record,
+        now_ms().saturating_add(LOCAL_WRITE_SUPPRESSION_MS + 60_000),
+    );
+
+    assert_eq!(
+        far_future_status.status,
+        ExternalChatSyncState::UpToDate,
+        "resume must advance persisted synced watermark so future checks stay UpToDate"
+    );
+
+    // 2. Active working turn writes +2.2 KB while user switches windows back.
+    //    Even with an expired DB last_local_write_at_ms, live working state must suppress banner.
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Run long check", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| turn_release.lock().is_some()).await,
+        "working turn must be in flight after writing to transcript_full.jsonl"
+    );
+
+    // Expire SQLite last_local_write_at_ms to prove live ActiveChat busy state alone suppresses it.
+    {
+        let db = bridge.db_for_test();
+        let guard = db.lock();
+
+        let mut rec = guard.get_chat(&chat_id).unwrap().unwrap();
+
+        if let Some(meta) = rec.backend_meta.external_import.as_mut() {
+            meta.last_local_write_at_ms = Some(1);
+        }
+
+        guard
+            .update_chat(
+                &chat_id,
+                &ChatRecordPatch {
+                    backend_meta: Some(rec.backend_meta),
+                    ..ChatRecordPatch::default()
+                },
+            )
+            .unwrap();
+    }
+
+    ws_view.update(visual_cx, |ws, cx| {
+        ws.trigger_external_sync_check_for_test(cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx.run_until_parked();
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    assert!(
+        visual_cx.debug_bounds("external-sync-banner").is_none(),
+        "working turn writing to transcript must not show external-sync-banner"
+    );
+
+    if let Some(tx) = turn_release.lock().take() {
+        let _ = tx.send(());
+    }
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.chats()
+                    .iter()
+                    .find(|c| c.chat_id == chat_id)
+                    .is_some_and(|c| c.phase == ChatPhase::Ready)
+            })
+        })
+        .await,
+        "turn must settle cleanly to Ready"
+    );
+
+    // 3. Genuine offline external modification BEFORE resume must NOT be swallowed by resume_chat.
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| !bridge.is_chat_live(&chat_id)).await,
+        "chat must hibernate before offline external edit"
+    );
+
+    {
+        let db = bridge.db_for_test();
+        let guard = db.lock();
+
+        let mut rec = guard.get_chat(&chat_id).unwrap().unwrap();
+
+        if let Some(meta) = rec.backend_meta.external_import.as_mut() {
+            meta.last_local_write_at_ms = Some(1);
+        }
+
+        guard
+            .update_chat(
+                &chat_id,
+                &ChatRecordPatch {
+                    backend_meta: Some(rec.backend_meta),
+                    ..ChatRecordPatch::default()
+                },
+            )
+            .unwrap();
+    }
+
+    {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .expect("open ag transcript for genuine external edit");
+
+        writeln!(
+            file,
+            "{{\"step_index\":99,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"created_at\":\"2026-12-08T11:30:00Z\",\"content\":\"<USER_REQUEST>\\nExternal CLI prompt\\n</USER_REQUEST>\"}}"
+        )
+        .expect("append external prompt");
+    }
+
+    let resumes_before = resume_writes.load(Ordering::SeqCst);
+
+    store.update(visual_cx, |store, cx| {
+        store.resume_chat(&chat_id, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            resume_writes.load(Ordering::SeqCst) > resumes_before && bridge.is_chat_live(&chat_id)
+        })
+        .await,
+        "resumed chat must finish startup"
+    );
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("external-sync-banner").is_some()
+        })
+        .await,
+        "genuine offline external edit prior to resume must still surface external-sync-banner"
+    );
+
+    // 4. Clicking Reload re-hydrates and re-resumes (which writes +2 KB again) without re-triggering banner.
+    let reload_btn = visual_cx
+        .debug_bounds("external-sync-reload-btn")
+        .expect("external sync reload button");
+
+    visual_cx.simulate_click(reload_btn.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            vcx.debug_bounds("external-sync-banner").is_none()
+        })
+        .await,
+        "reloading live Antigravity chat must keep external-sync-banner hidden after post-reload resume"
     );
 }

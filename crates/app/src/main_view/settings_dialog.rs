@@ -560,6 +560,7 @@ impl SettingsDialog {
 
         let codex_merge_skills = prefs.codex_merge_skills_in_slash;
         let auto_pre_trust = prefs.auto_pre_trust_workspaces;
+        let monitor_external_sessions = prefs.monitor_external_session_changes;
         let confirm_close_tab = prefs.confirm_before_close_tab;
         let confirm_close_window = prefs.confirm_before_close_window;
         let reduce_motion = prefs.reduce_motion;
@@ -591,6 +592,7 @@ impl SettingsDialog {
         let store_queued = self.store.clone();
         let store_codex_merge = self.store.clone();
         let store_trust = self.store.clone();
+        let store_monitor_external = self.store.clone();
         let store_close_tab = self.store.clone();
         let store_close_window = self.store.clone();
         let store_motion = self.store.clone();
@@ -680,6 +682,27 @@ impl SettingsDialog {
                                 });
                             },
                         ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.monitor_external_session_changes"))
+                    .description(tr!(cx, "settings.monitor_external_session_changes_desc"))
+                    .control(
+                        div()
+                            .debug_selector(|| "settings-monitor-external-sessions".to_string())
+                            .child(
+                                ToggleSwitch::new(
+                                    "settings-monitor-external-sessions",
+                                    monitor_external_sessions,
+                                )
+                                .on_toggle(
+                                    move |&checked, _window, cx| {
+                                        store_monitor_external.update(cx, |store, cx| {
+                                            store.set_monitor_external_session_changes(checked, cx);
+                                        });
+                                    },
+                                ),
+                            ),
                     ),
             )
             .row(

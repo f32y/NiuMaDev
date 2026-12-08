@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
@@ -25,7 +25,9 @@ use nmt_protocol::provider::{
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSyncStatus, WorkspaceConfig};
+use nmt_protocol::workspace::{
+    ChatKind, ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
+};
 use nmt_storage::blob_store::BlobStore;
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::html_render_store::HtmlRenderStore;
@@ -482,6 +484,7 @@ pub struct AppRuntime {
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
+    external_sync_monitoring_enabled: AtomicBool,
     mcp_bridge_binary: Option<String>,
     debug_log_dir: Option<PathBuf>,
 }
@@ -498,6 +501,12 @@ impl AppRuntime {
             .thought_level_memory
             .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
 
+        let external_sync_monitoring_enabled = config
+            .db
+            .lock()
+            .get_persisted_app_state()
+            .is_ok_and(|state| state.preferences.monitor_external_session_changes);
+
         Ok(Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
@@ -510,6 +519,7 @@ impl AppRuntime {
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
+            external_sync_monitoring_enabled: AtomicBool::new(external_sync_monitoring_enabled),
             mcp_bridge_binary: config.mcp_bridge_binary,
             debug_log_dir: config.debug_log_dir,
         }))
@@ -517,6 +527,29 @@ impl AppRuntime {
 
     pub fn stream_coalesce_ms(&self) -> u64 {
         self.coalesce_ms.load(Ordering::Relaxed)
+    }
+
+    pub fn is_external_sync_monitoring_enabled(&self) -> bool {
+        self.external_sync_monitoring_enabled
+            .load(Ordering::Relaxed)
+    }
+
+    /// Toggles background external-session change monitoring for all active and future chats.
+    /// Turning it off aborts pending follow-up timers; turning it on baselines live sessions so
+    /// turns completed while disabled do not trigger false alerts.
+    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
+        self.external_sync_monitoring_enabled
+            .store(enabled, Ordering::Relaxed);
+
+        let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+        for active in chats {
+            active.set_external_sync_monitoring_enabled(enabled);
+
+            if enabled && active.is_live() {
+                active.record_local_external_write_and_followup(true);
+            }
+        }
     }
 
     /// Updates the streaming patch coalesce window for all live chats and future sessions.
@@ -1095,11 +1128,21 @@ impl AppRuntime {
         preferences_patch: Option<AppPreferencesPatch>,
         desktop_ui_patch: Option<DesktopUiStatePatch>,
     ) -> Result<PatchedAppState, RuntimeError> {
-        Ok(self.db.lock().patch_persisted_app_state(
+        let monitor_toggle = preferences_patch
+            .as_ref()
+            .and_then(|patch| patch.monitor_external_session_changes);
+
+        let patched = self.db.lock().patch_persisted_app_state(
             preferences_patch,
             desktop_ui_patch,
             now_ms(),
-        )?)
+        )?;
+
+        if let Some(enabled) = monitor_toggle {
+            self.set_external_sync_monitoring_enabled(enabled);
+        }
+
+        Ok(patched)
     }
 
     pub fn effective_mcp_servers(
@@ -1113,6 +1156,29 @@ impl AppRuntime {
 
     pub fn get_active_chat(&self, chat_id: &ChatId) -> Option<Arc<ActiveChat>> {
         self.active_chats.lock().get(chat_id).cloned()
+    }
+
+    pub fn is_chat_locally_active(&self, chat_id: &ChatId, check_now_ms: u64) -> bool {
+        self.get_active_chat(chat_id)
+            .is_some_and(|active| active.is_likely_local_external_write(check_now_ms))
+    }
+
+    pub fn locally_active_chat_ids(&self, check_now_ms: u64) -> HashSet<ChatId> {
+        let chats: Vec<(ChatId, Arc<ActiveChat>)> = self
+            .active_chats
+            .lock()
+            .iter()
+            .map(|(id, active)| (id.clone(), Arc::clone(active)))
+            .collect();
+
+        chats
+            .into_iter()
+            .filter_map(|(id, active)| {
+                active
+                    .is_likely_local_external_write(check_now_ms)
+                    .then_some(id)
+            })
+            .collect()
     }
 
     pub fn get_chat(&self, chat_id: &ChatId) -> Result<Option<ChatRecord>, RuntimeError> {
@@ -1469,6 +1535,8 @@ impl AppRuntime {
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
+        active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
+
         self.active_chats
             .lock()
             .insert(chat_id, Arc::clone(&active));
@@ -1562,6 +1630,16 @@ impl AppRuntime {
         };
 
         let is_local_placeholder = record.external_chat_id.as_str().starts_with("local-");
+        let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+        let has_external_import = record.backend_meta.external_import.is_some();
+
+        let external_was_up_to_date = monitoring_enabled
+            && has_external_import
+            && inspect_chat_external_sync(&record, now_ms()).status
+                != ExternalChatSyncState::Modified;
+
+        let allow_watermark_sync =
+            !monitoring_enabled || !has_external_import || external_was_up_to_date;
 
         let native_fork_source_id =
             if is_local_placeholder && init_outcome.capabilities.supports_fork {
@@ -1779,6 +1857,9 @@ impl AppRuntime {
                 dormant.set_pending_handoff(Some(digest));
             }
 
+            dormant.set_external_sync_monitoring_enabled(monitoring_enabled);
+            dormant.set_allow_local_external_watermark_sync(allow_watermark_sync);
+
             dormant.attach_client(
                 session_start.external_chat_id,
                 init_outcome.capabilities,
@@ -1787,6 +1868,10 @@ impl AppRuntime {
             );
 
             dormant.apply_session_start_slots(session_start.config_options, session_start.commands);
+
+            if external_was_up_to_date {
+                dormant.record_local_external_write_and_followup(true);
+            }
 
             return Ok(dormant);
         }
@@ -1815,6 +1900,13 @@ impl AppRuntime {
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
+
+        active.set_external_sync_monitoring_enabled(monitoring_enabled);
+        active.set_allow_local_external_watermark_sync(allow_watermark_sync);
+
+        if external_was_up_to_date {
+            active.record_local_external_write_and_followup(true);
+        }
 
         self.active_chats
             .lock()
@@ -2130,6 +2222,8 @@ impl AppRuntime {
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
 
+        active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
+
         self.active_chats
             .lock()
             .insert(new_chat_id, Arc::clone(&active));
@@ -2181,6 +2275,8 @@ impl AppRuntime {
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
         });
+
+        dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
         let attached = dormant.attach(page_size);
 
@@ -2782,13 +2878,14 @@ impl AppRuntime {
                 .await;
         }
 
-        let sync_status = inspect_chat_external_sync(&updated_record, now_ms());
+        let final_record = self.db.lock().get_chat(chat_id)?.unwrap_or(updated_record);
+        let sync_status = inspect_chat_external_sync(&final_record, now_ms());
 
         drop(_guard);
 
         self.prune_unused_lifecycle_state(chat_id, &lock);
 
-        Ok((updated_record, sync_status))
+        Ok((final_record, sync_status))
     }
 
     pub async fn shutdown(&self) {

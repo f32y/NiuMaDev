@@ -490,6 +490,8 @@ pub struct AppPreferences {
     pub external_editor: ExternalEditorPreference,
     pub external_editor_custom_path: Option<String>,
     pub auto_pre_trust_workspaces: bool,
+    #[serde(default)]
+    pub monitor_external_session_changes: bool,
     pub notify_on_approval: bool,
     pub notify_on_turn_complete: bool,
     pub notify_mobile_push: bool,
@@ -545,6 +547,7 @@ pub fn create_default_preferences() -> AppPreferences {
         external_editor: ExternalEditorPreference::Auto,
         external_editor_custom_path: None,
         auto_pre_trust_workspaces: true,
+        monitor_external_session_changes: false,
         notify_on_approval: true,
         notify_on_turn_complete: false,
         notify_mobile_push: true,
@@ -651,6 +654,8 @@ pub struct AppPreferencesPatch {
     pub external_editor_custom_path: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_pre_trust_workspaces: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_external_session_changes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -809,6 +814,10 @@ impl AppPreferences {
 
         if let Some(auto_pre_trust_workspaces) = patch.auto_pre_trust_workspaces {
             self.auto_pre_trust_workspaces = auto_pre_trust_workspaces;
+        }
+
+        if let Some(monitor_external_session_changes) = patch.monitor_external_session_changes {
+            self.monitor_external_session_changes = monitor_external_session_changes;
         }
 
         if let Some(notify_on_approval) = patch.notify_on_approval {
@@ -1087,6 +1096,33 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
         assert!(!legacy.codex_merge_skills_in_slash);
+    }
+
+    #[test]
+    fn monitor_external_session_changes_defaults_false_and_patches() {
+        let mut prefs = AppPreferences::default();
+
+        assert!(!prefs.monitor_external_session_changes);
+
+        prefs.apply_patch(AppPreferencesPatch {
+            monitor_external_session_changes: Some(true),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert!(prefs.monitor_external_session_changes);
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("monitorExternalSessionChanges");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert!(!legacy.monitor_external_session_changes);
     }
 
     #[test]

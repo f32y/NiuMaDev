@@ -437,6 +437,8 @@
     "codex_merge_skills_desc": "Show Codex skills alongside slash commands when typing /. Native $ skill completion remains available.",
     "auto_pre_trust": "Auto pre-trust workspaces",
     "auto_pre_trust_desc": "Trust added project folders automatically for agent commands.",
+    "monitor_external_session_changes": "Monitor external session changes",
+    "monitor_external_session_changes_desc": "Detect changes made outside NiumaTerm to imported session logs on tab switch or window focus. Off by default for zero background overhead.",
     "confirm_close_tab": "Confirm before closing tabs",
     "confirm_close_tab_desc": "Show a confirmation dialog before closing conversation tabs.",
     "confirm_close_window": "Confirm before closing window",

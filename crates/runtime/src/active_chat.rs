@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, mem};
 
@@ -43,7 +44,11 @@ use crate::agent_client::{
 };
 use crate::error::RuntimeError;
 use crate::external_sessions::jsonl::read_file_watermark;
-use crate::external_sessions::{EXTERNAL_WATERMARK_FOLLOWUP_MS, refresh_chat_sync_watermark};
+use crate::external_sessions::{
+    EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+    LOCAL_WRITE_SUPPRESSION_MS, refresh_chat_sync_watermark,
+    refresh_chat_sync_watermark_if_changed,
+};
 use crate::metrics_tracker::{
     MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics, write_cached_turn_metrics,
 };
@@ -498,6 +503,10 @@ pub struct ActiveChat {
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
     reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
+    external_watermark_task: Mutex<Option<JoinHandle<()>>>,
+    last_local_external_activity_ms: Arc<AtomicU64>,
+    allow_local_external_watermark_sync: Arc<AtomicBool>,
+    external_sync_monitoring_enabled: Arc<AtomicBool>,
     in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
 }
 
@@ -640,6 +649,10 @@ impl ActiveChat {
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
             reactive_settle_task: Mutex::new(None),
+            external_watermark_task: Mutex::new(None),
+            last_local_external_activity_ms: Arc::new(AtomicU64::new(0)),
+            allow_local_external_watermark_sync: Arc::new(AtomicBool::new(true)),
+            external_sync_monitoring_enabled: Arc::new(AtomicBool::new(false)),
             in_flight_subagent_loads: Mutex::new(HashSet::new()),
         });
 
@@ -871,6 +884,170 @@ impl ActiveChat {
 
     pub fn is_live(&self) -> bool {
         self.core.lock().client.is_some()
+    }
+
+    pub fn set_allow_local_external_watermark_sync(&self, allow: bool) {
+        self.allow_local_external_watermark_sync
+            .store(allow, Ordering::Relaxed);
+    }
+
+    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
+        self.external_sync_monitoring_enabled
+            .store(enabled, Ordering::Relaxed);
+
+        if !enabled {
+            self.cancel_external_watermark_followup();
+        }
+    }
+
+    fn is_external_sync_monitoring_enabled(&self) -> bool {
+        self.external_sync_monitoring_enabled
+            .load(Ordering::Relaxed)
+    }
+
+    pub fn note_local_external_activity(&self) {
+        self.last_local_external_activity_ms
+            .store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// Returns `true` while this live chat is actively running, settling background work, or
+    /// within the short post-write suppression window so local harness disk writes do not look
+    /// like external edits.
+    pub fn is_likely_local_external_write(&self, check_now_ms: u64) -> bool {
+        let last_activity = self.last_local_external_activity_ms.load(Ordering::Relaxed);
+
+        if last_activity > 0
+            && check_now_ms.saturating_sub(last_activity) <= LOCAL_WRITE_SUPPRESSION_MS
+        {
+            return true;
+        }
+
+        let live_busy = {
+            let core = self.core.lock();
+
+            core.client.is_some()
+                && (is_chat_phase_working(core.publisher.slots().phase)
+                    || core.turn_in_flight
+                    || core.waiting_for_background_work
+                    || core.has_awaited_background_work()
+                    || core.has_in_progress_tool_calls()
+                    || core.has_pending_interactions()
+                    || core.subagents.has_active())
+        };
+
+        if live_busy {
+            return true;
+        }
+
+        let turn_active = self
+            .turn_task
+            .lock()
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished());
+
+        let reactive_active = self
+            .reactive_settle_task
+            .lock()
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished());
+
+        turn_active || reactive_active
+    }
+
+    pub fn record_local_external_write_and_followup(&self, force_enable_sync: bool) {
+        if force_enable_sync {
+            self.allow_local_external_watermark_sync
+                .store(true, Ordering::Relaxed);
+        }
+
+        if !self.is_external_sync_monitoring_enabled()
+            || !self
+                .allow_local_external_watermark_sync
+                .load(Ordering::Relaxed)
+        {
+            return;
+        }
+
+        self.note_local_external_activity();
+
+        let chat_id = self.core.lock().chat_id.clone();
+
+        if refresh_chat_sync_watermark(&self.db.lock(), &chat_id, true).unwrap_or(false) {
+            self.schedule_external_watermark_followup(chat_id);
+        }
+    }
+
+    fn cancel_external_watermark_followup(&self) {
+        if let Some(handle) = self.external_watermark_task.lock().take() {
+            handle.abort();
+        }
+    }
+
+    fn schedule_external_watermark_followup(&self, chat_id: ChatId) {
+        self.cancel_external_watermark_followup();
+
+        if !self.is_external_sync_monitoring_enabled()
+            || !self
+                .allow_local_external_watermark_sync
+                .load(Ordering::Relaxed)
+        {
+            return;
+        }
+
+        let Ok(handle) = TokioHandle::try_current() else {
+            return;
+        };
+
+        let followup_db = Arc::clone(&self.db);
+        let activity_clock = Arc::clone(&self.last_local_external_activity_ms);
+        let allow_sync = Arc::clone(&self.allow_local_external_watermark_sync);
+        let monitoring_enabled = Arc::clone(&self.external_sync_monitoring_enabled);
+
+        let task = handle.spawn(async move {
+            sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS)).await;
+
+            if !monitoring_enabled.load(Ordering::Relaxed) || !allow_sync.load(Ordering::Relaxed) {
+                return;
+            }
+
+            if refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
+                .unwrap_or(false)
+            {
+                activity_clock.store(now_ms(), Ordering::Relaxed);
+            }
+
+            sleep(Duration::from_millis(
+                EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+            ))
+            .await;
+
+            if !monitoring_enabled.load(Ordering::Relaxed) || !allow_sync.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let second_changed =
+                refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
+                    .unwrap_or(false);
+
+            if second_changed {
+                activity_clock.store(now_ms(), Ordering::Relaxed);
+
+                sleep(Duration::from_millis(
+                    EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+                ))
+                .await;
+
+                if monitoring_enabled.load(Ordering::Relaxed)
+                    && allow_sync.load(Ordering::Relaxed)
+                    && refresh_chat_sync_watermark_if_changed(&followup_db.lock(), &chat_id, false)
+                        .unwrap_or(false)
+                {
+                    activity_clock.store(now_ms(), Ordering::Relaxed);
+                }
+            }
+        });
+
+        *self.external_watermark_task.lock() = Some(task);
     }
 
     pub fn is_queue_paused_by_error(&self) -> bool {
@@ -1144,6 +1321,8 @@ impl ActiveChat {
                 (client, core.external_chat_id.clone(), false)
             }
         };
+
+        self.note_local_external_activity();
 
         if settled_background_wait {
             self.checkpoint_to_storage();
@@ -1461,18 +1640,54 @@ impl ActiveChat {
             let db = self.db.lock();
             let _ = db.truncate_transcript_from_seq(&chat_id, remaining_items.len() as i64);
 
+            let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+
+            let mut has_external_file = false;
+
             if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
                 if let Some(new_ext) = new_ext_id {
                     record.external_chat_id = new_ext;
                 }
 
+                let rewind_now = now_ms();
+
                 record.backend_meta.turn_checkpoints = checkpoints;
+
+                if monitoring_enabled
+                    && let Some(import_meta) = record.backend_meta.external_import.as_mut()
+                {
+                    import_meta.last_local_write_at_ms = Some(rewind_now);
+
+                    if let Some(file_path) = import_meta.file_path.as_deref() {
+                        if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                            import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                            import_meta.synced_size_bytes = Some(disk.size_bytes);
+                            import_meta.dismissed_mtime_ms = None;
+                            import_meta.dismissed_size_bytes = None;
+                        }
+
+                        has_external_file = true;
+                    }
+                }
 
                 record.usage = None;
                 record.plan = Vec::new();
-                record.updated_at_ms = now_ms();
+                record.updated_at_ms = rewind_now;
 
                 let _ = db.upsert_chat(&record);
+            }
+
+            drop(db);
+
+            self.allow_local_external_watermark_sync
+                .store(true, Ordering::Relaxed);
+
+            if monitoring_enabled {
+                self.note_local_external_activity();
+
+                if has_external_file {
+                    self.schedule_external_watermark_followup(chat_id);
+                }
             }
         }
 
@@ -1608,6 +1823,8 @@ impl ActiveChat {
         };
 
         let _ = self.db.lock().update_chat(&chat_id, &patch);
+
+        self.record_local_external_write_and_followup(false);
 
         Ok(())
     }
@@ -1896,6 +2113,8 @@ impl ActiveChat {
 
             let _ = self.db.lock().update_chat(&chat_id, &patch);
         }
+
+        self.record_local_external_write_and_followup(false);
 
         Ok(())
     }
@@ -2327,6 +2546,7 @@ impl ActiveChat {
         persist_checkpoint: bool,
     ) {
         self.cancel_reactive_settle();
+        self.cancel_external_watermark_followup();
 
         if let Some(handle) = self.turn_task.lock().take() {
             handle.abort();
@@ -2390,6 +2610,10 @@ impl ActiveChat {
 
         if let Some(client) = client {
             client.close().await;
+
+            if persist_checkpoint {
+                self.record_local_external_write_and_followup(false);
+            }
         }
     }
 
@@ -2400,6 +2624,11 @@ impl ActiveChat {
         references: Vec<FileReference>,
     ) -> Result<(), RuntimeError> {
         self.cancel_reactive_settle();
+
+        self.allow_local_external_watermark_sync
+            .store(true, Ordering::Relaxed);
+
+        self.note_local_external_activity();
 
         let started_at_ms = now_ms();
 
@@ -2911,6 +3140,13 @@ impl ActiveChat {
     }
 
     fn handle_client_event(self: &Arc<Self>, mut event: ClientEvent) {
+        if self
+            .allow_local_external_watermark_sync
+            .load(Ordering::Relaxed)
+        {
+            self.note_local_external_activity();
+        }
+
         let mut flush_immediately = false;
         let mut schedule_coalesced_flush = false;
         let mut schedule_metrics_delay_ms: Option<u64> = None;
@@ -3435,6 +3671,33 @@ impl ActiveChat {
 
         if checkpoint_needed {
             self.checkpoint_to_storage();
+        } else if self.is_external_sync_monitoring_enabled()
+            && self
+                .allow_local_external_watermark_sync
+                .load(Ordering::Relaxed)
+        {
+            let idle_live_chat = {
+                let core = self.core.lock();
+
+                (!core.closed
+                    && core.client.is_some()
+                    && !is_chat_phase_working(core.publisher.slots().phase))
+                .then(|| core.chat_id.clone())
+            };
+
+            if let Some(chat_id) = idle_live_chat
+                && self
+                    .db
+                    .lock()
+                    .get_chat(&chat_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|record| record.backend_meta.external_import)
+                    .and_then(|meta| meta.file_path)
+                    .is_some()
+            {
+                self.schedule_external_watermark_followup(chat_id);
+            }
         }
     }
 
@@ -3481,22 +3744,36 @@ impl ActiveChat {
 
         write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
 
-        let has_external_file = if let Some(import_meta) = next_meta.external_import.as_mut() {
-            import_meta.last_local_write_at_ms = Some(checkpoint_now);
+        let monitoring_enabled = self.is_external_sync_monitoring_enabled();
 
-            if let Some(file_path) = import_meta.file_path.as_deref() {
-                if let Some(disk) = read_file_watermark(Path::new(file_path)) {
-                    import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                    import_meta.synced_size_bytes = Some(disk.size_bytes);
+        let allow_external_sync = monitoring_enabled
+            && self
+                .allow_local_external_watermark_sync
+                .load(Ordering::Relaxed);
+
+        if allow_external_sync {
+            self.note_local_external_activity();
+        }
+
+        let has_external_file =
+            if allow_external_sync && let Some(import_meta) = next_meta.external_import.as_mut() {
+                import_meta.last_local_write_at_ms = Some(checkpoint_now);
+
+                if let Some(file_path) = import_meta.file_path.as_deref() {
+                    if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                        import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                        import_meta.synced_size_bytes = Some(disk.size_bytes);
+                        import_meta.dismissed_mtime_ms = None;
+                        import_meta.dismissed_size_bytes = None;
+                    }
+
+                    true
+                } else {
+                    false
                 }
-
-                true
             } else {
                 false
-            }
-        } else {
-            false
-        };
+            };
 
         let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
@@ -3513,15 +3790,8 @@ impl ActiveChat {
 
         drop(db);
 
-        if has_external_file && let Ok(handle) = TokioHandle::try_current() {
-            let followup_db = Arc::clone(&self.db);
-            let followup_chat_id = chat_id;
-
-            handle.spawn(async move {
-                sleep(Duration::from_millis(EXTERNAL_WATERMARK_FOLLOWUP_MS)).await;
-
-                let _ = refresh_chat_sync_watermark(&followup_db.lock(), &followup_chat_id, false);
-            });
+        if has_external_file {
+            self.schedule_external_watermark_followup(chat_id);
         }
     }
 }

@@ -51,10 +51,10 @@ use nmt_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmt_runtime::error::RuntimeError;
 use nmt_runtime::external_sessions::jsonl::read_file_watermark;
 use nmt_runtime::external_sessions::{
-    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, commit_external_scan_cache_updates,
-    dismiss_chat_external_sync, hydrate_external_chat_file, import_external_chat_into_db,
-    inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
-    preview_external_chat_file, run_parallel_external_disk_scan,
+    DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, build_local_activity_sync_status,
+    commit_external_scan_cache_updates, dismiss_chat_external_sync, hydrate_external_chat_file,
+    import_external_chat_into_db, inspect_chat_external_sync, load_external_scan_db_snapshot,
+    merge_remote_external_chats, preview_external_chat_file, run_parallel_external_disk_scan,
 };
 use nmt_runtime::login_env::LoginShellEnv;
 use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
@@ -272,6 +272,11 @@ impl RuntimeBridge {
             cipher,
             client_factory,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn db_for_test(&self) -> Arc<Mutex<SqliteDatabase>> {
+        Arc::clone(&self.inner.db)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2541,21 +2546,33 @@ impl RuntimeBridge {
     ) {
         let db = Arc::clone(&self.inner.db);
         let overrides = self.inner.external_scan_roots_override.lock().clone();
+        let bridge = self.clone();
 
         let bg_task = cx.background_executor().spawn(async move {
+            let scan_now = now_ms();
+
             let snapshot = {
                 let guard = db.lock();
 
                 load_external_scan_db_snapshot(&guard)
             };
 
-            let (candidates, cache_updates) = run_parallel_external_disk_scan(
+            let (mut candidates, cache_updates) = run_parallel_external_disk_scan(
                 &snapshot,
                 &workspace,
                 &providers,
                 overrides.as_ref(),
                 DEFAULT_MAX_FILES_PER_SOURCE,
             );
+
+            for candidate in &mut candidates {
+                if candidate.has_external_update == Some(true)
+                    && let Some(existing_id) = candidate.existing_chat_id.as_ref()
+                    && bridge.is_chat_starting_or_locally_active(existing_id, scan_now)
+                {
+                    candidate.has_external_update = None;
+                }
+            }
 
             {
                 let guard = db.lock();
@@ -2725,6 +2742,22 @@ impl RuntimeBridge {
             .map_or(0, |stats| stats.deleted_tombstone_count)
     }
 
+    fn is_chat_starting_or_locally_active(&self, chat_id: &ChatId, check_now: u64) -> bool {
+        let starting = self
+            .inner
+            .chat_start_locks
+            .lock()
+            .get(chat_id)
+            .is_some_and(|lock| lock.try_lock().is_err());
+
+        if starting {
+            return true;
+        }
+
+        self.runtime()
+            .is_some_and(|rt| rt.is_chat_locally_active(chat_id, check_now))
+    }
+
     /// Checks external disk change status for the given chat IDs off the UI thread.
     pub fn check_external_sync_for_chats(
         &self,
@@ -2733,6 +2766,7 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Vec<ExternalChatSyncStatus>, &mut AsyncApp) + 'static,
     ) {
         let db = Arc::clone(&self.inner.db);
+        let bridge = self.clone();
 
         let bg_task = cx.background_executor().spawn(async move {
             let check_now = now_ms();
@@ -2753,7 +2787,13 @@ impl RuntimeBridge {
 
             records
                 .iter()
-                .map(|record| inspect_chat_external_sync(record, check_now))
+                .map(|record| {
+                    if bridge.is_chat_starting_or_locally_active(&record.chat_id, check_now) {
+                        build_local_activity_sync_status(record)
+                    } else {
+                        inspect_chat_external_sync(record, check_now)
+                    }
+                })
                 .collect()
         });
 
@@ -2914,16 +2954,32 @@ impl RuntimeBridge {
         .detach();
     }
 
+    pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
+        if let Some(runtime) = self.runtime() {
+            runtime.set_external_sync_monitoring_enabled(enabled);
+        }
+    }
+
     pub fn patch_app_state(
         &self,
         preferences_patch: Option<AppPreferencesPatch>,
         desktop_ui_patch: Option<DesktopUiStatePatch>,
     ) -> Result<PatchedAppState> {
-        Ok(self.inner.db.lock().patch_persisted_app_state(
+        let monitor_toggle = preferences_patch
+            .as_ref()
+            .and_then(|patch| patch.monitor_external_session_changes);
+
+        let patched = self.inner.db.lock().patch_persisted_app_state(
             preferences_patch,
             desktop_ui_patch,
             now_ms(),
-        )?)
+        )?;
+
+        if let Some(enabled) = monitor_toggle {
+            self.set_external_sync_monitoring_enabled(enabled);
+        }
+
+        Ok(patched)
     }
 
     pub fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
@@ -3277,6 +3333,8 @@ async fn start_or_reconnect_chat(
         pending_options_map,
     )
     .await;
+
+    started.record_local_external_write_and_followup(false);
 
     let final_options = started.config_options();
 

@@ -10,8 +10,10 @@ pub use service::{
     resolve_resume_cwd, run_parallel_external_disk_scan, scan_external_chats_on_disk,
 };
 pub use sync::{
-    EXTERNAL_WATERMARK_FOLLOWUP_MS, LOCAL_WRITE_SUPPRESSION_MS, dismiss_chat_external_sync,
+    EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
+    LOCAL_WRITE_SUPPRESSION_MS, build_local_activity_sync_status, dismiss_chat_external_sync,
     inspect_chat_external_sync, refresh_chat_sync_watermark,
+    refresh_chat_sync_watermark_if_changed,
 };
 
 pub mod antigravity;
@@ -1124,5 +1126,95 @@ mod tests {
         assert!(pb_cand.cwd_matches_workspace);
         assert!(pb_cand.file_path.is_none());
         assert_eq!(pb_cand.message_count, Some(86));
+    }
+
+    #[test]
+    fn refresh_if_changed_and_local_activity_sync_status_preserve_watermarks() {
+        let dir = TempDir::new().expect("tempdir");
+        let ws_dir = dir.path().join("repo");
+        let ag_root = dir.path().join("antigravity");
+
+        let logs_dir = ag_root
+            .join("brain")
+            .join("ag-sync-1")
+            .join(".system_generated")
+            .join("logs");
+
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::create_dir_all(&logs_dir).unwrap();
+
+        let ag_file = logs_dir.join("transcript_full.jsonl");
+
+        let initial_line = json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": "2026-04-12T10:00:00Z",
+            "content": "<USER_REQUEST>\nInitial task\n</USER_REQUEST>"
+        })
+        .to_string();
+
+        fs::write(&ag_file, format!("{initial_line}\n")).unwrap();
+
+        let db = SqliteDatabase::open_in_memory().unwrap();
+        let blobs = BlobStore::open(dir.path().join("blobs")).unwrap();
+        let workspace = sample_workspace(&ws_dir);
+        let provider = antigravity_provider("p-ag");
+
+        db.upsert_workspace(&workspace, None).unwrap();
+        db.upsert_provider(&provider, now_ms()).unwrap();
+
+        let overrides = ExternalScanRootsOverride {
+            claude_dirs: Some(Vec::new()),
+            codex_dirs: Some(Vec::new()),
+            antigravity_dirs: Some(vec![ag_root]),
+        };
+
+        let candidates = scan_external_chats_on_disk(
+            &db,
+            &workspace,
+            slice::from_ref(&provider),
+            Some(&overrides),
+            DEFAULT_MAX_FILES_PER_SOURCE,
+        );
+
+        let ag_cand = candidates.into_iter().next().expect("ag candidate");
+
+        let (record, _) =
+            import_external_chat_into_db(&db, &blobs, &workspace, &provider, &ag_cand).unwrap();
+
+        assert!(
+            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            "unchanged disk file must not report a watermark change"
+        );
+
+        let padding = "x".repeat(2048);
+
+        let appended = format!(
+            "{initial_line}\n{{\"step_index\":1,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"content\":\"{padding}\"}}\n"
+        );
+
+        fs::write(&ag_file, appended).unwrap();
+
+        let suppressed = build_local_activity_sync_status(&record);
+
+        assert_eq!(suppressed.status, ExternalChatSyncState::UpToDate);
+        assert_eq!(suppressed.size_delta_bytes, Some(0));
+
+        assert!(
+            refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            "grown disk file must advance watermark and return true"
+        );
+
+        let updated = db.get_chat(&record.chat_id).unwrap().unwrap();
+        let check_after_window = now_ms().saturating_add(LOCAL_WRITE_SUPPRESSION_MS + 10_000);
+        let synced_status = inspect_chat_external_sync(&updated, check_after_window);
+
+        assert_eq!(synced_status.status, ExternalChatSyncState::UpToDate);
+        assert_eq!(synced_status.size_delta_bytes, Some(0));
+        assert!(
+            !refresh_chat_sync_watermark_if_changed(&db, &record.chat_id, false).unwrap(),
+            "subsequent check without new disk write must return false"
+        );
     }
 }
