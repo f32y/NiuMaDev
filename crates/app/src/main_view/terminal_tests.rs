@@ -847,6 +847,62 @@ async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut
     assert_eq!(active_ptys, 1);
 }
 
+#[gpui::test]
+async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let terminal_panel = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .settings_dialog()
+            .read(cx)
+            .terminal_panel_for_test()
+            .clone()
+    });
+
+    terminal_panel.update(visual_cx, |panel, cx| {
+        panel.scan_system_shells(cx);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        visual_cx.run_until_parked();
+
+        let scanning = terminal_panel.read_with(visual_cx, |panel, _| panel.is_scanning_for_test());
+
+        if !scanning {
+            break;
+        }
+
+        sleep(Duration::from_millis(10));
+    }
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !terminal_panel.read_with(visual_cx, |panel, _| panel.is_scanning_for_test()),
+        "scan_system_shells should finish cleanly on Tokio runtime"
+    );
+
+    let detected_count = view.read_with(visual_cx, |main_view, cx| {
+        main_view.store().read(cx).merged_terminal_profiles().len()
+    });
+
+    assert!(
+        detected_count > 0,
+        "expected at least one detected shell profile"
+    );
+}
+
 #[test]
 fn terminal_locales_have_matching_keys_between_en_and_zh_cn() {
     let en: Value = from_str(include_str!("../../../ui/locales/en.json")).expect("valid en.json");

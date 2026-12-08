@@ -10,8 +10,10 @@ use nmt_protocol::id::TerminalProfileId;
 use nmt_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use parking_lot::Mutex;
 use tokio::process::Command as AsyncCommand;
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::Notify;
 use tokio::time::timeout;
+use tracing::warn;
 
 use crate::pty::resolve_cwd;
 
@@ -309,6 +311,9 @@ pub fn resolve_effective_default_profile<'a>(
 }
 
 /// Detects available local shell profiles for the host OS.
+///
+/// Must be polled inside a Tokio runtime when async probes (such as WSL distro
+/// discovery on Windows) need to run.
 pub async fn detect_terminal_profiles() -> Vec<TerminalProfile> {
     let platform = TargetPlatform::current();
     let env_map: BTreeMap<String, String> = env::vars().collect();
@@ -674,13 +679,20 @@ fn default_is_executable(candidate: &str) -> bool {
 }
 
 async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
+    if TokioHandle::try_current().is_err() {
+        warn!("probe_wsl_distros called outside a Tokio runtime; skipping WSL probe");
+
+        return Vec::new();
+    }
+
     let mut cmd = AsyncCommand::new(wsl_executable);
 
     cmd.args(["-l", "-q"])
         .env("WSL_UTF8", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
@@ -790,6 +802,8 @@ pub fn resolve_profile_cwd(
 
 #[cfg(test)]
 mod tests {
+    use futures::executor::block_on;
+
     use super::*;
 
     #[test]
@@ -889,5 +903,12 @@ mod tests {
         assert_eq!(mac_profiles[0].args, vec!["-l"]);
         assert_eq!(mac_profiles[2].id.as_str(), "detected:sh");
         assert!(mac_profiles[2].args.is_empty());
+    }
+
+    #[test]
+    fn probe_wsl_distros_does_not_panic_without_tokio_runtime() {
+        let distros = block_on(probe_wsl_distros("wsl.exe"));
+
+        assert!(distros.is_empty());
     }
 }

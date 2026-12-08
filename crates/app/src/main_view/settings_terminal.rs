@@ -8,6 +8,7 @@ use gpui::{
     ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
+use gpui_tokio::Tokio;
 use nmt_protocol::id::TerminalProfileId;
 use nmt_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
@@ -296,7 +297,12 @@ impl TerminalSettingsPanel {
         cx.notify();
     }
 
-    fn scan_system_shells(&mut self, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn is_scanning_for_test(&self) -> bool {
+        self.scanning
+    }
+
+    pub(crate) fn scan_system_shells(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
             return;
         }
@@ -307,12 +313,18 @@ impl TerminalSettingsPanel {
 
         let store = self.store.clone();
         let overlays = self.overlays.clone();
+        let detect_task = Tokio::spawn(cx, detect_terminal_profiles());
 
         cx.spawn(async move |this, cx| {
-            let detected = cx
-                .background_executor()
-                .spawn(async { detect_terminal_profiles().await })
-                .await;
+            let Ok(detected) = detect_task.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.scanning = false;
+
+                    cx.notify();
+                });
+
+                return;
+            };
 
             let count = detected.len();
 

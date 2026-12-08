@@ -464,6 +464,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn terminal_panel_for_test(&self) -> &Entity<TerminalSettingsPanel> {
+        &self.terminal_panel
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_frame_rate_select_open_for_test(&self) -> bool {
         self.frame_rate_select_open
     }

@@ -46,6 +46,8 @@ use gpui::{
     PathPromptOptions, Pixels, Render, SharedString, SpringAnimation, SpringConfig, SpringPlayback,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
+#[cfg(not(test))]
+use gpui_tokio::Tokio;
 use nmt_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
@@ -1321,12 +1323,12 @@ impl MainView {
         #[cfg(not(test))]
         {
             let store_profiles = store.clone();
+            let detect_task = Tokio::spawn(cx, detect_terminal_profiles());
 
             cx.spawn(async move |_weak, cx| {
-                let detected = cx
-                    .background_executor()
-                    .spawn(async { detect_terminal_profiles().await })
-                    .await;
+                let Ok(detected) = detect_task.await else {
+                    return;
+                };
 
                 store_profiles.update(cx, |store, cx| {
                     store.set_detected_terminal_profiles(detected, cx);
