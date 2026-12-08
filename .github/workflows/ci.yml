@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           cargo clippy --locked \
-            -p nmt_protocol -p nmt_storage -p nmt_terminal -p nmt_runtime -p nmt_ui -p nmt_chat_ui -p nmt_updater -p nmt_app \
+            -p nmt_protocol -p nmt_storage -p nmt_terminal -p nmt_terminal_ui -p nmt_runtime -p nmt_ui -p nmt_chat_ui -p nmt_updater -p nmt_app \
             --all-targets --no-deps -- \
             -D clippy::absolute_paths -D clippy::complexity -D clippy::perf -D clippy::style -D warnings
 
@@ -88,6 +88,7 @@ jobs:
         run: |
           cargo test --locked -p libghostty-vt-sys -p nmt_protocol -p nmt_storage -p nmt_terminal -p nmt_updater
           cargo test --locked -p nmt_ui
+          cargo test --locked -p nmt_terminal_ui
           cargo test --locked -p nmt_runtime --lib
           cargo test --locked -p nmt_runtime --test workspace_services
           cargo test --locked -p nmt_app --lib

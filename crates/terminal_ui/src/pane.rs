@@ -1,0 +1,1989 @@
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use gpui::{
+    App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, InteractiveElement,
+    IntoElement, KeyDownEvent, KeyUpEvent, ListAlignment, ListOffset, ListState, Modifiers,
+    MouseButton as GpuiMouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task, UTF16Selection,
+    Window, div, point, px,
+};
+use nmt_protocol::terminal::TerminalPromptPosition;
+use nmt_terminal::{
+    BlockEntry, BlockStore, KeyAction, KeyInput, LinkTarget, MouseAction, MouseButton,
+    MouseEventInput, OptionAsAlt, ProgressReport, PublishedFrame, RowLinkInput, SearchMatch,
+    SearchMatchLocation, SelectionRange, TerminalEvent, TerminalKey, TerminalModes,
+    TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell,
+    extract_selected_text, format_shell_command_for_input, resolve_link,
+};
+use nmt_ui::{ActiveTheme, TextInputEvent, TextInputView};
+use parking_lot::Mutex;
+use rustc_hash::FxHashSet;
+use tokio::sync::mpsc;
+
+use crate::block_list::{BlockListMirror, ListOp};
+use crate::config::{TerminalActionLabels, TerminalConfig, TerminalTheme};
+use crate::controller::{AutoScrollDir, KeyGuardDecision, PaneController, WheelOutcome};
+use crate::elements::{
+    BlockListElement, TerminalGridElement, TerminalPaintInput, TerminalRenderState,
+    live_rows_for_block_list,
+};
+use crate::graphics::{GenerationStore, ImageReleases, ReleaseQueue};
+use crate::overlays::{
+    BlockPillAction, ScrollbarGeometry, render_block_action_pill, render_find_bar,
+    render_overlay_scrollbar, render_terminal_context_menu,
+};
+use crate::viewport::{HoveredLink, ViewportMode, resolve_viewport_mode};
+use crate::wake::{WakeKind, WakeReceiver, WakeSignal, wake_channel};
+use crate::{
+    Clear, Copy, Find, NextBlock, Paste, PrevBlock, SelectAll, SendShiftTab, SendTab, ZoomIn,
+    ZoomOut, ZoomReset,
+};
+
+/// Creates a paired `WakeHook` (for `SessionConfig::wake`) and `(WakeSignal, WakeReceiver)`
+/// for coalesced `Termio` -> `TerminalPane` UI wakeups.
+pub fn create_wake_hook() -> (WakeHook, WakeSignal, WakeReceiver) {
+    let (signal, receiver) = wake_channel();
+    let hook_signal = signal.clone();
+
+    let hook: WakeHook = Arc::new(move || {
+        hook_signal.signal(WakeKind::Content);
+    });
+
+    (hook, signal, receiver)
+}
+
+/// Host-facing events emitted by `TerminalPane`.
+#[derive(Clone, Debug)]
+pub enum TerminalPaneEvent {
+    TitleChanged(String),
+    CwdChanged(String),
+    BusyChanged(bool),
+    Bell,
+    DesktopNotification {
+        title: String,
+        body: String,
+    },
+    ProgressReport(ProgressReport),
+    Exited(Option<i32>),
+    OpenLink(LinkTarget),
+    AskAgent {
+        command: Option<String>,
+        cwd: Option<String>,
+        exit_code: Option<i32>,
+        output: String,
+    },
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ClearRequested,
+}
+
+struct TerminalContextMenuState {
+    position: Point<Pixels>,
+    block_id: Option<u64>,
+    block_has_command: bool,
+    transition_key: u64,
+}
+
+/// Reusable GPUI terminal view backed by `nmt_terminal::TerminalSession`.
+pub struct TerminalPane {
+    session: TerminalSession,
+    config: TerminalConfig,
+    theme: TerminalTheme,
+    labels: TerminalActionLabels,
+    focus_handle: FocusHandle,
+    list_state: ListState,
+    block_list_mirror: BlockListMirror,
+    controller: PaneController,
+    render_state: Rc<RefCell<TerminalRenderState>>,
+    generations: Rc<RefCell<GenerationStore>>,
+    release_queue: ReleaseQueue,
+    window_hooks_attached: bool,
+    find_input: Entity<TextInputView>,
+    context_menu: Option<TerminalContextMenuState>,
+    context_menu_counter: u64,
+    scrollbar_drag_origin: Option<(f32, f32)>,
+    last_alignment: ListAlignment,
+    last_cwd: Option<String>,
+    visible: bool,
+    focused: bool,
+    _tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
+
+impl Focusable for TerminalPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl TerminalPane {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        session: TerminalSession,
+        mut events: mpsc::UnboundedReceiver<TerminalEvent>,
+        wake: Option<(WakeSignal, WakeReceiver)>,
+        config: TerminalConfig,
+        theme: TerminalTheme,
+        labels: TerminalActionLabels,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let release_queue: ReleaseQueue = Arc::new(Mutex::new(ImageReleases::default()));
+
+        let render_state = Rc::new(RefCell::new(TerminalRenderState::new(Arc::clone(
+            &release_queue,
+        ))));
+
+        let generations = Rc::new(RefCell::new(GenerationStore::new(Arc::clone(
+            &release_queue,
+        ))));
+
+        let alignment = alignment_for_prompt(config.prompt_position);
+        let list_state = ListState::new(1, alignment, px(120.0));
+
+        list_state.set_follow_mode(FollowMode::Tail);
+        list_state.set_smooth_wheel_enabled(true);
+
+        let placeholder = labels.find_placeholder.clone();
+
+        let find_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .placeholder(placeholder)
+                .rounded_rect()
+                .height(px(26.0))
+        });
+
+        let mut subscriptions = Vec::new();
+
+        let find_sub = cx.subscribe(&find_input, |this, _input, event, cx| match event {
+            TextInputEvent::Changed(value) => {
+                this.controller.set_find_query(value.to_string());
+                this.refresh_find_results();
+
+                cx.notify();
+            }
+            TextInputEvent::Submit(_) => {
+                this.find_next_without_window(cx);
+            }
+            TextInputEvent::Escape => {
+                this.controller.close_find();
+
+                cx.notify();
+            }
+        });
+
+        subscriptions.push(find_sub);
+
+        let mut tasks = Vec::new();
+
+        // Pump host/lifecycle/image events from the `Termio` actor onto the GPUI foreground thread.
+        let event_task = cx.spawn(async move |weak, cx| {
+            while let Some(event) = events.recv().await {
+                let updated = weak.update(cx, |this, cx| {
+                    this.handle_terminal_event(event, cx);
+                });
+
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+
+        tasks.push(event_task);
+
+        if let Some((wake_signal, mut wake_rx)) = wake {
+            let wake_task = cx.spawn(async move |weak, cx| {
+                while let Some(kind) = wake_rx.next().await {
+                    let updated = weak.update(cx, |this, cx| {
+                        if kind == WakeKind::Content {
+                            wake_signal.mark_delivered();
+                        }
+
+                        if this.controller.find.open && !this.controller.find.query.is_empty() {
+                            this.controller.mark_find_dirty();
+                        }
+
+                        cx.notify();
+                    });
+
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            tasks.push(wake_task);
+        }
+
+        Self {
+            session,
+            config,
+            theme,
+            labels,
+            focus_handle,
+            list_state,
+            block_list_mirror: BlockListMirror::default(),
+            controller: PaneController::default(),
+            render_state,
+            generations,
+            release_queue,
+            window_hooks_attached: false,
+            find_input,
+            context_menu: None,
+            context_menu_counter: 0,
+            scrollbar_drag_origin: None,
+            last_alignment: alignment,
+            last_cwd: None,
+            visible: true,
+            focused: false,
+            _tasks: tasks,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn session(&self) -> &TerminalSession {
+        &self.session
+    }
+
+    pub fn config(&self) -> &TerminalConfig {
+        &self.config
+    }
+
+    pub fn theme(&self) -> &TerminalTheme {
+        &self.theme
+    }
+
+    pub fn release_queue(&self) -> &ReleaseQueue {
+        &self.release_queue
+    }
+
+    pub fn selection(&self) -> Option<SelectionRange> {
+        self.controller.selection
+    }
+
+    pub fn find_matches(&self) -> &[SearchMatch] {
+        &self.controller.find.matches
+    }
+
+    pub fn active_find_index(&self) -> Option<usize> {
+        self.controller.find.active_index
+    }
+
+    pub fn latest_grid_size(&self) -> (u16, u16) {
+        let frame = self.session.latest_frame();
+
+        (frame.cols, frame.rows)
+    }
+
+    pub fn cursor_ime_bounds(&self) -> Option<Bounds<Pixels>> {
+        let frame = self.session.latest_frame();
+
+        self.render_state.borrow().hit_map.cursor_bounds(&frame)
+    }
+
+    pub fn set_config(&mut self, config: TerminalConfig, cx: &mut Context<Self>) {
+        if self.config == config {
+            return;
+        }
+
+        if self.config.command_blocks != config.command_blocks {
+            self.session.set_command_blocks(config.command_blocks);
+        }
+
+        if self.config.cursor_shape != config.cursor_shape {
+            self.session.set_cursor_shape(config.cursor_shape);
+        }
+
+        self.config = config;
+
+        cx.notify();
+    }
+
+    pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
+        if self.theme == theme {
+            return;
+        }
+
+        self.session.set_palette(theme.palette);
+
+        self.theme = theme;
+
+        cx.notify();
+    }
+
+    pub fn set_labels(&mut self, labels: TerminalActionLabels, cx: &mut Context<Self>) {
+        if self.labels == labels {
+            return;
+        }
+
+        let placeholder = labels.find_placeholder.clone();
+
+        self.find_input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, cx);
+        });
+
+        self.labels = labels;
+
+        cx.notify();
+    }
+
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible != visible {
+            self.visible = visible;
+
+            self.session.set_visible(visible);
+        }
+    }
+
+    /// Inserts a command string into the terminal without pressing Enter,
+    /// using bracketed paste when supported or safe single-line folding otherwise.
+    pub fn paste_command_without_executing(&self, command: &str) {
+        let bracketed = self
+            .session
+            .modes()
+            .contains(TerminalModes::BRACKETED_PASTE);
+
+        let formatted = format_shell_command_for_input(command, bracketed);
+
+        if !formatted.is_empty() {
+            self.session.send_input(formatted);
+        }
+    }
+
+    /// Extracts currently selected text across frozen blocks and the live viewport.
+    pub fn extract_selected_text(&self) -> Option<String> {
+        let range = self.controller.selection?;
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+        let reader = self.session.block_reader();
+
+        let text = if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+            let surface = UnifiedSurface::new(&blocks, reader, &frame);
+
+            extract_selected_text(&surface, range)
+        } else {
+            extract_selected_text(frame.as_ref(), range)
+        };
+
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Copies the active selection (or the visible screen plain text if nothing is selected).
+    pub fn copy_selection_or_screen(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.extract_selected_text().unwrap_or_else(|| {
+            let frame = self.session.latest_frame();
+
+            frame.plain_text()
+        });
+
+        if text.is_empty() {
+            return false;
+        }
+
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+
+        true
+    }
+
+    pub fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+
+        let Some(text) = item.text() else {
+            return;
+        };
+
+        if text.is_empty() {
+            return;
+        }
+
+        self.controller.clear_selection();
+        self.scroll_to_bottom();
+        self.session.paste_text(text, true, true);
+
+        cx.notify();
+    }
+
+    pub fn clear_terminal(&mut self, cx: &mut Context<Self>) {
+        self.controller.clear_selection();
+        self.controller.search_cache.clear();
+        self.render_state.borrow_mut().frozen_images.clear();
+        self.session.clear();
+        self.list_state.scroll_to_end();
+
+        cx.emit(TerminalPaneEvent::ClearRequested);
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+        let reader = self.session.block_reader();
+
+        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+            let surface = UnifiedSurface::new(&blocks, reader, &frame);
+
+            self.controller.select_all(&surface);
+        } else {
+            self.controller.select_all(frame.as_ref());
+        }
+
+        cx.notify();
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.controller.open_find();
+        self.refresh_find_results();
+
+        let input_focus = self.find_input.read(cx).focus_handle(cx);
+
+        window.focus(&input_focus, cx);
+
+        self.find_input.update(cx, |input, cx| {
+            input.select_all_text(window, cx);
+        });
+
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.controller.close_find();
+        window.focus(&self.focus_handle, cx);
+
+        cx.notify();
+    }
+
+    pub fn set_find_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        let query = query.into();
+
+        self.controller.open_find();
+        self.controller.set_find_query(query.clone());
+
+        self.find_input.update(cx, |input, cx| {
+            input.set_value(&query, cx);
+        });
+
+        self.refresh_find_results();
+
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_find_case(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.controller.toggle_find_case();
+        self.refresh_find_results();
+
+        cx.notify();
+    }
+
+    pub(crate) fn find_next(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.find_next_without_window(cx);
+    }
+
+    fn find_next_without_window(&mut self, cx: &mut Context<Self>) {
+        if self.controller.find.dirty {
+            self.refresh_find_results();
+        }
+
+        if let Some(matched) = self.controller.find_next() {
+            self.reveal_search_match(matched);
+        }
+
+        cx.notify();
+    }
+
+    pub(crate) fn find_prev(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.find.dirty {
+            self.refresh_find_results();
+        }
+
+        if let Some(matched) = self.controller.find_prev() {
+            self.reveal_search_match(matched);
+        }
+
+        cx.notify();
+    }
+
+    pub fn jump_prev_block(&mut self, cx: &mut Context<Self>) {
+        let count = self.session.block_store().read().entries().len();
+
+        if count == 0 {
+            return;
+        }
+
+        let current_top = self.list_state.logical_scroll_top().item_ix;
+        let target = current_top.saturating_sub(1).min(count - 1);
+
+        self.list_state.scroll_to(ListOffset {
+            item_ix: target,
+            offset_in_item: px(0.0),
+        });
+
+        self.touch_scrollbar(cx);
+
+        cx.notify();
+    }
+
+    pub fn jump_next_block(&mut self, cx: &mut Context<Self>) {
+        let count = self.session.block_store().read().entries().len();
+
+        if count == 0 {
+            return;
+        }
+
+        let current_top = self.list_state.logical_scroll_top().item_ix;
+        let target = (current_top + 1).min(count);
+
+        if target >= count {
+            self.list_state.scroll_to_end();
+        } else {
+            self.list_state.scroll_to(ListOffset {
+                item_ix: target,
+                offset_in_item: px(0.0),
+            });
+        }
+
+        self.touch_scrollbar(cx);
+
+        cx.notify();
+    }
+
+    pub(crate) fn handle_block_pill_action(
+        &mut self,
+        block_id: u64,
+        action: BlockPillAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry: Option<BlockEntry> = self
+            .session
+            .block_store()
+            .read()
+            .find_by_id(block_id)
+            .cloned();
+
+        let Some(entry) = entry else {
+            return;
+        };
+
+        match action {
+            BlockPillAction::CopyCommand => {
+                if let Some(cmd) = entry.meta.command {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                }
+            }
+            BlockPillAction::CopyOutput => {
+                if let Some(output) = self.read_block_plain_text(&entry) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(output));
+                }
+            }
+            BlockPillAction::Rerun => {
+                if let Some(cmd) = entry.meta.command {
+                    let mut payload = cmd.into_bytes();
+
+                    payload.push(b'\r');
+                    self.scroll_to_bottom();
+                    self.session.send_input(payload);
+                }
+            }
+            BlockPillAction::AskAgent => {
+                let output = self.read_block_plain_text(&entry).unwrap_or_default();
+
+                cx.emit(TerminalPaneEvent::AskAgent {
+                    command: entry.meta.command,
+                    cwd: entry.meta.cwd.or_else(|| self.last_cwd.clone()),
+                    exit_code: entry.meta.exit_code,
+                    output,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn ask_agent_from_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(output) = self.extract_selected_text() else {
+            return;
+        };
+
+        cx.emit(TerminalPaneEvent::AskAgent {
+            command: None,
+            cwd: self.last_cwd.clone(),
+            exit_code: None,
+            output,
+        });
+    }
+
+    pub(crate) fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_scrollbar_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.controller.scrollbar_hovered != hovered {
+            self.controller.scrollbar_hovered = hovered;
+
+            if hovered {
+                self.controller.touch_scrollbar(Instant::now());
+            }
+
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn start_scrollbar_drag(
+        &mut self,
+        position: Point<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.controller.scrollbar_dragging = true;
+
+        self.controller.touch_scrollbar(Instant::now());
+
+        let current_ratio = self.current_scroll_ratio();
+
+        self.scrollbar_drag_origin = Some((f32::from(position.y), current_ratio));
+
+        self.apply_scrollbar_point(position);
+
+        cx.notify();
+    }
+
+    fn handle_terminal_event(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
+        match event {
+            TerminalEvent::FrameReady => {
+                if self.controller.find.open && !self.controller.find.query.is_empty() {
+                    self.controller.mark_find_dirty();
+                }
+
+                cx.notify();
+            }
+            TerminalEvent::TitleChanged(title) => {
+                cx.emit(TerminalPaneEvent::TitleChanged(title));
+            }
+            TerminalEvent::CwdChanged(cwd) => {
+                self.last_cwd = Some(cwd.clone());
+
+                cx.emit(TerminalPaneEvent::CwdChanged(cwd));
+            }
+            TerminalEvent::BusyChanged(busy) => {
+                cx.emit(TerminalPaneEvent::BusyChanged(busy));
+            }
+            TerminalEvent::Bell => {
+                cx.emit(TerminalPaneEvent::Bell);
+            }
+            TerminalEvent::ClipboardWrite(_kind, text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            TerminalEvent::DesktopNotification { title, body } => {
+                cx.emit(TerminalPaneEvent::DesktopNotification { title, body });
+            }
+            TerminalEvent::ProgressReport(report) => {
+                cx.emit(TerminalPaneEvent::ProgressReport(report));
+            }
+            TerminalEvent::AltScreenChanged(_) => {
+                self.controller.clear_selection();
+
+                self.controller.hovered_link = None;
+                self.controller.hovered_block_id = None;
+
+                cx.notify();
+            }
+            TerminalEvent::PromptBoundaryTrusted(_)
+            | TerminalEvent::PromptStarted
+            | TerminalEvent::CommandStarted(_)
+            | TerminalEvent::CommandFinished(_) => {
+                cx.notify();
+            }
+            TerminalEvent::BlocksChanged => {
+                let live_ids: FxHashSet<u64> = self
+                    .session
+                    .block_store()
+                    .read()
+                    .entries()
+                    .iter()
+                    .map(|entry| entry.handle.id)
+                    .collect();
+
+                self.render_state
+                    .borrow_mut()
+                    .frozen_images
+                    .retain_blocks(&live_ids);
+
+                if self.controller.find.open && !self.controller.find.query.is_empty() {
+                    self.controller.mark_find_dirty();
+                }
+
+                cx.notify();
+            }
+            TerminalEvent::ImageDelta(delta) => {
+                self.generations.borrow_mut().apply_delta(&delta);
+
+                cx.notify();
+            }
+            TerminalEvent::Exited(code) => {
+                cx.emit(TerminalPaneEvent::Exited(code));
+                cx.notify();
+            }
+        }
+    }
+
+    fn read_block_plain_text(&self, entry: &BlockEntry) -> Option<String> {
+        let block_ref = self.session.block_reader().acquire(entry.handle)?;
+
+        block_ref.format_plain().ok()
+    }
+
+    fn refresh_find_results(&mut self) {
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+        let reader = self.session.block_reader();
+
+        self.controller.refresh_find(&blocks, reader, &frame);
+    }
+
+    fn reveal_search_match(&mut self, matched: SearchMatch) {
+        match matched.location {
+            SearchMatchLocation::FrozenBlock { block_id, row } => {
+                let blocks = self.session.block_store().read();
+
+                if let Some(ix) = blocks
+                    .entries()
+                    .iter()
+                    .position(|entry| entry.handle.id == block_id)
+                {
+                    let cell_h = self.render_state.borrow().last_cell.height_px;
+
+                    self.list_state.scroll_to(ListOffset {
+                        item_ix: ix,
+                        offset_in_item: px(row as f32 * cell_h),
+                    });
+                }
+            }
+            SearchMatchLocation::LiveViewport { .. } => {
+                self.list_state.scroll_to_end();
+            }
+        }
+    }
+
+    fn active_viewport_mode(&self, frame: &PublishedFrame, blocks: &BlockStore) -> ViewportMode {
+        resolve_viewport_mode(
+            frame.alt_screen,
+            self.config.command_blocks,
+            blocks.entries().len(),
+        )
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.session.scroll_to_bottom();
+        self.list_state.scroll_to_end();
+    }
+
+    fn touch_scrollbar(&mut self, cx: &mut Context<Self>) {
+        self.controller.touch_scrollbar(Instant::now());
+
+        let task = cx.spawn(async move |weak, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1600))
+                .await;
+
+            let _ = weak.update(cx, |_, cx| {
+                cx.notify();
+            });
+        });
+
+        // Keep only the latest fade-out timer task alongside event/wake tasks.
+        if self._tasks.len() > 3 {
+            self._tasks.pop();
+        }
+
+        self._tasks.push(task);
+    }
+
+    fn current_scroll_ratio(&self) -> f32 {
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+
+        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+            let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
+
+            if max_y <= 0.0 {
+                1.0
+            } else {
+                (f32::from(self.list_state.scroll_px_offset_for_scrollbar().y) / max_y)
+                    .clamp(0.0, 1.0)
+            }
+        } else {
+            let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
+
+            if max_off == 0 {
+                1.0
+            } else {
+                (frame.scrollbar.offset as f32 / max_off as f32).clamp(0.0, 1.0)
+            }
+        }
+    }
+
+    fn apply_scrollbar_point(&mut self, position: Point<Pixels>) {
+        let bounds = match self.render_state.borrow().hit_map.pane_bounds {
+            Some(bounds) => bounds,
+            None => return,
+        };
+
+        let track_top = f32::from(bounds.top()) + 6.0;
+        let track_h = (f32::from(bounds.size.height) - 12.0).max(1.0);
+        let ratio = ((f32::from(position.y) - track_top) / track_h).clamp(0.0, 1.0);
+
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+
+        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+            let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
+
+            if max_y > 0.0 {
+                self.list_state
+                    .set_offset_from_scrollbar(point(px(0.0), px(ratio * max_y)));
+            }
+        } else {
+            let max_off = frame.scrollbar.total.saturating_sub(frame.scrollbar.len);
+            let target_row = (ratio * max_off as f32).round() as u64;
+
+            self.session.scroll_to(target_row);
+        }
+    }
+
+    fn scrollbar_geometry(
+        &self,
+        mode: ViewportMode,
+        frame: &PublishedFrame,
+    ) -> Option<ScrollbarGeometry> {
+        let opacity = self.controller.scrollbar_opacity(Instant::now());
+        let bounds = self.render_state.borrow().hit_map.pane_bounds?;
+        let track_h = (f32::from(bounds.size.height) - 12.0).max(0.0);
+
+        match mode {
+            ViewportMode::ClassicGrid => ScrollbarGeometry::compute(
+                frame.scrollbar.total as f32,
+                frame.scrollbar.len as f32,
+                frame.scrollbar.offset as f32,
+                track_h,
+                opacity,
+            ),
+            ViewportMode::BlockList => {
+                let max_y = f32::from(self.list_state.max_offset_for_scrollbar().y);
+                let viewport_h = f32::from(bounds.size.height);
+                let offset_y = f32::from(self.list_state.scroll_px_offset_for_scrollbar().y);
+
+                ScrollbarGeometry::compute(
+                    viewport_h + max_y,
+                    viewport_h,
+                    offset_y,
+                    track_h,
+                    opacity,
+                )
+            }
+        }
+    }
+
+    fn handle_blur(&mut self, cx: &mut Context<Self>) {
+        self.focused = false;
+
+        self.controller.clear_pressed_keys();
+        self.session.send_focus(false);
+
+        cx.notify();
+    }
+
+    fn attach_window_hooks_once(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_hooks_attached {
+            return;
+        }
+
+        self.window_hooks_attached = true;
+
+        // Detach a window-owned Kitty atlas release drain so dropped `ImageGeneration`s
+        // release GPU textures via `window.drop_image` even if this pane is hidden or destroyed.
+        if let Some(mut rx) = self.release_queue.lock().attach() {
+            window
+                .spawn(cx, async move |cx| {
+                    while let Some(image) = rx.next().await {
+                        let _ = cx.update(|window, _app| {
+                            let _ = window.drop_image(image);
+                        });
+                    }
+                })
+                .detach();
+        }
+
+        let focus_sub = cx.on_focus(&self.focus_handle, window, |this, _window, cx| {
+            this.focused = true;
+
+            this.session.send_focus(true);
+
+            cx.notify();
+        });
+
+        let blur_sub = cx.on_blur(&self.focus_handle, window, |this, _window, cx| {
+            this.handle_blur(cx);
+        });
+
+        self._subscriptions.push(focus_sub);
+        self._subscriptions.push(blur_sub);
+    }
+
+    fn sync_block_list_state(&mut self, frame: &PublishedFrame) {
+        let desired_alignment = alignment_for_prompt(self.config.prompt_position);
+
+        if self.last_alignment != desired_alignment {
+            self.last_alignment = desired_alignment;
+
+            self.list_state.set_alignment(desired_alignment);
+        }
+
+        let cell_h = self.render_state.borrow().last_cell.height_px;
+        let live_rows = live_rows_for_block_list(frame);
+        let blocks = self.session.block_store().read();
+
+        let ops = self
+            .block_list_mirror
+            .sync(&blocks, frame.cols, cell_h, live_rows);
+
+        drop(blocks);
+
+        for op in ops {
+            match op {
+                ListOp::Reset(count) => self.list_state.reset(count),
+                ListOp::Splice(range, count) => self.list_state.splice(range, count),
+                ListOp::RemeasureAll => self.list_state.remeasure(),
+                ListOp::Remeasure(range) => self.list_state.remeasure_items(range),
+                ListOp::ScrollTo(pos) => self.list_state.scroll_to(ListOffset {
+                    item_ix: pos.item_ix,
+                    offset_in_item: px(pos.offset_px),
+                }),
+                ListOp::ScrollToEnd => self.list_state.scroll_to_end(),
+            }
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.context_menu.is_some() {
+            if event.keystroke.key.eq_ignore_ascii_case("escape") {
+                self.context_menu = None;
+
+                cx.stop_propagation();
+
+                cx.notify();
+            }
+
+            return;
+        }
+
+        let key = TerminalKey::from_key_name(&event.keystroke.key);
+        let mods = gpui_modifiers_to_terminal(event.keystroke.modifiers);
+
+        match self.controller.classify_key_down(
+            key,
+            mods,
+            event.prefer_character_input,
+            cfg!(target_os = "windows"),
+        ) {
+            KeyGuardDecision::IgnoreForCharacterInput | KeyGuardDecision::PassThroughToSystem => {
+                return;
+            }
+            KeyGuardDecision::SmartCopyAndClearSelection => {
+                self.copy_selection_or_screen(cx);
+                self.controller.clear_selection();
+                cx.stop_propagation();
+
+                cx.notify();
+
+                return;
+            }
+            KeyGuardDecision::EncodeToPty => {}
+        }
+
+        // Do not hijack macOS Cmd shortcuts unless the action system left them unhandled;
+        // pure Cmd+key sequences without an action should not send stray chars to the shell.
+        #[cfg(target_os = "macos")]
+        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
+            return;
+        }
+
+        let text = event.keystroke.key_char.clone();
+        let unshifted = unshifted_codepoint(&event.keystroke.key);
+
+        if key == TerminalKey::Unidentified && text.as_deref().is_none_or(str::is_empty) {
+            return;
+        }
+
+        let action = if event.is_held {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        };
+
+        let consumed_mods = if text.is_some() && mods.contains(TerminalModifiers::SHIFT) {
+            TerminalModifiers::SHIFT
+        } else {
+            TerminalModifiers::empty()
+        };
+
+        let key_input = KeyInput {
+            key,
+            action,
+            modifiers: mods,
+            consumed_modifiers: consumed_mods,
+            text,
+            unshifted_codepoint: unshifted,
+            composing: false,
+        };
+
+        let option_as_alt = if self.config.option_as_meta {
+            OptionAsAlt::True
+        } else {
+            OptionAsAlt::False
+        };
+
+        self.controller.record_key_press(key);
+        self.controller.clear_selection();
+        self.scroll_to_bottom();
+        self.session.send_key(key_input, option_as_alt);
+
+        // Stop propagation immediately so Windows does not also synthesize a duplicate WM_CHAR.
+        cx.stop_propagation();
+
+        cx.notify();
+    }
+
+    fn handle_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        let key = TerminalKey::from_key_name(&event.keystroke.key);
+
+        if !self.controller.take_key_release(key) {
+            return;
+        }
+
+        let modes = self.session.modes();
+
+        if !modes.contains(TerminalModes::REPORT_EVENT_TYPES) {
+            return;
+        }
+
+        let mods = gpui_modifiers_to_terminal(event.keystroke.modifiers);
+
+        let key_input = KeyInput {
+            key,
+            action: KeyAction::Release,
+            modifiers: mods,
+            consumed_modifiers: TerminalModifiers::empty(),
+            text: None,
+            unshifted_codepoint: unshifted_codepoint(&event.keystroke.key),
+            composing: false,
+        };
+
+        let option_as_alt = if self.config.option_as_meta {
+            OptionAsAlt::True
+        } else {
+            OptionAsAlt::False
+        };
+
+        self.session.send_key(key_input, option_as_alt);
+    }
+
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+
+            cx.notify();
+        }
+
+        let frame = self.session.latest_frame();
+
+        if event.button == GpuiMouseButton::Right {
+            if PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
+                && self.send_live_mouse_event(
+                    MouseAction::Press,
+                    Some(MouseButton::Right),
+                    event.position,
+                    event.modifiers,
+                    &frame,
+                )
+            {
+                return;
+            }
+
+            let hovered_block = self
+                .render_state
+                .borrow()
+                .hit_map
+                .hovered_block(event.position)
+                .and_then(|c| c.block_id);
+
+            let block_has_command = hovered_block.is_some_and(|id| {
+                self.session
+                    .block_store()
+                    .read()
+                    .find_by_id(id)
+                    .is_some_and(|e| e.meta.command.is_some())
+            });
+
+            self.context_menu_counter = self.context_menu_counter.wrapping_add(1);
+
+            self.context_menu = Some(TerminalContextMenuState {
+                position: event.position,
+                block_id: hovered_block,
+                block_has_command,
+                transition_key: self.context_menu_counter,
+            });
+
+            cx.notify();
+
+            return;
+        }
+
+        if event.button == GpuiMouseButton::Middle {
+            if PaneController::should_report_mouse(frame.modes, event.modifiers.shift) {
+                let _ = self.send_live_mouse_event(
+                    MouseAction::Press,
+                    Some(MouseButton::Middle),
+                    event.position,
+                    event.modifiers,
+                    &frame,
+                );
+            }
+
+            return;
+        }
+
+        if event.button != GpuiMouseButton::Left {
+            return;
+        }
+
+        // Cmd/Ctrl + Click opens hovered link.
+        if link_modifier_held(event.modifiers)
+            && let Some(link) = self.resolve_link_at_point(event.position, &frame)
+        {
+            cx.emit(TerminalPaneEvent::OpenLink(link.target));
+
+            return;
+        }
+
+        if PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
+            && self.send_live_mouse_event(
+                MouseAction::Press,
+                Some(MouseButton::Left),
+                event.position,
+                event.modifiers,
+                &frame,
+            )
+        {
+            return;
+        }
+
+        let hit = self
+            .render_state
+            .borrow()
+            .hit_map
+            .hit_test(event.position, true);
+
+        if let Some(hit) = hit {
+            let blocks = self.session.block_store().read();
+            let reader = self.session.block_reader();
+
+            if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+                let surface = UnifiedSurface::new(&blocks, reader, &frame);
+
+                self.controller.start_selection(
+                    &surface,
+                    hit.point,
+                    event.click_count,
+                    event.modifiers.alt,
+                );
+            } else {
+                self.controller.start_selection(
+                    frame.as_ref(),
+                    hit.point,
+                    event.click_count,
+                    event.modifiers.alt,
+                );
+            }
+
+            cx.notify();
+        }
+    }
+
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controller.scrollbar_dragging {
+            self.apply_scrollbar_point(event.position);
+
+            cx.notify();
+
+            return;
+        }
+
+        let frame = self.session.latest_frame();
+
+        if self.controller.drag.active {
+            let hit = self
+                .render_state
+                .borrow()
+                .hit_map
+                .hit_test(event.position, true);
+
+            if let Some(hit) = hit {
+                let blocks = self.session.block_store().read();
+                let reader = self.session.block_reader();
+
+                if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+                    let surface = UnifiedSurface::new(&blocks, reader, &frame);
+
+                    self.controller.update_selection_drag(&surface, hit.point);
+                } else {
+                    self.controller
+                        .update_selection_drag(frame.as_ref(), hit.point);
+                }
+            }
+
+            // Edge auto-scroll while dragging outside the viewport bounds.
+            if let Some(bounds) = self.render_state.borrow().hit_map.pane_bounds {
+                match self.controller.drag_auto_scroll(
+                    f32::from(event.position.y),
+                    f32::from(bounds.top()),
+                    f32::from(bounds.bottom()),
+                ) {
+                    AutoScrollDir::Up(lines) => {
+                        let blocks = self.session.block_store().read();
+
+                        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+                            self.list_state.scroll_by(px(
+                                -lines * self.render_state.borrow().last_cell.height_px
+                            ));
+                        } else {
+                            self.session.scroll_delta(lines.round() as isize);
+                        }
+                    }
+                    AutoScrollDir::Down(lines) => {
+                        let blocks = self.session.block_store().read();
+
+                        if self.active_viewport_mode(&frame, &blocks) == ViewportMode::BlockList {
+                            self.list_state.scroll_by(px(
+                                lines * self.render_state.borrow().last_cell.height_px
+                            ));
+                        } else {
+                            self.session.scroll_delta(-(lines.round() as isize));
+                        }
+                    }
+                    AutoScrollDir::None => {}
+                }
+            }
+
+            cx.notify();
+
+            return;
+        }
+
+        if PaneController::should_report_mouse(frame.modes, event.modifiers.shift) {
+            let button = event.pressed_button.and_then(gpui_button_to_terminal);
+
+            if button.is_some() || frame.modes.contains(TerminalModes::MOUSE_MOTION) {
+                let _ = self.send_live_mouse_event(
+                    MouseAction::Motion,
+                    button,
+                    event.position,
+                    event.modifiers,
+                    &frame,
+                );
+            }
+        }
+
+        let mut changed = false;
+
+        let hovered_block = self
+            .render_state
+            .borrow()
+            .hit_map
+            .hovered_block(event.position)
+            .and_then(|c| c.block_id);
+
+        if self.controller.hovered_block_id != hovered_block {
+            self.controller.hovered_block_id = hovered_block;
+            changed = true;
+        }
+
+        let next_link = if link_modifier_held(event.modifiers) {
+            self.resolve_link_at_point(event.position, &frame)
+        } else {
+            None
+        };
+
+        if self.controller.hovered_link != next_link {
+            self.controller.hovered_link = next_link;
+            changed = true;
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn handle_mouse_up(
+        &mut self,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controller.scrollbar_dragging {
+            self.controller.scrollbar_dragging = false;
+            self.scrollbar_drag_origin = None;
+
+            self.touch_scrollbar(cx);
+
+            cx.notify();
+
+            return;
+        }
+
+        let frame = self.session.latest_frame();
+
+        if PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
+            && let Some(button) = gpui_button_to_terminal(event.button)
+        {
+            let _ = self.send_live_mouse_event(
+                MouseAction::Release,
+                Some(button),
+                event.position,
+                event.modifiers,
+                &frame,
+            );
+        }
+
+        if self.controller.drag.active {
+            self.controller.finish_selection_drag();
+
+            cx.notify();
+        }
+    }
+
+    fn handle_scroll_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let frame = self.session.latest_frame();
+        let blocks = self.session.block_store().read();
+        let mode = self.active_viewport_mode(&frame, &blocks);
+
+        drop(blocks);
+
+        self.touch_scrollbar(cx);
+
+        // In BlockList mode without mouse reporting, GPUI's `List` handles smooth scrolling directly.
+        if mode == ViewportMode::BlockList
+            && !PaneController::should_report_mouse(frame.modes, event.modifiers.shift)
+        {
+            return;
+        }
+
+        let cell = self.render_state.borrow().last_cell;
+
+        let delta_lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y * 3.0,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / cell.height_px.max(1.0),
+        };
+
+        let (col, row) = self
+            .render_state
+            .borrow()
+            .hit_map
+            .hit_test_live_cell(event.position, frame.cols, frame.rows)
+            .unwrap_or((0, 0));
+
+        let outcome = self.controller.route_wheel(
+            delta_lines,
+            &frame,
+            col,
+            row,
+            cell.width_px.round().max(1.0) as u16,
+            cell.height_px.round().max(1.0) as u16,
+            gpui_modifiers_to_terminal(event.modifiers),
+            event.modifiers.shift,
+        );
+
+        match outcome {
+            WheelOutcome::None => {}
+            WheelOutcome::MouseReport(events) => {
+                for ev in events {
+                    self.session.send_mouse(ev);
+                }
+
+                cx.stop_propagation();
+            }
+            WheelOutcome::AltScreenArrows(bytes) => {
+                self.session.send_input(bytes);
+                cx.stop_propagation();
+            }
+            WheelOutcome::ScrollLines(lines) => {
+                self.session.scroll_delta(lines);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    fn send_live_mouse_event(
+        &self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        frame: &PublishedFrame,
+    ) -> bool {
+        let state = self.render_state.borrow();
+
+        let Some((col, row)) = state
+            .hit_map
+            .hit_test_live_cell(position, frame.cols, frame.rows)
+        else {
+            return false;
+        };
+
+        let cell = state.last_cell;
+
+        self.session.send_mouse(MouseEventInput {
+            action,
+            button,
+            modifiers: gpui_modifiers_to_terminal(modifiers),
+            col,
+            row,
+            cols: frame.cols,
+            rows: frame.rows,
+            cell_width: cell.width_px.round().max(1.0) as u16,
+            cell_height: cell.height_px.round().max(1.0) as u16,
+        });
+
+        true
+    }
+
+    fn resolve_link_at_point(
+        &self,
+        position: Point<Pixels>,
+        frame: &PublishedFrame,
+    ) -> Option<HoveredLink> {
+        let hit = self
+            .render_state
+            .borrow()
+            .hit_map
+            .hit_test(position, false)?;
+
+        let workspace_root = self.config.workspace_root.as_deref();
+        let blocks = self.session.block_store().read();
+        let reader = self.session.block_reader();
+        let palette = reader.palette();
+
+        let resolved = if let Some(block_id) = hit.block_id {
+            let entry = blocks.find_by_id(block_id)?;
+            let block_ref = reader.acquire(entry.handle)?;
+            let cols = block_ref.cols();
+            let base_row = hit.local_row as i64;
+            let row_count = entry.rows as i64;
+
+            resolve_link(hit.point.col as usize, workspace_root, |delta| {
+                let target = base_row + delta;
+
+                if target < 0 || target >= row_count {
+                    return None;
+                }
+
+                let snap = block_ref.read_row(target as usize, &palette).ok()??;
+
+                Some(RowLinkInput {
+                    text: snap.plain_text(cols),
+                    wrapped: snap.meta.wrapped,
+                    hyperlinks: snap.meta.hyperlinks,
+                })
+            })?
+        } else {
+            let base_row = hit.local_row as i64;
+            let row_count = frame.rows_data.len() as i64;
+
+            resolve_link(hit.point.col as usize, workspace_root, |delta| {
+                let target = base_row + delta;
+
+                if target < 0 || target >= row_count {
+                    return None;
+                }
+
+                let snap = frame.row(target as usize)?;
+
+                Some(RowLinkInput {
+                    text: snap.plain_text(frame.cols),
+                    wrapped: snap.meta.wrapped,
+                    hyperlinks: snap.meta.hyperlinks.clone(),
+                })
+            })?
+        };
+
+        let anchor_line = hit.point.line;
+
+        let segments = resolved
+            .segments
+            .into_iter()
+            .filter_map(|seg| {
+                let line = anchor_line.checked_add_signed(seg.delta as isize)?;
+
+                Some((line, seg.col as u16, seg.cols as u16))
+            })
+            .collect();
+
+        Some(HoveredLink {
+            target: resolved.target,
+            anchor_line,
+            segments,
+        })
+    }
+
+    fn handle_drop_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shell = self.session.shell();
+
+        let escaped: Vec<String> = paths
+            .paths()
+            .iter()
+            .map(|path| escape_path_for_shell(path, shell))
+            .collect();
+
+        if escaped.is_empty() {
+            return;
+        }
+
+        let payload = escaped.join(" ");
+
+        window.focus(&self.focus_handle, cx);
+        self.scroll_to_bottom();
+        self.session.paste_text(payload, false, true);
+
+        cx.notify();
+    }
+
+    fn send_tab_key(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let mods = if shift {
+            TerminalModifiers::SHIFT
+        } else {
+            TerminalModifiers::empty()
+        };
+
+        let option_as_alt = if self.config.option_as_meta {
+            OptionAsAlt::True
+        } else {
+            OptionAsAlt::False
+        };
+
+        self.controller.clear_selection();
+        self.scroll_to_bottom();
+
+        self.session.send_key(
+            KeyInput {
+                key: TerminalKey::Tab,
+                action: KeyAction::Press,
+                modifiers: mods,
+                consumed_modifiers: TerminalModifiers::empty(),
+                text: None,
+                unshifted_codepoint: Some('\t'),
+                composing: false,
+            },
+            option_as_alt,
+        );
+
+        cx.notify();
+    }
+}
+
+/// Commit-only native IME integration:
+/// - `selected_text_range` returns `Some(0..0)` so Windows GPUI invokes `bounds_for_range`.
+/// - `bounds_for_range` returns the exact cursor cell rectangle (including `bottom_slack` /
+///   live list offset) so the OS candidate window tracks the shell cursor.
+/// - `replace_text_in_range` forwards committed text straight to the PTY.
+impl EntityInputHandler for TerminalPane {
+    fn text_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_text.is_empty() {
+            return;
+        }
+
+        self.controller.clear_selection();
+        self.scroll_to_bottom();
+        self.session.send_input(new_text.as_bytes().to_vec());
+
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range_utf16: Option<Range<usize>>,
+        _new_text: &str,
+        _new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.cursor_ime_bounds()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.attach_window_hooks_once(window, cx);
+
+        let now_focused = self.focus_handle.is_focused(window);
+
+        if now_focused != self.focused {
+            self.focused = now_focused;
+
+            if !now_focused {
+                self.controller.clear_pressed_keys();
+            }
+
+            self.session.send_focus(now_focused);
+        }
+
+        let frame = self.session.latest_frame();
+
+        if self.controller.find.dirty {
+            self.refresh_find_results();
+        }
+
+        let (mode, entries, has_active_command) = {
+            let blocks = self.session.block_store().read();
+            let mode = self.active_viewport_mode(&frame, &blocks);
+
+            let entries = if mode == ViewportMode::BlockList {
+                blocks.entries().to_vec()
+            } else {
+                Vec::new()
+            };
+
+            let active = blocks.active_command().is_some();
+
+            (mode, entries, active)
+        };
+
+        if mode == ViewportMode::BlockList {
+            self.sync_block_list_state(&frame);
+        }
+
+        let paint_input = TerminalPaintInput {
+            pane: cx.entity(),
+            focus_handle: self.focus_handle.clone(),
+            session: self.session.clone(),
+            frame: Arc::clone(&frame),
+            config: self.config.clone(),
+            theme: self.theme.clone(),
+            focused: self.focused,
+            selection: self.controller.selection,
+            hovered_link: self.controller.hovered_link.clone(),
+            search_matches: Arc::from(self.controller.find.matches.as_slice()),
+            active_match_index: self.controller.find.active_index,
+            render_state: Rc::clone(&self.render_state),
+            generations: Rc::clone(&self.generations),
+        };
+
+        let canvas = match mode {
+            ViewportMode::ClassicGrid => TerminalGridElement::new(paint_input).into_any_element(),
+            ViewportMode::BlockList => BlockListElement::new(
+                paint_input,
+                self.list_state.clone(),
+                entries,
+                has_active_command,
+            )
+            .into_any_element(),
+        };
+
+        let cursor_style = if self.controller.hovered_link.is_some() {
+            CursorStyle::PointingHand
+        } else if PaneController::should_report_mouse(frame.modes, false) {
+            CursorStyle::Arrow
+        } else {
+            CursorStyle::IBeam
+        };
+
+        let drag_border_color = cx.theme().accent;
+
+        let mut root = div()
+            .id("terminal-pane")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .key_context("Terminal")
+            .track_focus(&self.focus_handle)
+            .cursor(cursor_style)
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                this.copy_selection_or_screen(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| {
+                this.paste_from_clipboard(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Clear, _, cx| {
+                this.clear_terminal(cx);
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.open_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.select_all(cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevBlock, _, cx| {
+                this.jump_prev_block(cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextBlock, _, cx| {
+                this.jump_next_block(cx);
+            }))
+            .on_action(cx.listener(|_, _: &ZoomIn, _, cx| {
+                cx.emit(TerminalPaneEvent::ZoomIn);
+            }))
+            .on_action(cx.listener(|_, _: &ZoomOut, _, cx| {
+                cx.emit(TerminalPaneEvent::ZoomOut);
+            }))
+            .on_action(cx.listener(|_, _: &ZoomReset, _, cx| {
+                cx.emit(TerminalPaneEvent::ZoomReset);
+            }))
+            .on_action(cx.listener(|this, _: &SendTab, _, cx| {
+                this.send_tab_key(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SendShiftTab, _, cx| {
+                this.send_tab_key(true, cx);
+            }))
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_key_up(cx.listener(Self::handle_key_up))
+            .on_mouse_down(GpuiMouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(GpuiMouseButton::Right, cx.listener(Self::handle_mouse_down))
+            .on_mouse_down(
+                GpuiMouseButton::Middle,
+                cx.listener(Self::handle_mouse_down),
+            )
+            .on_mouse_move(cx.listener(Self::handle_mouse_move))
+            .on_mouse_up(GpuiMouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .on_mouse_up(GpuiMouseButton::Right, cx.listener(Self::handle_mouse_up))
+            .on_mouse_up(GpuiMouseButton::Middle, cx.listener(Self::handle_mouse_up))
+            .on_scroll(cx.listener(Self::handle_scroll_wheel))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_1().border_color(drag_border_color)
+            })
+            .on_drop(cx.listener(Self::handle_drop_paths))
+            .child(canvas);
+
+        // Overlay 1: Hovered frozen block quick-action pill.
+        if !self.controller.drag.active
+            && self.context_menu.is_none()
+            && let Some(hovered_id) = self.controller.hovered_block_id
+        {
+            let chrome_and_top = {
+                let state = self.render_state.borrow();
+
+                let pane_top = state
+                    .hit_map
+                    .pane_bounds
+                    .map_or(0.0, |b| f32::from(b.top()));
+
+                let chrome = state
+                    .hit_map
+                    .chrome
+                    .iter()
+                    .find(|c| c.block_id == Some(hovered_id))
+                    .cloned();
+
+                chrome.map(|c| (c, pane_top))
+            };
+
+            if let Some((chrome, pane_top)) = chrome_and_top {
+                let has_command = self
+                    .session
+                    .block_store()
+                    .read()
+                    .find_by_id(hovered_id)
+                    .is_some_and(|entry| entry.meta.command.is_some());
+
+                if let Some(pill) =
+                    render_block_action_pill(&chrome, pane_top, has_command, &self.labels, cx)
+                {
+                    root = root.child(pill);
+                }
+            }
+        }
+
+        // Overlay 2: Adaptive light/dark overlay scrollbar.
+        if let Some(geom) = self.scrollbar_geometry(mode, &frame) {
+            let hovered = self.controller.scrollbar_hovered || self.controller.scrollbar_dragging;
+
+            root = root.child(render_overlay_scrollbar(geom, &self.theme, hovered, cx));
+        }
+
+        // Overlay 3: Floating find bar.
+        if self.controller.find.open {
+            root = root.child(render_find_bar(
+                &self.find_input,
+                self.controller.find.query.is_empty(),
+                self.controller.find.matches.len(),
+                self.controller.find.active_index,
+                self.controller.find.options.case_sensitive,
+                &self.labels,
+                cx,
+            ));
+        }
+
+        // Overlay 4: Right-click context menu.
+        if let Some(menu) = &self.context_menu {
+            root = root.child(render_terminal_context_menu(
+                menu.position,
+                menu.transition_key,
+                self.controller.selection.is_some(),
+                menu.block_id,
+                menu.block_has_command,
+                &self.labels,
+                cx.entity(),
+            ));
+        }
+
+        root
+    }
+}
+
+fn alignment_for_prompt(position: TerminalPromptPosition) -> ListAlignment {
+    match position {
+        TerminalPromptPosition::Top => ListAlignment::Top,
+        TerminalPromptPosition::Bottom => ListAlignment::Bottom,
+    }
+}
+
+fn gpui_modifiers_to_terminal(mods: Modifiers) -> TerminalModifiers {
+    let mut out = TerminalModifiers::empty();
+
+    if mods.shift {
+        out.insert(TerminalModifiers::SHIFT);
+    }
+
+    if mods.control {
+        out.insert(TerminalModifiers::CTRL);
+    }
+
+    if mods.alt {
+        out.insert(TerminalModifiers::ALT);
+    }
+
+    if mods.platform {
+        out.insert(TerminalModifiers::SUPER);
+    }
+
+    out
+}
+
+fn gpui_button_to_terminal(button: GpuiMouseButton) -> Option<MouseButton> {
+    match button {
+        GpuiMouseButton::Left => Some(MouseButton::Left),
+        GpuiMouseButton::Middle => Some(MouseButton::Middle),
+        GpuiMouseButton::Right => Some(MouseButton::Right),
+        _ => None,
+    }
+}
+
+fn link_modifier_held(mods: Modifiers) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mods.platform
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        mods.control
+    }
+}
+
+fn unshifted_codepoint(key_name: &str) -> Option<char> {
+    let mut chars = key_name.chars();
+
+    let ch = chars.next()?;
+
+    (chars.next().is_none()).then_some(ch)
+}

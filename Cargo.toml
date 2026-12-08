@@ -8,6 +8,7 @@ members = [
     "crates/runtime",
     "crates/storage",
     "crates/terminal",
+    "crates/terminal_ui",
     "crates/ui",
     "crates/updater",
     "third_party/libghostty-vt-sys",
@@ -103,6 +104,7 @@ nmt_protocol = { path = "crates/protocol" }
 nmt_runtime = { path = "crates/runtime" }
 nmt_storage = { path = "crates/storage" }
 nmt_terminal = { path = "crates/terminal" }
+nmt_terminal_ui = { path = "crates/terminal_ui" }
 nmt_ui = { path = "crates/ui" }
 nmt_updater = { path = "crates/updater" }
 notify-rust = "4"

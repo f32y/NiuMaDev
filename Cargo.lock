@@ -4314,6 +4314,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmt_terminal_ui"
+version = "3.0.0-alpha.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "image",
+ "nmt_protocol",
+ "nmt_terminal",
+ "nmt_ui",
+ "parking_lot",
+ "rustc-hash 2.1.4",
+ "smallvec",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nmt_ui"
 version = "3.0.0-alpha.0"
 dependencies = [
