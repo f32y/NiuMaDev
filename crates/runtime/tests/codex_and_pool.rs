@@ -64,7 +64,10 @@ struct FakeCodexState {
     rollback_requests: Mutex<Vec<(String, usize)>>,
     skills_response: Mutex<Option<Value>>,
     turn_inputs: Mutex<Vec<Value>>,
+    turn_start_params: Mutex<Vec<Value>>,
     thread_start_params: Mutex<Vec<Value>>,
+    thread_resume_params: Mutex<Vec<Value>>,
+    thread_fork_params: Mutex<Vec<Value>>,
 }
 
 impl FakeCodexState {
@@ -88,7 +91,10 @@ impl FakeCodexState {
             rollback_requests: Mutex::new(Vec::new()),
             skills_response: Mutex::new(None),
             turn_inputs: Mutex::new(Vec::new()),
+            turn_start_params: Mutex::new(Vec::new()),
             thread_start_params: Mutex::new(Vec::new()),
+            thread_resume_params: Mutex::new(Vec::new()),
+            thread_fork_params: Mutex::new(Vec::new()),
         })
     }
 
@@ -351,6 +357,8 @@ fn spawn_fake_codex_server<R, W>(
                     }
                 }
                 "thread/resume" => {
+                    state.thread_resume_params.lock().push(params.clone());
+
                     let thread_id = params
                         .get("threadId")
                         .and_then(Value::as_str)
@@ -377,6 +385,8 @@ fn spawn_fake_codex_server<R, W>(
                     }
                 }
                 "thread/fork" => {
+                    state.thread_fork_params.lock().push(params.clone());
+
                     let num = state.next_thread_num.fetch_add(1, Ordering::SeqCst);
                     let thread_id = format!("thread-fork-{num}");
 
@@ -513,6 +523,8 @@ fn spawn_fake_codex_server<R, W>(
                     }
                 }
                 "turn/start" => {
+                    state.turn_start_params.lock().push(params.clone());
+
                     if let Some(input) = params.get("input") {
                         state.turn_inputs.lock().push(input.clone());
                     }
@@ -2055,12 +2067,12 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
     client_b.initialize().await.expect("init B");
 
     let start_a = client_a
-        .start_chat("/tmp/ws".to_string(), Vec::new())
+        .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start A");
 
     let start_b = client_b
-        .start_chat("/tmp/ws".to_string(), Vec::new())
+        .start_chat("/tmp/ws".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start B");
 
@@ -2084,6 +2096,7 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         .resume_chat(
             ExternalChatId::from("missing-thread"),
             "/tmp/ws".to_string(),
+            Vec::new(),
             Vec::new(),
         )
         .await
@@ -2571,7 +2584,7 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
 
     // 3. A fatal `error` notification without `turn/completed` must settle send_prompt immediately.
     let started = client_2
-        .start_chat("/tmp".to_string(), Vec::new())
+        .start_chat("/tmp".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start codex thread");
 
@@ -2646,7 +2659,7 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
     client.initialize().await.expect("initialize codex");
 
     let started = client
-        .start_chat("/repo".to_string(), Vec::new())
+        .start_chat("/repo".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start codex chat");
 
@@ -2731,7 +2744,7 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
     }];
 
     client
-        .start_chat("/repo".to_string(), mcp_servers)
+        .start_chat("/repo".to_string(), Vec::new(), mcp_servers)
         .await
         .expect("start codex chat with MCP");
 
@@ -2747,4 +2760,157 @@ async fn codex_thread_start_nests_mcp_servers_inside_config() {
 
     client.close().await;
     pool.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy() {
+    let dir = TempDir::new().expect("tempdir");
+    let root = dir.path().to_string_lossy().to_string();
+    let extra_a = dir.path().join("shared-a").to_string_lossy().to_string();
+    let extra_b = dir.path().join("shared-b").to_string_lossy().to_string();
+
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let connector = Arc::new(FakeCodexConnector {
+        state: Arc::clone(&state),
+    });
+
+    let pool = Arc::new(CodexProcessPool::new(connector));
+
+    let factory = Arc::new(DefaultAgentClientFactory::with_codex_pool(Arc::clone(
+        &pool,
+    )));
+
+    let db = Arc::new(Mutex::new(
+        SqliteDatabase::open(dir.path().join("runtime.db")).expect("open sqlite"),
+    ));
+
+    db.lock()
+        .upsert_workspace(
+            &WorkspaceConfig {
+                id: WorkspaceId::from("ws-codex-dirs"),
+                name: "Codex Dirs".to_string(),
+                root_path: root.clone(),
+                additional_dirs: vec![
+                    extra_a.clone(),
+                    "  ".to_string(),
+                    root.clone(),
+                    extra_b.clone(),
+                    extra_a.clone(),
+                ],
+                trust_policy: None,
+                default_provider_id: None,
+                default_model: None,
+                default_thought_level: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            None,
+        )
+        .expect("insert workspace");
+
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
+
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("open html renders"));
+
+    let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+
+    config.coalesce_ms = 5;
+    config.client_factory = Some(factory);
+
+    let runtime = AppRuntime::start(config).await.expect("start runtime");
+    let provider = make_codex_provider("codex-dirs", "", true, Vec::new());
+
+    let expected_roots = json!([root, extra_a, extra_b]);
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: WorkspaceId::from("ws-codex-dirs"),
+            provider: provider.clone(),
+            cwd: root.clone(),
+            title: Some("Codex Additional Dirs".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("create codex chat");
+
+    assert_eq!(
+        state.thread_start_params.lock()[0]["runtimeWorkspaceRoots"],
+        expected_roots
+    );
+
+    chat.submit_prompt("hello".to_string(), Vec::new(), Vec::new())
+        .expect("submit codex prompt");
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if snap.slots.phase == ChatPhase::Ready
+                && snap
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TranscriptItem::AssistantMessage(_)))
+            {
+                break;
+            }
+
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("codex turn ready");
+
+    assert_eq!(
+        state.turn_start_params.lock()[0]["sandboxPolicy"]["writableRoots"],
+        expected_roots
+    );
+
+    chat.set_mode("ask".to_string())
+        .await
+        .expect("switch codex mode");
+
+    assert_eq!(
+        state.settings_updates.lock().last().unwrap()["sandboxPolicy"]["writableRoots"],
+        expected_roots
+    );
+
+    let _forked = runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat.chat_id(),
+            provider: provider.clone(),
+            max_seq_inclusive: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("fork codex chat");
+
+    assert_eq!(
+        state.thread_fork_params.lock()[0]["runtimeWorkspaceRoots"],
+        expected_roots
+    );
+
+    let chat_id = chat.chat_id();
+
+    runtime.hibernate_chat(&chat_id).await;
+
+    let _resumed = runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id,
+            provider,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("resume codex chat");
+
+    assert_eq!(
+        state.thread_resume_params.lock()[0]["runtimeWorkspaceRoots"],
+        expected_roots
+    );
+
+    runtime.shutdown().await;
 }

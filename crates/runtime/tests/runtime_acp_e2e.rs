@@ -58,8 +58,12 @@ struct FakeAgentState {
     last_mode: Option<String>,
     last_config: Option<(String, String)>,
     supports_fork: bool,
+    supports_additional_dirs: bool,
     fail_fork: bool,
     fork_requests: Vec<String>,
+    new_session_additional_dirs: Vec<Vec<PathBuf>>,
+    resume_session_additional_dirs: Vec<Vec<PathBuf>>,
+    fork_session_additional_dirs: Vec<Vec<PathBuf>>,
 }
 
 impl FakeAgentState {
@@ -71,8 +75,12 @@ impl FakeAgentState {
             last_mode: None,
             last_config: None,
             supports_fork: true,
+            supports_additional_dirs: true,
             fail_fork: false,
             fork_requests: Vec::new(),
+            new_session_additional_dirs: Vec::new(),
+            resume_session_additional_dirs: Vec::new(),
+            fork_session_additional_dirs: Vec::new(),
         }
     }
 }
@@ -159,6 +167,12 @@ where
                         session_caps = session_caps.fork(acp::SessionForkCapabilities::new());
                     }
 
+                    if init_state.lock().supports_additional_dirs {
+                        session_caps = session_caps.additional_directories(
+                            acp::SessionAdditionalDirectoriesCapabilities::new(),
+                        );
+                    }
+
                     caps.session_capabilities = session_caps;
 
                     responder.respond(
@@ -177,6 +191,10 @@ where
                         let id = format!("ext-session-{}", guard.next_session_num);
 
                         guard.next_session_num += 1;
+
+                        guard
+                            .new_session_additional_dirs
+                            .push(req.additional_directories.clone());
 
                         capture_builtin_mcp_endpoint(&mut guard, &id, &req.mcp_servers);
 
@@ -200,6 +218,10 @@ where
                     {
                         let mut guard = resume_state.lock();
 
+                        guard
+                            .resume_session_additional_dirs
+                            .push(req.additional_directories.clone());
+
                         capture_builtin_mcp_endpoint(
                             &mut guard,
                             req.session_id.0.as_ref(),
@@ -217,6 +239,10 @@ where
                         let mut guard = fork_state.lock();
 
                         guard.fork_requests.push(req.session_id.0.to_string());
+
+                        guard
+                            .fork_session_additional_dirs
+                            .push(req.additional_directories.clone());
 
                         if guard.fail_fork {
                             Err(AcpError::new(-32001, "Simulated native fork failure"))
@@ -2782,6 +2808,129 @@ async fn queued_prompt_editing_blocks_auto_drain_until_unlocked() {
         .expect("turn 2 reply");
 
     assert!(reply.contains("echo:edited_and_sent"));
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherwise() {
+    let harness = setup_test_harness(10).await;
+    let workspace_root = harness.workspace_dir.to_string_lossy().to_string();
+    let extra_a = harness.workspace_dir.join("extra-a");
+    let extra_b = harness.workspace_dir.join("extra-b");
+
+    fs::create_dir_all(&extra_a).expect("create extra-a");
+    fs::create_dir_all(&extra_b).expect("create extra-b");
+
+    let extra_a_str = extra_a.to_string_lossy().to_string();
+    let extra_b_str = extra_b.to_string_lossy().to_string();
+
+    harness
+        .runtime
+        .upsert_workspace(
+            &WorkspaceConfig {
+                id: harness.workspace_id.clone(),
+                name: "Test Workspace".to_string(),
+                root_path: workspace_root.clone(),
+                additional_dirs: vec![
+                    extra_a_str.clone(),
+                    "   ".to_string(),
+                    workspace_root.clone(),
+                    extra_a_str.clone(),
+                    extra_b_str.clone(),
+                ],
+                trust_policy: None,
+                default_provider_id: None,
+                default_model: None,
+                default_thought_level: None,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+            },
+            None,
+        )
+        .expect("update workspace with additional_dirs");
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: workspace_root.clone(),
+            title: Some("Additional Dirs ACP".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("create acp chat");
+
+    chat.submit_prompt("hello".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 1");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let _forked = harness
+        .runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat.chat_id(),
+            provider: harness.provider.clone(),
+            max_seq_inclusive: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("fork acp chat");
+
+    let chat_id = chat.chat_id();
+
+    harness.runtime.hibernate_chat(&chat_id).await;
+
+    let _resumed = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id,
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("resume acp chat");
+
+    let expected = vec![extra_a.clone(), extra_b.clone()];
+
+    {
+        let guard = harness.agent_state.lock();
+
+        assert_eq!(guard.new_session_additional_dirs, vec![expected.clone()]);
+        assert_eq!(guard.fork_session_additional_dirs, vec![expected.clone()]);
+        assert_eq!(guard.resume_session_additional_dirs, vec![expected]);
+    }
+
+    // When the ACP agent does NOT advertise sessionCapabilities.additionalDirectories, omit them.
+    harness.agent_state.lock().supports_additional_dirs = false;
+
+    let _chat_without_cap = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: WorkspaceId::from("ws-1"),
+            provider: harness.provider.clone(),
+            cwd: workspace_root,
+            title: Some("No Cap ACP".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create chat without additionalDirectories cap");
+
+    assert_eq!(
+        harness
+            .agent_state
+            .lock()
+            .new_session_additional_dirs
+            .last()
+            .cloned(),
+        Some(Vec::new())
+    );
 
     harness.runtime.shutdown().await;
 }

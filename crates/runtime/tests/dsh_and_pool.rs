@@ -2324,7 +2324,12 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
     probe.initialize().await.expect("probe init");
 
     let nf_err = probe
-        .resume_chat(ExternalChatId::from("missing-session"), cwd, Vec::new())
+        .resume_chat(
+            ExternalChatId::from("missing-session"),
+            cwd,
+            Vec::new(),
+            Vec::new(),
+        )
         .await
         .expect_err("missing session should return not found");
 

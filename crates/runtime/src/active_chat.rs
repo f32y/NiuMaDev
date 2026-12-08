@@ -806,6 +806,7 @@ impl ActiveChat {
         &self,
         target_turn: u32,
         scope: RewindScope,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<RewindRuntimeOutcome, RuntimeError> {
         let (client, request, restored_prompt) = {
@@ -871,6 +872,7 @@ impl ActiveChat {
             let req = RewindChatRequest {
                 external_chat_id: core.external_chat_id.clone(),
                 cwd: core.cwd.clone(),
+                additional_dirs,
                 mcp_servers,
                 scope,
                 target_turn,
@@ -3050,6 +3052,7 @@ mod tests {
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -3065,6 +3068,7 @@ mod tests {
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -3080,15 +3084,17 @@ mod tests {
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.load_chat(external_chat_id, cwd, mcp_servers)
+            self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -3429,6 +3435,7 @@ mod tests {
             fn start_chat(
                 &self,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async {
@@ -3444,6 +3451,7 @@ mod tests {
                 &self,
                 external_chat_id: ExternalChatId,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async move {
@@ -3459,15 +3467,17 @@ mod tests {
                 &self,
                 external_chat_id: ExternalChatId,
                 cwd: String,
+                additional_dirs: Vec<String>,
                 mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, mcp_servers)
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
             }
 
             fn fork_chat(
                 &self,
                 source_external_chat_id: ExternalChatId,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async move {
@@ -3763,6 +3773,7 @@ mod tests {
             fn start_chat(
                 &self,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async {
@@ -3778,6 +3789,7 @@ mod tests {
                 &self,
                 external_chat_id: ExternalChatId,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async move {
@@ -3793,15 +3805,17 @@ mod tests {
                 &self,
                 external_chat_id: ExternalChatId,
                 cwd: String,
+                additional_dirs: Vec<String>,
                 mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-                self.load_chat(external_chat_id, cwd, mcp_servers)
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
             }
 
             fn fork_chat(
                 &self,
                 source_external_chat_id: ExternalChatId,
                 _cwd: String,
+                _additional_dirs: Vec<String>,
                 _mcp_servers: Vec<McpServerConfig>,
             ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
                 Box::pin(async move {

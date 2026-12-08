@@ -16,7 +16,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
-    UrlDecision, extract_inline_images_from_value,
+    UrlDecision, build_workspace_roots, extract_inline_images_from_value,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -49,6 +49,7 @@ struct CodexClientState {
     closed: bool,
     active_thread_id: Option<String>,
     active_cwd: String,
+    active_workspace_roots: Vec<String>,
     config: CodexConfigSnapshot,
     active_turn: Option<ActiveCodexTurn>,
     last_turn_usage: Option<ContextUsage>,
@@ -82,6 +83,7 @@ impl CodexClient {
             closed: false,
             active_thread_id: None,
             active_cwd: String::new(),
+            active_workspace_roots: Vec::new(),
             config: CodexConfigSnapshot {
                 mode_id: CODEX_DEFAULT_MODE_ID.to_string(),
                 models: Vec::new(),
@@ -135,6 +137,7 @@ impl CodexClient {
         &self,
         thread_id: &str,
         cwd: String,
+        workspace_roots: Vec<String>,
         response: &Value,
         infer_mode: bool,
     ) -> (Vec<ChatConfigOption>, bool) {
@@ -148,6 +151,7 @@ impl CodexClient {
 
         guard.active_thread_id = Some(thread_id.to_string());
         guard.active_cwd = cwd;
+        guard.active_workspace_roots = workspace_roots;
 
         if let Some(model) = response
             .get("model")
@@ -213,17 +217,25 @@ impl CodexClient {
     fn build_base_thread_params(
         &self,
         cwd: &str,
+        additional_dirs: &[String],
         mcp_servers: &[McpServerConfig],
-    ) -> Map<String, Value> {
+    ) -> (Vec<String>, Map<String, Value>) {
         let mode_id = self.state.lock().config.mode_id.clone();
 
         let preset = get_codex_mode_preset(&mode_id)
             .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
             .expect("default Codex mode preset exists");
 
+        let workspace_roots = build_workspace_roots(cwd, additional_dirs);
+
         let mut params = Map::new();
 
         params.insert("cwd".to_string(), Value::String(cwd.to_string()));
+
+        params.insert(
+            "runtimeWorkspaceRoots".to_string(),
+            Value::Array(workspace_roots.iter().cloned().map(Value::String).collect()),
+        );
 
         params.insert(
             "approvalPolicy".to_string(),
@@ -251,7 +263,7 @@ impl CodexClient {
 
         params.insert("config".to_string(), Value::Object(config));
 
-        params
+        (workspace_roots, params)
     }
 
     async fn fetch_workspace_skills(&self, cwd: &str) -> Vec<SlashCommand> {
@@ -304,20 +316,22 @@ impl CodexClient {
             RuntimeError::invalid_request(format!("Unsupported Codex mode '{mode_id}'"))
         })?;
 
-        let (cwd, current_model, current_effort) = {
+        let (roots, current_model, current_effort) = {
             let guard = self.state.lock();
 
+            let roots = if !guard.active_workspace_roots.is_empty() {
+                guard.active_workspace_roots.clone()
+            } else if !guard.active_cwd.is_empty() {
+                vec![guard.active_cwd.clone()]
+            } else {
+                Vec::new()
+            };
+
             (
-                guard.active_cwd.clone(),
+                roots,
                 guard.config.current_model.clone(),
                 guard.config.current_effort.clone(),
             )
-        };
-
-        let roots = if cwd.is_empty() {
-            Vec::new()
-        } else {
-            vec![cwd]
         };
 
         let mut params = Map::new();
@@ -587,6 +601,7 @@ impl AgentClient for CodexClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: true,
+                    supports_additional_dirs: true,
                     supports_rewind_conversation: true,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
@@ -598,12 +613,14 @@ impl AgentClient for CodexClient {
     fn start_chat(
         &self,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
 
-            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+            let (workspace_roots, mut params) =
+                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
 
             if let Some(model) = self.state.lock().config.current_model.clone() {
                 params.insert("model".to_string(), Value::String(model));
@@ -617,7 +634,10 @@ impl AgentClient for CodexClient {
 
             let thread_id = extract_response_thread_id(&response)?;
             let skills_cwd = cwd.clone();
-            let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+
+            let (config_options, _) =
+                self.bind_thread(&thread_id, cwd, workspace_roots, &response, false);
+
             let commands = self.fetch_workspace_skills(&skills_cwd).await;
 
             Ok(ChatSessionStart {
@@ -632,21 +652,24 @@ impl AgentClient for CodexClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        self.resume_chat(external_chat_id, cwd, mcp_servers)
+        self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
     }
 
     fn resume_chat(
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
 
-            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+            let (workspace_roots, mut params) =
+                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
 
             params.insert(
                 "threadId".to_string(),
@@ -667,7 +690,7 @@ impl AgentClient for CodexClient {
             let skills_cwd = cwd.clone();
 
             let (config_options, downgraded_bypass) =
-                self.bind_thread(&thread_id, cwd, &response, true);
+                self.bind_thread(&thread_id, cwd, workspace_roots, &response, true);
 
             if downgraded_bypass {
                 let _ = self
@@ -689,12 +712,14 @@ impl AgentClient for CodexClient {
         &self,
         source_external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
 
-            let mut params = self.build_base_thread_params(&cwd, &mcp_servers);
+            let (workspace_roots, mut params) =
+                self.build_base_thread_params(&cwd, &additional_dirs, &mcp_servers);
 
             params.insert(
                 "threadId".to_string(),
@@ -711,7 +736,10 @@ impl AgentClient for CodexClient {
 
             let thread_id = extract_response_thread_id(&response)?;
             let skills_cwd = cwd.clone();
-            let (config_options, _) = self.bind_thread(&thread_id, cwd, &response, false);
+
+            let (config_options, _) =
+                self.bind_thread(&thread_id, cwd, workspace_roots, &response, false);
+
             let commands = self.fetch_workspace_skills(&skills_cwd).await;
 
             Ok(ChatSessionStart {
@@ -813,10 +841,12 @@ impl AgentClient for CodexClient {
                     .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
                     .expect("default Codex mode preset exists");
 
-                let roots = if guard.active_cwd.is_empty() {
-                    Vec::new()
-                } else {
+                let roots = if !guard.active_workspace_roots.is_empty() {
+                    guard.active_workspace_roots.clone()
+                } else if !guard.active_cwd.is_empty() {
                     vec![guard.active_cwd.clone()]
+                } else {
+                    Vec::new()
                 };
 
                 let mut params = Map::new();

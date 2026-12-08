@@ -1381,6 +1381,7 @@ impl AgentClient for MockStreamingClient {
     fn start_chat(
         &self,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async {
@@ -1396,6 +1397,7 @@ impl AgentClient for MockStreamingClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -1411,6 +1413,7 @@ impl AgentClient for MockStreamingClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -1426,6 +1429,7 @@ impl AgentClient for MockStreamingClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -1848,6 +1852,7 @@ impl AgentClient for MockInteractiveClient {
     fn start_chat(
         &self,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async {
@@ -1863,6 +1868,7 @@ impl AgentClient for MockInteractiveClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -1878,6 +1884,7 @@ impl AgentClient for MockInteractiveClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -1893,6 +1900,7 @@ impl AgentClient for MockInteractiveClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -2658,6 +2666,7 @@ impl AgentClient for MockCaptureClient {
     fn start_chat(
         &self,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async {
@@ -2676,6 +2685,7 @@ impl AgentClient for MockCaptureClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -2691,6 +2701,7 @@ impl AgentClient for MockCaptureClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -2706,6 +2717,7 @@ impl AgentClient for MockCaptureClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -4809,6 +4821,7 @@ impl AgentClient for RecordingPrestartClient {
                     supports_resume: false,
                     supports_fork: false,
                     supports_list: false,
+                    supports_additional_dirs: false,
                     supports_rewind_conversation: false,
                     supports_rewind_files: false,
                     steering_mode: None,
@@ -4820,6 +4833,7 @@ impl AgentClient for RecordingPrestartClient {
     fn start_chat(
         &self,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         let initial_options = self.options.lock().clone();
@@ -4837,6 +4851,7 @@ impl AgentClient for RecordingPrestartClient {
         &self,
         _external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async { Err(RuntimeError::unsupported("load not supported")) })
@@ -4846,6 +4861,7 @@ impl AgentClient for RecordingPrestartClient {
         &self,
         _external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async { Err(RuntimeError::unsupported("resume not supported")) })
@@ -4855,6 +4871,7 @@ impl AgentClient for RecordingPrestartClient {
         &self,
         _source_external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async { Err(RuntimeError::unsupported("fork not supported")) })
@@ -6351,6 +6368,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -6366,6 +6384,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -6381,6 +6400,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -6396,6 +6416,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -6816,6 +6837,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -6831,6 +6853,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -6846,6 +6869,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -6861,6 +6885,7 @@ async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -7451,6 +7476,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -7466,6 +7492,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -7481,6 +7508,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -7496,6 +7524,7 @@ async fn topbar_more_menu_markdown_copy_and_file_export(cx: &mut TestAppContext)
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -7985,6 +8014,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -8000,6 +8030,7 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -8015,15 +8046,17 @@ async fn auth_required_card_copy_command_settings_deep_link_and_reconnect(cx: &m
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, mcp_servers)
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -8410,6 +8443,7 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -8425,6 +8459,7 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -8440,15 +8475,17 @@ async fn auth_required_during_startup_resume_shows_card_and_retries_prompt(
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, mcp_servers)
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -11050,6 +11087,7 @@ impl AgentClient for MockWizardAndStackClient {
     fn start_chat(
         &self,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async {
@@ -11065,6 +11103,7 @@ impl AgentClient for MockWizardAndStackClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -11080,6 +11119,7 @@ impl AgentClient for MockWizardAndStackClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -11095,6 +11135,7 @@ impl AgentClient for MockWizardAndStackClient {
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -11839,6 +11880,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -11854,6 +11896,7 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -11869,15 +11912,17 @@ async fn prompt_cache_expiry_shows_banner_and_confirms_before_sending(cx: &mut T
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, mcp_servers)
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -12259,6 +12304,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -12274,6 +12320,7 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -12289,15 +12336,17 @@ async fn status_bar_tracks_live_ttft_cache_hit_rate_and_exact_throughput(cx: &mu
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, mcp_servers)
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -14794,6 +14843,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         fn start_chat(
             &self,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async {
@@ -14809,6 +14859,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             &self,
             external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {
@@ -14824,15 +14875,17 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
             &self,
             external_chat_id: ExternalChatId,
             cwd: String,
+            additional_dirs: Vec<String>,
             mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-            self.resume_chat(external_chat_id, cwd, mcp_servers)
+            self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
         }
 
         fn fork_chat(
             &self,
             source_external_chat_id: ExternalChatId,
             _cwd: String,
+            _additional_dirs: Vec<String>,
             _mcp_servers: Vec<McpServerConfig>,
         ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
             Box::pin(async move {

@@ -1539,6 +1539,7 @@ pub fn build_claude_cli_args(
     permission_mode: &str,
     allow_bypass_permissions: bool,
     mcp_config_json: Option<&str>,
+    additional_dirs: &[String],
     extra_args: &[String],
 ) -> Vec<String> {
     let mut args = vec![
@@ -1561,6 +1562,15 @@ pub fn build_claude_cli_args(
     if let Some(mcp_json) = mcp_config_json {
         args.push("--mcp-config".to_string());
         args.push(mcp_json.to_string());
+    }
+
+    for dir in additional_dirs {
+        let trimmed = dir.trim();
+
+        if !trimmed.is_empty() {
+            args.push("--add-dir".to_string());
+            args.push(trimmed.to_string());
+        }
     }
 
     match mode {

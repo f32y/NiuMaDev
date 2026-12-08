@@ -611,6 +611,7 @@ impl AgentClient for DshClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: true,
+                    supports_additional_dirs: false,
                     supports_rewind_conversation: false,
                     supports_rewind_files: false,
                     steering_mode: Some(SteeringMode::Extension),
@@ -622,6 +623,7 @@ impl AgentClient for DshClient {
     fn start_chat(
         &self,
         cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -667,15 +669,17 @@ impl AgentClient for DshClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        self.resume_chat(external_chat_id, cwd, mcp_servers)
+        self.resume_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
     }
 
     fn resume_chat(
         &self,
         external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -709,6 +713,7 @@ impl AgentClient for DshClient {
         &self,
         source_external_chat_id: ExternalChatId,
         _cwd: String,
+        _additional_dirs: Vec<String>,
         _mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {

@@ -24,9 +24,48 @@ pub struct ClientCapabilities {
     pub supports_resume: bool,
     pub supports_fork: bool,
     pub supports_list: bool,
+    pub supports_additional_dirs: bool,
     pub supports_rewind_conversation: bool,
     pub supports_rewind_files: bool,
     pub steering_mode: Option<SteeringMode>,
+}
+
+/// Normalizes and deduplicates additional workspace directories, omitting blanks and any
+/// entry identical to `cwd`.
+pub fn sanitize_additional_dirs(cwd: &str, additional_dirs: &[String]) -> Vec<String> {
+    let trimmed_cwd = cwd.trim();
+
+    let mut result = Vec::new();
+
+    for raw in additional_dirs {
+        let trimmed = raw.trim();
+
+        if trimmed.is_empty() || trimmed == trimmed_cwd {
+            continue;
+        }
+
+        if !result.iter().any(|existing| existing == trimmed) {
+            result.push(trimmed.to_string());
+        }
+    }
+
+    result
+}
+
+/// Builds the full ordered list of workspace roots `[cwd, ...additional_dirs]` with blanks
+/// removed and duplicates eliminated while preserving order.
+pub fn build_workspace_roots(cwd: &str, additional_dirs: &[String]) -> Vec<String> {
+    let trimmed_cwd = cwd.trim();
+
+    let mut roots = Vec::new();
+
+    if !trimmed_cwd.is_empty() {
+        roots.push(trimmed_cwd.to_string());
+    }
+
+    roots.extend(sanitize_additional_dirs(trimmed_cwd, additional_dirs));
+
+    roots
 }
 
 impl ClientCapabilities {
@@ -49,6 +88,7 @@ pub enum TurnCheckpointKind {
 pub struct RewindChatRequest {
     pub external_chat_id: ExternalChatId,
     pub cwd: String,
+    pub additional_dirs: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub scope: RewindScope,
     pub target_turn: u32,
@@ -409,6 +449,7 @@ pub trait AgentClient: Send + Sync {
     fn start_chat(
         &self,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>>;
 
@@ -416,6 +457,7 @@ pub trait AgentClient: Send + Sync {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>>;
 
@@ -423,6 +465,7 @@ pub trait AgentClient: Send + Sync {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>>;
 
@@ -430,6 +473,7 @@ pub trait AgentClient: Send + Sync {
         &self,
         source_external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>>;
 

@@ -1815,7 +1815,7 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
     client.initialize().await.expect("initialize claude");
 
     let started = client
-        .start_chat("/repo".to_string(), Vec::new())
+        .start_chat("/repo".to_string(), Vec::new(), Vec::new())
         .await
         .expect("start claude chat");
 
@@ -1859,4 +1859,162 @@ async fn claude_system_init_preserves_command_descriptions_and_merges_skills() {
     assert_eq!(updated[3].kind, SlashCommandKind::Skill);
 
     client.close().await;
+}
+
+#[tokio::test]
+async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind() {
+    let harness = setup_claude_harness().await;
+    let root = harness.workspace_dir.to_string_lossy().to_string();
+
+    let extra_a = harness
+        .workspace_dir
+        .join("lib-a")
+        .to_string_lossy()
+        .to_string();
+
+    let extra_b = harness
+        .workspace_dir
+        .join("lib-b")
+        .to_string_lossy()
+        .to_string();
+
+    harness
+        .runtime
+        .upsert_workspace(
+            &WorkspaceConfig {
+                id: harness.workspace_id.clone(),
+                name: "Claude Dirs".to_string(),
+                root_path: root.clone(),
+                additional_dirs: vec![
+                    extra_a.clone(),
+                    " ".to_string(),
+                    root.clone(),
+                    extra_a.clone(),
+                    extra_b.clone(),
+                ],
+                trust_policy: None,
+                default_provider_id: None,
+                default_model: None,
+                default_thought_level: None,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+            },
+            None,
+        )
+        .expect("update workspace");
+
+    let extract_add_dirs = |args: &[String]| -> Vec<String> {
+        args.windows(2)
+            .filter(|pair| pair[0] == "--add-dir")
+            .map(|pair| pair[1].clone())
+            .collect()
+    };
+
+    let expected = vec![extra_a.clone(), extra_b.clone()];
+
+    // 1. create_chat
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: root.clone(),
+            title: Some("Claude Additional Dirs".to_string()),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("create claude chat");
+
+    assert_eq!(
+        extract_add_dirs(&harness.state.lock().spawned_args[0]),
+        expected,
+        "create_chat must forward --add-dir"
+    );
+
+    // Run 1 turn so rewind & native fork can run.
+    chat.submit_prompt("turn one".to_string(), Vec::new(), Vec::new())
+        .expect("submit turn 1");
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (snap, _) = chat.attach(None);
+
+            if snap.slots.phase == ChatPhase::Ready
+                && snap
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, TranscriptItem::AssistantMessage(_)))
+            {
+                break;
+            }
+
+            sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("turn 1 ready");
+
+    // 2. fork_chat
+    let _forked = harness
+        .runtime
+        .fork_chat(ForkChatRequest {
+            source_chat_id: chat.chat_id(),
+            provider: harness.provider.clone(),
+            max_seq_inclusive: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("fork claude chat");
+
+    assert_eq!(
+        extract_add_dirs(&harness.state.lock().spawned_args[1]),
+        expected,
+        "fork_chat must forward --add-dir"
+    );
+
+    // 3. rewind_chat (restarts Claude CLI process)
+    harness
+        .runtime
+        .rewind_chat(RewindRuntimeRequest {
+            chat_id: chat.chat_id(),
+            provider: harness.provider.clone(),
+            target_turn: 1,
+            scope: RewindScope::ConversationOnly,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("rewind claude chat");
+
+    assert_eq!(
+        extract_add_dirs(&harness.state.lock().spawned_args[2]),
+        expected,
+        "rewind_chat must preserve --add-dir when restarting Claude CLI"
+    );
+
+    // 4. hibernate & resume_chat
+    let chat_id = chat.chat_id();
+
+    harness.runtime.hibernate_chat(&chat_id).await;
+
+    let _resumed = harness
+        .runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id,
+            provider: harness.provider.clone(),
+            mcp_servers: Vec::new(),
+            allow_html_file_read: true,
+        })
+        .await
+        .expect("resume claude chat");
+
+    assert_eq!(
+        extract_add_dirs(&harness.state.lock().spawned_args[3]),
+        expected,
+        "resume_chat must forward --add-dir"
+    );
+
+    harness.runtime.shutdown().await;
 }

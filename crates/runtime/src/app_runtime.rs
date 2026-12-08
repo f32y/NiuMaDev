@@ -44,7 +44,7 @@ use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome, now_ms};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
-    SharedAgentClient, UrlDecision,
+    SharedAgentClient, UrlDecision, build_workspace_roots, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
@@ -81,6 +81,7 @@ struct PendingNativeFork {
 pub struct ClientSpawnRequest {
     pub provider: ProviderConfig,
     pub cwd: PathBuf,
+    pub additional_dirs: Vec<String>,
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub mcp_servers: Vec<McpServerConfig>,
@@ -110,7 +111,7 @@ pub trait AgentClientFactory: Send + Sync {
             let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                 client.initialize().await?;
 
-                let started = client.start_chat(cwd, Vec::new()).await?;
+                let started = client.start_chat(cwd, Vec::new(), Vec::new()).await?;
 
                 Ok::<Vec<DiscoveredProviderModel>, RuntimeError>(
                     extract_discovered_models_from_config_options(&started.config_options),
@@ -351,7 +352,7 @@ impl AgentClientFactory for DefaultAgentClientFactory {
                     let discovered = timeout(MODEL_DISCOVERY_TIMEOUT, async {
                         client.initialize().await?;
 
-                        let started = client.start_chat(cwd, Vec::new()).await?;
+                        let started = client.start_chat(cwd, Vec::new(), Vec::new()).await?;
 
                         Ok::<Vec<DiscoveredProviderModel>, RuntimeError>(
                             extract_discovered_models_from_config_options(&started.config_options),
@@ -923,6 +924,7 @@ impl AppRuntime {
             .discover_provider_models(ClientSpawnRequest {
                 provider,
                 cwd,
+                additional_dirs: Vec::new(),
                 env_overrides: effective_env.overrides,
                 unset_env: effective_env.unset_env,
                 mcp_servers: Vec::new(),
@@ -1181,11 +1183,24 @@ impl AppRuntime {
         resolve_provider_debug_log_path(self.debug_log_dir.as_deref(), provider, now_ms())
     }
 
+    fn resolve_workspace_additional_dirs(
+        &self,
+        workspace_id: &WorkspaceId,
+        cwd: &str,
+    ) -> Result<Vec<String>, RuntimeError> {
+        let Some(workspace) = self.db.lock().get_workspace(workspace_id)? else {
+            return Ok(Vec::new());
+        };
+
+        Ok(sanitize_additional_dirs(cwd, &workspace.additional_dirs))
+    }
+
     fn prepare_chat_mcp_servers(
         &self,
         provider: &ProviderConfig,
         chat_id: &ChatId,
         cwd: &str,
+        additional_dirs: &[String],
         allow_html_file_read: bool,
         user_servers: Vec<McpServerConfig>,
     ) -> Result<Vec<McpServerConfig>, RuntimeError> {
@@ -1199,16 +1214,22 @@ impl AppRuntime {
             return Ok(user_servers);
         }
 
+        let workspace_roots: Vec<PathBuf> = build_workspace_roots(cwd, additional_dirs)
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+
         let grant = BuiltinMcpGrant {
             chat_id: chat_id.clone(),
-            workspace_roots: vec![PathBuf::from(cwd)],
+            workspace_roots,
             allow_file_read: allow_html_file_read,
         };
 
         // DSH mounts MCP servers once when launching its shared web server, so concurrent chats
         // sharing the same workspace reuse one scoped token to keep process pooling intact.
         let endpoint = if matches!(provider.options, ProviderOptions::Dsh(_)) {
-            let scope_key = format!("dsh:{cwd}:file_read={allow_html_file_read}");
+            let roots_key = build_workspace_roots(cwd, additional_dirs).join("\0");
+            let scope_key = format!("dsh:{roots_key}:file_read={allow_html_file_read}");
 
             self.mcp_server.issue_shared_grant(&scope_key, grant)?
         } else {
@@ -1230,10 +1251,14 @@ impl AppRuntime {
         let chat_id = ChatId::from(Uuid::new_v4().to_string());
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
+        let additional_dirs =
+            self.resolve_workspace_additional_dirs(&request.workspace_id, &request.cwd)?;
+
         let merged_mcp = self.prepare_chat_mcp_servers(
             &request.provider,
             &chat_id,
             &request.cwd,
+            &additional_dirs,
             request.allow_html_file_read,
             request.mcp_servers,
         )?;
@@ -1245,6 +1270,7 @@ impl AppRuntime {
             .spawn_client(ClientSpawnRequest {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&request.cwd),
+                additional_dirs: additional_dirs.clone(),
                 env_overrides,
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
@@ -1272,7 +1298,10 @@ impl AppRuntime {
             }
         };
 
-        let session_start = match client.start_chat(request.cwd.clone(), merged_mcp).await {
+        let session_start = match client
+            .start_chat(request.cwd.clone(), additional_dirs, merged_mcp)
+            .await
+        {
             Ok(started) => started,
             Err(error) => {
                 client.close().await;
@@ -1397,10 +1426,14 @@ impl AppRuntime {
 
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
+        let additional_dirs =
+            self.resolve_workspace_additional_dirs(&record.workspace_id, &record.cwd)?;
+
         let merged_mcp = self.prepare_chat_mcp_servers(
             &request.provider,
             &request.chat_id,
             &record.cwd,
+            &additional_dirs,
             request.allow_html_file_read,
             request.mcp_servers,
         )?;
@@ -1412,6 +1445,7 @@ impl AppRuntime {
             .spawn_client(ClientSpawnRequest {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&record.cwd),
+                additional_dirs: additional_dirs.clone(),
                 env_overrides,
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
@@ -1455,7 +1489,12 @@ impl AppRuntime {
         let (session_start, used_native_fork) = if is_local_placeholder {
             if let Some(source_external_id) = native_fork_source_id {
                 match client
-                    .fork_chat(source_external_id, record.cwd.clone(), merged_mcp.clone())
+                    .fork_chat(
+                        source_external_id,
+                        record.cwd.clone(),
+                        additional_dirs.clone(),
+                        merged_mcp.clone(),
+                    )
                     .await
                 {
                     Ok(started) => (started, true),
@@ -1473,7 +1512,10 @@ impl AppRuntime {
                             "native fork failed during resume; falling back to fresh session with handoff digest"
                         );
 
-                        match client.start_chat(record.cwd.clone(), merged_mcp).await {
+                        match client
+                            .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
+                            .await
+                        {
                             Ok(fallback) => (fallback, false),
                             Err(start_error) => {
                                 client.close().await;
@@ -1486,7 +1528,10 @@ impl AppRuntime {
                     }
                 }
             } else {
-                match client.start_chat(record.cwd.clone(), merged_mcp).await {
+                match client
+                    .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
+                    .await
+                {
                     Ok(started) => (started, false),
                     Err(error) => {
                         client.close().await;
@@ -1503,6 +1548,7 @@ impl AppRuntime {
                     .resume_chat(
                         record.external_chat_id.clone(),
                         record.cwd.clone(),
+                        additional_dirs.clone(),
                         merged_mcp.clone(),
                     )
                     .await
@@ -1511,12 +1557,17 @@ impl AppRuntime {
                     .load_chat(
                         record.external_chat_id.clone(),
                         record.cwd.clone(),
+                        additional_dirs.clone(),
                         merged_mcp.clone(),
                     )
                     .await
             } else {
                 client
-                    .start_chat(record.cwd.clone(), merged_mcp.clone())
+                    .start_chat(
+                        record.cwd.clone(),
+                        additional_dirs.clone(),
+                        merged_mcp.clone(),
+                    )
                     .await
             };
 
@@ -1529,7 +1580,10 @@ impl AppRuntime {
 
                     return Err(error);
                 }
-                Err(_) => match client.start_chat(record.cwd.clone(), merged_mcp).await {
+                Err(_) => match client
+                    .start_chat(record.cwd.clone(), additional_dirs, merged_mcp)
+                    .await
+                {
                     Ok(fallback) => fallback,
                     Err(error) => {
                         client.close().await;
@@ -1730,10 +1784,14 @@ impl AppRuntime {
         let new_chat_id = ChatId::from(Uuid::new_v4().to_string());
         let (env_overrides, unset_env) = self.resolve_provider_env(&request.provider)?;
 
+        let additional_dirs = self
+            .resolve_workspace_additional_dirs(&source_record.workspace_id, &source_record.cwd)?;
+
         let merged_mcp = self.prepare_chat_mcp_servers(
             &request.provider,
             &new_chat_id,
             &source_record.cwd,
+            &additional_dirs,
             request.allow_html_file_read,
             request.mcp_servers,
         )?;
@@ -1745,6 +1803,7 @@ impl AppRuntime {
             .spawn_client(ClientSpawnRequest {
                 provider: request.provider.clone(),
                 cwd: PathBuf::from(&source_record.cwd),
+                additional_dirs: additional_dirs.clone(),
                 env_overrides,
                 unset_env,
                 mcp_servers: merged_mcp.clone(),
@@ -1797,6 +1856,7 @@ impl AppRuntime {
                 .fork_chat(
                     source_record.external_chat_id.clone(),
                     source_record.cwd.clone(),
+                    additional_dirs.clone(),
                     merged_mcp.clone(),
                 )
                 .await
@@ -1810,7 +1870,7 @@ impl AppRuntime {
                     );
 
                     match client
-                        .start_chat(source_record.cwd.clone(), merged_mcp)
+                        .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
                         .await
                     {
                         Ok(fallback) => (fallback, false),
@@ -1825,7 +1885,7 @@ impl AppRuntime {
             }
         } else {
             match client
-                .start_chat(source_record.cwd.clone(), merged_mcp)
+                .start_chat(source_record.cwd.clone(), additional_dirs, merged_mcp)
                 .await
             {
                 Ok(started) => (started, false),
@@ -2054,16 +2114,28 @@ impl AppRuntime {
             }
         };
 
+        let active_cwd = active.cwd();
+        let active_workspace_id = active.workspace_id();
+
+        let additional_dirs =
+            self.resolve_workspace_additional_dirs(&active_workspace_id, &active_cwd)?;
+
         let merged_mcp = self.prepare_chat_mcp_servers(
             &request.provider,
             &request.chat_id,
-            &active.cwd(),
+            &active_cwd,
+            &additional_dirs,
             request.allow_html_file_read,
             request.mcp_servers,
         )?;
 
         active
-            .rewind_to_turn(request.target_turn, request.scope, merged_mcp)
+            .rewind_to_turn(
+                request.target_turn,
+                request.scope,
+                additional_dirs,
+                merged_mcp,
+            )
             .await
     }
 
@@ -2452,6 +2524,13 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
 
             args.extend(opts.extra_args.clone());
 
+            let cwd_str = request.cwd.to_string_lossy();
+
+            for dir in sanitize_additional_dirs(&cwd_str, &request.additional_dirs) {
+                args.push("--add-dir".to_string());
+                args.push(dir);
+            }
+
             if let Some(log_path) = &request.debug_log_path
                 && !args
                     .iter()
@@ -2805,6 +2884,13 @@ mod tests {
         let launch = build_acp_launch_config(&ClientSpawnRequest {
             provider: antigravity,
             cwd: PathBuf::from("/tmp/repo"),
+            additional_dirs: vec![
+                "/tmp/shared-lib".to_string(),
+                "  ".to_string(),
+                "/tmp/repo".to_string(),
+                "/tmp/shared-lib".to_string(),
+                "/tmp/docs".to_string(),
+            ],
             env_overrides: BTreeMap::new(),
             unset_env: vec!["HTTP_PROXY".to_string(), "NODE_OPTIONS".to_string()],
             mcp_servers: Vec::new(),
@@ -2821,6 +2907,14 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "--log-file" && w[1] == log_path.to_string_lossy())
         );
+
+        let add_dir_values: Vec<&str> = launch
+            .args
+            .windows(2)
+            .filter_map(|w| (w[0] == "--add-dir").then_some(w[1].as_str()))
+            .collect();
+
+        assert_eq!(add_dir_values, vec!["/tmp/shared-lib", "/tmp/docs"]);
 
         let generic_acp = ProviderConfig {
             id: ProviderId::from("custom-acp"),
@@ -2849,6 +2943,7 @@ mod tests {
         let generic_launch = build_acp_launch_config(&ClientSpawnRequest {
             provider: generic_acp,
             cwd: PathBuf::from("/tmp/repo"),
+            additional_dirs: vec!["/tmp/shared-lib".to_string()],
             env_overrides: BTreeMap::new(),
             unset_env: vec!["SECRET_KEY".to_string()],
             mcp_servers: Vec::new(),
@@ -2859,5 +2954,6 @@ mod tests {
 
         assert_eq!(generic_launch.unset_env, vec!["SECRET_KEY"]);
         assert_eq!(generic_launch.debug_log_path, None);
+        assert!(!generic_launch.args.iter().any(|arg| arg == "--add-dir"));
     }
 }

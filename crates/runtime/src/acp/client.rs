@@ -27,7 +27,7 @@ use crate::acp::normalize::{
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
-    QuestionDecision, UrlDecision,
+    QuestionDecision, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
@@ -299,6 +299,17 @@ impl AcpClient {
         self.dialect
     }
 
+    fn map_additional_directories(&self, cwd: &str, additional_dirs: &[String]) -> Vec<PathBuf> {
+        if !self.negotiated.lock().capabilities.supports_additional_dirs {
+            return Vec::new();
+        }
+
+        sanitize_additional_dirs(cwd, additional_dirs)
+            .into_iter()
+            .map(PathBuf::from)
+            .collect()
+    }
+
     fn map_mcp_servers(&self, servers: &[McpServerConfig]) -> Vec<acp::McpServer> {
         let (supports_http, supports_sse) = {
             let state = self.negotiated.lock();
@@ -402,6 +413,10 @@ impl AgentClient for AcpClient {
                 supports_resume: agent_caps.session_capabilities.resume.is_some(),
                 supports_fork: agent_caps.session_capabilities.fork.is_some(),
                 supports_list: agent_caps.session_capabilities.list.is_some(),
+                supports_additional_dirs: agent_caps
+                    .session_capabilities
+                    .additional_directories
+                    .is_some(),
                 supports_rewind_conversation: false,
                 supports_rewind_files: false,
                 steering_mode: Some(SteeringMode::CancelRestart),
@@ -433,10 +448,12 @@ impl AgentClient for AcpClient {
     fn start_chat(
         &self,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
             let request = acp::NewSessionRequest::new(PathBuf::from(&cwd))
+                .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
                 .mcp_servers(self.map_mcp_servers(&mcp_servers));
 
             let response = self
@@ -463,6 +480,7 @@ impl AgentClient for AcpClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -470,6 +488,7 @@ impl AgentClient for AcpClient {
                 acp::SessionId::new(external_chat_id.as_str()),
                 PathBuf::from(&cwd),
             )
+            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
             .mcp_servers(self.map_mcp_servers(&mcp_servers));
 
             let response = self
@@ -496,6 +515,7 @@ impl AgentClient for AcpClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -503,6 +523,7 @@ impl AgentClient for AcpClient {
                 acp::SessionId::new(external_chat_id.as_str()),
                 PathBuf::from(&cwd),
             )
+            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
             .mcp_servers(self.map_mcp_servers(&mcp_servers));
 
             let response = self
@@ -529,6 +550,7 @@ impl AgentClient for AcpClient {
         &self,
         source_external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -536,6 +558,7 @@ impl AgentClient for AcpClient {
                 acp::SessionId::new(source_external_chat_id.as_str()),
                 PathBuf::from(&cwd),
             )
+            .additional_directories(self.map_additional_directories(&cwd, &additional_dirs))
             .mcp_servers(self.map_mcp_servers(&mcp_servers));
 
             let response = self

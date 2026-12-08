@@ -22,7 +22,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData, TurnCheckpointKind,
-    TurnUsageMetricsScope, UrlDecision, extract_inline_image_from_block,
+    TurnUsageMetricsScope, UrlDecision, extract_inline_image_from_block, sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -354,6 +354,7 @@ impl ClaudeClient {
         &self,
         mode: ClaudeStartMode<'_>,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<ChatSessionStart, RuntimeError> {
         let (permission_mode, allow_bypass) = {
@@ -370,12 +371,14 @@ impl ClaudeClient {
         };
 
         let mcp_json = build_claude_mcp_config_json(&mcp_servers);
+        let sanitized_dirs = sanitize_additional_dirs(&cwd, &additional_dirs);
 
         let args = build_claude_cli_args(
             mode,
             &permission_mode,
             allow_bypass,
             mcp_json.as_deref(),
+            &sanitized_dirs,
             &self.extra_args,
         );
 
@@ -582,6 +585,7 @@ impl AgentClient for ClaudeClient {
                     supports_resume: true,
                     supports_fork: true,
                     supports_list: false,
+                    supports_additional_dirs: true,
                     supports_rewind_conversation: true,
                     supports_rewind_files: true,
                     steering_mode: Some(SteeringMode::PromptInject),
@@ -593,6 +597,7 @@ impl AgentClient for ClaudeClient {
     fn start_chat(
         &self,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -605,6 +610,7 @@ impl AgentClient for ClaudeClient {
                     session_id: &session_id,
                 },
                 cwd,
+                additional_dirs,
                 mcp_servers,
             )
             .await
@@ -615,6 +621,7 @@ impl AgentClient for ClaudeClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -625,6 +632,7 @@ impl AgentClient for ClaudeClient {
             self.start_session_process(
                 ClaudeStartMode::Resume { session_id: &sid },
                 cwd,
+                additional_dirs,
                 mcp_servers,
             )
             .await
@@ -635,15 +643,17 @@ impl AgentClient for ClaudeClient {
         &self,
         external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
-        self.load_chat(external_chat_id, cwd, mcp_servers)
+        self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
     }
 
     fn fork_chat(
         &self,
         source_external_chat_id: ExternalChatId,
         cwd: String,
+        additional_dirs: Vec<String>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
@@ -654,6 +664,7 @@ impl AgentClient for ClaudeClient {
                     source_session_id: source_external_chat_id.as_str(),
                 },
                 cwd,
+                additional_dirs,
                 mcp_servers,
             )
             .await
@@ -972,6 +983,7 @@ impl AgentClient for ClaudeClient {
                             session_id: &session_id,
                         },
                         request.cwd,
+                        request.additional_dirs,
                         request.mcp_servers,
                     )
                     .await?
@@ -995,6 +1007,7 @@ impl AgentClient for ClaudeClient {
                             resume_session_at: prev_assistant_id,
                         },
                         request.cwd,
+                        request.additional_dirs,
                         request.mcp_servers,
                     )
                     .await?

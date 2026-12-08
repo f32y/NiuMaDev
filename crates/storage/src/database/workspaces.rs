@@ -69,6 +69,23 @@ fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecor
 }
 
 impl SqliteDatabase {
+    pub fn get_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<WorkspaceConfig>, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT id, name, root_path, additional_dirs_json, trust_policy, default_provider_id,
+                    default_model, default_thought_level, created_at_ms, updated_at_ms
+             FROM workspaces
+             WHERE id = ?1",
+        )?;
+
+        statement
+            .query_row([workspace_id.as_str()], map_workspace_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
         let mut statement = self.conn.prepare_cached(
             "SELECT id, name, root_path, additional_dirs_json, trust_policy, default_provider_id,
