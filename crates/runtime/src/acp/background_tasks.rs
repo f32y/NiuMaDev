@@ -539,51 +539,18 @@ impl AntigravityBackgroundTaskObserver {
     ) -> Option<BackgroundTask> {
         self.active_task_ids.remove(task_id);
 
-        let task = if let Some(existing) = self.known_tasks.get_mut(task_id) {
-            existing.status = status;
-            existing.settled_at_ms = Some(now);
-            existing.duration_ms = Some(now.saturating_sub(existing.started_at_ms));
-            existing.can_stop = Some(false);
+        let existing = self.known_tasks.get_mut(task_id)?;
 
-            if exit_code.is_some() {
-                existing.exit_code = exit_code;
-            }
+        existing.status = status;
+        existing.settled_at_ms = Some(now);
+        existing.duration_ms = Some(now.saturating_sub(existing.started_at_ms));
+        existing.can_stop = Some(false);
 
-            existing.clone()
-        } else {
-            let synthetic = BackgroundTask {
-                task_id: BackgroundTaskId::from(task_id.to_string()),
-                group_id: "default".to_string(),
-                turn: 0,
-                task_kind: BackgroundTaskKind::Command,
-                label: task_id.to_string(),
-                command: None,
-                cwd: None,
-                status,
-                started_at_ms: now,
-                settled_at_ms: Some(now),
-                duration_ms: Some(0),
-                exit_code,
-                progress: None,
-                summary: None,
-                error: None,
-                output_preview: None,
-                output_file: None,
-                resource_links: None,
-                parent_tool_call_id: None,
-                parent_subagent_id: None,
-                can_stop: Some(false),
-                has_output: Some(false),
-                is_daemon: Some(false),
-            };
+        if exit_code.is_some() {
+            existing.exit_code = exit_code;
+        }
 
-            self.known_tasks
-                .insert(task_id.to_string(), synthetic.clone());
-
-            synthetic
-        };
-
-        Some(task)
+        Some(existing.clone())
     }
 }
 
@@ -1369,6 +1336,98 @@ mod tests {
                 assert!(!task.is_active_awaited());
             }
             _ => panic!("expected settled BackgroundTaskUpserted"),
+        }
+    }
+
+    #[test]
+    fn antigravity_observer_only_settles_known_tasks_on_manage_task_kill() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        // Killing a task ID that was never promoted into `known_tasks` must not
+        // fabricate a synthetic transcript card using the raw internal task ID.
+        let (_, unknown_kill) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-kill-unknown",
+                    "name": "manage_task",
+                    "status": "completed",
+                    "rawInput": {
+                        "Action": "kill",
+                        "TaskId": "4f49a5b0-b8a8-448d-be58-9f3ff146c3b8/task-2"
+                    }
+                }
+            }),
+            false,
+        );
+
+        assert!(unknown_kill.is_empty());
+
+        // Killing a tracked background task updates its status while preserving its label.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-bg",
+                    "name": "run_command",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "CommandLine": "pnpm dev",
+                        "toolSummary": "Run dev server"
+                    }
+                }
+            }),
+            false,
+        );
+
+        let (_, promoted) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-bg",
+                    "status": "completed",
+                    "rawOutput": "Tool is running as a background task with task id: conv-1/task-9"
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(promoted.len(), 1);
+
+        let (_, known_kill) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-kill-known",
+                    "name": "manage_task",
+                    "status": "completed",
+                    "rawInput": {
+                        "Action": "kill",
+                        "TaskId": "conv-1/task-9"
+                    }
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(known_kill.len(), 1);
+
+        match &known_kill[0] {
+            ClientEvent::BackgroundTaskUpserted(task) => {
+                assert_eq!(task.task_id.as_str(), "conv-1/task-9");
+                assert_eq!(task.label, "Run dev server");
+                assert_eq!(task.status, BackgroundTaskStatus::Stopped);
+                assert!(!task.is_active_awaited());
+            }
+            _ => panic!("expected stopped BackgroundTaskUpserted"),
         }
     }
 }
