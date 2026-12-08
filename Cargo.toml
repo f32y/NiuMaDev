@@ -7,6 +7,7 @@ members = [
     "crates/protocol",
     "crates/runtime",
     "crates/storage",
+    "crates/terminal",
     "crates/ui",
     "crates/updater",
     "third_party/libghostty-vt-sys",
@@ -43,6 +44,7 @@ aes-gcm = "0.10"
 agent-client-protocol = { version = "=5.5.1", features = ["unstable"] }
 anyhow = "1.0"
 base64 = "0.23"
+bitflags = "2"
 bytes = "1.12"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 embed-resource = "3.0.12"
@@ -73,6 +75,7 @@ imara-diff = "0.2"
 libc = "0.2"
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 mach2 = "0.6"
+memchr = "2"
 merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
     "diagram-architecture",
     "diagram-block",
@@ -99,6 +102,7 @@ nmt_profiling = { path = "crates/profiling" }
 nmt_protocol = { path = "crates/protocol" }
 nmt_runtime = { path = "crates/runtime" }
 nmt_storage = { path = "crates/storage" }
+nmt_terminal = { path = "crates/terminal" }
 nmt_ui = { path = "crates/ui" }
 nmt_updater = { path = "crates/updater" }
 notify-rust = "4"
@@ -115,6 +119,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 reqwest = { version = "0.12.24", default-features = false }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
+rustc-hash = "2"
 rust-i18n = "4"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }

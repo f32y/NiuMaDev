@@ -1,0 +1,1107 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::future::poll_fn;
+use std::io::{self, ErrorKind};
+use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use parking_lot::RwLock;
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::{spawn_blocking, yield_now};
+use tokio::time::{Instant, sleep_until, timeout};
+use tracing::{error, warn};
+
+use crate::activity::ActivityTracker;
+use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+use crate::frame::{FrameStore, PublishedFrame};
+use crate::ghostty::{
+    BlockHandle, BlockPlacement, ClipboardKind, CursorShape, GhosttyTerminal, ImageDelta, KeyInput,
+    MouseEventInput, OptionAsAlt, PasteOutcome, ProgressReport, TerminalModes, TerminalPalette,
+    VtResult, encode_focus, mode,
+};
+use crate::osc133::{CommandCapture, CommandStart, PromptSniffer, SnifferMark};
+use crate::pty::{AsyncPty, PowerShellCompatibility, PtySize};
+
+const READ_BUFFER_SIZE: usize = 64 * 1024;
+const MAX_READ_BATCH: usize = 64 * 1024;
+const MAX_WRITE_BATCH: usize = 64 * 1024;
+const SNAPSHOT_MIN_INTERVAL: Duration = Duration::from_millis(5);
+const HIDDEN_SNAPSHOT_INTERVAL: Duration = Duration::from_millis(120);
+const SYNC_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
+const BLOCK_BOUNDARY_CLEAR: &[u8] = b"\x1b[2J\x1b[3J\x1b[H";
+
+/// Optional UI wake hook invoked whenever a frame or event is published.
+pub type WakeHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Events delivered from a running `Termio` actor to its host or UI consumer.
+#[derive(Clone, Debug)]
+pub enum TerminalEvent {
+    FrameReady,
+    TitleChanged(String),
+    CwdChanged(String),
+    BusyChanged(bool),
+    Bell,
+    ClipboardWrite(ClipboardKind, String),
+    DesktopNotification { title: String, body: String },
+    ProgressReport(ProgressReport),
+    AltScreenChanged(bool),
+    PromptBoundaryTrusted(bool),
+    PromptStarted,
+    CommandStarted(CommandStart),
+    CommandFinished(CommandCapture),
+    BlocksChanged,
+    ImageDelta(ImageDelta),
+    Exited(Option<i32>),
+}
+
+/// Commands accepted by the single-owner `Termio` actor.
+pub(crate) enum TermioCmd {
+    Input(Cow<'static, [u8]>),
+    EncodeKey {
+        input: KeyInput,
+        option_as_alt: OptionAsAlt,
+    },
+    EncodeMouse {
+        input: MouseEventInput,
+    },
+    Focus(bool),
+    Paste {
+        text: String,
+        from_clipboard: bool,
+        allow_unsafe: bool,
+        reply: Option<oneshot::Sender<PasteOutcome>>,
+    },
+    Resize(PtySize),
+    ScrollDelta(isize),
+    ScrollTo(u64),
+    ScrollToBottom,
+    SetVisible(bool),
+    SetPalette(TerminalPalette),
+    SetCursorShape(CursorShape),
+    SetCommandBlocks(bool),
+    Clear,
+    QueryScreenRange {
+        start: (u16, u32),
+        end: (u16, u32),
+        rectangle: bool,
+        reply: oneshot::Sender<VtResult<String>>,
+    },
+    QueryPlainText {
+        reply: oneshot::Sender<VtResult<String>>,
+    },
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+struct ResizeInFlight {
+    size: PtySize,
+    grid_changed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Idle,
+    Advanced,
+    Shutdown,
+}
+
+#[derive(Clone, Copy)]
+enum FlushReason {
+    Output,
+    Command,
+    Exit,
+}
+
+#[derive(Default)]
+struct PtyWriteQueue {
+    queue: VecDeque<Cow<'static, [u8]>>,
+    current: Option<(Cow<'static, [u8]>, usize)>,
+}
+
+impl PtyWriteQueue {
+    fn push(&mut self, bytes: Cow<'static, [u8]>) {
+        if !bytes.is_empty() {
+            self.queue.push_back(bytes);
+        }
+    }
+
+    fn needs_write(&self) -> bool {
+        self.current.is_some() || !self.queue.is_empty()
+    }
+
+    fn write_to(&mut self, pty: &mut impl AsyncPty, cx: &mut Context<'_>) -> io::Result<usize> {
+        let mut written = 0usize;
+
+        if self.current.is_none() {
+            self.current = self.queue.pop_front().map(|buf| (buf, 0));
+        }
+
+        while let Some((buf, mut offset)) = self.current.take() {
+            loop {
+                if offset >= buf.len() {
+                    break;
+                }
+
+                if written >= MAX_WRITE_BATCH {
+                    self.current = Some((buf, offset));
+
+                    return Ok(written);
+                }
+
+                let remaining = &buf[offset..];
+                let slice = &remaining[..remaining.len().min(MAX_WRITE_BATCH - written)];
+
+                match pty.poll_write(cx, slice) {
+                    Poll::Ready(Ok(0)) => {
+                        self.current = Some((buf, offset));
+
+                        return Err(ErrorKind::WriteZero.into());
+                    }
+                    Poll::Ready(Ok(n)) => {
+                        offset += n;
+                        written += n;
+                    }
+                    Poll::Ready(Err(error)) => {
+                        self.current = Some((buf, offset));
+
+                        return Err(error);
+                    }
+                    Poll::Pending => {
+                        self.current = Some((buf, offset));
+
+                        return Ok(written);
+                    }
+                }
+            }
+
+            self.current = self.queue.pop_front().map(|buf| (buf, 0));
+        }
+
+        Ok(written)
+    }
+}
+
+pub(crate) struct TermioInit<P: AsyncPty> {
+    pub pty: P,
+    pub ghostty: GhosttyTerminal,
+    pub frame_store: Arc<FrameStore>,
+    pub block_store: Arc<RwLock<BlockStore>>,
+    pub vt_modes: Arc<AtomicU32>,
+    pub cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
+    pub event_tx: mpsc::UnboundedSender<TerminalEvent>,
+    pub wake: Option<WakeHook>,
+    pub command_blocks: bool,
+    pub powershell_compat: bool,
+    pub visible: bool,
+}
+
+/// Single-owner async Tokio actor driving PTY I/O, libghostty-vt parsing,
+/// OSC 133 block freezing, activity tracking, and frame publication.
+pub(crate) struct Termio<P: AsyncPty> {
+    pty: P,
+    ghostty: GhosttyTerminal,
+    frame_store: Arc<FrameStore>,
+    block_store: Arc<RwLock<BlockStore>>,
+    vt_modes: Arc<AtomicU32>,
+    cmd_rx: mpsc::UnboundedReceiver<TermioCmd>,
+    event_tx: mpsc::UnboundedSender<TerminalEvent>,
+    wake: Option<WakeHook>,
+    pending_commands: VecDeque<(TermioCmd, Option<Instant>)>,
+    pending_resize: Option<ResizeInFlight>,
+    ps_compat: PowerShellCompatibility,
+    sniffer: PromptSniffer,
+    activity: ActivityTracker,
+    launch_cwd: Option<Option<PathBuf>>,
+    command_blocks: bool,
+    visible: bool,
+    mark_seq: u64,
+    content_version: u64,
+    theme_revision: u64,
+    prev_alt_screen: bool,
+    last_snapshot_at: Option<Instant>,
+    snapshot_pending: bool,
+    sync_output_started_at: Option<Instant>,
+    capture_failed: bool,
+    child_exited: bool,
+    exit_code: Option<i32>,
+}
+
+impl<P: AsyncPty> Termio<P> {
+    pub(crate) fn new(init: TermioInit<P>) -> Self {
+        let initial_modes = init.ghostty.read_modes();
+
+        init.vt_modes.store(initial_modes.bits(), Ordering::Relaxed);
+
+        Self {
+            pty: init.pty,
+            ghostty: init.ghostty,
+            frame_store: init.frame_store,
+            block_store: init.block_store,
+            vt_modes: init.vt_modes,
+            cmd_rx: init.cmd_rx,
+            event_tx: init.event_tx,
+            wake: init.wake,
+            pending_commands: VecDeque::new(),
+            pending_resize: None,
+            ps_compat: PowerShellCompatibility::new(init.powershell_compat),
+            sniffer: PromptSniffer::default(),
+            activity: ActivityTracker::new(Instant::now()),
+            launch_cwd: None,
+            command_blocks: init.command_blocks,
+            visible: init.visible,
+            mark_seq: 0,
+            content_version: 0,
+            theme_revision: 0,
+            prev_alt_screen: false,
+            last_snapshot_at: None,
+            snapshot_pending: false,
+            sync_output_started_at: None,
+            capture_failed: false,
+            child_exited: false,
+            exit_code: None,
+        }
+    }
+
+    pub(crate) async fn run(mut self) {
+        let mut writes = PtyWriteQueue::default();
+        let mut buf = vec![0u8; READ_BUFFER_SIZE];
+        let mut timer = pin!(sleep_until(Instant::now()));
+        let mut requested_shutdown = false;
+
+        loop {
+            let deadline = self
+                .pending_snapshot_deadline()
+                .into_iter()
+                .chain(self.pending_input_deadline())
+                .chain(self.activity.idle_deadline())
+                .min();
+
+            if let Some(target) = deadline
+                && timer.deadline() != target
+            {
+                timer.as_mut().reset(target);
+            }
+
+            let step = tokio::select! {
+                result = poll_fn(|cx| self.poll_io(&mut writes, &mut buf, cx)) => result,
+                () = &mut timer, if deadline.is_some() => {
+                    let now = Instant::now();
+
+                    self.activity.on_tick(now);
+                    self.emit_busy_if_changed();
+
+                    if self.snapshot_pending {
+                        let _ = self.flush_engine_state(FlushReason::Output);
+                    }
+
+                    Ok(true)
+                }
+            };
+
+            match step {
+                Ok(true) => {}
+                Ok(false) => {
+                    if !self.child_exited {
+                        requested_shutdown = true;
+                    }
+
+                    break;
+                }
+                Err(error) => {
+                    if error.kind() != ErrorKind::BrokenPipe {
+                        error!("terminal PTY I/O failed: {error}");
+                    }
+
+                    break;
+                }
+            }
+
+            yield_now().await;
+        }
+
+        // When the output pipe closes ahead of the exit notification, wait briefly
+        // for the child handle so `Exited(Some(code))` reports the real exit status.
+        if !requested_shutdown
+            && !self.child_exited
+            && let Ok(code) = timeout(
+                Duration::from_millis(500),
+                poll_fn(|cx| self.pty.poll_exit(cx)),
+            )
+            .await
+        {
+            self.child_exited = true;
+            self.exit_code = code;
+        }
+
+        // Publish final screen state before waiting on ConPTY close.
+        self.flush_pending_on_exit();
+        self.activity.on_exit();
+        self.emit_busy_if_changed();
+
+        self.emit(TerminalEvent::Exited(self.exit_code));
+
+        // Drain output while poll_shutdown runs so a full output pipe cannot stall ConPTY close.
+        if let Err(error) = poll_fn(|cx| {
+            let completion = self.pty.poll_shutdown(cx);
+
+            if completion.is_pending()
+                && self
+                    .pty_read(&mut writes, &mut buf, cx)
+                    .is_ok_and(|read| read != 0)
+            {
+                cx.waker().wake_by_ref();
+            }
+
+            completion
+        })
+        .await
+        {
+            warn!("PTY shutdown control work failed: {error}");
+        }
+
+        // Drop GhosttyTerminal off the async executor so freeing large BlockSets
+        // and draining any short-lived BlockRefs never stalls Tokio worker threads.
+        let ghostty = self.ghostty;
+
+        let _ = spawn_blocking(move || drop(ghostty)).await;
+    }
+
+    fn poll_io(
+        &mut self,
+        writes: &mut PtyWriteQueue,
+        buf: &mut [u8],
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<bool>> {
+        let mut advanced = false;
+
+        match self.drain_commands(writes, cx) {
+            Step::Shutdown => return Poll::Ready(Ok(false)),
+            Step::Advanced => advanced = true,
+            Step::Idle => {}
+        }
+
+        let read = self.pty_read(writes, buf, cx)?;
+        let written = writes.write_to(&mut self.pty, cx)?;
+
+        match self.process_pending_commands(writes, cx) {
+            Step::Shutdown => return Poll::Ready(Ok(false)),
+            Step::Advanced => advanced = true,
+            Step::Idle => {}
+        }
+
+        if !self.child_exited
+            && let Poll::Ready(code) = self.pty.poll_exit(cx)
+        {
+            self.child_exited = true;
+            self.exit_code = code;
+        }
+
+        if self.child_exited && read < MAX_READ_BATCH {
+            return Poll::Ready(Ok(false));
+        }
+
+        if advanced || read != 0 || written != 0 {
+            Poll::Ready(Ok(true))
+        } else {
+            Poll::Pending
+        }
+    }
+
+    fn pty_read(
+        &mut self,
+        writes: &mut PtyWriteQueue,
+        buf: &mut [u8],
+        cx: &mut Context<'_>,
+    ) -> io::Result<usize> {
+        let mut processed = 0usize;
+
+        loop {
+            let read = match self.pty.poll_read(cx, buf) {
+                Poll::Ready(result) => result,
+                Poll::Pending => Ok(0),
+            };
+
+            match read {
+                Ok(0) => break,
+                Ok(count) => {
+                    self.on_pty_chunk(&buf[..count]);
+
+                    self.snapshot_pending = true;
+                    self.content_version = self.content_version.wrapping_add(1);
+                    processed += count;
+
+                    if processed >= MAX_READ_BATCH {
+                        break;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let responses = self.ghostty.take_pty_writes();
+
+        if !responses.is_empty() {
+            writes.push(Cow::Owned(responses));
+        }
+
+        if processed == 0 && !self.snapshot_pending {
+            return Ok(0);
+        }
+
+        self.flush_engine_state(FlushReason::Output)?;
+
+        Ok(processed)
+    }
+
+    fn on_pty_chunk(&mut self, input: &[u8]) {
+        let engine_cell = RefCell::new(&mut self.ghostty);
+        let launch_cwd = &mut self.launch_cwd;
+        let mark_seq = &mut self.mark_seq;
+        let command_blocks = self.command_blocks;
+        let block_store = &self.block_store;
+        let event_tx = &self.event_tx;
+        let wake = &self.wake;
+        let activity = &mut self.activity;
+
+        let mut semantic_idle_in_chunk = false;
+
+        self.sniffer.feed_hooked(
+            input,
+            |_, _, seg| {
+                engine_cell.borrow_mut().write_vt(seg);
+            },
+            |mark| {
+                if matches!(mark.sub, b'A' | b'B' | b'D') {
+                    semantic_idle_in_chunk = true;
+
+                    activity.on_semantic_idle();
+                } else if mark.sub == b'C' {
+                    activity.on_semantic_busy();
+                }
+
+                apply_sniffer_mark(
+                    &engine_cell,
+                    launch_cwd,
+                    mark_seq,
+                    block_store,
+                    event_tx,
+                    wake,
+                    command_blocks,
+                    mark,
+                );
+            },
+        );
+
+        if let Some(trusted) = self.sniffer.take_boundary_trust_changed() {
+            self.emit(TerminalEvent::PromptBoundaryTrusted(trusted));
+        }
+
+        self.activity
+            .on_output(input.len(), semantic_idle_in_chunk, Instant::now());
+
+        self.emit_busy_if_changed();
+    }
+
+    fn flush_engine_state(&mut self, reason: FlushReason) -> io::Result<()> {
+        let min_interval = if self.visible {
+            SNAPSHOT_MIN_INTERVAL
+        } else {
+            HIDDEN_SNAPSHOT_INTERVAL
+        };
+
+        let capture_due = match reason {
+            FlushReason::Command | FlushReason::Exit => true,
+            FlushReason::Output => self
+                .last_snapshot_at
+                .is_none_or(|at| at.elapsed() >= min_interval),
+        };
+
+        let pwd = self.ghostty.take_pwd_change();
+        let bell = self.ghostty.take_bell();
+        let clipboard_writes = self.ghostty.take_clipboard_writes();
+        let notifications = self.ghostty.take_notifications();
+        let progress = self.ghostty.take_progress_report();
+        let title = self.ghostty.take_title_change();
+        let vt_modes = self.ghostty.read_modes();
+
+        if let Some(report) = progress {
+            self.activity.on_progress(report.state);
+            self.emit_busy_if_changed();
+
+            self.emit(TerminalEvent::ProgressReport(report));
+        }
+
+        let sync_timed_out = self
+            .sync_output_started_at
+            .is_some_and(|started| started.elapsed() >= SYNC_OUTPUT_TIMEOUT);
+
+        if sync_timed_out && self.ghostty.mode(mode::SYNC_OUTPUT) {
+            self.ghostty.write_vt(b"\x1b[?2026l");
+        }
+
+        let sync_output = self.ghostty.mode(mode::SYNC_OUTPUT);
+        let sync_finished = self.sync_output_started_at.is_some() && !sync_output;
+
+        if let Some(cwd) = pwd {
+            self.emit(TerminalEvent::CwdChanged(cwd));
+        }
+
+        if bell > 0 {
+            self.emit(TerminalEvent::Bell);
+        }
+
+        for (kind, text) in clipboard_writes {
+            self.emit(TerminalEvent::ClipboardWrite(kind, text));
+        }
+
+        for (notif_title, body) in notifications {
+            self.emit(TerminalEvent::DesktopNotification {
+                title: notif_title,
+                body,
+            });
+        }
+
+        if let Some(next_title) = title {
+            self.emit(TerminalEvent::TitleChanged(next_title));
+        }
+
+        self.vt_modes.store(vt_modes.bits(), Ordering::Relaxed);
+
+        if sync_output {
+            self.sync_output_started_at.get_or_insert_with(Instant::now);
+        } else {
+            self.sync_output_started_at = None;
+        }
+
+        let alt_screen = vt_modes.contains(TerminalModes::ALT_SCREEN);
+
+        if alt_screen != self.prev_alt_screen {
+            self.prev_alt_screen = alt_screen;
+
+            self.emit(TerminalEvent::AltScreenChanged(alt_screen));
+        }
+
+        if !(capture_due || sync_finished) || sync_output {
+            self.snapshot_pending = true;
+
+            return Ok(());
+        }
+
+        match self.ghostty.extract_frame() {
+            Ok(mut extracted) => {
+                if self.ghostty.progress_active() {
+                    extracted.cursor.visible = false;
+                }
+
+                let image_delta = self.ghostty.take_image_deltas(&extracted.placements);
+
+                if !image_delta.is_empty() {
+                    self.emit(TerminalEvent::ImageDelta(image_delta));
+                }
+
+                let frame = Arc::new(PublishedFrame {
+                    revision: self.content_version,
+                    theme_revision: self.theme_revision,
+                    cols: self.ghostty.cols(),
+                    rows: self.ghostty.rows(),
+                    viewport_top: self.ghostty.viewport_top_screen(),
+                    rows_data: extracted.rows,
+                    cursor: extracted.cursor,
+                    colors: extracted.colors,
+                    scrollbar: extracted.scrollbar,
+                    placements: extracted.placements,
+                    palette: extracted.palette,
+                    title: self.ghostty.title(),
+                    cwd: self
+                        .ghostty
+                        .current_directory()
+                        .map(|path| path.to_string_lossy().into_owned()),
+                    alt_screen,
+                    modes: vt_modes,
+                });
+
+                self.frame_store.publish(frame);
+
+                self.capture_failed = false;
+                self.last_snapshot_at = Some(Instant::now());
+                self.snapshot_pending = false;
+
+                self.emit(TerminalEvent::FrameReady);
+            }
+            Err(error) => {
+                if !self.capture_failed {
+                    warn!("failed to capture terminal frame: {error}");
+                    self.capture_failed = true;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn drain_commands(&mut self, writes: &mut PtyWriteQueue, cx: &mut Context<'_>) -> Step {
+        let mut step = Step::Idle;
+
+        for _ in 0..64 {
+            let Poll::Ready(Some(cmd)) = self.cmd_rx.poll_recv(cx) else {
+                break;
+            };
+
+            step = Step::Advanced;
+
+            match cmd {
+                TermioCmd::Shutdown => return Step::Shutdown,
+                TermioCmd::Resize(size) => {
+                    if let Some((TermioCmd::Resize(prev), _)) = self.pending_commands.back_mut() {
+                        *prev = size;
+                    } else {
+                        self.pending_commands
+                            .push_back((TermioCmd::Resize(size), None));
+                    }
+                }
+                TermioCmd::Input(bytes) => {
+                    let limit = self.ps_compat.input_limit(Instant::now());
+
+                    self.pending_commands
+                        .push_back((TermioCmd::Input(bytes), limit));
+                }
+                other => self.pending_commands.push_back((other, None)),
+            }
+        }
+
+        match self.process_pending_commands(writes, cx) {
+            Step::Idle => step,
+            processed => processed,
+        }
+    }
+
+    fn process_pending_commands(
+        &mut self,
+        writes: &mut PtyWriteQueue,
+        cx: &mut Context<'_>,
+    ) -> Step {
+        let mut step = Step::Idle;
+
+        for _ in 0..64 {
+            if let Some(in_flight) = self.pending_resize {
+                match self.pty.poll_resize(cx, in_flight.size) {
+                    Poll::Pending => return step,
+                    Poll::Ready(Err(error)) => warn!("PTY resize failed: {error}"),
+                    Poll::Ready(Ok(())) => {}
+                }
+
+                self.pending_resize = None;
+                step = Step::Advanced;
+
+                if self.ghostty.mode(mode::ALT_SCREEN) {
+                    self.ps_compat.clear_resize();
+                } else if in_flight.grid_changed {
+                    self.ps_compat.resized(Instant::now());
+                }
+            }
+
+            if self
+                .pending_input_deadline()
+                .is_some_and(|deadline| deadline > Instant::now())
+            {
+                return step;
+            }
+
+            if matches!(
+                self.pending_commands.front(),
+                Some((TermioCmd::Resize(_), _))
+            ) {
+                if writes.needs_write() {
+                    return step;
+                }
+
+                match self.pty.poll_flush(cx) {
+                    Poll::Ready(Ok(())) => {}
+                    Poll::Pending => return step,
+                    Poll::Ready(Err(error)) => {
+                        error!("failed to flush PTY writes before resize: {error}");
+
+                        return Step::Shutdown;
+                    }
+                }
+            }
+
+            let Some((cmd, _)) = self.pending_commands.pop_front() else {
+                return step;
+            };
+
+            step = Step::Advanced;
+
+            match cmd {
+                TermioCmd::Input(bytes) => {
+                    self.activity.on_input(&bytes, Instant::now());
+                    writes.push(bytes);
+                }
+                TermioCmd::EncodeKey {
+                    input,
+                    option_as_alt,
+                } => {
+                    if let Some(encoded) = self.ghostty.encode_key(option_as_alt, &input) {
+                        self.activity.on_input(&encoded, Instant::now());
+                        writes.push(Cow::Owned(encoded));
+                    }
+                }
+                TermioCmd::EncodeMouse { input } => {
+                    if let Some(encoded) = self.ghostty.encode_mouse(input) {
+                        writes.push(Cow::Owned(encoded));
+                    }
+                }
+                TermioCmd::Focus(focused) => {
+                    if !focused {
+                        self.ghostty.reset_mouse_encoder();
+                    }
+
+                    if self.ghostty.mode(mode::FOCUS_EVENT) {
+                        writes.push(Cow::Owned(encode_focus(focused)));
+                    }
+                }
+                TermioCmd::Paste {
+                    text,
+                    from_clipboard,
+                    allow_unsafe,
+                    reply,
+                } => {
+                    let outcome = self.ghostty.paste(&text, from_clipboard, allow_unsafe);
+                    let encoded = self.ghostty.take_pty_writes();
+
+                    if !encoded.is_empty() {
+                        self.activity.on_input(&encoded, Instant::now());
+                        writes.push(Cow::Owned(encoded));
+                    }
+
+                    if let Some(tx) = reply {
+                        let _ = tx.send(outcome);
+                    }
+                }
+                TermioCmd::Resize(size) => {
+                    let grid_changed = self.on_resize(size);
+
+                    self.activity.on_resize(Instant::now());
+
+                    self.pending_resize = Some(ResizeInFlight { size, grid_changed });
+                }
+                TermioCmd::ScrollDelta(delta) => {
+                    self.ghostty.scroll_viewport_delta(delta);
+                    self.publish_command();
+                }
+                TermioCmd::ScrollTo(target) => {
+                    let sb = self.ghostty.scrollbar();
+                    let clamped = target.min(sb.total.saturating_sub(sb.len));
+
+                    let delta = (i128::from(clamped) - i128::from(sb.offset))
+                        .clamp(isize::MIN as i128, isize::MAX as i128)
+                        as isize;
+
+                    self.ghostty.scroll_viewport_delta(delta);
+                    self.publish_command();
+                }
+                TermioCmd::ScrollToBottom => {
+                    self.ghostty.scroll_viewport_bottom();
+                    self.publish_command();
+                }
+                TermioCmd::SetVisible(visible) => {
+                    let became_visible = !self.visible && visible;
+
+                    self.visible = visible;
+
+                    if became_visible && self.snapshot_pending {
+                        let _ = self.flush_engine_state(FlushReason::Command);
+                    }
+                }
+                TermioCmd::SetPalette(palette) => {
+                    self.ghostty.set_palette(&palette);
+
+                    self.theme_revision = self.theme_revision.wrapping_add(1);
+
+                    self.publish_command();
+                }
+                TermioCmd::SetCursorShape(shape) => {
+                    if self.ghostty.set_default_cursor_shape(shape).is_ok() {
+                        self.publish_command();
+                    }
+                }
+                TermioCmd::SetCommandBlocks(enabled) => {
+                    self.command_blocks = enabled;
+                }
+                TermioCmd::Clear => {
+                    if self.command_blocks && !self.ghostty.mode(mode::ALT_SCREEN) {
+                        self.ghostty.clear_blocks();
+                        self.ghostty.write_vt(BLOCK_BOUNDARY_CLEAR);
+
+                        self.block_store.write().apply([BlockEvent::HistoryCleared]);
+
+                        self.emit(TerminalEvent::BlocksChanged);
+                    }
+
+                    writes.push(Cow::Borrowed(b"\x0c"));
+                    self.publish_command();
+                }
+                TermioCmd::QueryScreenRange {
+                    start,
+                    end,
+                    rectangle,
+                    reply,
+                } => {
+                    let result = self
+                        .ghostty
+                        .format_screen_range(start, end, rectangle, true, true);
+
+                    let _ = reply.send(result);
+                }
+                TermioCmd::QueryPlainText { reply } => {
+                    let result = self.ghostty.format_text(None, true, true);
+                    let _ = reply.send(result);
+                }
+                TermioCmd::Shutdown => return Step::Shutdown,
+            }
+        }
+
+        step
+    }
+
+    fn on_resize(&mut self, size: PtySize) -> bool {
+        let cols = size.cols.max(1);
+        let rows = size.rows.max(1);
+        let grid_changed = self.ghostty.cols() != cols || self.ghostty.rows() != rows;
+        let cell_w = u32::from(size.cell_width.max(1));
+        let cell_h = u32::from(size.cell_height.max(1));
+
+        if let Err(error) = self.ghostty.resize(cols, rows, cell_w, cell_h) {
+            warn!("engine resize failed: {error}");
+        }
+
+        if self.command_blocks && self.ghostty.block_count() > 0 {
+            let live = collect_live_blocks(&mut self.ghostty);
+            let total_bytes = self.ghostty.blocks_bytes();
+
+            self.block_store
+                .write()
+                .apply([BlockEvent::Synced { live, total_bytes }]);
+
+            self.emit(TerminalEvent::BlocksChanged);
+        }
+
+        self.publish_command();
+
+        grid_changed
+    }
+
+    fn publish_command(&mut self) {
+        self.content_version = self.content_version.wrapping_add(1);
+        self.snapshot_pending = true;
+
+        if let Err(error) = self.flush_engine_state(FlushReason::Command) {
+            warn!("failed to publish terminal command frame: {error}");
+        }
+    }
+
+    fn pending_snapshot_deadline(&self) -> Option<Instant> {
+        if !self.snapshot_pending {
+            return None;
+        }
+
+        let interval = if self.visible {
+            SNAPSHOT_MIN_INTERVAL
+        } else {
+            HIDDEN_SNAPSHOT_INTERVAL
+        };
+
+        Some(match self.sync_output_started_at {
+            Some(started) => started + SYNC_OUTPUT_TIMEOUT,
+            None => self
+                .last_snapshot_at
+                .map_or_else(Instant::now, |at| at + interval),
+        })
+    }
+
+    fn pending_input_deadline(&self) -> Option<Instant> {
+        if self.pending_resize.is_some() {
+            return None;
+        }
+
+        let (TermioCmd::Input(bytes), limit) = self.pending_commands.front()? else {
+            return None;
+        };
+
+        if bytes.is_empty() {
+            return None;
+        }
+
+        let deadline = self.ps_compat.deadline(*limit)?;
+
+        (!self.ghostty.mode(mode::ALT_SCREEN)).then_some(deadline)
+    }
+
+    fn flush_pending_on_exit(&mut self) {
+        if !self.snapshot_pending {
+            return;
+        }
+
+        if self.ghostty.mode(mode::SYNC_OUTPUT) {
+            self.ghostty.write_vt(b"\x1b[?2026l");
+        }
+
+        let _ = self.flush_engine_state(FlushReason::Exit);
+    }
+
+    fn emit_busy_if_changed(&mut self) {
+        if let Some(busy) = self.activity.take_busy_change() {
+            self.emit(TerminalEvent::BusyChanged(busy));
+        }
+    }
+
+    fn emit(&self, event: TerminalEvent) {
+        let _ = self.event_tx.send(event);
+
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+
+fn collect_live_blocks(
+    engine: &mut GhosttyTerminal,
+) -> Vec<(BlockHandle, usize, Vec<BlockPlacement>)> {
+    let count = engine.block_count();
+
+    let mut live = Vec::with_capacity(count);
+
+    for index in 0..count {
+        if let Some(handle) = engine.block_at(index) {
+            let rows = engine.block_row_count(handle).unwrap_or(0);
+            let placements = engine.block_placements(handle);
+
+            live.push((handle, rows, placements));
+        }
+    }
+
+    live
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_sniffer_mark(
+    engine_cell: &RefCell<&mut GhosttyTerminal>,
+    launch_cwd: &mut Option<Option<PathBuf>>,
+    mark_seq: &mut u64,
+    block_store: &Arc<RwLock<BlockStore>>,
+    event_tx: &mpsc::UnboundedSender<TerminalEvent>,
+    wake: &Option<WakeHook>,
+    command_blocks: bool,
+    mut mark: SnifferMark<'_>,
+) {
+    let send = |event: TerminalEvent| {
+        let _ = event_tx.send(event);
+
+        if let Some(hook) = wake {
+            hook();
+        }
+    };
+
+    engine_cell.borrow_mut().write_vt(mark.bytes);
+
+    if mark.prompt_started && mark.trusted {
+        *mark_seq += 1;
+
+        send(TerminalEvent::PromptStarted);
+    }
+
+    if let Some(mut start) = mark.command_started.take() {
+        let cwd = engine_cell.borrow().current_directory();
+
+        start.seq = *mark_seq;
+        start.cwd = cwd.clone();
+        *launch_cwd = Some(cwd);
+
+        block_store.write().set_active_command(Some(start.clone()));
+
+        send(TerminalEvent::CommandStarted(start));
+    }
+
+    if let Some(mut cmd) = mark.command_finished.take() {
+        let cwd = launch_cwd.take().unwrap_or(None);
+
+        cmd.seq = *mark_seq;
+        cmd.cwd = cwd;
+
+        let in_alt_screen = engine_cell.borrow().mode(mode::ALT_SCREEN);
+
+        if mark.trusted && !in_alt_screen && command_blocks {
+            let mut engine = engine_cell.borrow_mut();
+
+            match engine.finish_block() {
+                Ok(Some(handle)) => {
+                    let rows = engine.block_row_count(handle).unwrap_or(0);
+                    let placements = engine.block_placements(handle);
+
+                    let entry = BlockEntry {
+                        seq: *mark_seq,
+                        handle,
+                        rows,
+                        meta: BlockMeta {
+                            command: cmd.command.clone(),
+                            cwd: cmd
+                                .cwd
+                                .as_ref()
+                                .map(|path| path.to_string_lossy().into_owned()),
+                            exit_code: cmd.exit_code,
+                            started_at: Some(cmd.started_at),
+                            ended_at: Some(cmd.ended_at),
+                        },
+                        placements,
+                    };
+
+                    let live = collect_live_blocks(&mut engine);
+                    let total_bytes = engine.blocks_bytes();
+
+                    block_store.write().apply([
+                        BlockEvent::Frozen { entry },
+                        BlockEvent::Synced { live, total_bytes },
+                    ]);
+
+                    send(TerminalEvent::BlocksChanged);
+                }
+                Ok(None) => {
+                    block_store.write().set_active_command(None);
+                }
+                Err(error) => {
+                    warn!("finish_block failed: {error}");
+
+                    block_store.write().set_active_command(None);
+                }
+            }
+
+            engine.write_vt(BLOCK_BOUNDARY_CLEAR);
+        } else {
+            block_store.write().set_active_command(None);
+        }
+
+        send(TerminalEvent::CommandFinished(cmd));
+    }
+
+    if mark.history_cleared && mark.trusted && command_blocks {
+        let in_alt_screen = engine_cell.borrow().mode(mode::ALT_SCREEN);
+
+        if !in_alt_screen {
+            let mut engine = engine_cell.borrow_mut();
+
+            engine.write_vt(BLOCK_BOUNDARY_CLEAR);
+            engine.clear_blocks();
+
+            drop(engine);
+
+            block_store.write().apply([BlockEvent::HistoryCleared]);
+
+            send(TerminalEvent::BlocksChanged);
+        }
+    }
+}

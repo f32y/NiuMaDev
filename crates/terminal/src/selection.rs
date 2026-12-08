@@ -1,0 +1,521 @@
+use crate::blocks::BlockStore;
+use crate::frame::PublishedFrame;
+use crate::ghostty::{BlockReader, CellWide, SnapshotRow};
+
+/// One line coordinate in a unified selection space (frozen blocks followed by live rows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SelectionPoint {
+    pub line: usize,
+    pub col: u16,
+}
+
+impl SelectionPoint {
+    pub const fn new(line: usize, col: u16) -> Self {
+        Self { line, col }
+    }
+}
+
+/// Interactive terminal selection mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SelectionMode {
+    #[default]
+    Char,
+    Word,
+    Line,
+    Block,
+}
+
+/// Inclusive selection range defined by drag anchor, active focus, and mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionRange {
+    pub anchor: SelectionPoint,
+    pub focus: SelectionPoint,
+    pub mode: SelectionMode,
+}
+
+impl SelectionRange {
+    pub const fn new(anchor: SelectionPoint, focus: SelectionPoint, mode: SelectionMode) -> Self {
+        Self {
+            anchor,
+            focus,
+            mode,
+        }
+    }
+
+    pub fn ordered(self) -> (SelectionPoint, SelectionPoint) {
+        if self.anchor <= self.focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    /// Inclusive column range `(start_col, end_col)` selected on `line`, if any.
+    pub fn line_col_bounds(self, line: usize, cols: u16) -> Option<(u16, u16)> {
+        if cols == 0 {
+            return None;
+        }
+
+        let last_col = cols - 1;
+        let (start, end) = self.ordered();
+
+        if line < start.line || line > end.line {
+            return None;
+        }
+
+        match self.mode {
+            SelectionMode::Block => {
+                let left = self.anchor.col.min(self.focus.col).min(last_col);
+                let right = self.anchor.col.max(self.focus.col).min(last_col);
+
+                Some((left, right))
+            }
+            SelectionMode::Line => Some((0, last_col)),
+            SelectionMode::Char | SelectionMode::Word => {
+                if start.line == end.line {
+                    Some((start.col.min(last_col), end.col.min(last_col)))
+                } else if line == start.line {
+                    Some((start.col.min(last_col), last_col))
+                } else if line == end.line {
+                    Some((0, end.col.min(last_col)))
+                } else {
+                    Some((0, last_col))
+                }
+            }
+        }
+    }
+}
+
+/// One materialized line exposed by a `SelectionSurface` for selection operations.
+#[derive(Clone, Debug)]
+pub struct SelectionLine {
+    pub cols: u16,
+    pub wrapped: bool,
+    pub cells: Vec<(String, CellWide)>,
+}
+
+impl SelectionLine {
+    pub fn from_snapshot_row(row: &SnapshotRow, cols: u16) -> Self {
+        let mut cells = vec![(String::new(), CellWide::Narrow); cols as usize];
+
+        for cell in &row.cells {
+            if let Some(slot) = cells.get_mut(cell.col as usize) {
+                *slot = (cell.text.as_str().to_string(), cell.wide);
+            }
+        }
+
+        Self {
+            cols,
+            wrapped: row.meta.wrapped,
+            cells,
+        }
+    }
+
+    /// Snaps a column at a double-width `SpacerTail` back to its leading cell.
+    pub fn snap_start_col(&self, col: u16) -> u16 {
+        let idx = (col as usize).min(self.cells.len().saturating_sub(1));
+
+        if idx > 0 && self.cells[idx].1 == CellWide::SpacerTail {
+            (idx - 1) as u16
+        } else {
+            idx as u16
+        }
+    }
+
+    /// Snaps a column at a double-width `Wide` cell forward to include its `SpacerTail`.
+    pub fn snap_end_col(&self, col: u16) -> u16 {
+        let idx = (col as usize).min(self.cells.len().saturating_sub(1));
+
+        if idx + 1 < self.cells.len()
+            && self.cells[idx].1 == CellWide::Wide
+            && self.cells[idx + 1].1 == CellWide::SpacerTail
+        {
+            (idx + 1) as u16
+        } else {
+            idx as u16
+        }
+    }
+
+    /// Extracts text from inclusive column range `(start_col, end_col)`, skipping
+    /// spacer placeholders and optionally trimming trailing spaces.
+    pub fn slice_text(&self, start_col: u16, end_col: u16, trim_end: bool) -> String {
+        if self.cells.is_empty() || start_col > end_col {
+            return String::new();
+        }
+
+        let start = self.snap_start_col(start_col) as usize;
+        let end = (end_col as usize).min(self.cells.len() - 1);
+
+        let mut out = String::new();
+
+        for (text, wide) in &self.cells[start..=end] {
+            if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                continue;
+            }
+
+            if text.is_empty() {
+                out.push(' ');
+            } else {
+                out.push_str(text);
+            }
+        }
+
+        if trim_end {
+            out.truncate(out.trim_end_matches(' ').len());
+        }
+
+        out
+    }
+
+    fn cell_class(&self, col: usize) -> CharClass {
+        let Some((text, wide)) = self.cells.get(col) else {
+            return CharClass::Space;
+        };
+
+        if *wide == CellWide::SpacerTail && col > 0 {
+            return self.cell_class(col - 1);
+        }
+
+        let Some(first) = text.chars().next() else {
+            return CharClass::Space;
+        };
+
+        if first.is_whitespace() {
+            CharClass::Space
+        } else if is_word_char(first) {
+            CharClass::Word
+        } else {
+            CharClass::Punct
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Space,
+    Word,
+    Punct,
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | ':' | '~' | '@' | '+' | '%')
+}
+
+/// Abstract line surface spanning either a single live frame or frozen blocks + live viewport.
+pub trait SelectionSurface {
+    fn line_count(&self) -> usize;
+
+    fn line(&self, index: usize) -> Option<SelectionLine>;
+}
+
+impl SelectionSurface for PublishedFrame {
+    fn line_count(&self) -> usize {
+        self.rows_data.len()
+    }
+
+    fn line(&self, index: usize) -> Option<SelectionLine> {
+        let row = self.rows_data.get(index)?;
+
+        Some(SelectionLine::from_snapshot_row(row, self.cols))
+    }
+}
+
+/// Unified surface spanning every frozen block in `BlockStore` followed by the
+/// live `PublishedFrame`, reading frozen rows lock-free via `BlockReader`.
+pub struct UnifiedSurface<'a> {
+    blocks: &'a BlockStore,
+    reader: &'a BlockReader,
+    frame: &'a PublishedFrame,
+    frozen_total_rows: usize,
+}
+
+impl<'a> UnifiedSurface<'a> {
+    pub fn new(blocks: &'a BlockStore, reader: &'a BlockReader, frame: &'a PublishedFrame) -> Self {
+        let frozen_total_rows = blocks.entries().iter().map(|entry| entry.rows).sum();
+
+        Self {
+            blocks,
+            reader,
+            frame,
+            frozen_total_rows,
+        }
+    }
+
+    pub fn frozen_line_count(&self) -> usize {
+        self.frozen_total_rows
+    }
+}
+
+impl SelectionSurface for UnifiedSurface<'_> {
+    fn line_count(&self) -> usize {
+        self.frozen_total_rows + self.frame.rows_data.len()
+    }
+
+    fn line(&self, index: usize) -> Option<SelectionLine> {
+        if index >= self.frozen_total_rows {
+            return self.frame.line(index - self.frozen_total_rows);
+        }
+
+        let mut offset = 0usize;
+
+        for entry in self.blocks.entries() {
+            let next_offset = offset + entry.rows;
+
+            if index < next_offset {
+                let local_row = index - offset;
+                let block_ref = self.reader.acquire(entry.handle)?;
+                let palette = self.reader.palette();
+                let snapshot = block_ref.read_row(local_row, &palette).ok()??;
+
+                return Some(SelectionLine::from_snapshot_row(
+                    &snapshot,
+                    block_ref.cols(),
+                ));
+            }
+
+            offset = next_offset;
+        }
+
+        None
+    }
+}
+
+/// Expands a double-click point to the surrounding word token on its row.
+pub fn expand_word(surface: &impl SelectionSurface, point: SelectionPoint) -> SelectionRange {
+    let Some(line) = surface.line(point.line) else {
+        return SelectionRange::new(point, point, SelectionMode::Word);
+    };
+
+    if line.cells.is_empty() {
+        return SelectionRange::new(point, point, SelectionMode::Word);
+    }
+
+    let snapped = line.snap_start_col(point.col) as usize;
+    let target = line.cell_class(snapped);
+
+    let mut start = snapped;
+    let mut end = line.snap_end_col(point.col) as usize;
+
+    while start > 0 && line.cell_class(start - 1) == target {
+        start -= 1;
+    }
+
+    while end + 1 < line.cells.len() && line.cell_class(end + 1) == target {
+        end += 1;
+    }
+
+    SelectionRange::new(
+        SelectionPoint::new(point.line, line.snap_start_col(start as u16)),
+        SelectionPoint::new(point.line, line.snap_end_col(end as u16)),
+        SelectionMode::Word,
+    )
+}
+
+/// Expands a triple-click point across all soft-wrapped rows of its logical line.
+pub fn expand_logical_line(
+    surface: &impl SelectionSurface,
+    point: SelectionPoint,
+) -> SelectionRange {
+    let total = surface.line_count();
+
+    if total == 0 || point.line >= total {
+        return SelectionRange::new(point, point, SelectionMode::Line);
+    }
+
+    let mut start_line = point.line;
+
+    while start_line > 0 {
+        let Some(prev) = surface.line(start_line - 1) else {
+            break;
+        };
+
+        if !prev.wrapped {
+            break;
+        }
+
+        start_line -= 1;
+    }
+
+    let mut end_line = point.line;
+
+    while end_line + 1 < total {
+        let Some(curr) = surface.line(end_line) else {
+            break;
+        };
+
+        if !curr.wrapped {
+            break;
+        }
+
+        end_line += 1;
+    }
+
+    let last_col = surface
+        .line(end_line)
+        .map_or(0, |line| line.cols.saturating_sub(1));
+
+    SelectionRange::new(
+        SelectionPoint::new(start_line, 0),
+        SelectionPoint::new(end_line, last_col),
+        SelectionMode::Line,
+    )
+}
+
+/// Extracts plain text for `range`, rejoining soft-wrapped rows for linear
+/// selections and slicing exact columns for rectangular `Block` selections.
+pub fn extract_selected_text(surface: &impl SelectionSurface, range: SelectionRange) -> String {
+    let total = surface.line_count();
+
+    if total == 0 {
+        return String::new();
+    }
+
+    let (start, end) = range.ordered();
+    let first_line = start.line.min(total - 1);
+    let last_line = end.line.min(total - 1);
+
+    let mut out = String::new();
+
+    for line_idx in first_line..=last_line {
+        let Some(line) = surface.line(line_idx) else {
+            continue;
+        };
+
+        let Some((col_start, col_end)) = range.line_col_bounds(line_idx, line.cols) else {
+            continue;
+        };
+
+        let is_last = line_idx == last_line;
+        let join_next = range.mode != SelectionMode::Block && line.wrapped && !is_last;
+        let trim_end = !join_next;
+
+        out.push_str(&line.slice_text(col_start, col_end, trim_end));
+
+        if !is_last && !join_next {
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ghostty::{CellStyle, CellText, RowMeta, TerminalCell};
+
+    struct TestSurface(Vec<SelectionLine>);
+
+    impl SelectionSurface for TestSurface {
+        fn line_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn line(&self, index: usize) -> Option<SelectionLine> {
+            self.0.get(index).cloned()
+        }
+    }
+
+    fn make_row(text: &str, cols: u16, wrapped: bool) -> SelectionLine {
+        let mut cells = Vec::new();
+        let mut col = 0u16;
+
+        for ch in text.chars() {
+            let is_wide = !ch.is_ascii() && ch > '\u{2E7F}';
+
+            cells.push(TerminalCell {
+                col,
+                text: CellText::from(ch),
+                wide: if is_wide {
+                    CellWide::Wide
+                } else {
+                    CellWide::Narrow
+                },
+                style: CellStyle::default(),
+            });
+
+            if is_wide {
+                cells.push(TerminalCell {
+                    col: col + 1,
+                    text: CellText::default(),
+                    wide: CellWide::SpacerTail,
+                    style: CellStyle::default(),
+                });
+
+                col += 2;
+            } else {
+                col += 1;
+            }
+        }
+
+        let snapshot = SnapshotRow {
+            cells,
+            meta: RowMeta {
+                wrapped,
+                ..RowMeta::default()
+            },
+            version: 1,
+        };
+
+        SelectionLine::from_snapshot_row(&snapshot, cols)
+    }
+
+    #[test]
+    fn linear_selection_unwraps_soft_wraps_and_snaps_wide_chars() {
+        let surface = TestSurface(vec![
+            make_row("hello ", 6, true),
+            make_row("世界!", 6, false),
+            make_row("next", 6, false),
+        ]);
+
+        // Triple-click on row 1 selects both wrapped rows 0 and 1.
+        let line_sel = expand_logical_line(&surface, SelectionPoint::new(1, 1));
+
+        assert_eq!(line_sel.anchor, SelectionPoint::new(0, 0));
+        assert_eq!(line_sel.focus, SelectionPoint::new(1, 5));
+        assert_eq!(extract_selected_text(&surface, line_sel), "hello 世界!");
+
+        // Selecting starting on the SpacerTail of '世' (col 1) snaps to col 0.
+        let wide_single = SelectionRange::new(
+            SelectionPoint::new(1, 1),
+            SelectionPoint::new(1, 1),
+            SelectionMode::Char,
+        );
+
+        assert_eq!(extract_selected_text(&surface, wide_single), "世");
+
+        // Selecting cols 1..=2 covers both '世' (0..=1) and '界' (2..=3).
+        let wide_pair = SelectionRange::new(
+            SelectionPoint::new(1, 1),
+            SelectionPoint::new(1, 2),
+            SelectionMode::Char,
+        );
+
+        assert_eq!(extract_selected_text(&surface, wide_pair), "世界");
+    }
+
+    #[test]
+    fn block_selection_slices_rectangular_columns() {
+        let surface = TestSurface(vec![
+            make_row("abcdef", 6, false),
+            make_row("123456", 6, false),
+            make_row("ABCDEF", 6, false),
+        ]);
+
+        let rect = SelectionRange::new(
+            SelectionPoint::new(0, 1),
+            SelectionPoint::new(2, 3),
+            SelectionMode::Block,
+        );
+
+        assert_eq!(extract_selected_text(&surface, rect), "bcd\n234\nBCD");
+    }
+
+    #[test]
+    fn word_selection_expands_identifier_tokens() {
+        let surface = TestSurface(vec![make_row("foo src/main.rs:42 bar", 24, false)]);
+        let range = expand_word(&surface, SelectionPoint::new(0, 8));
+
+        assert_eq!(extract_selected_text(&surface, range), "src/main.rs:42");
+    }
+}

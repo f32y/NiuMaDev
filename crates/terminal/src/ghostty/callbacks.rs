@@ -1,0 +1,335 @@
+use std::os::raw::c_void;
+use std::sync::Once;
+use std::{mem, ptr, slice, str};
+
+use image::load_from_memory;
+use libghostty_vt_sys::{
+    Allocator as VtAllocator, ClipboardLocation as VtClipboardLocation,
+    ClipboardWrite as VtClipboardWrite, ClipboardWriteResult as VtClipboardWriteResult,
+    String as VtString, SysImage as VtSysImage, SysOption as VtSysOption, Terminal as VtTerminal,
+    TerminalDesktopNotification as VtDesktopNotification, TerminalOption as VtTerminalOption,
+    TerminalProgressReport as VtProgressReport, TerminalProgressState as VtProgressState,
+    ghostty_alloc, ghostty_sys_set, ghostty_terminal_set,
+};
+
+use crate::ghostty::types::{ClipboardKind, ProgressReport, ProgressState};
+
+const XTVERSION_REPLY: &[u8] = b"NiumaTerm 3";
+
+/// Synchronous side-effect buffer filled by libghostty-vt callbacks during `write_vt`.
+/// Owned inside a `Box` so its heap address stays fixed across terminal moves.
+#[derive(Default)]
+pub(crate) struct Callbacks {
+    pub(crate) pty_writes: Vec<u8>,
+    pub(crate) bell_count: u32,
+    pub(crate) clipboard_writes: Vec<(ClipboardKind, String)>,
+    pub(crate) progress: Option<ProgressReport>,
+    pub(crate) progress_active: bool,
+    pub(crate) notifications: Vec<(String, String)>,
+    pub(crate) title_changed: bool,
+    pub(crate) pwd_changed: bool,
+}
+
+/// Registers process-global PNG decoding once so Kitty `f=100` payloads decode via `image`.
+pub(crate) fn register_png_decoder() {
+    static REGISTERED: Once = Once::new();
+
+    REGISTERED.call_once(|| unsafe {
+        let _ = ghostty_sys_set(
+            VtSysOption::GHOSTTY_SYS_OPT_DECODE_PNG,
+            decode_png_cb as *const c_void,
+        );
+    });
+}
+
+/// Installs synchronous callbacks on `terminal`. The returned `Box<Callbacks>`
+/// must remain alive until after `ghostty_terminal_free(terminal)` completes.
+pub(crate) unsafe fn install_callbacks(terminal: VtTerminal) -> Box<Callbacks> {
+    let mut callbacks = Box::new(Callbacks::default());
+
+    let userdata = (&mut *callbacks as *mut Callbacks).cast::<c_void>();
+
+    unsafe {
+        ghostty_terminal_set(terminal, VtTerminalOption::USERDATA, userdata);
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::WRITE_PTY,
+            write_pty_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(terminal, VtTerminalOption::BELL, bell_cb as *const c_void);
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::XTVERSION,
+            xtversion_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::CLIPBOARD_WRITE,
+            clipboard_write_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::PROGRESS_REPORT,
+            progress_report_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::DESKTOP_NOTIFICATION,
+            desktop_notification_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::TITLE_CHANGED,
+            title_changed_cb as *const c_void,
+        );
+
+        ghostty_terminal_set(
+            terminal,
+            VtTerminalOption::PWD_CHANGED,
+            pwd_changed_cb as *const c_void,
+        );
+    }
+
+    callbacks
+}
+
+unsafe extern "C" fn xtversion_cb(_terminal: VtTerminal, _userdata: *mut c_void) -> VtString {
+    VtString {
+        ptr: XTVERSION_REPLY.as_ptr(),
+        len: XTVERSION_REPLY.len(),
+    }
+}
+
+unsafe extern "C" fn title_changed_cb(_terminal: VtTerminal, userdata: *mut c_void) {
+    if userdata.is_null() {
+        return;
+    }
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.title_changed = true;
+}
+
+unsafe extern "C" fn pwd_changed_cb(_terminal: VtTerminal, userdata: *mut c_void) {
+    if userdata.is_null() {
+        return;
+    }
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.pwd_changed = true;
+}
+
+unsafe extern "C" fn write_pty_cb(
+    _terminal: VtTerminal,
+    userdata: *mut c_void,
+    data: *const u8,
+    len: usize,
+) {
+    if userdata.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.pty_writes
+        .extend_from_slice(unsafe { slice::from_raw_parts(data, len) });
+}
+
+unsafe extern "C" fn bell_cb(_terminal: VtTerminal, userdata: *mut c_void) {
+    if userdata.is_null() {
+        return;
+    }
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.bell_count = cb.bell_count.saturating_add(1);
+}
+
+unsafe extern "C" fn progress_report_cb(
+    _terminal: VtTerminal,
+    userdata: *mut c_void,
+    report: *const VtProgressReport,
+) {
+    if userdata.is_null() || report.is_null() {
+        return;
+    }
+
+    let size = unsafe { report.cast::<usize>().read() };
+
+    if size < mem::size_of::<VtProgressReport>() {
+        return;
+    }
+
+    let report = unsafe { &*report };
+
+    let state = match report.state {
+        VtProgressState::REMOVE => ProgressState::Remove,
+        VtProgressState::SET => ProgressState::Set,
+        VtProgressState::ERROR => ProgressState::Error,
+        VtProgressState::INDETERMINATE => ProgressState::Indeterminate,
+        VtProgressState::PAUSE => ProgressState::Pause,
+        _ => return,
+    };
+
+    let progress = u8::try_from(report.progress)
+        .ok()
+        .map(|value| value.min(100));
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.progress_active = state != ProgressState::Remove;
+    cb.progress = Some(ProgressReport { state, progress });
+}
+
+unsafe extern "C" fn desktop_notification_cb(
+    _terminal: VtTerminal,
+    userdata: *mut c_void,
+    notification: *const VtDesktopNotification,
+) {
+    if userdata.is_null() || notification.is_null() {
+        return;
+    }
+
+    let size = unsafe { notification.cast::<usize>().read() };
+
+    if size < mem::size_of::<VtDesktopNotification>() {
+        return;
+    }
+
+    let notification = unsafe { &*notification };
+
+    let text = |value: &VtString| {
+        unsafe { vt_string_bytes(value) }.map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    };
+
+    let (Some(title), Some(body)) = (text(&notification.title), text(&notification.body)) else {
+        return;
+    };
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    cb.notifications.push((title, body));
+}
+
+unsafe extern "C" fn clipboard_write_cb(
+    _terminal: VtTerminal,
+    userdata: *mut c_void,
+    write: *const VtClipboardWrite,
+) -> VtClipboardWriteResult::Type {
+    if userdata.is_null() || write.is_null() {
+        return VtClipboardWriteResult::INVALID_DATA;
+    }
+
+    let size = unsafe { write.cast::<usize>().read() };
+
+    if size < mem::size_of::<VtClipboardWrite>() {
+        return VtClipboardWriteResult::INVALID_DATA;
+    }
+
+    let write = unsafe { &*write };
+
+    let kind = match write.location {
+        VtClipboardLocation::STANDARD => ClipboardKind::Standard,
+        VtClipboardLocation::SELECTION | VtClipboardLocation::PRIMARY => ClipboardKind::Selection,
+        _ => return VtClipboardWriteResult::UNSUPPORTED,
+    };
+
+    let cb = unsafe { &mut *(userdata.cast::<Callbacks>()) };
+
+    if write.contents_len == 0 {
+        cb.clipboard_writes.push((kind, String::new()));
+
+        return VtClipboardWriteResult::SUCCESS;
+    }
+
+    if write.contents.is_null() {
+        return VtClipboardWriteResult::INVALID_DATA;
+    }
+
+    let contents = unsafe { slice::from_raw_parts(write.contents, write.contents_len) };
+
+    for content in contents {
+        let Some(mime) = (unsafe { vt_string_bytes(&content.mime) }) else {
+            return VtClipboardWriteResult::INVALID_DATA;
+        };
+
+        if mime != b"text/plain" && !mime.starts_with(b"text/plain;") {
+            continue;
+        }
+
+        let Some(data) = (unsafe { vt_string_bytes(&content.data) }) else {
+            return VtClipboardWriteResult::INVALID_DATA;
+        };
+
+        let Ok(text) = str::from_utf8(data) else {
+            return VtClipboardWriteResult::INVALID_DATA;
+        };
+
+        cb.clipboard_writes.push((kind, text.to_owned()));
+
+        return VtClipboardWriteResult::SUCCESS;
+    }
+
+    VtClipboardWriteResult::UNSUPPORTED
+}
+
+unsafe fn vt_string_bytes(value: &VtString) -> Option<&[u8]> {
+    if value.len == 0 {
+        return Some(&[]);
+    }
+
+    if value.ptr.is_null() {
+        return None;
+    }
+
+    Some(unsafe { slice::from_raw_parts(value.ptr, value.len) })
+}
+
+unsafe extern "C" fn decode_png_cb(
+    _userdata: *mut c_void,
+    allocator: *const VtAllocator,
+    data: *const u8,
+    data_len: usize,
+    out: *mut VtSysImage,
+) -> bool {
+    if data.is_null() || out.is_null() {
+        return false;
+    }
+
+    let bytes = unsafe { slice::from_raw_parts(data, data_len) };
+
+    let img = match load_from_memory(bytes) {
+        Ok(img) => img.to_rgba8(),
+        Err(_) => return false,
+    };
+
+    let (width, height) = (img.width(), img.height());
+    let rgba = img.into_raw();
+
+    let buf = unsafe { ghostty_alloc(allocator, rgba.len()) };
+
+    if buf.is_null() {
+        return false;
+    }
+
+    unsafe {
+        ptr::copy_nonoverlapping(rgba.as_ptr(), buf, rgba.len());
+
+        *out = VtSysImage {
+            width,
+            height,
+            data: buf,
+            data_len: rgba.len(),
+        };
+    }
+
+    true
+}

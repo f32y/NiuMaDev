@@ -1,0 +1,56 @@
+pub use crate::activity::{
+    ActivityTracker, OUTPUT_BUSY_MIN_SPAN, OUTPUT_CONTINUATION_WINDOW, OUTPUT_IDLE_TIMEOUT,
+    RESIZE_SUPPRESS_WINDOW, STARTUP_GRACE, TYPING_ECHO_WINDOW,
+};
+pub use crate::blocks::{BlockEntry, BlockEvent, BlockMeta, BlockStore};
+pub use crate::frame::{FrameStore, PublishedFrame};
+pub use crate::ghostty::{
+    BlockHandle, BlockPlacement, BlockReader, BlockRef, CellFlags, CellStyle, CellText, CellWide,
+    ClipboardKind, ColorsSnapshot, CursorShape, CursorSnapshot, GhosttyTerminal, GraphicData,
+    GraphicId, HyperlinkSpan, ImageDelta, IncompletePlacement, KeyAction, KeyEncoder, KeyInput,
+    MouseAction, MouseButton, MouseEncoder, MouseEventInput, OptionAsAlt, PLACEHOLDER,
+    PasteOutcome, PixelFormat, PlaceholderRun, ProgressReport, ProgressState, RawPalette, Rgb,
+    RowMeta, RunGeometry, ScrollbarInfo, SnapshotPlacement, SnapshotRow, TerminalCell,
+    TerminalInitConfig, TerminalKey, TerminalModes, TerminalModifiers, TerminalPalette,
+    UnderlineStyle, VtError, VtResult, compute_run_geometry, encode_focus, encode_paste,
+    format_shell_command_for_input, is_paste_safe, pwd_to_path,
+};
+pub use crate::links::{LinkTarget, ResolvedLink, RowLinkInput, RowSegment, resolve_link};
+pub use crate::osc133::{
+    CommandCapture, CommandStart, PromptRegion, PromptSniffer, SnifferMark, render_command_echo,
+};
+pub use crate::profiles::{
+    ProfileCatalog, TargetPlatform, detect_terminal_profiles, detect_terminal_profiles_with,
+    escape_path_for_shell, format_args, is_powershell_command, merge_profiles, parse_args,
+    parse_wsl_distro_list_output, resolve_effective_default_profile, resolve_profile_cwd,
+};
+pub use crate::pty::{
+    AsyncPty, LocalPty, MockPty, MockPtyController, PowerShellCompatibility, ProcessTree, PtySize,
+    PtySpawnOptions, USES_CONPTY, resolve_cwd, resolve_default_shell, spawn_pty,
+};
+pub use crate::search::{SearchCache, SearchMatch, SearchMatchLocation, SearchOptions};
+pub use crate::selection::{
+    SelectionLine, SelectionMode, SelectionPoint, SelectionRange, SelectionSurface, UnifiedSurface,
+    expand_logical_line, expand_word, extract_selected_text,
+};
+pub use crate::session::{SessionConfig, TerminalRuntimeRegistry, TerminalSession};
+pub use crate::shell_integration::{
+    BASH_INTEGRATION_SCRIPT, POWERSHELL_INTEGRATION_SCRIPT, ShellIntegrationLaunch,
+    ZSH_INTEGRATION_SCRIPT, encode_powershell_command, resolve_shell_integration,
+    resolve_shell_integration_for_platform,
+};
+pub use crate::termio::{TerminalEvent, WakeHook};
+
+pub mod activity;
+pub mod blocks;
+pub mod frame;
+pub mod ghostty;
+pub mod links;
+pub mod osc133;
+pub mod profiles;
+pub mod pty;
+pub mod search;
+pub mod selection;
+pub mod session;
+pub mod shell_integration;
+pub mod termio;
