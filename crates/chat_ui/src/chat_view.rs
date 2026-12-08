@@ -152,6 +152,7 @@ pub struct ChatView {
     pending_user_messages: Vec<UserMessageItem>,
     pending_status_label: Option<SharedString>,
     optimistic_turn_started_at_ms: Option<u64>,
+    optimistic_previous_phase: Option<ChatPhase>,
     next_optimistic_seq: u64,
     cursor: ViewCursor,
     slots: ViewSlots,
@@ -303,6 +304,7 @@ impl ChatView {
             pending_user_messages: Vec::new(),
             pending_status_label: None,
             optimistic_turn_started_at_ms: None,
+            optimistic_previous_phase: None,
             next_optimistic_seq: 0,
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
@@ -1531,9 +1533,27 @@ impl ChatView {
         self.pending_status_label = status_label;
         self.optimistic_turn_started_at_ms = Some(created_at);
 
-        if self.slots.phase == ChatPhase::Idle {
-            self.slots.phase = ChatPhase::Starting;
+        let next_optimistic_phase = match self.slots.phase {
+            ChatPhase::Idle | ChatPhase::Error | ChatPhase::AuthRequired => {
+                Some(ChatPhase::Starting)
+            }
+            ChatPhase::Ready => Some(ChatPhase::Prompting),
+            _ => None,
+        };
+
+        if let Some(next_phase) = next_optimistic_phase {
+            if self.optimistic_previous_phase.is_none() {
+                self.optimistic_previous_phase = Some(self.slots.phase);
+            }
+
+            self.slots.phase = next_phase;
         }
+
+        self.deferred_rows_dirty = false;
+        self.deferred_minimap_dirty = false;
+        self.deferred_flush_task = None;
+        self.pending_vsync_flush = false;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
 
         let update = self.reconcile_rows();
 
@@ -1572,7 +1592,11 @@ impl ChatView {
         if self.pending_user_messages.is_empty() {
             self.optimistic_turn_started_at_ms = None;
 
-            if self.slots.phase == ChatPhase::Starting {
+            if let Some(prev_phase) = self.optimistic_previous_phase.take()
+                && matches!(self.slots.phase, ChatPhase::Starting | ChatPhase::Prompting)
+            {
+                self.slots.phase = prev_phase;
+            } else if self.slots.phase == ChatPhase::Starting {
                 self.slots.phase = ChatPhase::Idle;
             }
         }
@@ -1704,6 +1728,7 @@ impl ChatView {
         self.cursor = snapshot.cursor;
         self.items = snapshot.items;
         self.slots = snapshot.slots;
+        self.optimistic_previous_phase = None;
         self.hovered_message_row = None;
         self.loading_older_history = false;
 
@@ -1809,6 +1834,7 @@ impl ChatView {
     ) -> PatchApplySummary {
         let mut summary = PatchApplySummary::default();
         let mut turn_settled = false;
+        let mut user_message_arrived = false;
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
 
@@ -1939,6 +1965,8 @@ impl ChatView {
                                         self.settle_all_streaming_fades(fade_now, fade_duration_ms);
                                     }
                                     TranscriptItem::UserMessage(user) => {
+                                        user_message_arrived = true;
+
                                         self.clear_acknowledged_pending(&user.text);
                                     }
                                     TranscriptItem::AssistantMessage(msg) => {
@@ -2054,7 +2082,8 @@ impl ChatView {
         let is_urgent = summary.phase_changed
             || summary.title_changed
             || summary.composer_slots_changed
-            || turn_settled;
+            || turn_settled
+            || user_message_arrived;
 
         if needs_row_reconcile {
             self.deferred_rows_dirty = true;
@@ -2208,6 +2237,8 @@ impl ChatView {
     ) {
         match slot {
             ViewSlotPatch::Phase(next_phase) => {
+                self.optimistic_previous_phase = None;
+
                 if self.slots.phase != *next_phase {
                     self.slots.phase = *next_phase;
                     summary.phase_changed = true;

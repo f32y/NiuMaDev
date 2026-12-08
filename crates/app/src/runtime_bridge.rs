@@ -58,7 +58,8 @@ use nmt_runtime::workspace::{
     ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
     discover_external_mcp_configs, import_mcp_servers_into_db, prepare_workspace_pre_trust,
-    read_git_branch_for_dir, sort_mcp_servers, validate_mcp_http_url,
+    read_git_branch_for_dir, resolve_agent_trust_preset, should_pre_trust_workspace,
+    sort_mcp_servers, validate_mcp_http_url,
 };
 use nmt_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmt_storage::database::SqliteDatabase;
@@ -2198,6 +2199,17 @@ impl RuntimeBridge {
         runtime
             .respond_url(chat_id, elicitation_request_id, decision)
             .map_err(|err| anyhow!("{err}"))
+    }
+
+    /// Returns `true` when pre-trust scanning and native trust config writes apply to this launch.
+    pub fn should_prepare_workspace_trust(
+        &self,
+        workspace: &WorkspaceConfig,
+        provider: &ProviderConfig,
+        global_auto_pre_trust: bool,
+    ) -> bool {
+        should_pre_trust_workspace(global_auto_pre_trust, workspace.trust_policy)
+            && resolve_agent_trust_preset(provider.kind()).is_some()
     }
 
     pub fn prepare_workspace_trust(

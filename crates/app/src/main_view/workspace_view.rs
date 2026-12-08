@@ -71,6 +71,13 @@ struct AuthRequiredOverride {
     retry_prompt: Option<PendingAuthRetryPrompt>,
 }
 
+struct PendingTrustCheck {
+    generation: u64,
+    optimistic_entry: Option<(WeakEntity<ChatView>, TranscriptItemId)>,
+    followups: Vec<PendingAuthRetryPrompt>,
+    _task: Task<()>,
+}
+
 pub(crate) struct WorkspaceView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
@@ -84,6 +91,9 @@ pub(crate) struct WorkspaceView {
     cached_views: HashMap<ChatId, CachedChatEntry>,
     auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
     reconnecting_auth_chats: HashSet<ChatId>,
+    pending_trust_checks: HashMap<ChatId, PendingTrustCheck>,
+    pending_trust_approvals: HashMap<ChatId, Task<()>>,
+    next_trust_check_gen: u64,
     active_chat_id: Option<ChatId>,
     last_git_cwd: Option<String>,
     git_poll_task: Option<Task<()>>,
@@ -172,6 +182,9 @@ impl WorkspaceView {
             cached_views: HashMap::new(),
             auth_overrides: HashMap::new(),
             reconnecting_auth_chats: HashSet::new(),
+            pending_trust_checks: HashMap::new(),
+            pending_trust_approvals: HashMap::new(),
+            next_trust_check_gen: 0,
             active_chat_id: None,
             last_git_cwd: None,
             git_poll_task: None,
@@ -652,22 +665,72 @@ impl WorkspaceView {
             return;
         }
 
-        if let Some(workspace) = self.last_slice.active_workspace.as_ref()
-            && matches!(
-                bridge.prepare_workspace_trust(workspace, &provider, auto_pre_trust),
-                WorkspaceTrustPrepareResult::NeedsApproval { .. }
-            )
+        if let Some(workspace) = self.last_slice.active_workspace.clone()
+            && bridge.should_prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
         {
+            let trust_bridge = bridge.clone();
+            let trust_provider = provider.clone();
+            let chat_id = chat.chat_id.clone();
+            let workspace_id = chat.workspace_id.clone();
+            let cwd = chat.cwd.clone();
+
+            let bg_task = cx.background_spawn(async move {
+                trust_bridge.prepare_workspace_trust(&workspace, &trust_provider, auto_pre_trust)
+            });
+
+            cx.spawn(async move |this, cx| {
+                let prepared = bg_task.await;
+
+                if matches!(prepared, WorkspaceTrustPrepareResult::NeedsApproval { .. }) {
+                    return;
+                }
+
+                let _ = this.update(cx, |this, cx| {
+                    let still_open_and_awake = this
+                        .store
+                        .read(cx)
+                        .chats()
+                        .iter()
+                        .any(|entry| entry.chat_id == chat_id && !entry.hibernated);
+
+                    if !still_open_and_awake || this.store.read(cx).bridge().is_chat_live(&chat_id)
+                    {
+                        return;
+                    }
+
+                    this.start_background_warm_chat(chat_id, workspace_id, cwd, provider, cx);
+                });
+            })
+            .detach();
+
             return;
         }
 
-        let this_weak = cx.weak_entity();
-        let target_chat_id = chat.chat_id.clone();
-
-        bridge.warm_chat(
+        self.start_background_warm_chat(
             chat.chat_id.clone(),
             chat.workspace_id.clone(),
             chat.cwd.clone(),
+            provider,
+            cx,
+        );
+    }
+
+    fn start_background_warm_chat(
+        &mut self,
+        chat_id: ChatId,
+        workspace_id: WorkspaceId,
+        cwd: String,
+        provider: ProviderConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = self.store.read(cx).bridge().clone();
+        let this_weak = cx.weak_entity();
+        let target_chat_id = chat_id.clone();
+
+        bridge.warm_chat(
+            chat_id,
+            workspace_id,
+            cwd,
             provider,
             cx,
             move |result, async_cx| {
@@ -922,6 +985,18 @@ impl WorkspaceView {
             });
 
             self.reconnecting_auth_chats.retain(|chat_id| {
+                chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+            });
+
+            self.pending_trust_checks.retain(|chat_id, _| {
+                chats
+                    .iter()
+                    .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
+            });
+
+            self.pending_trust_approvals.retain(|chat_id, _| {
                 chats
                     .iter()
                     .any(|chat| &chat.chat_id == chat_id && !chat.hibernated)
@@ -1702,6 +1777,10 @@ impl WorkspaceView {
                     return;
                 };
 
+                if self.cancel_pending_trust_check(&chat_id, cx) {
+                    return;
+                }
+
                 let bridge = self.store.read(cx).bridge().clone();
                 let overlays = self.overlays.downgrade();
 
@@ -2162,6 +2241,8 @@ impl WorkspaceView {
                         self.cached_views.remove(&chat_id);
                         self.auth_overrides.remove(&chat_id);
                         self.reconnecting_auth_chats.remove(&chat_id);
+                        self.pending_trust_checks.remove(&chat_id);
+                        self.pending_trust_approvals.remove(&chat_id);
 
                         self.composer.update(cx, |composer, cx| {
                             composer.clear_draft(window, cx);
@@ -2287,15 +2368,22 @@ impl WorkspaceView {
         let effective_phase = self.active_chat_effective_phase(&chat, cx);
 
         let needs_start_or_reconnect = !is_live || effective_phase == ChatPhase::AuthRequired;
+        let is_running = is_chat_phase_working(effective_phase);
 
-        let is_running = matches!(
-            chat.phase,
-            ChatPhase::Prompting
-                | ChatPhase::AwaitingPermission
-                | ChatPhase::Cancelling
-                | ChatPhase::Starting
-                | ChatPhase::Replaying
-        );
+        if let Some(pending) = self.pending_trust_checks.get_mut(&chat.chat_id) {
+            pending.followups.push(PendingAuthRetryPrompt {
+                text,
+                attachments,
+                references,
+                steer,
+            });
+
+            self.composer.update(cx, |composer, cx| {
+                composer.clear_draft(window, cx);
+            });
+
+            return;
+        }
 
         let status_label = needs_start_or_reconnect.then(|| {
             tr!(
@@ -2325,11 +2413,17 @@ impl WorkspaceView {
             None
         };
 
-        if needs_start_or_reconnect {
+        if !is_running {
+            let optimistic_phase = if needs_start_or_reconnect {
+                ChatPhase::Starting
+            } else {
+                ChatPhase::Prompting
+            };
+
             let chat_id = chat.chat_id.clone();
 
             self.store.update(cx, |store, cx| {
-                store.update_chat_phase(&chat_id, ChatPhase::Starting, cx);
+                store.update_chat_phase(&chat_id, optimistic_phase, cx);
             });
 
             if let Some(entry) = self.cached_views.get(&chat.chat_id) {
@@ -2339,7 +2433,7 @@ impl WorkspaceView {
                     (pane_ref.slots().clone(), pane_ref.is_plan_docked())
                 };
 
-                slots.phase = ChatPhase::Starting;
+                slots.phase = optimistic_phase;
 
                 let next_state =
                     self.build_composer_session_state(&chat, is_live, &slots, plan_docked, cx);
@@ -2357,34 +2451,138 @@ impl WorkspaceView {
         if !is_live && let Some(workspace) = self.last_slice.active_workspace.clone() {
             let auto_pre_trust = self.store.read(cx).preferences().auto_pre_trust_workspaces;
 
-            if let WorkspaceTrustPrepareResult::NeedsApproval {
-                bundle_hash,
-                previously_approved,
-                files,
-                ..
-            } = bridge.prepare_workspace_trust(&workspace, &provider, auto_pre_trust)
-            {
-                self.trust_selected_file_index = 0;
+            if bridge.should_prepare_workspace_trust(&workspace, &provider, auto_pre_trust) {
+                self.next_trust_check_gen = self.next_trust_check_gen.wrapping_add(1);
 
-                self.pending_trust.open(
-                    PendingTrustApproval {
-                        workspace,
-                        chat_id: chat.chat_id,
-                        workspace_id: chat.workspace_id,
-                        provider,
-                        text,
-                        attachments,
-                        references,
-                        steer,
-                        optimistic_entry,
-                        bundle_hash,
-                        previously_approved,
-                        files,
+                let generation = self.next_trust_check_gen;
+                let chat_id = chat.chat_id.clone();
+                let workspace_id = chat.workspace_id.clone();
+                let trust_bridge = bridge.clone();
+                let trust_workspace = workspace.clone();
+                let trust_provider = provider.clone();
+                let optimistic_for_cancel = optimistic_entry.clone();
+
+                let bg_task = cx.background_spawn(async move {
+                    trust_bridge.prepare_workspace_trust(
+                        &trust_workspace,
+                        &trust_provider,
+                        auto_pre_trust,
+                    )
+                });
+
+                let task_chat_id = chat_id.clone();
+
+                let fg_task = cx.spawn(async move |this, cx| {
+                    let prepared = bg_task.await;
+
+                    let _ =
+                        this.update(cx, |this, cx| {
+                            let is_current = this
+                                .pending_trust_checks
+                                .get(&task_chat_id)
+                                .is_some_and(|pending| pending.generation == generation);
+
+                            if !is_current {
+                                return;
+                            }
+
+                            let followups = this
+                                .pending_trust_checks
+                                .remove(&task_chat_id)
+                                .map(|pending| pending.followups)
+                                .unwrap_or_default();
+
+                            let still_open_and_awake =
+                                this.store.read(cx).chats().iter().any(|entry| {
+                                    entry.chat_id == task_chat_id && !entry.hibernated
+                                });
+
+                            let pane_matches =
+                                optimistic_entry.as_ref().is_none_or(|(pane_weak, _)| {
+                                    this.cached_views.get(&task_chat_id).is_some_and(|entry| {
+                                        pane_weak.upgrade().is_some_and(|pane| pane == entry.pane)
+                                    })
+                                });
+
+                            if !still_open_and_awake || !pane_matches {
+                                if let Some((pane_weak, optimistic_id)) = optimistic_entry {
+                                    let _ = pane_weak.update(cx, |pane, cx| {
+                                        pane.rollback_optimistic_user_message(&optimistic_id, cx);
+                                    });
+                                }
+
+                                return;
+                            }
+
+                            if let WorkspaceTrustPrepareResult::NeedsApproval {
+                                bundle_hash,
+                                previously_approved,
+                                files,
+                                ..
+                            } = prepared
+                            {
+                                this.trust_selected_file_index = 0;
+
+                                this.pending_trust.open(
+                                    PendingTrustApproval {
+                                        workspace,
+                                        chat_id: task_chat_id,
+                                        workspace_id,
+                                        provider,
+                                        text,
+                                        attachments,
+                                        references,
+                                        steer,
+                                        optimistic_entry,
+                                        bundle_hash,
+                                        previously_approved,
+                                        files,
+                                    },
+                                    cx,
+                                );
+
+                                cx.notify();
+
+                                return;
+                            }
+
+                            this.dispatch_prompt_submission(
+                                task_chat_id.clone(),
+                                workspace_id.clone(),
+                                provider.clone(),
+                                text,
+                                attachments,
+                                references,
+                                steer,
+                                optimistic_entry,
+                                cx,
+                            );
+
+                            for followup in followups {
+                                this.dispatch_prompt_submission(
+                                    task_chat_id.clone(),
+                                    workspace_id.clone(),
+                                    provider.clone(),
+                                    followup.text,
+                                    followup.attachments,
+                                    followup.references,
+                                    followup.steer,
+                                    None,
+                                    cx,
+                                );
+                            }
+                        });
+                });
+
+                self.pending_trust_checks.insert(
+                    chat_id,
+                    PendingTrustCheck {
+                        generation,
+                        optimistic_entry: optimistic_for_cancel,
+                        followups: Vec::new(),
+                        _task: fg_task,
                     },
-                    cx,
                 );
-
-                cx.notify();
 
                 return;
             }
@@ -2736,18 +2934,68 @@ impl WorkspaceView {
                 })
                 .collect();
 
-            let _ = bridge.approve_workspace_trust(
-                &pending.workspace,
-                &pending.provider,
-                auto_pre_trust,
-                pending.bundle_hash,
-                digests,
-                mode,
-            );
+            let approve_workspace = pending.workspace.clone();
+            let approve_provider = pending.provider.clone();
+            let bundle_hash = pending.bundle_hash.clone();
 
-            self.store.update(cx, |store, cx| {
-                store.refresh_repo_script_trusts(cx);
+            let bg_task = cx.background_spawn(async move {
+                let _ = bridge.approve_workspace_trust(
+                    &approve_workspace,
+                    &approve_provider,
+                    auto_pre_trust,
+                    bundle_hash,
+                    digests,
+                    mode,
+                );
             });
+
+            let chat_id = pending.chat_id.clone();
+            let task_chat_id = chat_id.clone();
+
+            let fg_task = cx.spawn(async move |this, cx| {
+                bg_task.await;
+
+                let _ = this.update(cx, |this, cx| {
+                    this.pending_trust_approvals.remove(&task_chat_id);
+
+                    this.store.update(cx, |store, cx| {
+                        store.refresh_repo_script_trusts(cx);
+                    });
+
+                    let still_open_and_awake = this
+                        .store
+                        .read(cx)
+                        .chats()
+                        .iter()
+                        .any(|entry| entry.chat_id == task_chat_id && !entry.hibernated);
+
+                    if !still_open_and_awake {
+                        if let Some((pane_weak, optimistic_id)) = pending.optimistic_entry {
+                            let _ = pane_weak.update(cx, |pane, cx| {
+                                pane.rollback_optimistic_user_message(&optimistic_id, cx);
+                            });
+                        }
+
+                        return;
+                    }
+
+                    this.dispatch_prompt_submission(
+                        pending.chat_id,
+                        pending.workspace_id,
+                        pending.provider,
+                        pending.text,
+                        pending.attachments,
+                        pending.references,
+                        pending.steer,
+                        pending.optimistic_entry,
+                        cx,
+                    );
+                });
+            });
+
+            self.pending_trust_approvals.insert(chat_id, fg_task);
+
+            return;
         }
 
         self.dispatch_prompt_submission(
@@ -2761,6 +3009,28 @@ impl WorkspaceView {
             pending.optimistic_entry,
             cx,
         );
+    }
+
+    fn cancel_pending_trust_check(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) -> bool {
+        let Some(pending) = self.pending_trust_checks.remove(chat_id) else {
+            return false;
+        };
+
+        if let Some((pane_weak, optimistic_id)) = pending.optimistic_entry {
+            let _ = pane_weak.update(cx, |pane, cx| {
+                pane.rollback_optimistic_user_message(&optimistic_id, cx);
+            });
+        }
+
+        self.store.update(cx, |store, cx| {
+            store.update_chat_phase(chat_id, ChatPhase::Idle, cx);
+        });
+
+        if self.active_chat_id.as_ref() == Some(chat_id) {
+            self.sync_composer_for_active_chat(cx);
+        }
+
+        true
     }
 
     fn fetch_git_branch(&self, cwd: String, cx: &mut Context<Self>) {

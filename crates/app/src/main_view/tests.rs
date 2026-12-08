@@ -16639,3 +16639,193 @@ async fn composer_focuses_on_chat_click_and_tab_switch(cx: &mut TestAppContext) 
         "resuming a hibernated chat tab must focus the composer input"
     );
 }
+
+#[gpui::test]
+async fn submitting_prompt_shows_optimistic_bubble_before_background_trust_and_dispatch(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    fs::write(
+        project_dir.path().join(".mcp.json"),
+        "{\"mcpServers\":{\"local\":{\"command\":\"node\"}}}\n",
+    )
+    .expect("write .mcp.json");
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(MockStreamingFactory)),
+    )
+    .expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                project_dir.path().to_string_lossy().to_string(),
+                Some("InstantSendRepo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Instant Bubble Check".to_string()),
+                cx,
+            )
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Instant first message", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    // Immediately after submit_current (before background trust scanning completes),
+    // the optimistic user bubble and cleared draft must already be visible.
+    let (user_texts, phase_after_submit, trust_modal_open_yet, remaining_draft) =
+        view.read_with(visual_cx, |v, cx| {
+            let ws_view = v.workspace_view().read(cx);
+
+            let chat_view = ws_view.active_chat_view().expect("active chat view");
+
+            let texts: Vec<String> = chat_view
+                .read(cx)
+                .rows()
+                .iter()
+                .filter_map(|row| match row.as_ref() {
+                    PreparedRow::UserMessage(user) => Some(user.text.to_string()),
+                    _ => None,
+                })
+                .collect();
+
+            (
+                texts,
+                chat_view.read(cx).slots().phase,
+                ws_view.has_pending_trust_modal(),
+                ws_view.composer_view().read(cx).draft_text_for_test(cx),
+            )
+        });
+
+    assert_eq!(user_texts, vec!["Instant first message".to_string()]);
+    assert_eq!(phase_after_submit, ChatPhase::Starting);
+    assert!(
+        !trust_modal_open_yet,
+        "workspace trust scan must run in the background without blocking prompt submit"
+    );
+    assert!(remaining_draft.is_empty());
+
+    // Once background trust scanning finishes, the trust modal opens for .mcp.json.
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:workspace-trust-modal")
+            .is_some(),
+        "WorkspaceTrust modal must open after background trust scanning completes"
+    );
+
+    let approve_bounds = visual_cx
+        .debug_bounds("trust-approve-btn")
+        .expect("approve trust button bounds");
+
+    visual_cx.simulate_click(approve_bounds.center(), Modifiers::none());
+
+    let mut turn_1_done = false;
+
+    for _ in 0..120 {
+        visual_cx.run_until_parked();
+
+        turn_1_done = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|chat| {
+                    chat.read(cx).slots().phase == ChatPhase::Ready
+                        && chat
+                            .read(cx)
+                            .rows()
+                            .iter()
+                            .any(|row| matches!(row.as_ref(), PreparedRow::TurnFooter(_)))
+                })
+        });
+
+        if turn_1_done {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    assert!(turn_1_done, "first turn must finish and return to Ready");
+
+    // Second send on the now-live chat must also show the optimistic bubble and enter Prompting
+    // synchronously inside submit_current before the runtime task runs.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Instant live follow-up", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    let (turn_2_users, turn_2_phase) = view.read_with(visual_cx, |v, cx| {
+        let chat_view = v
+            .workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view");
+
+        let texts: Vec<String> = chat_view
+            .read(cx)
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some(user.text.to_string()),
+                _ => None,
+            })
+            .collect();
+
+        (texts, chat_view.read(cx).slots().phase)
+    });
+
+    assert_eq!(
+        turn_2_users,
+        vec![
+            "Instant first message".to_string(),
+            "Instant live follow-up".to_string(),
+        ]
+    );
+    assert_eq!(turn_2_phase, ChatPhase::Prompting);
+}

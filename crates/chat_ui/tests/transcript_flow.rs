@@ -4292,3 +4292,127 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
         "dragging or clicking the scrollbar to the bottom must hide the button"
     );
 }
+
+#[gpui::test]
+async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-optimistic-ready");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 2,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "First message", 1_750_000_000_000),
+                    assistant_item("a1", 1, "First reply", false, 1_750_000_001_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    let optimistic_id = pane.update(visual_cx, |pane, cx| {
+        pane.push_optimistic_user_message("Second message".to_string(), None, cx)
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.slots().phase, ChatPhase::Prompting);
+
+        let user_texts: Vec<&str> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some(user.text.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(user_texts, vec!["First message", "Second message"]);
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.rollback_optimistic_user_message(&optimistic_id, cx);
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.slots().phase, ChatPhase::Ready);
+
+        let user_texts: Vec<&str> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some(user.text.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(user_texts, vec!["First message"]);
+    });
+
+    // Re-push optimistic prompt and confirm the runtime UserMessage flushes immediately
+    // even when the slot is already in Prompting and frame pacing would otherwise defer updates.
+    pane.update(visual_cx, |pane, cx| {
+        pane.push_optimistic_user_message("Third message".to_string(), None, cx);
+
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 2,
+                        delete_count: 0,
+                        items: vec![user_item("u2", 2, "Third message", 1_750_000_002_000)],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.slots().phase, ChatPhase::Prompting);
+
+        let user_rows: Vec<(&str, &str)> = pane
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::UserMessage(user) => Some((user.item_id.as_str(), user.text.as_ref())),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            user_rows,
+            vec![("u1", "First message"), ("u2", "Third message")]
+        );
+    });
+}
