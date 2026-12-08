@@ -86,7 +86,7 @@ jobs:
       - name: Run workspace unit and GPUI tests
         shell: bash
         run: |
-          cargo test --locked -p nmt_protocol -p nmt_storage -p nmt_updater
+          cargo test --locked -p libghostty-vt-sys -p nmt_protocol -p nmt_storage -p nmt_updater
           cargo test --locked -p nmt_ui
           cargo test --locked -p nmt_runtime --lib
           cargo test --locked -p nmt_runtime --test workspace_services

@@ -82,6 +82,16 @@ try {
 
     Copy-Item -Path $Binary -Destination (Join-Path $stageDir "NiumaTerm.exe")
 
+    foreach ($runtimeAsset in @("conpty.dll", "OpenConsole.exe")) {
+        $builtAsset = Join-Path (Split-Path -Parent $Binary) $runtimeAsset
+        $repoAsset = Join-Path $repoRoot "assets/windows/$runtimeAsset"
+        $sourceAsset = if (Test-Path $builtAsset -PathType Leaf) { $builtAsset } else { $repoAsset }
+        if (-not (Test-Path $sourceAsset -PathType Leaf)) {
+            throw "Required Windows ConPTY runtime asset not found: $runtimeAsset"
+        }
+        Copy-Item -Path $sourceAsset -Destination (Join-Path $stageDir $runtimeAsset)
+    }
+
     if (Test-Path $zipPath) {
         Remove-Item -Force $zipPath
     }

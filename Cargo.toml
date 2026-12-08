@@ -9,6 +9,7 @@ members = [
     "crates/storage",
     "crates/ui",
     "crates/updater",
+    "third_party/libghostty-vt-sys",
     "tools/readability",
 ]
 default-members = [
@@ -70,6 +71,7 @@ image = { version = "0.25.1", default-features = false, features = [
 ] }
 imara-diff = "0.2"
 libc = "0.2"
+libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 mach2 = "0.6"
 merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
     "diagram-architecture",
