@@ -4064,3 +4064,184 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
         "expanding streaming work group must reveal tool call details"
     );
 }
+
+#[gpui::test]
+async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollbar_drag(
+    cx: &mut TestAppContext,
+) {
+    use gpui::MouseButton;
+
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-scroll-to-bottom-sync");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let mut items = Vec::new();
+
+    for turn in 1..=25u32 {
+        items.push(user_item(
+            &format!("u-{turn}"),
+            turn,
+            "Long conversation prompt to make the transcript scrollable",
+            u64::from(turn) * 1000,
+        ));
+
+        items.push(assistant_item(
+            &format!("a-{turn}"),
+            turn,
+            "Assistant response with enough vertical content to exceed one viewport.",
+            false,
+            u64::from(turn) * 1000 + 500,
+        ));
+    }
+
+    let total_items = items.len();
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: total_items,
+                    total_items,
+                },
+                items,
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Scroll Sync".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
+        "initial tail-following view must hide jump-to-bottom button"
+    );
+
+    // 1. Scrolling up shows the button; scrolling back into the bottom padding hides it.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(240.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+
+    // Scroll down to within 10px of the bottom (inside bottom padding).
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-230.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
+        "button must hide once the viewport is within the bottom padding"
+    );
+
+    // 2. Smooth scroll_to_bottom keeps the button hidden throughout the animation and on arrival.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(360.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_to_bottom(cx);
+    });
+
+    for _ in 0..20 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(25));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+
+        assert!(
+            !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
+            "smooth scroll_to_bottom must not flash or strand the button"
+        );
+    }
+
+    // 3. Programmatic scroll_by_wheel back to bottom (which bypasses scroll_handler) hides button.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(200.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.scroll_by_wheel(ScrollDelta::Pixels(point(px(0.0), px(-300.0))), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
+        "returning to bottom via scroll_by_wheel must hide the button after layout"
+    );
+
+    // 4. Clicking the bottom of the scrollbar track after scrolling up must also hide the button.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(200.0), px(200.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(300.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()));
+
+    let viewport = visual_cx.update(|window, _| window.viewport_size());
+    let track_bottom = point(viewport.width - px(5.0), viewport.height - px(8.0));
+
+    visual_cx.simulate_mouse_down(track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(track_bottom, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        !pane.read_with(visual_cx, |pane, _| pane.show_scroll_to_bottom()),
+        "dragging or clicking the scrollbar to the bottom must hide the button"
+    );
+}

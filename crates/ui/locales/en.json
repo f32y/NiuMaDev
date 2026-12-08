@@ -89,7 +89,7 @@
     "working": "Working...",
     "starting_provider": "Starting %{provider}...",
     "steps_progress": "%{done}/%{total} steps",
-    "scroll_to_bottom": "Scroll to bottom",
+    "scroll_to_bottom": "Jump to latest",
     "loading_history": "Loading earlier messages...",
     "ran_command": "Ran",
     "analyzed_file": "Analyzed",

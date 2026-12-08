@@ -32,12 +32,16 @@ impl ScrollTarget {
     }
 
     fn current_scroll_y(&self, max_scroll_y: f32) -> f32 {
-        let raw_y = match self {
-            Self::Handle(handle) => f32::from(handle.offset().y),
-            Self::List(list) => f32::from(list.scroll_px_offset_for_scrollbar().y),
-        };
+        match self {
+            Self::Handle(handle) => (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y),
+            Self::List(list) => {
+                if list.is_following_tail() || list.is_scrolled_to_end().unwrap_or(false) {
+                    return max_scroll_y;
+                }
 
-        (-raw_y).clamp(0.0, max_scroll_y)
+                (-f32::from(list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll_y)
+            }
+        }
     }
 
     fn viewport_height(&self, fallback: f32) -> f32 {
@@ -80,19 +84,31 @@ impl ScrollTarget {
 #[derive(IntoElement)]
 pub struct Scrollbar {
     target: ScrollTarget,
+    list_vertical_padding: f32,
 }
 
 impl Scrollbar {
     pub fn vertical(handle: ScrollHandle) -> Self {
         Self {
             target: ScrollTarget::Handle(handle),
+            list_vertical_padding: 0.0,
         }
     }
 
     pub fn for_list(list_state: ListState) -> Self {
         Self {
             target: ScrollTarget::List(list_state),
+            list_vertical_padding: 0.0,
         }
+    }
+
+    /// Adds vertical list padding (`pt + pb`) to the scrollable range because
+    /// `ListState::max_offset_for_scrollbar` omits container padding while
+    /// `set_offset_from_scrollbar` includes it.
+    pub fn list_vertical_padding(mut self, padding: Pixels) -> Self {
+        self.list_vertical_padding = f32::from(padding).max(0.0);
+
+        self
     }
 }
 
@@ -109,15 +125,21 @@ impl RenderOnce for Scrollbar {
         });
 
         let target = self.target;
+        let list_vertical_padding = self.list_vertical_padding;
 
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _prepaint, window, cx| {
-                let max_scroll_y = target.max_scroll_y();
+                let base_max_scroll_y = target.max_scroll_y();
 
-                if max_scroll_y <= 0.5 {
+                if base_max_scroll_y <= 0.5 {
                     return;
                 }
+
+                let max_scroll_y = match target {
+                    ScrollTarget::Handle(_) => base_max_scroll_y,
+                    ScrollTarget::List(_) => base_max_scroll_y + list_vertical_padding,
+                };
 
                 let track_top = bounds.top() + px(TRACK_VERTICAL_INSET);
 

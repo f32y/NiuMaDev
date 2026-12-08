@@ -27,7 +27,7 @@ use nmt_protocol::state::{
 };
 use nmt_ui::{
     ActiveTheme, AnimatedDisclosureSet, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme,
-    UiLocale, tr,
+    UiLocale, blend_hsla, tr,
 };
 
 use crate::diff_summary::{
@@ -65,6 +65,10 @@ use crate::work_group::{WorkGroupRenderContext, render_work_group};
 
 pub const HISTORY_PREFETCH_THRESHOLD_PX: f32 = 800.0;
 const LIST_OVERDRAW_PX: f32 = 400.0;
+const LIST_PADDING_TOP_PX: f32 = 12.0;
+const LIST_PADDING_BOTTOM_PX: f32 = 20.0;
+const LIST_VERTICAL_PADDING_PX: f32 = LIST_PADDING_TOP_PX + LIST_PADDING_BOTTOM_PX;
+const SCROLL_TO_BOTTOM_THRESHOLD_PX: f32 = LIST_PADDING_BOTTOM_PX + 4.0;
 const DRAG_SELECTION_THRESHOLD_PX: f32 = 3.0;
 const AUTO_SCROLL_EDGE_PX: f32 = 28.0;
 const AUTO_SCROLL_STEP_PX: f32 = 16.0;
@@ -164,6 +168,7 @@ pub struct ChatView {
     stream_fade_items: HashMap<TranscriptItemId, StreamFadeItemState>,
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
+    scrolling_to_bottom: bool,
     plan_docked: bool,
     plan_card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     outline_entries: Vec<OutlineEntry>,
@@ -228,21 +233,19 @@ impl ChatView {
                 return;
             };
 
-            let is_following_tail = event.is_following_tail;
             let visible_start = event.visible_range.start;
-            let count = event.count;
             let list_handle = list_for_handler.clone();
 
             // `ListState` holds a mutable `RefCell` borrow while invoking `scroll_handler`, so
             // querying pixel offsets or tail state must be deferred until the handler returns.
             cx.defer(move |cx| {
-                let scrolled_to_end = list_handle.is_scrolled_to_end().unwrap_or(true);
+                let is_following_tail = list_handle.is_following_tail();
                 let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
                 let scrollbar_dragging = list_handle.is_scrollbar_dragging();
 
                 let near_top = scroll_top_px <= HISTORY_PREFETCH_THRESHOLD_PX || visible_start <= 3;
 
-                let next_show_button = !is_following_tail && !scrolled_to_end && count > 0;
+                let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
 
                 entity.update(cx, |this, cx| {
                     let mut should_notify = false;
@@ -250,6 +253,12 @@ impl ChatView {
                     if scrollbar_dragging || is_following_tail {
                         this.pinned_jump_turn = None;
                     }
+
+                    if !raw_show_button || scrollbar_dragging {
+                        this.scrolling_to_bottom = false;
+                    }
+
+                    let next_show_button = raw_show_button && !this.scrolling_to_bottom;
 
                     if this.show_scroll_to_bottom != next_show_button {
                         this.show_scroll_to_bottom = next_show_button;
@@ -310,6 +319,7 @@ impl ChatView {
             stream_fade_items: HashMap::new(),
             hovered_message_row: None,
             show_scroll_to_bottom: false,
+            scrolling_to_bottom: false,
             plan_docked: false,
             plan_card_bounds: Rc::new(Cell::new(None)),
             outline_entries: Vec::new(),
@@ -547,6 +557,7 @@ impl ChatView {
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = false;
 
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
@@ -584,6 +595,7 @@ impl ChatView {
         let clamped_turn = turn_index.min(self.minimap_turns.len().saturating_sub(1));
 
         self.pinned_jump_turn = Some(clamped_turn);
+        self.scrolling_to_bottom = false;
 
         if self.active_turn_index != Some(clamped_turn) {
             self.active_turn_index = Some(clamped_turn);
@@ -618,6 +630,7 @@ impl ChatView {
 
     pub fn scroll_by_wheel(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = false;
 
         let pixel_delta = delta.pixel_delta(px(20.0));
 
@@ -1494,6 +1507,7 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+        self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
         if self.slots.plan.is_empty() {
@@ -1726,6 +1740,7 @@ impl ChatView {
         self.list_state.set_follow_mode(FollowMode::Tail);
 
         self.show_scroll_to_bottom = false;
+        self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
         if self.slots.plan.is_empty() {
@@ -2347,6 +2362,7 @@ impl ChatView {
 
     pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
         self.pinned_jump_turn = None;
+        self.scrolling_to_bottom = true;
 
         self.list_state.scroll_to_end_smooth();
 
@@ -3176,8 +3192,8 @@ impl Render for ChatView {
             element
         })
         .size_full()
-        .pt(px(12.0))
-        .pb(px(20.0));
+        .pt(px(LIST_PADDING_TOP_PX))
+        .pb(px(LIST_PADDING_BOTTOM_PX));
 
         let mut container = div()
             .id("chat-view-container")
@@ -3210,6 +3226,8 @@ impl Render for ChatView {
                 this.handle_key_down(event, cx);
             }))
             .on_scroll(cx.listener(|this, _event: &ScrollEvent, _window, cx| {
+                this.scrolling_to_bottom = false;
+
                 this.clear_pinned_jump();
                 this.dismiss_floating_menus(cx);
             }))
@@ -3271,6 +3289,47 @@ impl Render for ChatView {
                         let Some(entity) = weak_probe.upgrade() else {
                             return;
                         };
+
+                        // Reconcile jump-to-bottom after list layout so paths that bypass
+                        // `scroll_handler` (scrollbar drags, smooth-scroll arrival, resize, or
+                        // collapsing disclosures) never strand the button while at the bottom.
+                        {
+                            let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
+                            let scrollbar_dragging = list_handle.is_scrollbar_dragging();
+
+                            let (prev_show_button, scrolling_to_bottom) = {
+                                let view = entity.read(cx);
+
+                                (view.show_scroll_to_bottom, view.scrolling_to_bottom)
+                            };
+
+                            let clear_scrolling_flag =
+                                scrolling_to_bottom && (!raw_show_button || scrollbar_dragging);
+
+                            let next_scrolling = scrolling_to_bottom && !clear_scrolling_flag;
+                            let next_show_button = raw_show_button && !next_scrolling;
+
+                            if prev_show_button != next_show_button || clear_scrolling_flag {
+                                let entity_scroll = entity.clone();
+
+                                cx.defer(move |cx| {
+                                    entity_scroll.update(cx, |this, cx| {
+                                        if !raw_show_button || scrollbar_dragging {
+                                            this.scrolling_to_bottom = false;
+                                        }
+
+                                        let effective =
+                                            raw_show_button && !this.scrolling_to_bottom;
+
+                                        if this.show_scroll_to_bottom != effective {
+                                            this.show_scroll_to_bottom = effective;
+
+                                            cx.notify();
+                                        }
+                                    });
+                                });
+                            }
+                        }
 
                         if has_plan_card {
                             let visible = read_tracker.get().is_some_and(|card_bounds| {
@@ -3375,7 +3434,10 @@ impl Render for ChatView {
             );
         }
 
-        container = container.child(Scrollbar::for_list(self.list_state.clone()));
+        container = container.child(
+            Scrollbar::for_list(self.list_state.clone())
+                .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX)),
+        );
 
         if self.loading_older_history {
             container = container.child(
@@ -3407,13 +3469,17 @@ impl Render for ChatView {
         }
 
         if self.show_scroll_to_bottom {
-            let btn_surface = if theme.is_dark() {
-                theme.bg_popover
-            } else {
-                theme.bg_panel
-            };
+            let mut btn_surface = theme.bg_popover;
 
-            let hover_bg = theme.bg_control_hover;
+            btn_surface.a = 1.0;
+
+            let mut hover_bg = blend_hsla(
+                btn_surface,
+                theme.fg_primary,
+                if theme.is_dark() { 0.08 } else { 0.04 },
+            );
+
+            hover_bg.a = 1.0;
 
             container = container.child(
                 div()
@@ -3426,25 +3492,36 @@ impl Render for ChatView {
                     .child(
                         div()
                             .id("chat-scroll-to-bottom")
+                            .debug_selector(|| "chat-scroll-to-bottom".to_string())
+                            .occlude()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(28.0))
-                            .rounded_full()
+                            .gap(px(6.0))
+                            .h(px(30.0))
+                            .px(px(12.0))
+                            .rounded(px(8.0))
                             .border_1()
-                            .border_color(theme.border_subtle)
+                            .border_color(theme.border_strong)
                             .bg(btn_surface)
                             .shadow(theme.shadow_card.clone())
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                                 this.scroll_to_bottom(cx);
                             }))
                             .child(
                                 Icon::new(IconName::ArrowDown)
-                                    .size(px(14.0))
+                                    .size(px(13.0))
                                     .color(theme.fg_secondary),
-                            ),
+                            )
+                            .child(tr!(cx, "chat.scroll_to_bottom")),
                     ),
             );
         }
@@ -4183,6 +4260,28 @@ fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
     }
 
     None
+}
+
+fn compute_show_scroll_to_bottom(list_handle: &ListState) -> bool {
+    if list_handle.item_count() == 0 || list_handle.is_following_tail() {
+        return false;
+    }
+
+    if list_handle.is_scrolled_to_end().unwrap_or(true) {
+        return false;
+    }
+
+    let max_scroll_px = f32::from(list_handle.max_offset_for_scrollbar().y);
+
+    // Avoid showing a jump-to-bottom button when all message rows already fit in the viewport.
+    if max_scroll_px <= 0.5 {
+        return false;
+    }
+
+    let scroll_top_px = -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+    let scroll_max_with_padding = max_scroll_px + LIST_VERTICAL_PADDING_PX;
+
+    scroll_max_with_padding - scroll_top_px > SCROLL_TO_BOTTOM_THRESHOLD_PX
 }
 
 fn now_ms() -> u64 {

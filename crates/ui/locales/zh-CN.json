@@ -89,7 +89,7 @@
     "working": "处理中...",
     "starting_provider": "正在启动 %{provider}...",
     "steps_progress": "%{done}/%{total} 步",
-    "scroll_to_bottom": "滚动到底部",
+    "scroll_to_bottom": "跳至最新",
     "loading_history": "正在加载更早的消息...",
     "ran_command": "执行",
     "analyzed_file": "分析",
