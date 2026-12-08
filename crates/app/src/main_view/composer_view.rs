@@ -2,7 +2,7 @@
 //! slash command completion popups, image/file attachments, live selectors, and queued prompts.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -42,8 +42,8 @@ use nmt_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
     Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
     SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut,
-    TextAreaEvent, TextAreaView, TextInputEvent, TextInputView, Theme, ToggleSwitch, UiLocale,
-    UiTone, overlay_surface_transition, tooltip_text, tr,
+    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme,
+    ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::cache_expiry::{
@@ -211,11 +211,17 @@ struct DraftAttachment {
     label: SharedString,
 }
 
-#[derive(Clone)]
-struct StashedComposerDraft {
-    text: String,
+#[derive(Clone, Default)]
+struct SavedComposerDraft {
+    input: TextAreaSnapshot,
     attachments: Vec<DraftAttachment>,
     references: Vec<FileReference>,
+}
+
+impl SavedComposerDraft {
+    fn is_empty(&self) -> bool {
+        self.input.is_empty() && self.attachments.is_empty() && self.references.is_empty()
+    }
 }
 
 const VISIBLE_QUEUE_ROWS: usize = 4;
@@ -297,8 +303,9 @@ pub(crate) struct ComposerView {
     input: Entity<TextAreaView>,
     attachments: Vec<DraftAttachment>,
     references: Vec<FileReference>,
+    drafts_by_chat: HashMap<ChatId, SavedComposerDraft>,
     editing_queued_id: Option<String>,
-    stashed_draft: Option<StashedComposerDraft>,
+    stashed_draft: Option<SavedComposerDraft>,
     show_all_queued: bool,
     expanded_queued_ids: HashSet<String>,
     completion: Option<CompletionPopupState>,
@@ -514,6 +521,7 @@ impl ComposerView {
             input,
             attachments: Vec::new(),
             references: Vec::new(),
+            drafts_by_chat: HashMap::new(),
             editing_queued_id: None,
             stashed_draft: None,
             show_all_queued: false,
@@ -778,23 +786,34 @@ impl ComposerView {
         cx.notify();
     }
 
-    fn restore_stashed_draft(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
-        if let Some(stashed) = self.stashed_draft.take() {
-            self.input.update(cx, |input, cx| {
-                input.set_text_and_emit(&stashed.text, window, cx);
-            });
-
-            self.attachments = stashed.attachments;
-            self.references = stashed.references;
-        } else {
-            self.input.update(cx, |input, cx| {
-                input.set_text_and_emit("", window, cx);
-            });
-
-            self.attachments.clear();
-            self.references.clear();
+    fn capture_draft(&self, cx: &App) -> SavedComposerDraft {
+        SavedComposerDraft {
+            input: self.input.read(cx).snapshot(),
+            attachments: self.attachments.clone(),
+            references: self.references.clone(),
         }
+    }
 
+    fn apply_draft(
+        &mut self,
+        draft: SavedComposerDraft,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.suppress_next_completion_refresh = false;
+
+        self.input.update(cx, |input, cx| {
+            input.restore_snapshot(draft.input, window, cx);
+        });
+
+        self.attachments = draft.attachments;
+        self.references = draft.references;
+    }
+
+    fn restore_stashed_draft(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
+        let draft = self.stashed_draft.take().unwrap_or_default();
+
+        self.apply_draft(draft, window, cx);
         self.dismiss_completion(cx);
         self.refresh_completion_trigger(cx);
         self.report_height_if_changed(cx);
@@ -825,11 +844,7 @@ impl ComposerView {
         }
 
         if self.editing_queued_id.is_none() {
-            self.stashed_draft = Some(StashedComposerDraft {
-                text: self.input.read(cx).text().to_string(),
-                attachments: self.attachments.clone(),
-                references: self.references.clone(),
-            });
+            self.stashed_draft = Some(self.capture_draft(cx));
         }
 
         let previous_id = self.editing_queued_id.replace(item_id.clone());
@@ -1133,6 +1148,15 @@ impl ComposerView {
         self.is_cache_expired_banner_visible()
     }
 
+    pub fn saved_draft_count(&self) -> usize {
+        self.drafts_by_chat.len()
+    }
+
+    pub fn retain_drafts(&mut self, open_chat_ids: &HashSet<ChatId>) {
+        self.drafts_by_chat
+            .retain(|chat_id, _| open_chat_ids.contains(chat_id));
+    }
+
     pub fn is_live_session(&self) -> bool {
         self.session.is_live
     }
@@ -1141,6 +1165,7 @@ impl ComposerView {
         if self.session != next {
             let chat_changed = self.session.chat_id != next.chat_id;
             let previous_chat_id = self.session.chat_id.clone();
+            let next_chat_id = next.chat_id.clone();
             let workspace_changed = self.session.workspace != next.workspace;
             let commands_changed = self.session.commands != next.commands;
 
@@ -1151,15 +1176,38 @@ impl ComposerView {
 
                 self.expanded_queued_ids.clear();
 
+                // Restore any stashed draft before persisting the outgoing tab so editing a queued
+                // prompt never overwrites the tab's unsent draft.
                 if let Some(item_id) = self.editing_queued_id.take() {
-                    self.restore_stashed_draft(None, cx);
+                    let restored = self.stashed_draft.take().unwrap_or_default();
+
+                    self.apply_draft(restored, None, cx);
 
                     cx.emit(ComposerEvent::SetQueuedPromptEditing {
-                        chat_id: previous_chat_id,
+                        chat_id: previous_chat_id.clone(),
                         item_id,
                         editing: false,
                     });
                 }
+
+                if let Some(prev_id) = previous_chat_id {
+                    let outgoing = self.capture_draft(cx);
+
+                    if outgoing.is_empty() {
+                        self.drafts_by_chat.remove(&prev_id);
+                    } else {
+                        self.drafts_by_chat.insert(prev_id, outgoing);
+                    }
+                }
+
+                let incoming = next_chat_id
+                    .as_ref()
+                    .and_then(|chat_id| self.drafts_by_chat.remove(chat_id))
+                    .unwrap_or_default();
+
+                self.apply_draft(incoming, None, cx);
+                self.dismiss_completion(cx);
+                self.close_dropdown(None, cx);
             } else if let Some(editing_id) = self.editing_queued_id.as_deref()
                 && !self
                     .session

@@ -15,8 +15,8 @@ use crate::scrollbar::Scrollbar;
 use crate::text_buffer::{
     Backspace, CmdEnterKey, CmdShiftEnterKey, Copy, Cut, Delete, Down, End, EnterKey, EscapeKey,
     Home, Left, Paste, Redo, Right, SelectAll, SelectLeft, SelectRight, ShiftEnterKey,
-    ShowCharacterPalette, SubmitShortcut, TabKey, TextBuffer, TextInputEvent, Undo, Up,
-    build_text_runs,
+    ShowCharacterPalette, SubmitShortcut, TabKey, TextBuffer, TextBufferSnapshot, TextInputEvent,
+    Undo, Up, build_text_runs,
 };
 use crate::theme::ActiveTheme;
 
@@ -45,6 +45,30 @@ pub enum TextAreaEvent {
     UpAtStart,
 }
 
+/// Snapshot of editable `TextAreaView` state for isolating drafts per tab.
+#[derive(Clone, Debug)]
+pub struct TextAreaSnapshot {
+    buffer: TextBufferSnapshot,
+    scroll_offset: Point<Pixels>,
+    measured_content_height: Option<Pixels>,
+}
+
+impl Default for TextAreaSnapshot {
+    fn default() -> Self {
+        Self {
+            buffer: TextBufferSnapshot::default(),
+            scroll_offset: point(px(0.0), px(0.0)),
+            measured_content_height: None,
+        }
+    }
+}
+
+impl TextAreaSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
+}
+
 /// Multi-line auto-growing wrapped text input with full IME composition,
 /// Enter / Cmd+Enter submit modes, and vertical overflow scrolling.
 pub struct TextAreaView {
@@ -63,6 +87,7 @@ pub struct TextAreaView {
     last_bounds: Option<Bounds<Pixels>>,
     measured_content_height: Pixels,
     is_selecting: bool,
+    pending_ime_sync: bool,
 }
 
 impl EventEmitter<TextInputEvent> for TextAreaView {}
@@ -93,6 +118,7 @@ impl TextAreaView {
             last_bounds: None,
             measured_content_height: px(2.0 * LINE_HEIGHT),
             is_selecting: false,
+            pending_ime_sync: false,
         }
     }
 
@@ -210,6 +236,9 @@ impl TextAreaView {
 
     pub fn set_text(&mut self, value: impl AsRef<str>, window: &Window, cx: &mut Context<Self>) {
         self.buffer.set_text(value);
+
+        self.pending_ime_sync = false;
+
         window.notify_text_input_changed(&self.focus_handle);
 
         cx.notify();
@@ -224,7 +253,11 @@ impl TextAreaView {
         self.buffer.set_text(value);
 
         if let Some(window) = window {
+            self.pending_ime_sync = false;
+
             window.notify_text_input_changed(&self.focus_handle);
+        } else {
+            self.pending_ime_sync = true;
         }
 
         cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
@@ -232,8 +265,52 @@ impl TextAreaView {
         cx.notify();
     }
 
+    pub fn snapshot(&self) -> TextAreaSnapshot {
+        TextAreaSnapshot {
+            buffer: self.buffer.export_snapshot(),
+            scroll_offset: self.scroll_handle.offset(),
+            measured_content_height: Some(self.measured_content_height),
+        }
+    }
+
+    pub fn restore_snapshot(
+        &mut self,
+        snapshot: TextAreaSnapshot,
+        window: Option<&Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.buffer.restore_snapshot(snapshot.buffer);
+
+        self.is_selecting = false;
+
+        self.scroll_handle.set_offset(snapshot.scroll_offset);
+
+        let min_h = self.min_lines as f32 * LINE_HEIGHT;
+        let max_h = self.max_lines as f32 * LINE_HEIGHT;
+
+        self.measured_content_height =
+            snapshot
+                .measured_content_height
+                .map_or(
+                    px(min_h),
+                    |height| px(f32::from(height).clamp(min_h, max_h)),
+                );
+
+        if let Some(window) = window {
+            self.pending_ime_sync = false;
+
+            window.notify_text_input_changed(&self.focus_handle);
+        } else {
+            self.pending_ime_sync = true;
+        }
+
+        cx.notify();
+    }
+
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.buffer.clear() {
+            self.pending_ime_sync = false;
+
             window.notify_text_input_changed(&self.focus_handle);
 
             cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
@@ -1004,6 +1081,12 @@ impl Element for MultiLineTextElement {
 
 impl Render for TextAreaView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_ime_sync {
+            self.pending_ime_sync = false;
+
+            window.notify_text_input_changed(&self.focus_handle);
+        }
+
         let theme = cx.theme();
         let is_focused = self.focus_handle.is_focused(window);
         let min_height = px(self.min_lines as f32 * LINE_HEIGHT);

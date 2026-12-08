@@ -60,6 +60,21 @@ struct EditSnapshot {
     selection_reversed: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TextBufferSnapshot {
+    content: String,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
+    undo_stack: VecDeque<EditSnapshot>,
+    redo_stack: VecDeque<EditSnapshot>,
+}
+
+impl TextBufferSnapshot {
+    pub fn is_empty(&self) -> bool {
+        self.content.is_empty()
+    }
+}
+
 /// Shared UTF-8 / UTF-16 text editing buffer with IME composition and bounded undo history.
 pub(crate) struct TextBuffer {
     content: String,
@@ -134,6 +149,30 @@ impl TextBuffer {
 
         self.undo_stack.clear();
         self.redo_stack.clear();
+    }
+
+    pub fn export_snapshot(&self) -> TextBufferSnapshot {
+        TextBufferSnapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+            undo_stack: self.undo_stack.clone(),
+            redo_stack: self.redo_stack.clone(),
+        }
+    }
+
+    pub fn restore_snapshot(&mut self, snapshot: TextBufferSnapshot) {
+        let content = sanitize_text(&snapshot.content, self.multiline);
+        let len = content.len();
+        let start = clamp_char_boundary(&content, snapshot.selected_range.start.min(len));
+        let end = clamp_char_boundary(&content, snapshot.selected_range.end.min(len));
+
+        self.content = content;
+        self.selected_range = start.min(end)..start.max(end);
+        self.selection_reversed = snapshot.selection_reversed;
+        self.marked_range = None;
+        self.undo_stack = snapshot.undo_stack;
+        self.redo_stack = snapshot.redo_stack;
     }
 
     pub fn clear(&mut self) -> bool {

@@ -139,6 +139,8 @@ impl WorkspaceView {
 
                     cx.notify();
                 }
+            } else {
+                this.prune_composer_drafts(cx);
             }
 
             this.sync_git_branch_polling(cx);
@@ -453,6 +455,12 @@ impl WorkspaceView {
                 minimap.clear(cx);
             });
 
+            self.composer.update(cx, |composer, cx| {
+                composer.sync_session(ComposerSessionState::default(), cx);
+            });
+
+            self.prune_composer_drafts(cx);
+
             self.status_bar.update(cx, |bar, cx| {
                 bar.set_has_workspace(false, cx);
                 bar.set_phase(ChatPhase::Idle, cx);
@@ -477,6 +485,12 @@ impl WorkspaceView {
             self.minimap.update(cx, |minimap, cx| {
                 minimap.clear(cx);
             });
+
+            self.composer.update(cx, |composer, cx| {
+                composer.sync_session(ComposerSessionState::default(), cx);
+            });
+
+            self.prune_composer_drafts(cx);
 
             self.status_bar.update(cx, |bar, cx| {
                 bar.set_phase(ChatPhase::Idle, cx);
@@ -543,6 +557,8 @@ impl WorkspaceView {
             self.composer.update(cx, |composer, cx| {
                 composer.sync_session(composer_state, cx);
             });
+
+            self.prune_composer_drafts(cx);
 
             self.status_bar.update(cx, |bar, cx| {
                 bar.set_has_workspace(has_workspace, cx);
@@ -877,6 +893,24 @@ impl WorkspaceView {
             flush_pending_image_gpu_drops(cx);
             flush_pending_mermaid_gpu_drops(cx);
         }
+    }
+
+    fn prune_composer_drafts(&self, cx: &mut Context<Self>) {
+        if self.composer.read(cx).saved_draft_count() == 0 {
+            return;
+        }
+
+        let open_ids: HashSet<ChatId> = self
+            .store
+            .read(cx)
+            .chats()
+            .iter()
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+
+        self.composer.update(cx, |composer, _| {
+            composer.retain_drafts(&open_ids);
+        });
     }
 
     fn resolve_fork_banner_info(&self, chat: &ChatSummary) -> Option<ForkBannerInfo> {

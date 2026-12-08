@@ -17,11 +17,12 @@ use nmt_chat_ui::{
 };
 use nmt_protocol::chat::{
     AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
-    ChatSnapshot, ConfigSelectOption, ContextUsage, PermissionOption, PermissionOptionKind,
-    PermissionPrompt, PlanStep, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, QueuedPromptItem, SlashCommand, ToolCallKind,
-    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, UrlPrompt,
-    UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
+    PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
+    QueuedPromptItem, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
+    ToolLocation, TranscriptItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch,
+    ViewSlots,
 };
 use nmt_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, ToolCallId, TranscriptItemId,
@@ -16208,5 +16209,201 @@ async fn updater_non_writable_install_dir_prompts_manual_download_and_can_dismis
     assert!(
         visual_cx.debug_bounds("about-download-manually").is_some(),
         "About page should provide a manual download button"
+    );
+}
+
+#[gpui::test]
+async fn composer_isolates_draft_state_per_chat_tab_and_prunes_closed_tabs(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let (ws_id, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/draft-iso-repo".to_string(),
+                Some("DraftIso".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        let a = store
+            .create_chat(Some(ws.id.clone()), None, Some("Tab A".to_string()), cx)
+            .expect("create chat A");
+
+        let b = store
+            .create_chat(Some(ws.id.clone()), None, Some("Tab B".to_string()), cx)
+            .expect("create chat B");
+
+        store.select_chat(&a.chat_id, cx);
+
+        (ws.id, a, b)
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // Populate Tab A with text, an image attachment, and a file reference.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Unsent draft for Tab A", window, cx);
+        composer.attach_image_for_test(TINY_PNG.to_vec(), "image/png", cx);
+
+        composer.add_file_reference(
+            FileReference {
+                relative_path: "src/main.rs".to_string(),
+                absolute_path: "/tmp/draft-iso-repo/src/main.rs".to_string(),
+                kind: FileReferenceKind::File,
+            },
+            Some(window),
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Unsent draft for Tab A"
+    );
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.references().len()),
+        1
+    );
+
+    // Switching to Tab B must clear the visible composer instead of leaking Tab A's draft.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.references().len()),
+        0
+    );
+
+    // Type an independent draft in Tab B and switch back to Tab A.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Tab B work in progress", window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_a.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Unsent draft for Tab A"
+    );
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 1);
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.references().len()),
+        1
+    );
+
+    // Switching back to Tab B restores Tab B's draft without attachments from Tab A.
+    store.update(visual_cx, |store, cx| {
+        store.select_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Tab B work in progress"
+    );
+    assert_eq!(composer.read_with(visual_cx, |c, _| c.attachments_len()), 0);
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.references().len()),
+        0
+    );
+
+    // Hibernating and resuming Tab B preserves its unsent draft.
+    store.update(visual_cx, |store, cx| {
+        store.hibernate_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+
+    store.update(visual_cx, |store, cx| {
+        store.resume_chat(&chat_b.chat_id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text(cx)),
+        "Tab B work in progress"
+    );
+
+    // Creating a new tab starts empty while keeping Tab B's draft saved.
+    let chat_c = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws_id), None, Some("Tab C".to_string()), cx)
+            .expect("create chat C")
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.active_chat_id().cloned()),
+        Some(chat_c.chat_id)
+    );
+    assert_eq!(composer.read_with(visual_cx, |c, cx| c.draft_text(cx)), "");
+
+    // Closing background Tab A immediately prunes its saved draft while keeping Tab B's draft.
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.saved_draft_count()),
+        2
+    );
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .close_chat_tab(&chat_a.chat_id, cx)
+            .expect("close tab A");
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.saved_draft_count()),
+        1
+    );
+
+    // Closing Tab B as well leaves no stale saved drafts.
+    store.update(visual_cx, |store, cx| {
+        store
+            .close_chat_tab(&chat_b.chat_id, cx)
+            .expect("close tab B");
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        composer.read_with(visual_cx, |c, _| c.saved_draft_count()),
+        0
     );
 }
