@@ -9,6 +9,7 @@ use gpui::{
     SharedString, actions,
 };
 use nmt_protocol::state::SendShortcut;
+use nmt_terminal_ui::bind_terminal_keys;
 use nmt_ui::bind_input_keys;
 
 use crate::menus::refresh_app_menus;
@@ -30,6 +31,20 @@ actions!(
         ToggleSidebar,
         ToggleAppearance,
         NewChat,
+        NewTerminal,
+        ToggleTerminalDrawer,
+        CloseTab,
+        PrevTab,
+        NextTab,
+        SelectTab1,
+        SelectTab2,
+        SelectTab3,
+        SelectTab4,
+        SelectTab5,
+        SelectTab6,
+        SelectTab7,
+        SelectTab8,
+        SelectTab9,
         AddWorkspace,
         NavigateBack,
         NavigateForward,
@@ -40,9 +55,12 @@ pub const ACTION_APP_QUIT: &str = "app.quit";
 pub const ACTION_APP_HIDE: &str = "app.hide";
 pub const ACTION_APP_HIDE_OTHERS: &str = "app.hideOthers";
 pub const ACTION_WINDOW_CLOSE: &str = "window.close";
+pub const ACTION_TAB_CLOSE: &str = "tab.close";
 pub const ACTION_WINDOW_MINIMIZE: &str = "window.minimize";
 pub const ACTION_WINDOW_TOGGLE_FULL_SCREEN: &str = "window.toggleFullScreen";
 pub const ACTION_CHAT_NEW: &str = "chat.new";
+pub const ACTION_TERMINAL_NEW: &str = "terminal.new";
+pub const ACTION_TERMINAL_TOGGLE_DRAWER: &str = "terminal.toggleDrawer";
 pub const ACTION_WORKSPACE_ADD: &str = "workspace.add";
 pub const ACTION_NAV_QUICK_SEARCH: &str = "nav.quickSearch";
 pub const ACTION_NAV_TOGGLE_SIDEBAR: &str = "nav.toggleSidebar";
@@ -50,6 +68,8 @@ pub const ACTION_NAV_OPEN_SETTINGS: &str = "nav.openSettings";
 pub const ACTION_NAV_IMPORT_SESSIONS: &str = "nav.importSessions";
 pub const ACTION_NAV_BACK: &str = "nav.back";
 pub const ACTION_NAV_FORWARD: &str = "nav.forward";
+pub const ACTION_NAV_PREV_TAB: &str = "nav.prevTab";
+pub const ACTION_NAV_NEXT_TAB: &str = "nav.nextTab";
 pub const ACTION_VIEW_TOGGLE_APPEARANCE: &str = "view.toggleAppearance";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -121,6 +141,22 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         build_action: || Box::new(NewChat),
     },
     ShortcutSpec {
+        id: ACTION_TERMINAL_NEW,
+        category: ShortcutCategory::Chat,
+        label_key: "menu.new_terminal",
+        default: PlatformShortcut::Unified("secondary-shift-t"),
+        context: None,
+        build_action: || Box::new(NewTerminal),
+    },
+    ShortcutSpec {
+        id: ACTION_TERMINAL_TOGGLE_DRAWER,
+        category: ShortcutCategory::View,
+        label_key: "menu.toggle_terminal_drawer",
+        default: PlatformShortcut::Unified("ctrl-`"),
+        context: None,
+        build_action: || Box::new(ToggleTerminalDrawer),
+    },
+    ShortcutSpec {
         id: ACTION_WORKSPACE_ADD,
         category: ShortcutCategory::Chat,
         label_key: "menu.add_workspace",
@@ -189,6 +225,22 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         build_action: || Box::new(NavigateForward),
     },
     ShortcutSpec {
+        id: ACTION_NAV_PREV_TAB,
+        category: ShortcutCategory::Navigation,
+        label_key: "menu.prev_tab",
+        default: PlatformShortcut::Unified("secondary-shift-["),
+        context: None,
+        build_action: || Box::new(PrevTab),
+    },
+    ShortcutSpec {
+        id: ACTION_NAV_NEXT_TAB,
+        category: ShortcutCategory::Navigation,
+        label_key: "menu.next_tab",
+        default: PlatformShortcut::Unified("secondary-shift-]"),
+        context: None,
+        build_action: || Box::new(NextTab),
+    },
+    ShortcutSpec {
         id: ACTION_VIEW_TOGGLE_APPEARANCE,
         category: ShortcutCategory::View,
         label_key: "menu.toggle_appearance",
@@ -225,10 +277,18 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         build_action: || Box::new(Minimize),
     },
     ShortcutSpec {
+        id: ACTION_TAB_CLOSE,
+        category: ShortcutCategory::Window,
+        label_key: "menu.close_tab",
+        default: PlatformShortcut::Unified("secondary-w"),
+        context: None,
+        build_action: || Box::new(CloseTab),
+    },
+    ShortcutSpec {
         id: ACTION_WINDOW_CLOSE,
         category: ShortcutCategory::Window,
         label_key: "menu.close_window",
-        default: PlatformShortcut::Unified("secondary-w"),
+        default: PlatformShortcut::Unified("secondary-shift-w"),
         context: None,
         build_action: || Box::new(CloseWindow),
     },
@@ -324,10 +384,11 @@ fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx
 
     if !paused {
         bind_input_keys(cx);
+        bind_terminal_keys(cx);
 
         let os = cx.platform_info().os;
 
-        let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len());
+        let mut bindings = Vec::with_capacity(SHORTCUT_SPECS.len() + 9);
 
         for spec in SHORTCUT_SPECS {
             let Some(keystrokes) = resolve_shortcut_for_os(spec.id, overrides, os) else {
@@ -347,6 +408,26 @@ fn rebuild_keymap(overrides: &BTreeMap<String, Option<String>>, paused: bool, cx
                 None,
                 cx,
             ) {
+                bindings.push(binding);
+            }
+        }
+
+        type ActionFactory = fn() -> Box<dyn Action>;
+
+        let tab_bindings: [(&str, ActionFactory); 9] = [
+            ("secondary-1", || Box::new(SelectTab1)),
+            ("secondary-2", || Box::new(SelectTab2)),
+            ("secondary-3", || Box::new(SelectTab3)),
+            ("secondary-4", || Box::new(SelectTab4)),
+            ("secondary-5", || Box::new(SelectTab5)),
+            ("secondary-6", || Box::new(SelectTab6)),
+            ("secondary-7", || Box::new(SelectTab7)),
+            ("secondary-8", || Box::new(SelectTab8)),
+            ("secondary-9", || Box::new(SelectTab9)),
+        ];
+
+        for (spec, build) in tab_bindings {
+            if let Ok(binding) = KeyBinding::load(spec, build(), None, false, None, cx) {
                 bindings.push(binding);
             }
         }

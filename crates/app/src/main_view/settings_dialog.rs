@@ -119,6 +119,7 @@ pub(crate) struct SettingsDialog {
     applied_provider_request_seq: u64,
     applied_workspace_request_seq: u64,
     applied_sessions_request_seq: u64,
+    applied_terminal_request_seq: u64,
     was_open: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
@@ -166,88 +167,107 @@ impl SettingsDialog {
 
         let store_sub = cx.observe(&store, |_this, _store, cx| cx.notify());
 
-        let overlay_sub = cx.observe(&overlays, |this, overlays, cx| {
-            let (is_open, provider_request, workspace_request, sessions_request) = {
-                let state = overlays.read(cx);
+        let overlay_sub =
+            cx.observe(&overlays, |this, overlays, cx| {
+                let (
+                    is_open,
+                    provider_request,
+                    workspace_request,
+                    sessions_request,
+                    terminal_request,
+                ) = {
+                    let state = overlays.read(cx);
 
-                (
-                    state.is_settings_open(),
-                    state
-                        .settings_provider_request()
-                        .map(|(seq, id)| (seq, id.clone())),
-                    state
-                        .settings_workspace_request()
-                        .map(|(seq, id)| (seq, id.clone())),
-                    state
-                        .settings_sessions_request()
-                        .map(|(seq, id)| (seq, id.cloned())),
-                )
-            };
+                    (
+                        state.is_settings_open(),
+                        state
+                            .settings_provider_request()
+                            .map(|(seq, id)| (seq, id.clone())),
+                        state
+                            .settings_workspace_request()
+                            .map(|(seq, id)| (seq, id.clone())),
+                        state
+                            .settings_sessions_request()
+                            .map(|(seq, id)| (seq, id.cloned())),
+                        state.settings_terminal_request(),
+                    )
+                };
 
-            let mut applied_target = false;
+                let mut applied_target = false;
 
-            if is_open
-                && let Some((seq, provider_id)) = provider_request
-                && seq != this.applied_provider_request_seq
-            {
-                this.applied_provider_request_seq = seq;
+                if is_open
+                    && let Some((seq, provider_id)) = provider_request
+                    && seq != this.applied_provider_request_seq
+                {
+                    this.applied_provider_request_seq = seq;
 
-                this.select_section(SettingsSection::Providers, cx);
+                    this.select_section(SettingsSection::Providers, cx);
 
-                this.providers_panel.update(cx, |panel, cx| {
-                    panel.select_provider_by_id(provider_id, cx);
-                });
+                    this.providers_panel.update(cx, |panel, cx| {
+                        panel.select_provider_by_id(provider_id, cx);
+                    });
 
-                applied_target = true;
-            }
-
-            if is_open
-                && let Some((seq, workspace_id)) = workspace_request
-                && seq != this.applied_workspace_request_seq
-            {
-                this.applied_workspace_request_seq = seq;
-
-                this.select_section(SettingsSection::Workspaces, cx);
-
-                this.workspaces_panel.update(cx, |panel, cx| {
-                    panel.select_workspace_by_id(workspace_id, cx);
-                });
-
-                applied_target = true;
-            }
-
-            if is_open
-                && let Some((seq, workspace_id)) = sessions_request
-                && seq != this.applied_sessions_request_seq
-            {
-                this.applied_sessions_request_seq = seq;
-
-                this.select_section(SettingsSection::Sessions, cx);
-
-                this.sessions_panel.update(cx, |panel, cx| {
-                    panel.activate(workspace_id, cx);
-                });
-
-                applied_target = true;
-            }
-
-            if this.was_open != is_open {
-                let was_open = this.was_open;
-
-                this.was_open = is_open;
-
-                if was_open && !is_open {
-                    this.close_all_transient_popovers(cx);
-
-                    this.providers_panel
-                        .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                    applied_target = true;
                 }
 
-                cx.notify();
-            } else if applied_target {
-                cx.notify();
-            }
-        });
+                if is_open
+                    && let Some((seq, workspace_id)) = workspace_request
+                    && seq != this.applied_workspace_request_seq
+                {
+                    this.applied_workspace_request_seq = seq;
+
+                    this.select_section(SettingsSection::Workspaces, cx);
+
+                    this.workspaces_panel.update(cx, |panel, cx| {
+                        panel.select_workspace_by_id(workspace_id, cx);
+                    });
+
+                    applied_target = true;
+                }
+
+                if is_open
+                    && let Some((seq, workspace_id)) = sessions_request
+                    && seq != this.applied_sessions_request_seq
+                {
+                    this.applied_sessions_request_seq = seq;
+
+                    this.select_section(SettingsSection::Sessions, cx);
+
+                    this.sessions_panel.update(cx, |panel, cx| {
+                        panel.activate(workspace_id, cx);
+                    });
+
+                    applied_target = true;
+                }
+
+                if is_open
+                    && let Some(seq) = terminal_request
+                    && seq != this.applied_terminal_request_seq
+                {
+                    this.applied_terminal_request_seq = seq;
+
+                    this.select_section(SettingsSection::General, cx);
+
+                    applied_target = true;
+                }
+
+                if this.was_open != is_open {
+                    let was_open = this.was_open;
+
+                    this.was_open = is_open;
+
+                    if was_open && !is_open {
+                        this.close_all_transient_popovers(cx);
+
+                        this.providers_panel
+                            .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+                    }
+
+                    cx.notify();
+                } else if applied_target {
+                    cx.notify();
+                }
+            });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
@@ -269,6 +289,7 @@ impl SettingsDialog {
             applied_provider_request_seq: 0,
             applied_workspace_request_seq: 0,
             applied_sessions_request_seq: 0,
+            applied_terminal_request_seq: 0,
             was_open: false,
             cold_start_duration,
             memory_snapshot,

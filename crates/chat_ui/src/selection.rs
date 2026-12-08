@@ -24,6 +24,26 @@ use crate::work_group::format_command_output_display;
 
 const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
 
+/// Returns `true` when a Markdown fenced code block language tag represents a shell command.
+pub fn is_shell_code_language(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "shell"
+            | "shellsession"
+            | "console"
+            | "terminal"
+            | "fish"
+            | "powershell"
+            | "pwsh"
+            | "ps1"
+            | "cmd"
+            | "bat"
+            | "dos"
+    )
+}
+
 /// Unique logical identity for one selectable text block inside a transcript row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextSegmentId {
@@ -290,6 +310,33 @@ impl SelectionRegistry {
         }
 
         None
+    }
+
+    /// Returns `true` when every registered segment intersecting `selection` belongs to a
+    /// shell fenced code block (e.g. `sh`, `bash`, `zsh`, `powershell`, `cmd`).
+    pub fn selection_in_shell_code_block(&self, selection: &TranscriptSelection) -> bool {
+        let mut matched_any = false;
+
+        for seg in &self.segments {
+            if selection
+                .range_for_segment(seg.row_index, seg.id.segment_index, seg.text.len())
+                .is_none()
+            {
+                continue;
+            }
+
+            matched_any = true;
+
+            if !seg
+                .code_language
+                .as_deref()
+                .is_some_and(is_shell_code_language)
+            {
+                return false;
+            }
+        }
+
+        matched_any
     }
 
     /// Expands a click point to word boundaries (double-click) or line/paragraph (triple-click).

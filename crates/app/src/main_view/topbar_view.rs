@@ -15,21 +15,25 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
-use nmt_protocol::id::ChatId;
+use nmt_protocol::id::{ChatId, TerminalId};
 use nmt_ui::{
-    ActiveTheme, ContextMenuItem, Disableable, IconButton, IconName, PopoverMenu, TextInputEvent,
-    TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize, tr,
+    ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
+    Spinner, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize,
+    UiTone, tooltip_text, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
-use crate::app_store::{ActiveSurface, AppStore, TopbarSlice, display_chat_title};
+use crate::app_store::{
+    ActiveSurface, AppStore, TerminalRuntimeState, TopbarSlice, display_chat_title,
+};
 use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
 };
 use crate::shortcuts::{
     ACTION_NAV_BACK, ACTION_NAV_FORWARD, ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR,
-    shortcut_display_label,
+    ACTION_TERMINAL_TOGGLE_DRAWER, shortcut_display_label,
 };
+use crate::terminal_format::terminal_profile_icon;
 use crate::window::MACOS_TITLEBAR_LEFT_INSET;
 #[cfg(target_os = "windows")]
 use crate::window::WINDOWS_CAPTION_BUTTON_WIDTH;
@@ -39,6 +43,7 @@ pub(crate) struct TopbarView {
     overlays: Entity<ShellOverlayState>,
     last_slice: TopbarSlice,
     rename_chat_id: Option<ChatId>,
+    rename_terminal_id: Option<TerminalId>,
     rename_input: Entity<TextInputView>,
     animate_left_zone: bool,
     #[cfg(target_os = "windows")]
@@ -82,6 +87,11 @@ impl TopbarView {
 
                 if this.rename_chat_id.as_ref() != next.chat_id.as_ref() {
                     this.rename_chat_id = None;
+                }
+
+                if this.rename_terminal_id.as_ref() != next.active_terminal.as_ref().map(|t| &t.id)
+                {
+                    this.rename_terminal_id = None;
                 }
 
                 this.last_slice = next;
@@ -168,6 +178,7 @@ impl TopbarView {
             overlays,
             last_slice,
             rename_chat_id: None,
+            rename_terminal_id: None,
             rename_input,
             animate_left_zone: false,
             #[cfg(target_os = "windows")]
@@ -194,7 +205,7 @@ impl TopbarView {
     }
 
     pub(crate) fn is_renaming(&self) -> bool {
-        self.rename_chat_id.is_some()
+        self.rename_chat_id.is_some() || self.rename_terminal_id.is_some()
     }
 
     fn begin_inline_rename(
@@ -204,6 +215,7 @@ impl TopbarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.rename_terminal_id = None;
         self.rename_chat_id = Some(chat_id);
 
         let title = current_title.to_string();
@@ -220,7 +232,62 @@ impl TopbarView {
         cx.notify();
     }
 
+    fn begin_inline_terminal_rename(
+        &mut self,
+        terminal_id: TerminalId,
+        current_title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_chat_id = None;
+        self.rename_terminal_id = Some(terminal_id);
+
+        let title = current_title.to_string();
+
+        self.rename_input.update(cx, |input, cx| {
+            input.set_text(title, window, cx);
+            input.select_all_text(window, cx);
+
+            let handle = input.focus_handle(cx);
+
+            window.focus(&handle, cx);
+        });
+
+        cx.notify();
+    }
+
     fn commit_inline_rename(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal_id) = self.rename_terminal_id.take() {
+            if self
+                .rename_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                window.blur(cx);
+            }
+
+            let trimmed = value.trim();
+            let custom = (!trimmed.is_empty()).then_some(trimmed);
+
+            if let Err(err) = self.store.update(cx, |store, cx| {
+                store.rename_terminal(&terminal_id, custom, cx)
+            }) {
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Error,
+                        "Rename failed",
+                        Some(err.to_string().into()),
+                        cx,
+                    );
+                });
+            }
+
+            cx.notify();
+
+            return;
+        }
+
         let Some(chat_id) = self.rename_chat_id.take() else {
             return;
         };
@@ -257,7 +324,7 @@ impl TopbarView {
     }
 
     fn cancel_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename_chat_id.take().is_some() {
+        if self.rename_chat_id.take().is_some() || self.rename_terminal_id.take().is_some() {
             if self
                 .rename_input
                 .read(cx)
@@ -665,6 +732,132 @@ impl Render for TopbarView {
                 items
             });
 
+        let mut right_controls = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if slice.active_surface == ActiveSurface::Workspace {
+            if let Some(term) = &slice.active_terminal
+                && !term.hibernated
+            {
+                let clear_id = term.id.clone();
+                let restart_id = term.id.clone();
+                let overlays_clear = self.overlays.clone();
+                let overlays_restart = self.overlays.clone();
+                let hover_bg = theme.bg_control;
+                let fg = theme.fg_muted;
+                let fg_hover = theme.fg_primary;
+                let clear_tip = tr!(cx, "terminal.clear");
+                let restart_tip = tr!(cx, "terminal.restart");
+
+                right_controls = right_controls
+                    .child(
+                        div()
+                            .id("topbar-terminal-clear")
+                            .debug_selector(|| "topbar-terminal-clear".to_string())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
+                            .tooltip(tooltip_text(clear_tip))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_ev, _window, cx| {
+                                cx.stop_propagation();
+
+                                overlays_clear.update(cx, |overlays, cx| {
+                                    overlays.request_terminal_clear(clear_id.clone(), cx);
+                                });
+                            })
+                            .child(Icon::new(IconName::Trash).size(px(14.0)).color(fg)),
+                    )
+                    .child(
+                        div()
+                            .id("topbar-terminal-restart")
+                            .debug_selector(|| "topbar-terminal-restart".to_string())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg).text_color(fg_hover))
+                            .tooltip(tooltip_text(restart_tip))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_ev, _window, cx| {
+                                cx.stop_propagation();
+
+                                overlays_restart.update(cx, |overlays, cx| {
+                                    overlays.request_terminal_restart(restart_id.clone(), cx);
+                                });
+                            })
+                            .child(Icon::new(IconName::RotateCcw).size(px(14.0)).color(fg)),
+                    );
+            } else if let Some(chat_id) = slice.chat_id.clone()
+                && !slice.active_chat_hibernated
+            {
+                let store_drawer = self.store.clone();
+                let drawer_open = slice.active_chat_drawer_open;
+                let drawer_shortcut = shortcut_display_label(ACTION_TERMINAL_TOGGLE_DRAWER, cx);
+                let drawer_tip = tr!(cx, "terminal.toggle_drawer");
+                let active_bg = theme.accent_soft;
+                let hover_bg = theme.bg_control;
+
+                let icon_color = if drawer_open {
+                    theme.accent
+                } else {
+                    theme.fg_muted
+                };
+
+                right_controls = right_controls.child(
+                    div()
+                        .id("topbar-toggle-terminal-drawer")
+                        .debug_selector(|| "topbar-toggle-terminal-drawer".to_string())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.0))
+                        .rounded(px(7.0))
+                        .cursor_pointer()
+                        .bg(if drawer_open {
+                            active_bg
+                        } else {
+                            theme.bg_frame.opacity(0.0)
+                        })
+                        .hover(move |s| s.bg(if drawer_open { active_bg } else { hover_bg }))
+                        .tooltip(move |_window, cx| {
+                            let tip = drawer_tip.clone();
+                            let shortcut = drawer_shortcut.clone();
+
+                            cx.new(move |_| match shortcut {
+                                Some(key) => TooltipView::new(tip).shortcut(key),
+                                None => TooltipView::new(tip),
+                            })
+                            .into()
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_ev, _window, cx| {
+                            cx.stop_propagation();
+
+                            let _ = store_drawer
+                                .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
+                        })
+                        .child(
+                            Icon::new(IconName::PanelBottom)
+                                .size(px(15.0))
+                                .color(icon_color),
+                        ),
+                );
+            }
+        }
+
+        right_controls = right_controls.child(more_menu);
+
         let mut root = div()
             .flex()
             .items_center()
@@ -683,15 +876,7 @@ impl Render for TopbarView {
                     .pl(px(8.0))
                     .pr(middle_right_padding)
                     .child(breadcrumb)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(more_menu),
-                    ),
+                    .child(right_controls),
             );
 
         #[cfg(target_os = "windows")]
@@ -762,17 +947,19 @@ impl TopbarView {
         let ws_id = slice.workspace_id.clone();
         let fg_primary = theme.fg_primary;
 
+        let has_active_tab = slice.chat_id.is_some() || slice.active_terminal.is_some();
+
         container = container.child(
             div()
                 .id("breadcrumb-workspace")
                 .flex_shrink_0()
                 .cursor_pointer()
-                .text_color(if slice.chat_id.is_some() {
+                .text_color(if has_active_tab {
                     theme.fg_muted
                 } else {
                     theme.fg_primary
                 })
-                .font_weight(if slice.chat_id.is_some() {
+                .font_weight(if has_active_tab {
                     FontWeight::NORMAL
                 } else {
                     FontWeight::MEDIUM
@@ -788,6 +975,115 @@ impl TopbarView {
                 })
                 .child(ws_name),
         );
+
+        if let Some(term) = &slice.active_terminal {
+            let term_title = slice
+                .active_terminal_display_title
+                .clone()
+                .unwrap_or_else(|| tr!(cx, "terminal.default_title").to_string());
+
+            let icon_name = terminal_profile_icon(slice.active_terminal_profile_icon);
+
+            container =
+                container.child(div().flex_shrink_0().text_color(theme.fg_muted).child("/"));
+
+            if self.rename_terminal_id.as_ref() == Some(&term.id) {
+                let input = self.rename_input.clone();
+
+                return container.child(
+                    div()
+                        .id("breadcrumb-terminal-rename")
+                        .debug_selector(|| "breadcrumb-terminal-rename".to_string())
+                        .occlude()
+                        .min_w_0()
+                        .max_w_full()
+                        .ml(px(-6.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(cx.listener(|this, _event, window, cx| {
+                            this.cancel_inline_rename(window, cx);
+                        }))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.cancel_inline_rename(window, cx);
+                            }
+                        }))
+                        .child(input),
+                );
+            }
+
+            let term_id_rename = term.id.clone();
+            let title_for_rename = term_title.clone();
+            let hover_bg = theme.bg_control;
+
+            let mut title_chip = div()
+                .id("breadcrumb-terminal-title")
+                .debug_selector(|| "breadcrumb-terminal-title".to_string())
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .max_w_full()
+                .h(px(26.0))
+                .ml(px(-6.0))
+                .px(px(6.0))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_bg))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+
+                        if event.click_count >= 2 {
+                            this.begin_inline_terminal_rename(
+                                term_id_rename.clone(),
+                                &title_for_rename,
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .child(Icon::new(icon_name).size(px(13.5)).color(theme.fg_muted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(term_title),
+                );
+
+            if term.hibernated {
+                title_chip = title_chip
+                    .child(Badge::new(tr!(cx, "terminal.hibernated_badge")).tone(UiTone::Neutral));
+            } else if term.state == TerminalRuntimeState::Running {
+                title_chip = title_chip.child(
+                    Badge::new(format!("{}×{}", term.cols, term.rows)).tone(UiTone::Neutral),
+                );
+
+                if term.uses_conpty {
+                    title_chip = title_chip.child(Badge::new("ConPTY").tone(UiTone::Neutral));
+                }
+            } else if term.state == TerminalRuntimeState::Spawning {
+                title_chip = title_chip.child(Spinner::new().size(px(12.0)));
+            } else if let TerminalRuntimeState::Exited(code) = term.state {
+                let label = match code {
+                    Some(c) => tr!(cx, "terminal.exited_badge", code = c),
+                    None => tr!(cx, "terminal.exited_unknown"),
+                };
+
+                title_chip = title_chip.child(Badge::new(label).tone(UiTone::Warn));
+            }
+
+            return container.child(title_chip);
+        }
 
         let Some(chat_id) = slice.chat_id.clone() else {
             return container;

@@ -77,6 +77,7 @@ const AUTO_SCROLL_STEP_PX: f32 = 16.0;
 pub enum ChatViewEvent {
     CopyText(SharedString),
     QuoteSelection(SharedString),
+    SendToTerminal(SharedString),
     AddFileReference(SharedString),
     OpenUrl(SharedString),
     OpenFile(SharedString),
@@ -3906,11 +3907,33 @@ impl Render for ChatView {
                     .selection_anchor_bounds(selection)
             {
                 let detected = detect_target_from_selection(&selected_text);
+
+                let in_shell_block = self
+                    .selection_registry
+                    .borrow()
+                    .selection_in_shell_code_block(selection);
+
                 let copy_text = SharedString::from(selected_text.clone());
-                let quote_text = SharedString::from(selected_text);
+                let quote_text = SharedString::from(selected_text.clone());
+                let terminal_text = SharedString::from(selected_text);
 
                 let entity_copy = cx.entity().clone();
                 let entity_quote = cx.entity().clone();
+
+                let on_send_to_terminal = in_shell_block.then(|| {
+                    let entity_term = cx.entity().clone();
+                    let text = terminal_text;
+
+                    Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let text = text.clone();
+
+                        entity_term.update(cx, |this, cx| {
+                            this.clear_selection(cx);
+
+                            cx.emit(ChatViewEvent::SendToTerminal(text));
+                        });
+                    }) as Rc<dyn Fn(&mut Window, &mut App)>
+                });
 
                 let on_open_file = match &detected {
                     Some(DetectedTarget::LocalFile { file_path, .. }) => {
@@ -3988,6 +4011,7 @@ impl Render for ChatView {
                             cx.emit(ChatViewEvent::QuoteSelection(text));
                         });
                     }),
+                    on_send_to_terminal,
                     on_open_file,
                     on_add_reference,
                     on_open_url,

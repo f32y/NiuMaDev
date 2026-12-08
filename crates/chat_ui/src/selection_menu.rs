@@ -32,6 +32,7 @@ pub struct LinkMenuState {
 pub struct SelectionMenuCallbacks {
     pub on_copy: SelectionMenuAction,
     pub on_quote: SelectionMenuAction,
+    pub on_send_to_terminal: Option<SelectionMenuAction>,
     pub on_open_file: Option<SelectionMenuAction>,
     pub on_add_reference: Option<SelectionMenuAction>,
     pub on_open_url: Option<SelectionMenuAction>,
@@ -85,6 +86,7 @@ pub fn render_selection_menu(
         (below_top, Anchor::TopLeft, px(-4.0))
     };
 
+    let has_send_to_terminal = callbacks.on_send_to_terminal.is_some();
     let has_contextual = detected.is_some();
 
     let mut toolbar = div()
@@ -125,6 +127,17 @@ pub fn render_selection_menu(
             callbacks.on_quote,
             cx,
         ));
+
+    if let Some(on_send_to_terminal) = callbacks.on_send_to_terminal {
+        toolbar = toolbar.child(selection_toolbar_button(
+            "selection-menu-send-to-terminal",
+            IconName::Terminal,
+            theme.accent,
+            tr!(cx, "chat.send_to_terminal"),
+            on_send_to_terminal,
+            cx,
+        ));
+    }
 
     if has_contextual {
         toolbar = toolbar.child(
@@ -181,7 +194,13 @@ pub fn render_selection_menu(
         None => {}
     }
 
-    let est_width = if has_contextual { 280.0 } else { 148.0 };
+    let est_width = if has_contextual && has_send_to_terminal {
+        380.0
+    } else if has_contextual || has_send_to_terminal {
+        280.0
+    } else {
+        148.0
+    };
 
     let left_x = (clamped_x - est_width * 0.5).max(f32::from(viewport_bounds.left()) + 8.0);
 

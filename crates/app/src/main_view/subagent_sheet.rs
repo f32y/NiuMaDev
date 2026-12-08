@@ -54,6 +54,7 @@ pub(crate) enum SubagentSheetEvent {
     StopSubagent(SubagentId),
     CopyText(SharedString),
     QuoteSelection(SharedString),
+    SendToTerminal(SharedString),
     AddFileReference(SharedString),
     OpenUrl(SharedString),
     OpenFile(SharedString),
@@ -546,6 +547,9 @@ impl SubagentSheet {
             ChatViewEvent::CopyText(text) => cx.emit(SubagentSheetEvent::CopyText(text.clone())),
             ChatViewEvent::QuoteSelection(text) => {
                 cx.emit(SubagentSheetEvent::QuoteSelection(text.clone()))
+            }
+            ChatViewEvent::SendToTerminal(command) => {
+                cx.emit(SubagentSheetEvent::SendToTerminal(command.clone()))
             }
             ChatViewEvent::AddFileReference(path) => {
                 cx.emit(SubagentSheetEvent::AddFileReference(path.clone()))

@@ -1,0 +1,774 @@
+use std::fs;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui_tokio::Tokio;
+use nmt_chat_ui::ChatViewEvent;
+use nmt_protocol::id::TerminalId;
+use nmt_protocol::state::ResolvedLocale;
+use nmt_protocol::terminal::TerminalPlacement;
+use nmt_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
+use nmt_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
+use tempfile::TempDir;
+
+use super::MainView;
+use crate::app_store::{TerminalRuntimeState, WorkspaceTabRef};
+use crate::runtime_bridge::RuntimeBridge;
+
+fn init_terminal_test_app(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+
+    cx.update(|cx| {
+        gpui_tokio::init(cx);
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+}
+
+fn attach_mock_terminal(
+    view: &Entity<MainView>,
+    terminal_id: TerminalId,
+    visual_cx: &mut VisualTestContext,
+) -> (Entity<TerminalPane>, MockPtyController, TerminalSession) {
+    let (pty, controller) = MockPty::pair();
+    let (wake_hook, wake_signal, wake_rx) = create_wake_hook();
+
+    let session_cfg = SessionConfig {
+        size: PtySize {
+            cols: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        },
+        command_blocks: true,
+        shell_integration: false,
+        wake: Some(wake_hook),
+        ..SessionConfig::default()
+    };
+
+    let (pane, session) = view.update(visual_cx, |main_view, cx| {
+        let handle = Tokio::handle(cx);
+
+        let _registry = main_view
+            .store()
+            .read(cx)
+            .bridge()
+            .ensure_terminal_registry(cx);
+
+        let (session, events) =
+            TerminalSession::from_pty(&handle, pty, session_cfg).expect("mock terminal session");
+
+        let pane = main_view.workspace_view().update(cx, |workspace_view, cx| {
+            workspace_view
+                .attach_test_terminal_session(
+                    terminal_id,
+                    session.clone(),
+                    events,
+                    Some((wake_signal, wake_rx)),
+                    cx,
+                )
+                .expect("attach mock terminal")
+        });
+
+        (pane, session)
+    });
+
+    visual_cx.run_until_parked();
+
+    (pane, controller, session)
+}
+
+fn wait_for_screen_text(
+    session: &TerminalSession,
+    needle: &str,
+    visual_cx: &mut VisualTestContext,
+) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+
+    while Instant::now() < deadline {
+        visual_cx.run_until_parked();
+
+        if session.latest_frame().plain_text().contains(needle) {
+            return;
+        }
+
+        sleep(Duration::from_millis(10));
+    }
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        session.latest_frame().plain_text().contains(needle),
+        "timed out waiting for terminal text containing {needle:?}; got: {:?}",
+        session.latest_frame().plain_text()
+    );
+}
+
+#[gpui::test]
+async fn terminal_drawer_and_tab_output_isolates_shell_and_chat_renders(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let drawer_id = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id), None, None, cx)
+            })
+            .expect("create chat");
+
+        let drawer = store
+            .update(cx, |store, cx| {
+                store.open_or_create_chat_drawer(&chat.chat_id, cx)
+            })
+            .expect("open chat drawer");
+
+        drawer.id
+    });
+
+    let (_pane, controller, session) = attach_mock_terminal(&view, drawer_id.clone(), visual_cx);
+
+    visual_cx.run_until_parked();
+
+    let (chat_before, composer_before, status_before, sidebar_before, topbar_before) = view
+        .read_with(visual_cx, |main_view, cx| {
+            let ws_view = main_view.workspace_view().read(cx);
+
+            let chat_renders = ws_view
+                .active_chat_view()
+                .expect("active chat view")
+                .read(cx)
+                .render_count();
+
+            (
+                chat_renders,
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+                main_view.sidebar_render_count(cx),
+                main_view.topbar_render_count(cx),
+            )
+        });
+
+    for idx in 0..40 {
+        controller.push_output(format!("drawer output burst line {idx}\r\n").as_bytes());
+    }
+
+    wait_for_screen_text(&session, "drawer output burst line 39", visual_cx);
+
+    visual_cx.run_until_parked();
+
+    let (chat_after, composer_after, status_after, sidebar_after, topbar_after, drawer_renders) =
+        view.read_with(visual_cx, |main_view, cx| {
+            let ws_view = main_view.workspace_view().read(cx);
+
+            let chat_renders = ws_view
+                .active_chat_view()
+                .expect("active chat view")
+                .read(cx)
+                .render_count();
+
+            (
+                chat_renders,
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+                main_view.sidebar_render_count(cx),
+                main_view.topbar_render_count(cx),
+                ws_view.terminal_drawer_pane().read(cx).render_count(),
+            )
+        });
+
+    assert!(drawer_renders >= 1, "TerminalDrawerPane must have mounted");
+    assert_eq!(
+        chat_after - chat_before,
+        0,
+        "ChatView must not re-render on PTY output"
+    );
+    assert_eq!(
+        composer_after - composer_before,
+        0,
+        "ComposerView must not re-render on PTY output"
+    );
+    assert_eq!(
+        status_after - status_before,
+        0,
+        "StatusBar must not re-render on PTY output"
+    );
+    assert_eq!(
+        sidebar_after - sidebar_before,
+        0,
+        "SidebarView must not re-render on PTY output"
+    );
+    assert_eq!(
+        topbar_after - topbar_before,
+        0,
+        "TopbarView must not re-render on PTY output"
+    );
+
+    // Promote to standalone tab and confirm high-frequency output stays isolated.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            store
+                .promote_terminal_drawer_to_tab(&drawer_id, cx)
+                .expect("promote drawer")
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let (sidebar_tab_before, topbar_tab_before) = view.read_with(visual_cx, |main_view, cx| {
+        (
+            main_view.sidebar_render_count(cx),
+            main_view.topbar_render_count(cx),
+        )
+    });
+
+    for idx in 0..40 {
+        controller.push_output(format!("tab output burst line {idx}\r\n").as_bytes());
+    }
+
+    wait_for_screen_text(&session, "tab output burst line 39", visual_cx);
+
+    visual_cx.run_until_parked();
+
+    let (sidebar_tab_after, topbar_tab_after) = view.read_with(visual_cx, |main_view, cx| {
+        (
+            main_view.sidebar_render_count(cx),
+            main_view.topbar_render_count(cx),
+        )
+    });
+
+    assert_eq!(sidebar_tab_after - sidebar_tab_before, 0);
+    assert_eq!(topbar_tab_after - topbar_tab_before, 0);
+}
+
+#[gpui::test]
+async fn promote_drawer_to_tab_preserves_live_pty_and_scrollback_without_restart(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let drawer_id = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id), None, None, cx)
+            })
+            .expect("create chat");
+
+        store
+            .update(cx, |store, cx| {
+                store.open_or_create_chat_drawer(&chat.chat_id, cx)
+            })
+            .expect("open drawer")
+            .id
+    });
+
+    let (pane_before, controller, session) =
+        attach_mock_terminal(&view, drawer_id.clone(), visual_cx);
+
+    controller.push_output(b"PROMOTE_MARKER_12345\r\n");
+
+    wait_for_screen_text(&session, "PROMOTE_MARKER_12345", visual_cx);
+
+    let promoted = view.update(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .update(cx, |store, cx| {
+                store.promote_terminal_drawer_to_tab(&drawer_id, cx)
+            })
+            .expect("promote")
+    });
+
+    assert!(promoted);
+
+    visual_cx.run_until_parked();
+
+    let (pane_after, placement, active_terminal_id) = view.read_with(visual_cx, |main_view, cx| {
+        let store = main_view.store().read(cx);
+        let term = store.terminal_by_id(&drawer_id).expect("promoted terminal");
+
+        (
+            main_view
+                .workspace_view()
+                .read(cx)
+                .hosted_terminal_pane(&drawer_id)
+                .expect("hosted pane after promote"),
+            term.placement.clone(),
+            store.active_terminal_id().cloned(),
+        )
+    });
+
+    assert_eq!(pane_before.entity_id(), pane_after.entity_id());
+    assert!(!controller.is_closed());
+    assert_eq!(placement, TerminalPlacement::WorkspaceTab);
+    assert_eq!(active_terminal_id.as_ref(), Some(&drawer_id));
+    assert!(
+        session
+            .latest_frame()
+            .plain_text()
+            .contains("PROMOTE_MARKER_12345")
+    );
+}
+
+#[gpui::test]
+async fn reset_chat_rebinds_live_terminal_drawer_without_restart(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (old_chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id), None, None, cx)
+            })
+            .expect("create chat");
+
+        let drawer = store
+            .update(cx, |store, cx| {
+                store.open_or_create_chat_drawer(&chat.chat_id, cx)
+            })
+            .expect("open drawer");
+
+        (chat.chat_id, drawer.id)
+    });
+
+    let (pane_before, controller, session) =
+        attach_mock_terminal(&view, drawer_id.clone(), visual_cx);
+
+    controller.push_output(b"KEEP_ALIVE_RESET\r\n");
+
+    wait_for_screen_text(&session, "KEEP_ALIVE_RESET", visual_cx);
+
+    let new_chat = view.update(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .update(cx, |store, cx| store.reset_chat(&old_chat_id, cx))
+            .expect("reset chat")
+    });
+
+    assert_ne!(new_chat.chat_id, old_chat_id);
+
+    visual_cx.run_until_parked();
+
+    let (rebound_drawer, pane_after) = view.read_with(visual_cx, |main_view, cx| {
+        let store = main_view.store().read(cx);
+
+        (
+            store.chat_drawer(&new_chat.chat_id).cloned(),
+            main_view
+                .workspace_view()
+                .read(cx)
+                .hosted_terminal_pane(&drawer_id),
+        )
+    });
+
+    let rebound = rebound_drawer.expect("drawer rebound to reset chat");
+
+    assert_eq!(rebound.id, drawer_id);
+    assert!(rebound.is_drawer_open());
+    assert_eq!(
+        pane_after.expect("pane preserved").entity_id(),
+        pane_before.entity_id()
+    );
+    assert!(!controller.is_closed());
+    assert!(
+        session
+            .latest_frame()
+            .plain_text()
+            .contains("KEEP_ALIVE_RESET")
+    );
+}
+
+#[gpui::test]
+async fn terminal_close_hibernate_guards_and_mixed_tab_navigation(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (ws_id, chat_id, term_id) = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id.clone()), None, None, cx)
+            })
+            .expect("create chat");
+
+        let term = store
+            .update(cx, |store, cx| {
+                store.create_terminal_tab(Some(ws.id.clone()), None, None, cx)
+            })
+            .expect("create terminal tab");
+
+        (ws.id, chat.chat_id, term.id)
+    });
+
+    let (_pane, controller, _session) = attach_mock_terminal(&view, term_id.clone(), visual_cx);
+
+    // Verify mixed tab order, cycling, index selection, and custom title reset on empty string.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            let initial = store.workspace_tabs(&ws_id);
+
+            assert_eq!(
+                initial,
+                vec![
+                    WorkspaceTabRef::Terminal(term_id.clone()),
+                    WorkspaceTabRef::Chat(chat_id.clone()),
+                ]
+            );
+
+            store.reorder_workspace_tab(
+                &ws_id,
+                &WorkspaceTabRef::Chat(chat_id.clone()),
+                &WorkspaceTabRef::Terminal(term_id.clone()),
+                cx,
+            );
+
+            assert_eq!(
+                store.workspace_tabs(&ws_id),
+                vec![
+                    WorkspaceTabRef::Chat(chat_id.clone()),
+                    WorkspaceTabRef::Terminal(term_id.clone()),
+                ]
+            );
+
+            store.select_workspace_tab_index(1, cx);
+
+            assert_eq!(store.active_chat_id(), Some(&chat_id));
+
+            store.cycle_workspace_tab(1, cx);
+
+            assert_eq!(store.active_terminal_id(), Some(&term_id));
+
+            store
+                .rename_terminal(&term_id, Some("Build Server"), cx)
+                .expect("rename");
+
+            assert_eq!(
+                store
+                    .terminal_by_id(&term_id)
+                    .and_then(|t| t.custom_title.as_deref()),
+                Some("Build Server")
+            );
+
+            store
+                .rename_terminal(&term_id, Some("   "), cx)
+                .expect("clear rename");
+
+            assert_eq!(
+                store
+                    .terminal_by_id(&term_id)
+                    .and_then(|t| t.custom_title.as_deref()),
+                None
+            );
+
+            store.set_terminal_busy(&term_id, true, cx);
+
+            assert_eq!(store.busy_tab_count(), 1);
+        });
+    });
+
+    // Closing a busy terminal opens a confirmation dialog instead of closing immediately.
+    view.update_in(visual_cx, |main_view, window, cx| {
+        main_view.request_close_active_tab(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let (confirm_open, still_present) = view.read_with(visual_cx, |main_view, cx| {
+        (
+            main_view.overlays().read(cx).has_blocking_modal(),
+            main_view
+                .store()
+                .read(cx)
+                .terminal_by_id(&term_id)
+                .is_some(),
+        )
+    });
+
+    assert!(confirm_open);
+    assert!(still_present);
+
+    // Hibernating tears down the PTY and marks the tab Hibernated; resuming restores Dormant.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            store.hibernate_terminal(&term_id, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+
+    while !controller.is_closed() && Instant::now() < deadline {
+        visual_cx.run_until_parked();
+
+        sleep(Duration::from_millis(10));
+    }
+
+    assert!(controller.is_closed());
+
+    let (is_hibernated, state, hosted_after_hib) = view.read_with(visual_cx, |main_view, cx| {
+        let term = main_view
+            .store()
+            .read(cx)
+            .terminal_by_id(&term_id)
+            .expect("hibernated terminal remains in list");
+
+        (
+            term.hibernated,
+            term.state,
+            main_view
+                .workspace_view()
+                .read(cx)
+                .hosted_terminal_pane(&term_id)
+                .is_some(),
+        )
+    });
+
+    assert!(is_hibernated);
+    assert_eq!(state, TerminalRuntimeState::Hibernated);
+    assert!(!hosted_after_hib);
+
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            store.resume_terminal(&term_id, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let resumed_state = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .terminal_by_id(&term_id)
+            .map(|t| (t.hibernated, t.state))
+    });
+
+    assert_eq!(resumed_state, Some((false, TerminalRuntimeState::Dormant)));
+}
+
+#[gpui::test]
+async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (chat_id, drawer_id) = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        let chat = store
+            .update(cx, |store, cx| {
+                store.create_chat(Some(ws.id), None, None, cx)
+            })
+            .expect("create chat");
+
+        let drawer = store
+            .update(cx, |store, cx| {
+                store.open_or_create_chat_drawer(&chat.chat_id, cx)
+            })
+            .expect("open drawer");
+
+        (chat.chat_id, drawer.id)
+    });
+
+    let (pane, controller, _session) = attach_mock_terminal(&view, drawer_id.clone(), visual_cx);
+
+    // Chat -> Terminal: SendToTerminal inserts command without executing it.
+    view.update(visual_cx, |main_view, cx| {
+        let chat_view = main_view
+            .workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat view");
+
+        chat_view.update(cx, |_pane, cx| {
+            cx.emit(ChatViewEvent::SendToTerminal("cargo test --locked".into()));
+        });
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+
+    while controller.written_input().is_empty() && Instant::now() < deadline {
+        visual_cx.run_until_parked();
+
+        sleep(Duration::from_millis(10));
+    }
+
+    let written = String::from_utf8_lossy(&controller.written_input()).into_owned();
+
+    assert!(written.contains("cargo test --locked"), "got: {written:?}");
+    assert!(!written.contains('\r') && !written.contains('\n'));
+
+    // Terminal -> Agent: AskAgent appends formatted Markdown to bound chat composer.
+    pane.update(visual_cx, |_pane, cx| {
+        cx.emit(TerminalPaneEvent::AskAgent {
+            command: Some("git status".to_string()),
+            cwd: Some("file:///C:/repo".to_string()),
+            exit_code: Some(1),
+            output: "fatal: ```not a git repo```".to_string(),
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let draft = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .workspace_view()
+            .read(cx)
+            .composer_view()
+            .read(cx)
+            .draft_text_for_test(cx)
+    });
+
+    assert!(draft.contains("Command: `git status`"), "draft: {draft:?}");
+    assert!(draft.contains("Directory: `C:/repo`"), "draft: {draft:?}");
+    assert!(draft.contains("Exit code: `1`"), "draft: {draft:?}");
+    assert!(draft.contains("~~~~\nfatal: ```not a git repo```\n~~~~"));
+
+    // Promote terminal, hibernate the only chat, and verify AskAgent falls back to clipboard.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            store
+                .promote_terminal_drawer_to_tab(&drawer_id, cx)
+                .expect("promote");
+
+            store.hibernate_chat(&chat_id, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.update(visual_cx, |_pane, cx| {
+        cx.emit(TerminalPaneEvent::AskAgent {
+            command: Some("echo hi".to_string()),
+            cwd: None,
+            exit_code: Some(0),
+            output: "hi".to_string(),
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let clip = visual_cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .unwrap_or_default();
+
+    assert!(clip.contains("Command: `echo hi`"), "clipboard: {clip:?}");
+    assert!(clip.contains("```\nhi\n```"), "clipboard: {clip:?}");
+}

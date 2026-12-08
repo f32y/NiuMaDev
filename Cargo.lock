@@ -4199,6 +4199,8 @@ dependencies = [
  "nmt_protocol",
  "nmt_runtime",
  "nmt_storage",
+ "nmt_terminal",
+ "nmt_terminal_ui",
  "nmt_ui",
  "nmt_updater",
  "notify-rust",

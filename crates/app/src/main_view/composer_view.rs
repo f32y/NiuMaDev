@@ -1081,6 +1081,47 @@ impl ComposerView {
         true
     }
 
+    /// Appends raw Markdown context (such as terminal command output from "Ask Agent")
+    /// to the active composer draft without extra quote wrapping.
+    pub fn append_markdown(
+        &mut self,
+        markdown: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let trimmed = markdown.trim();
+
+        if trimmed.is_empty() {
+            return false;
+        }
+
+        let current = self.input.read(cx).text().to_string();
+
+        let next = if current.trim().is_empty() {
+            trimmed.to_string()
+        } else if current.ends_with("\n\n") {
+            format!("{current}{trimmed}")
+        } else if current.ends_with('\n') {
+            format!("{current}\n{trimmed}")
+        } else {
+            format!("{current}\n\n{trimmed}")
+        };
+
+        self.input.update(cx, |input, cx| {
+            input.set_text_and_emit(next, window.as_deref(), cx);
+        });
+
+        if let Some(window) = window {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
+
+        self.report_height_if_changed(cx);
+
+        cx.notify();
+
+        true
+    }
+
     /// Adds a workspace `@` file reference chip, returning `false` if already present.
     pub fn add_file_reference(
         &mut self,

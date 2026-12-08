@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
@@ -21,10 +22,15 @@ use nmt_chat_ui::{
 use nmt_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, FileReference, SubagentStopOutcome, SubagentSummary, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId};
+use nmt_protocol::id::{
+    ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
+};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
+};
+use nmt_protocol::terminal::{
+    DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT, TerminalPreferencesPatch,
 };
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
@@ -38,13 +44,18 @@ use nmt_runtime::provider_ops::{
     is_chat_phase_working,
 };
 use nmt_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
+use nmt_terminal::{LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession};
+use nmt_terminal_ui::{
+    TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
+    WakeReceiver, WakeSignal, create_wake_hook,
+};
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Disableable, Icon, IconName,
-    InsetCanvas, OverlayMotion, PaneSlot, ProviderLogo, Selectable, Spinner, Theme, ToastTone,
-    UiLocale, UiSize, UiTone, tr,
+    InsetCanvas, OverlayMotion, PaneSlot, ProviderLogo, ResizableSplit, Selectable, Spinner,
+    SplitDirection, Theme, ToastTone, UiLocale, UiSize, UiTone, tr,
 };
-use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, mpsc};
 use tracing::warn;
 
 use super::client_commands::ClientSlashCommand;
@@ -52,9 +63,19 @@ use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
 use super::prompt_cards::{PendingTrustApproval, TrustModalHandlers, render_workspace_trust_modal};
 use super::status_bar::StatusBar;
 use super::subagent_sheet::{SubagentSheet, SubagentSheetEvent, SubagentSheetInit};
-use super::{INSET_MARGIN, ShellOverlayState};
-use crate::app_store::{ActiveContentSlice, AppStore, ChatSummary, display_chat_title};
+use super::terminal_panes::{
+    TerminalDrawerAction, TerminalDrawerPane, build_terminal_action_labels, build_terminal_config,
+    build_terminal_theme, resolve_profile_for_terminal,
+};
+use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
+use crate::app_store::{
+    ActiveContentSlice, AppStore, ChatSummary, TerminalRuntimeState, TerminalSummary,
+    display_chat_title,
+};
 use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE};
+use crate::terminal_format::{
+    find_terminal_profile, format_terminal_context_for_agent, terminal_profile_icon,
+};
 
 const STATUS_BAR_SLOT_HEIGHT: f32 = 34.0;
 const BUSY_GIT_BRANCH_POLL_INTERVAL: Duration = Duration::from_secs(6);
@@ -65,6 +86,13 @@ struct CachedChatEntry {
     attached_live: bool,
     _pane_sub: Subscription,
     _patch_task: Option<Task<()>>,
+}
+
+struct HostedTerminal {
+    pane: Entity<TerminalPane>,
+    profile_id: Option<TerminalProfileId>,
+    workspace_id: WorkspaceId,
+    _sub: Subscription,
 }
 
 #[derive(Clone)]
@@ -95,9 +123,16 @@ pub(crate) struct WorkspaceView {
     minimap: Entity<MinimapView>,
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
+    terminal_drawer_pane: Entity<TerminalDrawerPane>,
     minimap_jump_task: Option<Task<()>>,
     composer_height: Pixels,
     cached_views: HashMap<ChatId, CachedChatEntry>,
+    hosted_terminals: HashMap<TerminalId, HostedTerminal>,
+    terminal_spawn_errors: HashMap<TerminalId, String>,
+    pending_terminal_paste: HashMap<TerminalId, String>,
+    last_terminal_cmd_seq: u64,
+    last_terminal_prefs_revision: u64,
+    active_terminal_id: Option<TerminalId>,
     auth_overrides: HashMap<ChatId, AuthRequiredOverride>,
     reconnecting_auth_chats: HashSet<ChatId>,
     pending_trust_checks: HashMap<ChatId, PendingTrustCheck>,
@@ -117,6 +152,8 @@ pub(crate) struct WorkspaceView {
     pending_trust: AnimatedPresence<PendingTrustApproval>,
     trust_selected_file_index: usize,
     render_count: Cell<usize>,
+    #[cfg(test)]
+    allow_local_pty_spawn: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,6 +165,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
+        let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
         let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
         let window_handle = window.window_handle();
         let window_visible = window.is_visible();
@@ -136,6 +174,7 @@ impl WorkspaceView {
         let minimap = cx.new(MinimapView::new);
         let composer = cx.new(|cx| ComposerView::new(store.clone(), window, cx));
         let status_bar = cx.new(|cx| StatusBar::new(store.clone(), window_visible, cx));
+        let terminal_drawer_pane = cx.new(TerminalDrawerPane::new);
         let composer_height = composer.read(cx).desired_height(cx);
 
         let store_sub = cx.observe(&store, |this, store, cx| {
@@ -147,10 +186,21 @@ impl WorkspaceView {
                 let monitoring_enabled_now = !this.last_slice.monitor_external_session_changes
                     && next.monitor_external_session_changes;
 
+                let terminal_prefs_changed =
+                    this.last_terminal_prefs_revision != next.terminal_prefs_revision;
+
                 let frame_rate_only = frame_rate_changed && {
                     let mut normalized = next.clone();
 
                     normalized.frame_rate_limit = this.last_slice.frame_rate_limit;
+
+                    this.last_slice == normalized
+                };
+
+                let terminal_prefs_only = terminal_prefs_changed && {
+                    let mut normalized = next.clone();
+
+                    normalized.terminal_prefs_revision = this.last_slice.terminal_prefs_revision;
 
                     this.last_slice == normalized
                 };
@@ -161,17 +211,27 @@ impl WorkspaceView {
                     this.propagate_frame_rate_limit(cx);
                 }
 
-                if !frame_rate_only {
+                if terminal_prefs_changed {
+                    this.last_terminal_prefs_revision = this.last_slice.terminal_prefs_revision;
+
+                    this.propagate_terminal_preferences(cx);
+                }
+
+                if !frame_rate_only && !terminal_prefs_only {
                     this.sync_active_chat(cx);
+                    this.sync_active_terminals(cx);
 
                     if monitoring_enabled_now {
                         this.check_external_sync_in_background(true, cx);
                     }
 
                     cx.notify();
+                } else {
+                    this.prune_hosted_terminals(cx);
                 }
             } else {
                 this.prune_composer_drafts(cx);
+                this.prune_hosted_terminals(cx);
             }
 
             this.sync_git_branch_polling(cx);
@@ -186,8 +246,40 @@ impl WorkspaceView {
                 this.handle_composer_event(event, window, cx);
             });
 
-        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
-        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let drawer_sub = cx.subscribe(&terminal_drawer_pane, |this, _drawer, action, cx| {
+            this.handle_terminal_drawer_action(action, cx);
+        });
+
+        let overlays_sub = cx.observe(&overlays, |this, overlays, cx| {
+            let cmd = overlays
+                .read(cx)
+                .terminal_command_request()
+                .map(|(seq, command)| (seq, command.clone()));
+
+            if let Some((seq, command)) = cmd
+                && seq != this.last_terminal_cmd_seq
+            {
+                this.last_terminal_cmd_seq = seq;
+
+                match command {
+                    TerminalControlCommand::Clear(term_id) => this.clear_terminal(&term_id, cx),
+                    TerminalControlCommand::Restart(term_id) => this.restart_terminal(&term_id, cx),
+                }
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|this, cx| {
+            this.propagate_terminal_themes(cx);
+
+            cx.notify();
+        });
+
+        let locale_sub = cx.observe_global::<UiLocale>(|this, cx| {
+            this.propagate_terminal_labels(cx);
+            this.sync_drawer_pane(cx);
+
+            cx.notify();
+        });
 
         let mut pane = Self {
             store,
@@ -197,9 +289,16 @@ impl WorkspaceView {
             minimap,
             composer,
             status_bar,
+            terminal_drawer_pane,
             minimap_jump_task: None,
             composer_height,
             cached_views: HashMap::new(),
+            hosted_terminals: HashMap::new(),
+            terminal_spawn_errors: HashMap::new(),
+            pending_terminal_paste: HashMap::new(),
+            last_terminal_cmd_seq: 0,
+            last_terminal_prefs_revision,
+            active_terminal_id: None,
             auth_overrides: HashMap::new(),
             reconnecting_auth_chats: HashSet::new(),
             pending_trust_checks: HashMap::new(),
@@ -219,10 +318,21 @@ impl WorkspaceView {
             pending_trust: AnimatedPresence::closed(),
             trust_selected_file_index: 0,
             render_count: Cell::new(0),
-            _subscriptions: vec![store_sub, minimap_sub, composer_sub, theme_sub, locale_sub],
+            #[cfg(test)]
+            allow_local_pty_spawn: false,
+            _subscriptions: vec![
+                store_sub,
+                minimap_sub,
+                composer_sub,
+                drawer_sub,
+                overlays_sub,
+                theme_sub,
+                locale_sub,
+            ],
         };
 
         pane.sync_active_chat(cx);
+        pane.sync_active_terminals(cx);
         pane.check_external_sync_in_background(true, cx);
 
         pane
@@ -285,6 +395,8 @@ impl WorkspaceView {
                 sheet.set_window_visible(visible, cx);
             });
         }
+
+        self.sync_terminal_visibility(cx);
 
         if visible {
             self.sync_composer_for_active_chat(cx);
@@ -508,6 +620,59 @@ impl WorkspaceView {
         self.composer.update(cx, |composer, cx| {
             composer.load_rewound_draft(draft, window, cx);
         });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn terminal_drawer_pane(&self) -> &Entity<TerminalDrawerPane> {
+        &self.terminal_drawer_pane
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hosted_terminal_pane(&self, id: &TerminalId) -> Option<Entity<TerminalPane>> {
+        self.hosted_terminals
+            .get(id)
+            .map(|entry| entry.pane.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_test_terminal_session(
+        &mut self,
+        terminal_id: TerminalId,
+        session: TerminalSession,
+        events: mpsc::UnboundedReceiver<TerminalEvent>,
+        wake: Option<(WakeSignal, WakeReceiver)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalPane>> {
+        let summary = self.store.read(cx).terminal_by_id(&terminal_id)?.clone();
+
+        let (config, term_theme, labels) = {
+            let store = self.store.read(cx);
+
+            let ws_root = store
+                .workspaces()
+                .iter()
+                .find(|ws| ws.id == summary.workspace_id)
+                .map(|ws| ws.root_path.as_str());
+
+            (
+                build_terminal_config(store, ws_root),
+                build_terminal_theme(store, summary.profile_id.as_ref(), cx.theme()),
+                build_terminal_action_labels(cx),
+            )
+        };
+
+        Some(self.mount_terminal_session(
+            terminal_id,
+            summary.workspace_id,
+            summary.profile_id,
+            session,
+            events,
+            wake,
+            config,
+            term_theme,
+            labels,
+            cx,
+        ))
     }
 
     #[cfg(test)]
@@ -1762,6 +1927,41 @@ impl WorkspaceView {
             }
             ChatViewEvent::FocusComposer => {
                 self.schedule_focus_composer(cx);
+            }
+            ChatViewEvent::SendToTerminal(code) => {
+                let Some(chat_id) = self.active_chat_id.clone() else {
+                    return;
+                };
+
+                let drawer = self.store.update(cx, |store, cx| {
+                    store.open_or_create_chat_drawer(&chat_id, cx)
+                });
+
+                match drawer {
+                    Ok(summary) => {
+                        if let Some(hosted) = self.hosted_terminals.get(&summary.id) {
+                            hosted
+                                .pane
+                                .read(cx)
+                                .paste_command_without_executing(code.as_ref());
+
+                            self.schedule_focus_terminal(summary.id, cx);
+                        } else {
+                            self.pending_terminal_paste
+                                .insert(summary.id, code.to_string());
+                        }
+                    }
+                    Err(err) => {
+                        self.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "terminal.create_failed"),
+                                Some(err.to_string().into()),
+                                cx,
+                            );
+                        });
+                    }
+                }
             }
         }
     }
@@ -3800,20 +4000,1035 @@ impl WorkspaceView {
             )
     }
 
-    fn render_active_chat(&self, chat: &ChatSummary, cx: &mut Context<Self>) -> impl IntoElement {
+    fn prune_hosted_terminals(&mut self, cx: &mut Context<Self>) {
+        let live_ids: HashSet<TerminalId> = self
+            .store
+            .read(cx)
+            .terminals()
+            .iter()
+            .filter(|term| !term.hibernated)
+            .map(|term| term.id.clone())
+            .collect();
+
+        self.hosted_terminals.retain(|id, _| live_ids.contains(id));
+
+        self.terminal_spawn_errors
+            .retain(|id, _| live_ids.contains(id));
+
+        self.pending_terminal_paste
+            .retain(|id, _| live_ids.contains(id));
+    }
+
+    fn visible_terminal_summary(&self) -> Option<TerminalSummary> {
+        if let Some(term) = self.last_slice.active_terminal.as_ref()
+            && !term.hibernated
+        {
+            return Some(term.clone());
+        }
+
+        if self
+            .last_slice
+            .active_chat
+            .as_ref()
+            .is_some_and(|chat| !chat.hibernated)
+            && let Some(drawer) = self.last_slice.active_chat_drawer.as_ref()
+            && drawer.is_drawer_open()
+            && !drawer.hibernated
+        {
+            return Some(drawer.clone());
+        }
+
+        None
+    }
+
+    fn sync_active_terminals(&mut self, cx: &mut Context<Self>) {
+        self.prune_hosted_terminals(cx);
+
+        let visible_term = self.visible_terminal_summary();
+
+        let active_tab_id = self
+            .last_slice
+            .active_terminal
+            .as_ref()
+            .filter(|term| !term.hibernated)
+            .map(|term| term.id.clone());
+
+        if active_tab_id != self.active_terminal_id {
+            self.active_terminal_id = active_tab_id.clone();
+
+            if let Some(term_id) = active_tab_id
+                && self.hosted_terminals.contains_key(&term_id)
+            {
+                self.schedule_focus_terminal(term_id, cx);
+            }
+        }
+
+        if let Some(term) = &visible_term
+            && !self.hosted_terminals.contains_key(&term.id)
+            && term.state == TerminalRuntimeState::Dormant
+            && !self.terminal_spawn_errors.contains_key(&term.id)
+        {
+            self.spawn_terminal(term.clone(), cx);
+        }
+
+        self.sync_terminal_visibility(cx);
+        self.sync_drawer_pane(cx);
+    }
+
+    fn sync_terminal_visibility(&self, cx: &mut Context<Self>) {
+        let visible_id = self.visible_terminal_summary().map(|term| term.id);
+
+        for (id, hosted) in &self.hosted_terminals {
+            let is_vis = self.window_visible && visible_id.as_ref() == Some(id);
+
+            hosted.pane.update(cx, |pane, _cx| {
+                pane.set_visible(is_vis);
+            });
+        }
+    }
+
+    fn sync_drawer_pane(&self, cx: &mut Context<Self>) {
+        let show_drawer = self
+            .last_slice
+            .active_chat
+            .as_ref()
+            .is_some_and(|chat| !chat.hibernated);
+
+        if show_drawer
+            && let Some(drawer) = self.last_slice.active_chat_drawer.as_ref()
+            && drawer.is_drawer_open()
+            && !drawer.hibernated
+        {
+            let fallback = tr!(cx, "terminal.default_title");
+            let profiles = self.store.read(cx).merged_terminal_profiles();
+            let display_title = SharedString::from(drawer.display_title(&profiles, &fallback));
+
+            let profile_icon =
+                find_terminal_profile(&profiles, drawer.profile_id.as_ref().map(|id| id.as_str()))
+                    .map(|profile| profile.icon);
+
+            let hosted_pane = self
+                .hosted_terminals
+                .get(&drawer.id)
+                .map(|entry| entry.pane.clone());
+
+            let spawn_error = self.terminal_spawn_errors.get(&drawer.id).cloned();
+
+            self.terminal_drawer_pane.update(cx, |pane, cx| {
+                pane.sync(
+                    Some(drawer.clone()),
+                    display_title,
+                    profile_icon,
+                    hosted_pane,
+                    spawn_error,
+                    cx,
+                );
+            });
+        } else {
+            self.terminal_drawer_pane.update(cx, |pane, cx| {
+                pane.sync(
+                    None,
+                    SharedString::new_static("Terminal"),
+                    None,
+                    None,
+                    None,
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn schedule_focus_terminal(&self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+        let weak_self = cx.weak_entity();
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let Some(this) = weak_self.upgrade() else {
+                return;
+            };
+
+            let focus_handle = {
+                let view = this.read(cx);
+
+                if view.overlays.read(cx).has_blocking_modal() {
+                    return;
+                }
+
+                let Some(hosted) = view.hosted_terminals.get(&terminal_id) else {
+                    return;
+                };
+
+                hosted.pane.read(cx).focus_handle(cx)
+            };
+
+            let _ = window_handle.update(cx, |_root, window, cx| {
+                window.focus(&focus_handle, cx);
+            });
+        });
+    }
+
+    fn spawn_terminal(&mut self, summary: TerminalSummary, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if !self.allow_local_pty_spawn {
+            return;
+        }
+
+        self.terminal_spawn_errors.remove(&summary.id);
+
+        self.store.update(cx, |store, cx| {
+            store.set_terminal_runtime_state(
+                &summary.id,
+                TerminalRuntimeState::Spawning,
+                None,
+                None,
+                cx,
+            );
+        });
+
+        let (registry, data_dir, profile, config, term_theme, labels, shell_integration) = {
+            let store = self.store.read(cx);
+            let bridge = store.bridge();
+            let registry = bridge.ensure_terminal_registry(cx);
+            let data_dir = bridge.data_dir().map(PathBuf::from);
+            let profile = resolve_profile_for_terminal(store, summary.profile_id.as_ref());
+
+            let ws_root = store
+                .workspaces()
+                .iter()
+                .find(|ws| ws.id == summary.workspace_id)
+                .map(|ws| ws.root_path.as_str());
+
+            let config = build_terminal_config(store, ws_root);
+            let term_theme = build_terminal_theme(store, summary.profile_id.as_ref(), cx.theme());
+            let labels = build_terminal_action_labels(cx);
+            let shell_integration = store.preferences().terminal.shell_integration;
+
+            (
+                registry,
+                data_dir,
+                profile,
+                config,
+                term_theme,
+                labels,
+                shell_integration,
+            )
+        };
+
+        let shell_cmd = profile
+            .as_ref()
+            .map(|p| p.command.clone())
+            .filter(|cmd| !cmd.trim().is_empty())
+            .or_else(|| (!summary.shell.trim().is_empty()).then(|| summary.shell.clone()));
+
+        let args = profile.as_ref().map(|p| p.args.clone()).unwrap_or_default();
+
+        let env: Vec<(String, String)> = profile
+            .as_ref()
+            .map(|p| p.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+
+        let starting_title = profile.as_ref().map(|p| p.name.clone());
+        let (wake_hook, wake_signal, wake_rx) = create_wake_hook();
+        let token = registry.begin_spawn(&summary.id);
+
+        let session_config = SessionConfig {
+            shell: shell_cmd,
+            args,
+            cwd: (!summary.cwd.trim().is_empty()).then(|| summary.cwd.clone()),
+            env,
+            starting_title,
+            size: PtySize::default(),
+            palette: term_theme.palette,
+            cursor_shape: config.cursor_shape,
+            command_blocks: config.command_blocks,
+            shell_integration,
+            data_dir,
+            visible: true,
+            wake: Some(wake_hook),
+            ..SessionConfig::default()
+        };
+
+        let term_id = summary.id.clone();
+        let workspace_id = summary.workspace_id.clone();
+        let profile_id = summary.profile_id.clone();
+        let bg_id = term_id.clone();
+        let bg_registry = Arc::clone(&registry);
+
+        let bg_task = cx
+            .background_executor()
+            .spawn(async move { bg_registry.spawn_local_for(bg_id, token, session_config) });
+
+        cx.spawn(async move |this, cx| {
+            let result = bg_task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                let still_valid = this
+                    .store
+                    .read(cx)
+                    .terminal_by_id(&term_id)
+                    .is_some_and(|term| !term.hibernated);
+
+                match result {
+                    Ok(Some((session, events))) if still_valid => {
+                        this.mount_terminal_session(
+                            term_id,
+                            workspace_id,
+                            profile_id,
+                            session,
+                            events,
+                            Some((wake_signal, wake_rx)),
+                            config,
+                            term_theme,
+                            labels,
+                            cx,
+                        );
+                    }
+                    Ok(Some((session, _))) => {
+                        session.shutdown();
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let msg = err.to_string();
+
+                        this.terminal_spawn_errors
+                            .insert(term_id.clone(), msg.clone());
+
+                        this.store.update(cx, |store, cx| {
+                            store.set_terminal_runtime_state(
+                                &term_id,
+                                TerminalRuntimeState::Exited(None),
+                                None,
+                                None,
+                                cx,
+                            );
+                        });
+
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "terminal.spawn_failed"),
+                                Some(SharedString::from(msg)),
+                                cx,
+                            );
+                        });
+
+                        this.sync_drawer_pane(cx);
+
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_terminal_session(
+        &mut self,
+        terminal_id: TerminalId,
+        workspace_id: WorkspaceId,
+        profile_id: Option<TerminalProfileId>,
+        session: TerminalSession,
+        events: mpsc::UnboundedReceiver<TerminalEvent>,
+        wake: Option<(WakeSignal, WakeReceiver)>,
+        config: TerminalConfig,
+        term_theme: TerminalTheme,
+        labels: TerminalActionLabels,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalPane> {
+        let uses_conpty = session.uses_conpty();
+        let initial_frame = session.latest_frame();
+        let grid = (initial_frame.cols, initial_frame.rows);
+
+        // Register test-injected sessions so hibernation, diagnostics, and window close cover them.
+        if let Some(registry) = self.store.read(cx).bridge().terminal_registry()
+            && registry.get(&terminal_id).is_none()
+        {
+            registry.insert_session(terminal_id.clone(), session.clone());
+        }
+
+        let pane =
+            cx.new(|cx| TerminalPane::new(session, events, wake, config, term_theme, labels, cx));
+
+        let event_term_id = terminal_id.clone();
+
+        let sub = cx.subscribe(&pane, move |this, _pane, event, cx| {
+            this.handle_terminal_pane_event(&event_term_id, event, cx);
+        });
+
+        self.hosted_terminals.insert(
+            terminal_id.clone(),
+            HostedTerminal {
+                pane: pane.clone(),
+                profile_id,
+                workspace_id,
+                _sub: sub,
+            },
+        );
+
+        self.terminal_spawn_errors.remove(&terminal_id);
+
+        self.store.update(cx, |store, cx| {
+            store.set_terminal_runtime_state(
+                &terminal_id,
+                TerminalRuntimeState::Running,
+                Some(uses_conpty),
+                Some(grid),
+                cx,
+            );
+        });
+
+        if let Some(pending_cmd) = self.pending_terminal_paste.remove(&terminal_id) {
+            pane.read(cx).paste_command_without_executing(&pending_cmd);
+        }
+
+        self.sync_terminal_visibility(cx);
+        self.sync_drawer_pane(cx);
+
+        if self
+            .visible_terminal_summary()
+            .is_some_and(|term| term.id == terminal_id)
+        {
+            self.schedule_focus_terminal(terminal_id, cx);
+        }
+
+        cx.notify();
+
+        pane
+    }
+
+    fn clear_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
+        if let Some(hosted) = self.hosted_terminals.get(terminal_id) {
+            hosted.pane.update(cx, |pane, cx| {
+                pane.clear_terminal(cx);
+            });
+        }
+    }
+
+    fn restart_terminal(&mut self, terminal_id: &TerminalId, cx: &mut Context<Self>) {
+        if let Some(registry) = self.store.read(cx).bridge().terminal_registry() {
+            registry.remove_and_shutdown(terminal_id);
+        }
+
+        self.hosted_terminals.remove(terminal_id);
+        self.terminal_spawn_errors.remove(terminal_id);
+
+        self.store.update(cx, |store, cx| {
+            store.set_terminal_runtime_state(
+                terminal_id,
+                TerminalRuntimeState::Dormant,
+                None,
+                None,
+                cx,
+            );
+        });
+
+        if let Some(summary) = self.store.read(cx).terminal_by_id(terminal_id).cloned()
+            && !summary.hibernated
+        {
+            self.spawn_terminal(summary, cx);
+        }
+
+        self.sync_drawer_pane(cx);
+
+        cx.notify();
+    }
+
+    fn propagate_terminal_preferences(&self, cx: &mut Context<Self>) {
+        let updates: Vec<(Entity<TerminalPane>, TerminalConfig, TerminalTheme)> = {
+            let store = self.store.read(cx);
+            let ui_theme = cx.theme();
+
+            self.hosted_terminals
+                .values()
+                .map(|hosted| {
+                    let ws_root = store
+                        .workspaces()
+                        .iter()
+                        .find(|ws| ws.id == hosted.workspace_id)
+                        .map(|ws| ws.root_path.as_str());
+
+                    let config = build_terminal_config(store, ws_root);
+                    let theme = build_terminal_theme(store, hosted.profile_id.as_ref(), ui_theme);
+
+                    (hosted.pane.clone(), config, theme)
+                })
+                .collect()
+        };
+
+        for (pane, config, theme) in updates {
+            pane.update(cx, |pane, cx| {
+                pane.set_config(config, cx);
+                pane.set_theme(theme, cx);
+            });
+        }
+    }
+
+    fn propagate_terminal_themes(&self, cx: &mut Context<Self>) {
+        let updates: Vec<(Entity<TerminalPane>, TerminalTheme)> = {
+            let store = self.store.read(cx);
+            let ui_theme = cx.theme();
+
+            self.hosted_terminals
+                .values()
+                .map(|hosted| {
+                    let theme = build_terminal_theme(store, hosted.profile_id.as_ref(), ui_theme);
+
+                    (hosted.pane.clone(), theme)
+                })
+                .collect()
+        };
+
+        for (pane, theme) in updates {
+            pane.update(cx, |pane, cx| {
+                pane.set_theme(theme, cx);
+            });
+        }
+    }
+
+    fn propagate_terminal_labels(&self, cx: &mut Context<Self>) {
+        let labels = build_terminal_action_labels(cx);
+
+        let panes: Vec<Entity<TerminalPane>> = self
+            .hosted_terminals
+            .values()
+            .map(|hosted| hosted.pane.clone())
+            .collect();
+
+        for pane in panes {
+            let labels_clone = labels.clone();
+
+            pane.update(cx, |pane, cx| {
+                pane.set_labels(labels_clone, cx);
+            });
+        }
+    }
+
+    fn handle_terminal_drawer_action(
+        &mut self,
+        action: &TerminalDrawerAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            TerminalDrawerAction::Promote(term_id) => {
+                let term_id = term_id.clone();
+
+                let result = self.store.update(cx, |store, cx| {
+                    store.promote_terminal_drawer_to_tab(&term_id, cx)
+                });
+
+                if let Err(err) = result {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            tr!(cx, "terminal.promote_failed"),
+                            Some(err.to_string().into()),
+                            cx,
+                        );
+                    });
+                }
+            }
+            TerminalDrawerAction::Clear(term_id) => {
+                self.clear_terminal(term_id, cx);
+            }
+            TerminalDrawerAction::Restart(term_id) => {
+                self.restart_terminal(term_id, cx);
+            }
+            TerminalDrawerAction::Minimize(chat_id) => {
+                let chat_id = chat_id.clone();
+
+                self.store.update(cx, |store, cx| {
+                    store.minimize_chat_drawer(&chat_id, cx);
+                });
+            }
+            TerminalDrawerAction::Close(chat_id) => {
+                let chat_id = chat_id.clone();
+
+                let result = self
+                    .store
+                    .update(cx, |store, cx| store.close_chat_drawer(&chat_id, cx));
+
+                if let Err(err) = result {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Close failed",
+                            Some(err.to_string().into()),
+                            cx,
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_terminal_pane_event(
+        &mut self,
+        terminal_id: &TerminalId,
+        event: &TerminalPaneEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TerminalPaneEvent::TitleChanged(title) => {
+                let title = title.clone();
+
+                self.store.update(cx, |store, cx| {
+                    store.update_terminal_osc_meta(terminal_id, Some(title), None, cx);
+                });
+            }
+            TerminalPaneEvent::CwdChanged(cwd) => {
+                let cwd = cwd.clone();
+
+                self.store.update(cx, |store, cx| {
+                    store.update_terminal_osc_meta(terminal_id, None, Some(cwd), cx);
+                });
+            }
+            TerminalPaneEvent::BusyChanged(busy) => {
+                let went_idle = self.store.update(cx, |store, cx| {
+                    store.set_terminal_busy(terminal_id, *busy, cx)
+                });
+
+                if went_idle
+                    && self
+                        .last_slice
+                        .active_chat_drawer
+                        .as_ref()
+                        .is_some_and(|drawer| &drawer.id == terminal_id)
+                {
+                    self.refresh_active_git_branch(cx);
+                }
+            }
+            TerminalPaneEvent::Exited(code) => {
+                self.store.update(cx, |store, cx| {
+                    store.set_terminal_runtime_state(
+                        terminal_id,
+                        TerminalRuntimeState::Exited(*code),
+                        None,
+                        None,
+                        cx,
+                    );
+                });
+            }
+            TerminalPaneEvent::OpenLink(LinkTarget::Url(url)) => {
+                cx.open_url(url);
+            }
+            TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile { path, .. }) => {
+                cx.open_with_system(path);
+            }
+            TerminalPaneEvent::AskAgent {
+                command,
+                cwd,
+                exit_code,
+                output,
+            } => {
+                let markdown = format_terminal_context_for_agent(
+                    command.as_deref(),
+                    cwd.as_deref(),
+                    *exit_code,
+                    output,
+                );
+
+                let target_chat = self.store.read(cx).find_ask_agent_target_chat(terminal_id);
+
+                if let Some(chat_id) = target_chat {
+                    self.store.update(cx, |store, cx| {
+                        store.select_chat(&chat_id, cx);
+                    });
+
+                    let composer = self.composer.clone();
+                    let focus_handle = composer.read(cx).input_focus_handle(cx);
+                    let window_handle = self.window_handle;
+
+                    composer.update(cx, |composer, cx| {
+                        composer.append_markdown(&markdown, None, cx);
+                    });
+
+                    cx.defer(move |cx| {
+                        let _ = window_handle.update(cx, |_root, window, cx| {
+                            window.notify_text_input_changed(&focus_handle);
+                            window.focus(&focus_handle, cx);
+                        });
+                    });
+
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Success,
+                            tr!(cx, "terminal.ask_agent_inserted_toast"),
+                            None,
+                            cx,
+                        );
+                    });
+                } else {
+                    cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Info,
+                            tr!(cx, "terminal.ask_agent_copied_toast"),
+                            None,
+                            cx,
+                        );
+                    });
+                }
+            }
+            TerminalPaneEvent::ZoomIn => {
+                let next = self
+                    .store
+                    .read(cx)
+                    .preferences()
+                    .terminal
+                    .font_size
+                    .saturating_add(1)
+                    .min(24);
+
+                self.store.update(cx, |store, cx| {
+                    store.patch_terminal_preferences(
+                        TerminalPreferencesPatch {
+                            font_size: Some(next),
+                            ..TerminalPreferencesPatch::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+            TerminalPaneEvent::ZoomOut => {
+                let next = self
+                    .store
+                    .read(cx)
+                    .preferences()
+                    .terminal
+                    .font_size
+                    .saturating_sub(1)
+                    .max(10);
+
+                self.store.update(cx, |store, cx| {
+                    store.patch_terminal_preferences(
+                        TerminalPreferencesPatch {
+                            font_size: Some(next),
+                            ..TerminalPreferencesPatch::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+            TerminalPaneEvent::ZoomReset => {
+                self.store.update(cx, |store, cx| {
+                    store.patch_terminal_preferences(
+                        TerminalPreferencesPatch {
+                            font_size: Some(13),
+                            ..TerminalPreferencesPatch::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+            TerminalPaneEvent::DesktopNotification { title, body } => {
+                let title = title.clone();
+                let detail = (!body.is_empty()).then(|| SharedString::from(body.clone()));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(ToastTone::Info, title, detail, cx);
+                });
+            }
+            TerminalPaneEvent::Bell
+            | TerminalPaneEvent::ProgressReport(_)
+            | TerminalPaneEvent::ClearRequested => {}
+        }
+    }
+
+    fn request_close_hibernated_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+        display_title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let confirm_close = self.store.read(cx).preferences().confirm_before_close_tab;
+
+        if confirm_close {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.confirm_close_terminal(terminal_id, display_title, false, cx);
+            });
+
+            return;
+        }
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.close_terminal_tab(&terminal_id, cx));
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    "Close failed",
+                    Some(err.to_string().into()),
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn render_active_terminal(
+        &self,
+        term: &TerminalSummary,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+
+        if let Some(hosted) = self.hosted_terminals.get(&term.id) {
+            return div()
+                .debug_selector({
+                    let id = term.id.clone();
+
+                    move || format!("active-terminal-stage:{}", id.as_str())
+                })
+                .size_full()
+                .overflow_hidden()
+                .child(PaneSlot::fill(hosted.pane.clone()))
+                .into_any_element();
+        }
+
+        if let Some(err) = self.terminal_spawn_errors.get(&term.id) {
+            let term_id = term.id.clone();
+            let overlays = self.overlays.clone();
+
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .size_full()
+                .p(px(28.0))
+                .child(
+                    Card::new().padding(20.0).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(10.0))
+                            .max_w(px(460.0))
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px(22.0))
+                                    .color(theme.danger),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.fg_primary)
+                                    .child(tr!(cx, "terminal.spawn_failed")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(theme.fg_muted)
+                                    .child(err.clone()),
+                            )
+                            .child(
+                                Button::new("terminal-retry-spawn", tr!(cx, "terminal.restart"))
+                                    .primary()
+                                    .icon(IconName::RotateCcw)
+                                    .on_click(move |_ev, _window, cx| {
+                                        overlays.update(cx, |overlays, cx| {
+                                            overlays.request_terminal_restart(term_id.clone(), cx);
+                                        });
+                                    }),
+                            ),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .size_full()
+            .text_size(px(13.0))
+            .text_color(theme.fg_muted)
+            .child(Spinner::new().size(px(16.0)))
+            .child(tr!(cx, "terminal.spawning"))
+            .into_any_element()
+    }
+
+    fn render_hibernated_terminal(
+        &self,
+        term: &TerminalSummary,
+        workspace: Option<&WorkspaceConfig>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let term_id_resume = term.id.clone();
+        let term_id_close = term.id.clone();
+        let profiles = self.store.read(cx).merged_terminal_profiles();
+        let fallback_title = tr!(cx, "terminal.default_title");
+        let display_title = term.display_title(&profiles, &fallback_title);
+        let title_for_close = display_title.clone();
+
+        let profile_label =
+            find_terminal_profile(&profiles, term.profile_id.as_ref().map(|id| id.as_str())).map(
+                |profile| {
+                    (
+                        profile.name.clone(),
+                        terminal_profile_icon(Some(profile.icon)),
+                    )
+                },
+            );
+
+        let store_resume = self.store.clone();
+        let this_close = cx.entity().clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .p(px(28.0))
+            .child(
+                div()
+                    .debug_selector(|| "hibernated-terminal-card".to_string())
+                    .w_full()
+                    .max_w(px(460.0))
+                    .child(
+                        Card::new().padding(24.0).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(14.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(44.0))
+                                        .rounded_full()
+                                        .bg(theme.bg_control)
+                                        .child(
+                                            Icon::new(
+                                                profile_label
+                                                    .as_ref()
+                                                    .map_or(IconName::Terminal, |(_, icon)| *icon),
+                                            )
+                                            .size(px(20.0))
+                                            .color(theme.fg_secondary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.fg_primary)
+                                                .child(tr!(cx, "terminal.hibernated_title")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .text_color(theme.fg_secondary)
+                                                .child(display_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(theme.fg_muted)
+                                                .child(tr!(cx, "terminal.hibernated_subtitle")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .when_some(profile_label, |row, (name, _)| {
+                                            row.child(Badge::new(name).tone(UiTone::Neutral))
+                                        })
+                                        .when_some(workspace, |row, ws| {
+                                            row.child(
+                                                Badge::new(ws.name.clone()).tone(UiTone::Neutral),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            Button::new(
+                                                "hibernated-terminal-resume-btn",
+                                                tr!(cx, "terminal.resume"),
+                                            )
+                                            .primary()
+                                            .icon(IconName::Play)
+                                            .on_click(
+                                                move |_event, _window, cx| {
+                                                    store_resume.update(cx, |store, cx| {
+                                                        store.resume_terminal(&term_id_resume, cx);
+                                                    });
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            Button::new(
+                                                "hibernated-terminal-close-btn",
+                                                tr!(cx, "terminal.close_tab"),
+                                            )
+                                            .outline()
+                                            .icon(IconName::X)
+                                            .on_click(
+                                                move |_event, _window, cx| {
+                                                    let term_id = term_id_close.clone();
+                                                    let title = title_for_close.clone();
+
+                                                    this_close.update(cx, |this, cx| {
+                                                        this.request_close_hibernated_terminal(
+                                                            term_id, title, cx,
+                                                        );
+                                                    });
+                                                },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                    ),
+            )
+    }
+
+    fn render_active_chat(
+        &self,
+        chat: &ChatSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let chat_view = self
             .cached_views
             .get(&chat.chat_id)
             .map(|entry| entry.pane.clone());
 
-        let mut column = div().flex().flex_col().size_full().overflow_hidden();
+        let mut chat_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden();
 
         if self.last_slice.monitor_external_session_changes
             && let Some(sync) = self.last_slice.active_chat_external_sync.as_ref()
             && sync.chat_id == chat.chat_id
             && sync.status == ExternalChatSyncState::Modified
         {
-            column = column.child(self.render_external_sync_banner(sync, cx));
+            chat_column = chat_column.child(self.render_external_sync_banner(sync, cx));
         }
 
         if let Some(pane) = chat_view.clone() {
@@ -3829,9 +5044,9 @@ impl WorkspaceView {
                     px(MINIMAP_OVERLAY_WIDTH_PX),
                 ));
 
-            column = column.child(stage);
+            chat_column = chat_column.child(stage);
         } else {
-            column = column.child(div().flex_1().min_h_0());
+            chat_column = chat_column.child(div().flex_1().min_h_0());
         }
 
         if let Some(pane) = chat_view {
@@ -3849,7 +5064,7 @@ impl WorkspaceView {
                     .collect();
 
                 if !active_subagents.is_empty() {
-                    column = column.child(self.render_active_subagents_bar(
+                    chat_column = chat_column.child(self.render_active_subagents_bar(
                         &chat.chat_id,
                         &active_subagents,
                         cx,
@@ -3858,7 +5073,7 @@ impl WorkspaceView {
             }
         }
 
-        column
+        chat_column = chat_column
             .child(PaneSlot::height(
                 self.composer.clone(),
                 self.composer_height,
@@ -3866,6 +5081,55 @@ impl WorkspaceView {
             .child(PaneSlot::height(
                 self.status_bar.clone(),
                 px(STATUS_BAR_SLOT_HEIGHT),
+            ));
+
+        let drawer_open = self
+            .last_slice
+            .active_chat_drawer
+            .as_ref()
+            .is_some_and(|drawer| drawer.is_drawer_open() && !drawer.hibernated);
+
+        if !drawer_open {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_hidden()
+                .child(chat_column);
+        }
+
+        let max_height = (f32::from(window.bounds().size.height) * 0.70)
+            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, 900.0);
+
+        let drawer_height = (self.last_slice.terminal_drawer_height as f32)
+            .clamp(MIN_TERMINAL_DRAWER_HEIGHT as f32, max_height);
+
+        let store_resize = self.store.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_hidden()
+            .child(chat_column)
+            .child(
+                ResizableSplit::vertical(
+                    "terminal-drawer-split",
+                    drawer_height,
+                    MIN_TERMINAL_DRAWER_HEIGHT as f32,
+                    max_height,
+                    DEFAULT_TERMINAL_DRAWER_HEIGHT as f32,
+                )
+                .direction(SplitDirection::Reverse)
+                .on_resize(move |next_height, _window, cx| {
+                    store_resize.update(cx, |store, cx| {
+                        store.set_terminal_drawer_height(next_height.round() as u32, cx);
+                    });
+                }),
+            )
+            .child(PaneSlot::height(
+                self.terminal_drawer_pane.clone(),
+                px(drawer_height),
             ))
     }
 
@@ -4109,6 +5373,10 @@ impl WorkspaceView {
             SubagentSheetEvent::QuoteSelection(text) => {
                 self.close_subagent_sheet(true, false, cx);
                 self.handle_chat_view_event(&ChatViewEvent::QuoteSelection(text.clone()), cx);
+            }
+            SubagentSheetEvent::SendToTerminal(command) => {
+                self.close_subagent_sheet(true, false, cx);
+                self.handle_chat_view_event(&ChatViewEvent::SendToTerminal(command.clone()), cx);
             }
             SubagentSheetEvent::AddFileReference(path) => {
                 self.handle_chat_view_event(&ChatViewEvent::AddFileReference(path.clone()), cx);
@@ -4388,15 +5656,24 @@ fn first_pending_subagent_label(slots: &ViewSlots) -> Option<&str> {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
 
-        let body = match &self.last_slice.active_chat {
-            None => self.render_welcome(cx).into_any_element(),
-            Some(chat) if chat.hibernated => self
-                .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
-                .into_any_element(),
-            Some(chat) => self.render_active_chat(chat, cx).into_any_element(),
+        let body = if let Some(term) = &self.last_slice.active_terminal {
+            if term.hibernated {
+                self.render_hibernated_terminal(term, self.last_slice.active_workspace.as_ref(), cx)
+                    .into_any_element()
+            } else {
+                self.render_active_terminal(term, cx).into_any_element()
+            }
+        } else {
+            match &self.last_slice.active_chat {
+                None => self.render_welcome(cx).into_any_element(),
+                Some(chat) if chat.hibernated => self
+                    .render_hibernated(chat, self.last_slice.active_workspace.as_ref(), cx)
+                    .into_any_element(),
+                Some(chat) => self.render_active_chat(chat, window, cx).into_any_element(),
+            }
         };
 
         let canvas_body = div()

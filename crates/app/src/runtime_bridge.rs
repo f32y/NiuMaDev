@@ -20,7 +20,7 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, WorkspaceId,
+    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId,
 };
 use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmt_protocol::provider::{
@@ -31,6 +31,7 @@ use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
     PersistedWindowBounds,
 };
+use nmt_protocol::terminal::TerminalRecord;
 use nmt_protocol::theme::CustomThemeFile;
 use nmt_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
@@ -91,8 +92,10 @@ use nmt_storage::secret_cipher::{
     redact_env_vars_for_client,
 };
 use nmt_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
+use nmt_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::net::TcpStream;
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::time::timeout;
 use tracing::warn;
@@ -148,17 +151,20 @@ pub struct HydratedShellState {
     pub global_env: Vec<ProviderEnvVar>,
     pub provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
     pub chats: Vec<ChatRecord>,
+    pub terminals: Vec<TerminalRecord>,
     pub persisted_app_state: PersistedAppState,
     pub custom_themes: Vec<CustomThemeFile>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub repo_script_trusts: Vec<RepoScriptTrustRecord>,
 }
 
-/// Combined SQLite and blob store diagnostics shown in Settings -> Diagnostics.
+/// Combined SQLite, blob store, and terminal diagnostics shown in Settings -> Diagnostics.
 #[derive(Clone, Debug)]
 pub struct StorageDiagnosticsSnapshot {
     pub db: StorageStats,
     pub blobs: BlobStoreStats,
+    pub active_terminal_ptys: usize,
+    pub terminal_blocks_bytes: usize,
 }
 
 /// Result of probing an MCP server's executable path or HTTP/SSE endpoint reachability.
@@ -184,6 +190,7 @@ struct RuntimeBridgeInner {
     client_factory: Option<Arc<dyn AgentClientFactory>>,
     runtime: Mutex<Option<Arc<AppRuntime>>>,
     runtime_error: Mutex<Option<String>>,
+    terminal_registry: Mutex<Option<Arc<TerminalRuntimeRegistry>>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     pending_warm_chats: Mutex<HashSet<ChatId>>,
     chat_start_locks: Arc<Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>>,
@@ -306,6 +313,7 @@ impl RuntimeBridge {
                 client_factory,
                 runtime: Mutex::new(None),
                 runtime_error: Mutex::new(None),
+                terminal_registry: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 pending_warm_chats: Mutex::new(HashSet::new()),
                 chat_start_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -526,6 +534,7 @@ impl RuntimeBridge {
             parent_chat_id: None,
         })?;
 
+        let terminals = db.list_terminals()?;
         let persisted_app_state = db.get_persisted_app_state()?;
         let mcp_servers = sort_mcp_servers(&db.list_mcp_servers(&self.inner.cipher)?);
         let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
@@ -540,6 +549,7 @@ impl RuntimeBridge {
             global_env,
             provider_model_caches,
             chats,
+            terminals,
             persisted_app_state,
             custom_themes,
             mcp_servers,
@@ -662,8 +672,118 @@ impl RuntimeBridge {
     pub fn storage_diagnostics_snapshot(&self) -> Result<StorageDiagnosticsSnapshot> {
         let db = self.inner.db.lock().get_storage_stats()?;
         let blobs = self.inner.blobs.get_stats();
+        let (active_terminal_ptys, terminal_blocks_bytes) = self.terminal_diagnostics();
 
-        Ok(StorageDiagnosticsSnapshot { db, blobs })
+        Ok(StorageDiagnosticsSnapshot {
+            db,
+            blobs,
+            active_terminal_ptys,
+            terminal_blocks_bytes,
+        })
+    }
+
+    pub fn terminal_registry(&self) -> Option<Arc<TerminalRuntimeRegistry>> {
+        self.inner.terminal_registry.lock().clone()
+    }
+
+    /// Lazily creates the process-wide `TerminalRuntimeRegistry` bound to GPUI's Tokio runtime.
+    pub fn ensure_terminal_registry(&self, cx: &App) -> Arc<TerminalRuntimeRegistry> {
+        self.ensure_terminal_registry_with_handle(Tokio::handle(cx))
+    }
+
+    pub fn ensure_terminal_registry_with_handle(
+        &self,
+        handle: TokioHandle,
+    ) -> Arc<TerminalRuntimeRegistry> {
+        let mut slot = self.inner.terminal_registry.lock();
+
+        if let Some(existing) = slot.as_ref() {
+            return Arc::clone(existing);
+        }
+
+        let registry = Arc::new(TerminalRuntimeRegistry::new(handle));
+
+        *slot = Some(Arc::clone(&registry));
+
+        registry
+    }
+
+    pub fn terminal_diagnostics(&self) -> (usize, usize) {
+        self.inner
+            .terminal_registry
+            .lock()
+            .as_ref()
+            .map_or((0, 0), |reg| (reg.active_count(), reg.total_blocks_bytes()))
+    }
+
+    pub fn shutdown_all_terminals(&self) {
+        if let Some(registry) = self.inner.terminal_registry.lock().as_ref() {
+            registry.shutdown_all();
+        }
+    }
+
+    pub fn upsert_terminal(&self, record: &TerminalRecord) -> Result<()> {
+        self.inner.db.lock().upsert_terminal(record)?;
+
+        Ok(())
+    }
+
+    pub fn update_terminal_meta(
+        &self,
+        id: &TerminalId,
+        title: &str,
+        cwd: &str,
+        shell: &str,
+    ) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .update_terminal_meta(id, title, cwd, shell, now_ms())?)
+    }
+
+    pub fn rename_terminal(&self, id: &TerminalId, custom_title: Option<&str>) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .rename_terminal(id, custom_title, now_ms())?)
+    }
+
+    pub fn set_terminal_hibernated(&self, id: &TerminalId, hibernated: bool) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .set_terminal_hibernated(id, hibernated, now_ms())?)
+    }
+
+    pub fn set_terminal_drawer_open(&self, id: &TerminalId, open: bool) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .set_terminal_drawer_open(id, open, now_ms())?)
+    }
+
+    pub fn promote_drawer_to_tab(&self, id: &TerminalId, promoted_at_ms: u64) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .promote_drawer_to_tab(id, promoted_at_ms)?)
+    }
+
+    pub fn rebind_chat_drawer(&self, from_chat_id: &ChatId, to_chat_id: &ChatId) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .rebind_chat_drawer(from_chat_id, to_chat_id, now_ms())?)
+    }
+
+    pub fn delete_terminal(&self, id: &TerminalId) -> Result<bool> {
+        Ok(self.inner.db.lock().delete_terminal(id)?)
     }
 
     pub fn clear_transcript_cache(&self) -> Result<usize> {

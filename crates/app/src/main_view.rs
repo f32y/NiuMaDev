@@ -22,10 +22,13 @@ mod settings_workspaces;
 mod sidebar_view;
 mod status_bar;
 mod subagent_sheet;
+mod terminal_panes;
 mod topbar_view;
 mod update_card;
 mod workspace_view;
 
+#[cfg(test)]
+mod terminal_tests;
 #[cfg(test)]
 mod tests;
 
@@ -46,9 +49,11 @@ use nmt_chat_ui::{
     MermaidLightboxRequest,
 };
 use nmt_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
-use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
+use nmt_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmt_protocol::provider::ProviderConfig;
 use nmt_runtime::active_chat::RewindRuntimeOutcome;
+#[cfg(not(test))]
+use nmt_terminal::detect_terminal_profiles;
 use nmt_ui::{
     ActiveTheme, AnimatedPresence, Button, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
     OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
@@ -67,12 +72,14 @@ use self::update_card::render_update_notification_card;
 use self::workspace_view::WorkspaceView;
 use crate::app_store::{
     ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    ShellLayoutSlice,
+    ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
 };
 use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
-    AddWorkspace, CloseWindow, ImportSessions, NavigateBack, NavigateForward, NewChat,
-    OpenSettings, QuickSearch, Quit, ToggleAppearance, ToggleSidebar,
+    AddWorkspace, CloseTab, CloseWindow, ImportSessions, NavigateBack, NavigateForward, NewChat,
+    NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, SelectTab1, SelectTab2,
+    SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9,
+    ToggleAppearance, ToggleSidebar, ToggleTerminalDrawer,
 };
 use crate::update::{UpdaterController, UpdaterRuntimeConfig};
 use crate::window::{TITLEBAR_HEIGHT, capture_window_bounds};
@@ -102,6 +109,15 @@ enum ConfirmTarget {
         chat_id: ChatId,
         title: String,
         is_busy: bool,
+    },
+    CloseTerminal {
+        terminal_id: TerminalId,
+        title: String,
+        is_busy: bool,
+    },
+    HibernateTerminal {
+        terminal_id: TerminalId,
+        title: String,
     },
     HibernateWorkspaceChats {
         workspace_id: WorkspaceId,
@@ -141,6 +157,12 @@ enum ConfirmTarget {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalControlCommand {
+    Clear(TerminalId),
+    Restart(TerminalId),
+}
+
 /// Root-level modal, confirmation, and toast coordinator shared by shell panes.
 pub(crate) struct ShellOverlayState {
     add_workspace: AnimatedPresence<()>,
@@ -151,6 +173,8 @@ pub(crate) struct ShellOverlayState {
     settings_provider_request: Option<(u64, ProviderId)>,
     settings_workspace_request: Option<(u64, WorkspaceId)>,
     settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
+    settings_terminal_request: Option<u64>,
+    terminal_command_request: Option<(u64, TerminalControlCommand)>,
     settings_request_seq: u64,
     image_lightbox: AnimatedPresence<LightboxPayload>,
     confirm_delete: AnimatedPresence<ConfirmTarget>,
@@ -172,6 +196,8 @@ impl ShellOverlayState {
             settings_provider_request: None,
             settings_workspace_request: None,
             settings_sessions_request: None,
+            settings_terminal_request: None,
+            terminal_command_request: None,
             settings_request_seq: 0,
             image_lightbox: AnimatedPresence::closed(),
             confirm_delete: AnimatedPresence::closed(),
@@ -241,6 +267,52 @@ impl ShellOverlayState {
         self.settings_sessions_request
             .as_ref()
             .map(|(seq, id)| (*seq, id.as_ref()))
+    }
+
+    pub fn settings_terminal_request(&self) -> Option<u64> {
+        self.settings_terminal_request
+    }
+
+    pub fn terminal_command_request(&self) -> Option<(u64, &TerminalControlCommand)> {
+        self.terminal_command_request
+            .as_ref()
+            .map(|(seq, cmd)| (*seq, cmd))
+    }
+
+    pub fn open_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+
+        self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
+        self.settings_terminal_request = Some(self.settings_request_seq);
+
+        self.settings.open((), cx);
+    }
+
+    pub fn request_terminal_clear(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+        self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
+
+        self.terminal_command_request = Some((
+            self.settings_request_seq,
+            TerminalControlCommand::Clear(terminal_id),
+        ));
+
+        cx.notify();
+    }
+
+    pub fn request_terminal_restart(&mut self, terminal_id: TerminalId, cx: &mut Context<Self>) {
+        self.settings_request_seq = self.settings_request_seq.wrapping_add(1);
+
+        self.terminal_command_request = Some((
+            self.settings_request_seq,
+            TerminalControlCommand::Restart(terminal_id),
+        ));
+
+        cx.notify();
     }
 
     pub fn is_image_lightbox_open(&self) -> bool {
@@ -477,6 +549,43 @@ impl ShellOverlayState {
             },
             cx,
         );
+    }
+
+    pub fn confirm_close_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+        title: String,
+        is_busy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_dont_ask_again = false;
+
+        self.confirm_delete.open(
+            ConfirmTarget::CloseTerminal {
+                terminal_id,
+                title,
+                is_busy,
+            },
+            cx,
+        );
+    }
+
+    pub fn confirm_hibernate_terminal(
+        &mut self,
+        terminal_id: TerminalId,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+
+        self.confirm_dont_ask_again = false;
+
+        self.confirm_delete
+            .open(ConfirmTarget::HibernateTerminal { terminal_id, title }, cx);
     }
 
     pub fn confirm_hibernate_workspace_chats(
@@ -1175,6 +1284,8 @@ impl MainView {
             }
 
             if allow_close_hook.get() {
+                store_for_close.read(cx).bridge().shutdown_all_terminals();
+
                 return true;
             }
 
@@ -1182,12 +1293,14 @@ impl MainView {
                 let state = store_for_close.read(cx);
 
                 (
-                    state.busy_chat_count(),
+                    state.busy_tab_count(),
                     state.preferences().confirm_before_close_window,
                 )
             };
 
             if busy_count == 0 && !confirm_pref {
+                store_for_close.read(cx).bridge().shutdown_all_terminals();
+
                 return true;
             }
 
@@ -1202,6 +1315,23 @@ impl MainView {
         let confirm_focus_handle = cx.focus_handle();
 
         window.focus(&focus_handle, cx);
+
+        #[cfg(not(test))]
+        {
+            let store_profiles = store.clone();
+
+            cx.spawn(async move |_weak, cx| {
+                let detected = cx
+                    .background_executor()
+                    .spawn(async { detect_terminal_profiles().await })
+                    .await;
+
+                store_profiles.update(cx, |store, cx| {
+                    store.set_detected_terminal_profiles(detected, cx);
+                });
+            })
+            .detach();
+        }
 
         Self {
             focus_handle,
@@ -1264,7 +1394,7 @@ impl MainView {
             let state = self.store.read(cx);
 
             (
-                state.busy_chat_count(),
+                state.busy_tab_count(),
                 state.preferences().confirm_before_close_window,
             )
         };
@@ -1278,6 +1408,162 @@ impl MainView {
         }
 
         self.perform_confirmed_window_close(quit_app, window, cx);
+    }
+
+    pub(crate) fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        enum ActiveCloseTarget {
+            Terminal {
+                id: TerminalId,
+                title: String,
+                is_busy: bool,
+                confirm_pref: bool,
+            },
+            Chat {
+                id: ChatId,
+                title: String,
+                is_busy: bool,
+                confirm_pref: bool,
+            },
+            None,
+        }
+
+        let target = {
+            let state = self.store.read(cx);
+            let confirm_pref = state.preferences().confirm_before_close_tab;
+
+            if let Some(term) = state.active_terminal() {
+                let profiles = state.merged_terminal_profiles();
+                let fallback = tr!(cx, "terminal.default_title").to_string();
+
+                ActiveCloseTarget::Terminal {
+                    id: term.id.clone(),
+                    title: term.display_title(&profiles, &fallback),
+                    is_busy: term.is_busy_or_spawning(),
+                    confirm_pref,
+                }
+            } else if let Some(chat) = state.active_chat() {
+                let is_busy = is_chat_busy(chat)
+                    || state
+                        .chat_drawer(&chat.chat_id)
+                        .is_some_and(TerminalSummary::is_busy_or_spawning);
+
+                ActiveCloseTarget::Chat {
+                    id: chat.chat_id.clone(),
+                    title: display_chat_title(&chat.title, cx).to_string(),
+                    is_busy,
+                    confirm_pref,
+                }
+            } else {
+                ActiveCloseTarget::None
+            }
+        };
+
+        match target {
+            ActiveCloseTarget::Terminal {
+                id,
+                title,
+                is_busy,
+                confirm_pref,
+            } => {
+                if is_busy || confirm_pref {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.confirm_close_terminal(id, title, is_busy, cx);
+                    });
+                } else if let Err(err) = self
+                    .store
+                    .update(cx, |store, cx| store.close_terminal_tab(&id, cx))
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Close failed",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ActiveCloseTarget::Chat {
+                id,
+                title,
+                is_busy,
+                confirm_pref,
+            } => {
+                if is_busy || confirm_pref {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.confirm_close_chat(id, title, is_busy, cx);
+                    });
+                } else if let Err(err) = self
+                    .store
+                    .update(cx, |store, cx| store.close_chat_tab(&id, cx))
+                {
+                    self.overlays.update(cx, |overlays, cx| {
+                        overlays.push_toast(
+                            ToastTone::Error,
+                            "Close failed",
+                            Some(SharedString::from(err.to_string())),
+                            cx,
+                        );
+                    });
+                }
+            }
+            ActiveCloseTarget::None => {
+                self.request_window_close(false, window, cx);
+            }
+        }
+    }
+
+    fn create_terminal_or_prompt_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).workspaces().is_empty() {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.open_add_workspace(cx);
+            });
+
+            return;
+        }
+
+        let result = self.store.update(cx, |store, cx| {
+            store.create_terminal_tab(None, None, None, cx)
+        });
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    tr!(cx, "terminal.spawn_failed_toast"),
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
+            });
+        }
+    }
+
+    fn toggle_active_chat_drawer(&mut self, cx: &mut Context<Self>) {
+        let active_chat_id = self
+            .store
+            .read(cx)
+            .active_chat()
+            .filter(|chat| !chat.hibernated)
+            .map(|chat| chat.chat_id.clone());
+
+        let Some(chat_id) = active_chat_id else {
+            return;
+        };
+
+        let result = self
+            .store
+            .update(cx, |store, cx| store.toggle_chat_drawer(&chat_id, cx));
+
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    tr!(cx, "terminal.spawn_failed_toast"),
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
+            });
+        }
     }
 
     fn flush_window_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1297,6 +1583,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.flush_window_bounds(window, cx);
+        self.store.read(cx).bridge().shutdown_all_terminals();
         self.allow_window_close.set(true);
 
         if quit_app {
@@ -1879,6 +2166,115 @@ impl MainView {
                                 overlays.dismiss_confirm(cx);
                             });
                         });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::CloseTerminal {
+                    terminal_id,
+                    title,
+                    is_busy,
+                } => {
+                    let store_close = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+                    let overlays_check = self.overlays.clone();
+
+                    let message = if is_busy {
+                        tr!(cx, "confirm.close_terminal_busy_message", title = title)
+                    } else {
+                        tr!(cx, "confirm.close_terminal_message", title = title)
+                    };
+
+                    let mut confirm = ConfirmDialog::new(
+                        "confirm-close-terminal",
+                        tr!(cx, "confirm.close_terminal_title"),
+                        message,
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.close_tab_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .tone(if is_busy {
+                        ConfirmTone::Danger
+                    } else {
+                        ConfirmTone::Neutral
+                    })
+                    .focus_handle(confirm_focus);
+
+                    if !is_busy {
+                        confirm = confirm.checkbox(
+                            tr!(cx, "confirm.dont_ask_again"),
+                            dont_ask_again,
+                            move |&checked, _window, cx| {
+                                overlays_check.update(cx, |overlays, cx| {
+                                    overlays.set_confirm_dont_ask_again(checked, cx);
+                                });
+                            },
+                        );
+                    }
+
+                    confirm = confirm
+                        .on_confirm(move |_window, cx| {
+                            let skip_future =
+                                !is_busy && overlays_ok.read(cx).confirm_dont_ask_again();
+
+                            let result = store_close.update(cx, |store, cx| {
+                                if skip_future {
+                                    store.set_confirm_before_close_tab(false, cx);
+                                }
+
+                                store.close_terminal_tab(&terminal_id, cx)
+                            });
+
+                            overlays_ok.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+
+                                if let Err(err) = result {
+                                    overlays.push_toast(
+                                        ToastTone::Error,
+                                        "Close failed",
+                                        Some(SharedString::from(err.to_string())),
+                                        cx,
+                                    );
+                                }
+                            });
+                        })
+                        .on_cancel(move |_window, cx| {
+                            overlays_cancel.update(cx, |overlays, cx| {
+                                overlays.dismiss_confirm(cx);
+                            });
+                        });
+
+                    host = host.mount(OverlayLayer::Confirm, confirm);
+                }
+                ConfirmTarget::HibernateTerminal { terminal_id, title } => {
+                    let store_hib = self.store.clone();
+                    let overlays_ok = self.overlays.clone();
+                    let overlays_cancel = self.overlays.clone();
+
+                    let confirm = ConfirmDialog::new(
+                        "confirm-hibernate-terminal",
+                        tr!(cx, "confirm.hibernate_terminal_title"),
+                        tr!(cx, "confirm.hibernate_terminal_message", title = title),
+                    )
+                    .open(is_open)
+                    .confirm_label(tr!(cx, "confirm.hibernate_confirm"))
+                    .cancel_label(tr!(cx, "common.cancel"))
+                    .tone(ConfirmTone::Warning)
+                    .focus_handle(confirm_focus)
+                    .on_confirm(move |_window, cx| {
+                        store_hib.update(cx, |store, cx| {
+                            store.hibernate_terminal(&terminal_id, cx);
+                        });
+
+                        overlays_ok.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    })
+                    .on_cancel(move |_window, cx| {
+                        overlays_cancel.update(cx, |overlays, cx| {
+                            overlays.dismiss_confirm(cx);
+                        });
+                    });
 
                     host = host.mount(OverlayLayer::Confirm, confirm);
                 }
@@ -2563,6 +2959,61 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| {
                 this.create_chat_or_prompt_workspace(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewTerminal, _window, cx| {
+                this.create_terminal_or_prompt_workspace(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminalDrawer, _window, cx| {
+                this.toggle_active_chat_drawer(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.request_close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.cycle_workspace_tab(-1, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.cycle_workspace_tab(1, cx);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab1, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab2, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(2, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab3, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(3, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab4, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(4, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab5, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(5, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab6, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(6, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab7, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(7, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab8, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(8, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SelectTab9, _window, cx| {
+                this.store
+                    .update(cx, |store, cx| store.select_workspace_tab_index(9, cx));
             }))
             .on_action(cx.listener(|this, _: &AddWorkspace, _window, cx| {
                 this.overlays.update(cx, |overlays, cx| {

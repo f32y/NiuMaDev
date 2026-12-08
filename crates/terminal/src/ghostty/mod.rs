@@ -539,20 +539,36 @@ impl GhosttyTerminal {
     /// Pins the viewport to top only when every row at or past `self.rows` is
     /// blank after a resize created trailing blank space.
     fn update_scrollbar_override(&mut self) {
-        self.scrollbar_override = None;
+        let was_overridden = self.scrollbar_override.take().is_some();
+
         self.override_stale = false;
 
         let raw = self.raw_scrollbar();
 
+        if self.has_only_trailing_blanks(raw) {
+            self.scroll_viewport_raw(VtTerminalScrollViewportTag::TOP, 0);
+
+            self.scrollbar_override = Some(ScrollbarInfo {
+                total: raw.len,
+                offset: 0,
+                len: raw.len,
+            });
+        } else if was_overridden {
+            // Restore bottom follow once real content reaches past the first screen.
+            self.scroll_viewport_raw(VtTerminalScrollViewportTag::BOTTOM, 0);
+        }
+    }
+
+    fn has_only_trailing_blanks(&self, raw: ScrollbarInfo) -> bool {
         if raw.total <= raw.len {
-            return;
+            return false;
         }
 
         let visible_rows = u64::from(self.rows);
 
         // If scrollback far exceeds one extra screen, real content has scrolled.
         if raw.total > visible_rows.saturating_add(256) {
-            return;
+            return false;
         }
 
         let total = raw.total as u32;
@@ -561,22 +577,16 @@ impl GhosttyTerminal {
         // Reverse scan stops at the first non-blank row past the visible screen.
         for row in (rows_limit..total).rev() {
             let Ok(grid_ref) = self.grid_ref_at(VtPointTag::SCREEN, 0, row) else {
-                return;
+                return false;
             };
 
             match row_is_blank(grid_ref, self.cols) {
                 Ok(true) => continue,
-                Ok(false) | Err(_) => return,
+                Ok(false) | Err(_) => return false,
             }
         }
 
-        self.scroll_viewport_raw(VtTerminalScrollViewportTag::TOP, 0);
-
-        self.scrollbar_override = Some(ScrollbarInfo {
-            total: raw.len,
-            offset: 0,
-            len: raw.len,
-        });
+        true
     }
 
     pub fn scrollbar(&self) -> ScrollbarInfo {

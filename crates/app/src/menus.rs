@@ -5,9 +5,9 @@ use nmt_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr
 
 use crate::main_view::MainView;
 use crate::shortcuts::{
-    AddWorkspace, CloseWindow, Hide, HideOthers, Minimize, NavigateBack, NavigateForward, NewChat,
-    OpenSettings, QuickSearch, Quit, ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar,
-    Zoom,
+    AddWorkspace, CloseTab, CloseWindow, Hide, HideOthers, Minimize, NavigateBack, NavigateForward,
+    NewChat, NewTerminal, NextTab, OpenSettings, PrevTab, QuickSearch, Quit, ShowAll,
+    ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
 };
 
 /// Registers global application and window chrome action handlers that remain reachable
@@ -107,8 +107,10 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
         ]),
         Menu::new(tr!(cx, "menu.file")).items([
             MenuItem::action(tr!(cx, "menu.new_chat"), NewChat),
+            MenuItem::action(tr!(cx, "menu.new_terminal"), NewTerminal),
             MenuItem::action(tr!(cx, "menu.add_workspace"), AddWorkspace),
             MenuItem::separator(),
+            MenuItem::action(tr!(cx, "menu.close_tab"), CloseTab),
             MenuItem::action(tr!(cx, "menu.close_window"), CloseWindow),
         ]),
         Menu::new(tr!(cx, "menu.edit")).items([
@@ -127,10 +129,13 @@ pub fn build_app_menus(cx: &App) -> Vec<Menu> {
         Menu::new(tr!(cx, "menu.view")).items([
             MenuItem::action(tr!(cx, "menu.quick_search"), QuickSearch),
             MenuItem::action(tr!(cx, "menu.toggle_sidebar"), ToggleSidebar),
+            MenuItem::action(tr!(cx, "menu.toggle_terminal_drawer"), ToggleTerminalDrawer),
             MenuItem::action(tr!(cx, "menu.toggle_appearance"), ToggleAppearance),
             MenuItem::separator(),
             MenuItem::action(tr!(cx, "menu.back"), NavigateBack),
             MenuItem::action(tr!(cx, "menu.forward"), NavigateForward),
+            MenuItem::action(tr!(cx, "menu.prev_tab"), PrevTab),
+            MenuItem::action(tr!(cx, "menu.next_tab"), NextTab),
             MenuItem::separator(),
             MenuItem::action(tr!(cx, "menu.toggle_full_screen"), ToggleFullScreen),
         ]),

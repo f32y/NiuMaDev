@@ -68,7 +68,7 @@ pub use crate::selection::{
     DetectedTarget, RegisteredTextSegment, SelectableTextElement, SelectionPoint,
     SelectionRegistry, SelectionRenderContext, TextSegmentId, TranscriptSelection,
     classify_markdown_href, compute_range_rects, detect_target_from_selection, expand_line_range,
-    expand_word_range, extract_selected_text, format_quote_block,
+    expand_word_range, extract_selected_text, format_quote_block, is_shell_code_language,
 };
 pub use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuAction, SelectionMenuCallbacks,

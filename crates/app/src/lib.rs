@@ -3,7 +3,8 @@
 pub use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, ChatSummary, MAX_CACHED_BACKGROUND_VIEWS,
     NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    detect_os_system_locale, parse_locale_tag,
+    TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, detect_os_system_locale,
+    parse_locale_tag,
 };
 pub use crate::main_view::MainView;
 pub use crate::markdown_export::{
@@ -16,14 +17,17 @@ pub use crate::notifications::{
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
 pub use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, ACTION_APP_QUIT, ACTION_CHAT_NEW, ACTION_NAV_BACK,
-    ACTION_NAV_FORWARD, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_QUICK_SEARCH,
-    ACTION_NAV_TOGGLE_SIDEBAR, ACTION_VIEW_TOGGLE_APPEARANCE, ACTION_WINDOW_CLOSE,
+    ACTION_NAV_FORWARD, ACTION_NAV_NEXT_TAB, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_PREV_TAB,
+    ACTION_NAV_QUICK_SEARCH, ACTION_NAV_TOGGLE_SIDEBAR, ACTION_TAB_CLOSE, ACTION_TERMINAL_NEW,
+    ACTION_TERMINAL_TOGGLE_DRAWER, ACTION_VIEW_TOGGLE_APPEARANCE, ACTION_WINDOW_CLOSE,
     ACTION_WINDOW_MINIMIZE, ACTION_WINDOW_TOGGLE_FULL_SCREEN, ACTION_WORKSPACE_ADD,
-    ActiveShortcuts, AddWorkspace, CloseWindow, Hide, HideOthers, Minimize, NavigateBack,
-    NavigateForward, NewChat, OpenSettings, PlatformShortcut, QuickSearch, Quit, SHORTCUT_SPECS,
-    ShortcutCategory, ShortcutSpec, ShowAll, ToggleAppearance, ToggleFullScreen, ToggleSidebar,
-    Zoom, apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec,
-    resolve_shortcut_for_os, send_shortcut_label, shortcut_display_label,
+    ActiveShortcuts, AddWorkspace, CloseTab, CloseWindow, Hide, HideOthers, Minimize, NavigateBack,
+    NavigateForward, NewChat, NewTerminal, NextTab, OpenSettings, PlatformShortcut, PrevTab,
+    QuickSearch, Quit, SHORTCUT_SPECS, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5,
+    SelectTab6, SelectTab7, SelectTab8, SelectTab9, ShortcutCategory, ShortcutSpec, ShowAll,
+    ToggleAppearance, ToggleFullScreen, ToggleSidebar, ToggleTerminalDrawer, Zoom,
+    apply_keybindings, format_shortcut_for_os, normalize_shortcut_spec, resolve_shortcut_for_os,
+    send_shortcut_label, shortcut_display_label,
 };
 pub use crate::update::{UpdateErrorKind, UpdaterController, UpdaterRuntimeConfig};
 pub use crate::window::{
@@ -43,6 +47,7 @@ mod menus;
 mod notifications;
 mod runtime_bridge;
 mod shortcuts;
+mod terminal_format;
 mod window;
 
 use std::collections::BTreeMap;
