@@ -28,6 +28,7 @@ use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
+use super::settings_terminal::TerminalSettingsPanel;
 use super::settings_workspaces::WorkspacesSettingsPanel;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
@@ -43,6 +44,7 @@ pub(crate) enum SettingsSection {
     Notifications,
     Shortcuts,
     Workspaces,
+    Terminal,
     Providers,
     Sessions,
     Mcp,
@@ -57,6 +59,7 @@ impl SettingsSection {
         Self::Notifications,
         Self::Shortcuts,
         Self::Workspaces,
+        Self::Terminal,
     ];
 
     const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Sessions, Self::Mcp];
@@ -78,6 +81,7 @@ impl SettingsSection {
             Self::Notifications => IconName::Bell,
             Self::Shortcuts => IconName::Keyboard,
             Self::Workspaces => IconName::Folder,
+            Self::Terminal => IconName::Terminal,
             Self::Providers => IconName::Layers,
             Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
@@ -93,6 +97,7 @@ impl SettingsSection {
             Self::Notifications => tr!(cx, "settings.notifications"),
             Self::Shortcuts => tr!(cx, "settings.shortcuts"),
             Self::Workspaces => tr!(cx, "settings.workspaces"),
+            Self::Terminal => tr!(cx, "settings.terminal"),
             Self::Providers => tr!(cx, "settings.providers"),
             Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
@@ -108,6 +113,7 @@ pub(crate) struct SettingsDialog {
     appearance_panel: Entity<AppearanceSettingsPanel>,
     shortcuts_panel: Entity<ShortcutsSettingsPanel>,
     workspaces_panel: Entity<WorkspacesSettingsPanel>,
+    terminal_panel: Entity<TerminalSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
@@ -153,6 +159,9 @@ impl SettingsDialog {
 
         let workspaces_panel =
             cx.new(|cx| WorkspacesSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let terminal_panel =
+            cx.new(|cx| TerminalSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
@@ -246,7 +255,10 @@ impl SettingsDialog {
                 {
                     this.applied_terminal_request_seq = seq;
 
-                    this.select_section(SettingsSection::General, cx);
+                    this.select_section(SettingsSection::Terminal, cx);
+
+                    this.terminal_panel
+                        .update(cx, |panel, cx| panel.on_activated(cx));
 
                     applied_target = true;
                 }
@@ -278,6 +290,7 @@ impl SettingsDialog {
             appearance_panel,
             shortcuts_panel,
             workspaces_panel,
+            terminal_panel,
             providers_panel,
             sessions_panel,
             mcp_panel,
@@ -320,6 +333,10 @@ impl SettingsDialog {
                 self.workspaces_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
+            SettingsSection::Terminal => {
+                self.terminal_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
             SettingsSection::Mcp => {
                 self.mcp_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
@@ -342,6 +359,9 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
 
         self.workspaces_panel
+            .update(cx, |panel, cx| panel.close_transient_popovers(cx));
+
+        self.terminal_panel
             .update(cx, |panel, cx| panel.close_transient_popovers(cx));
 
         self.sessions_panel
@@ -380,6 +400,10 @@ impl SettingsDialog {
             }
             SettingsSection::Workspaces => {
                 self.workspaces_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Terminal => {
+                self.terminal_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::Mcp => {
@@ -974,7 +998,7 @@ impl SettingsDialog {
 
         storage_group = storage_group.row(maintenance_bar);
 
-        let runtime_group = SettingGroup::new()
+        let mut runtime_group = SettingGroup::new()
             .title(tr!(cx, "settings.diagnostics_runtime"))
             .row(
                 SettingRow::new(tr!(cx, "settings.window_bootstrap"))
@@ -985,6 +1009,22 @@ impl SettingsDialog {
                     .control(Badge::new(memory_text).tone(UiTone::Accent)),
             )
             .row(SettingRow::new(tr!(cx, "settings.tokio_runtime")).control(runtime_badge));
+
+        if let Some(snapshot) = &self.storage_snapshot {
+            runtime_group = runtime_group
+                .row(
+                    SettingRow::new(tr!(cx, "settings.diagnostics_terminal_ptys")).control(
+                        Badge::new(format!("{}", snapshot.active_terminal_ptys))
+                            .tone(UiTone::Neutral),
+                    ),
+                )
+                .row(
+                    SettingRow::new(tr!(cx, "settings.diagnostics_terminal_blocks")).control(
+                        Badge::new(format_bytes(snapshot.terminal_blocks_bytes as u64))
+                            .tone(UiTone::Neutral),
+                    ),
+                );
+        }
 
         div()
             .flex()
@@ -1171,6 +1211,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Appearance => self.appearance_panel.clone().into_any_element(),
                 SettingsSection::Notifications => self.render_notifications(cx),
                 SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
+                SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
                 SettingsSection::About => self.about_panel.clone().into_any_element(),
@@ -1356,6 +1397,11 @@ impl Render for SettingsDialog {
                             }
                             SettingsSection::Workspaces => {
                                 this.workspaces_panel.update(cx, |panel, cx| {
+                                    panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
+                                })
+                            }
+                            SettingsSection::Terminal => {
+                                this.terminal_panel.update(cx, |panel, cx| {
                                     panel.has_active_submodal() && panel.dismiss_active_submodal(cx)
                                 })
                             }

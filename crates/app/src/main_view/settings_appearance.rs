@@ -29,6 +29,7 @@ use nmt_ui::{
 };
 
 use super::ShellOverlayState;
+use super::settings_terminal_appearance::TerminalAppearanceSection;
 use crate::app_store::AppStore;
 
 const APPEARANCE_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
@@ -154,6 +155,7 @@ pub(crate) struct AppearanceSettingsPanel {
     status_bar_active_drag: Option<DraggedStatusBarItem>,
     status_bar_drop_target: Option<StatusBarDropTarget>,
     status_bar_chip_hit_pos: Option<Point<Pixels>>,
+    terminal_appearance: Entity<TerminalAppearanceSection>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -437,6 +439,9 @@ impl AppearanceSettingsPanel {
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
 
+        let terminal_appearance =
+            cx.new(|cx| TerminalAppearanceSection::new(store.clone(), overlays.clone(), cx));
+
         Self {
             store,
             overlays,
@@ -461,6 +466,7 @@ impl AppearanceSettingsPanel {
             status_bar_active_drag: None,
             status_bar_drop_target: None,
             status_bar_chip_hit_pos: None,
+            terminal_appearance,
             _subscriptions: vec![
                 store_sub,
                 accent_sub,
@@ -510,6 +516,9 @@ impl AppearanceSettingsPanel {
         self.font_select
             .update(cx, |picker, cx| picker.close_immediately(cx));
 
+        self.terminal_appearance
+            .update(cx, |section, cx| section.close_transient_popovers(cx));
+
         let had_preview = self.ui_font_preview_override.take().is_some()
             || self.mono_font_preview_override.take().is_some()
             || self.font_preview_override.take().is_some();
@@ -517,6 +526,7 @@ impl AppearanceSettingsPanel {
         if self.open_select.is_some()
             || self.custom_accent_open
             || self.theme_json_open
+            || self.terminal_appearance.read(cx).has_active_submodal(cx)
             || had_preview
         {
             self.open_select = None;
@@ -535,6 +545,7 @@ impl AppearanceSettingsPanel {
             || self.font_select.read(cx).is_open()
             || self.custom_accent_open
             || self.theme_json_open
+            || self.terminal_appearance.read(cx).has_active_submodal(cx)
     }
 
     pub fn dismiss_active_submodal(&mut self, cx: &mut Context<Self>) -> bool {
@@ -593,7 +604,8 @@ impl AppearanceSettingsPanel {
             return true;
         }
 
-        false
+        self.terminal_appearance
+            .update(cx, |section, cx| section.dismiss_active_submodal(cx))
     }
 
     fn set_open_select(&mut self, target: Option<OpenAppearanceSelect>, cx: &mut Context<Self>) {
@@ -2371,6 +2383,7 @@ impl Render for AppearanceSettingsPanel {
             .child(self.render_theme_section(cx))
             .child(self.render_custom_themes_section(cx))
             .child(self.render_typography_section(cx))
+            .child(self.terminal_appearance.clone())
             .child(self.render_status_bar_section(cx))
     }
 }

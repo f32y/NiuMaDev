@@ -10,9 +10,11 @@ use nmt_protocol::state::ResolvedLocale;
 use nmt_protocol::terminal::TerminalPlacement;
 use nmt_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmt_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
+use serde_json::{Value, from_str};
 use tempfile::TempDir;
 
 use super::MainView;
+use super::settings_dialog::SettingsSection;
 use crate::app_store::{TerminalRuntimeState, WorkspaceTabRef};
 use crate::runtime_bridge::RuntimeBridge;
 
@@ -771,4 +773,105 @@ async fn bidirectional_send_to_terminal_and_ask_agent_integration(cx: &mut TestA
 
     assert!(clip.contains("Command: `echo hi`"), "clipboard: {clip:?}");
     assert!(clip.contains("```\nhi\n```"), "clipboard: {clip:?}");
+}
+
+#[gpui::test]
+async fn terminal_settings_appearance_and_diagnostics_mount_and_persist(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let term_id = view.update(visual_cx, |main_view, cx| {
+        let store = main_view.store().clone();
+
+        let ws = store
+            .update(cx, |store, cx| {
+                store.add_workspace(
+                    workspace_dir.to_string_lossy().into_owned(),
+                    Some("Repo".to_string()),
+                    cx,
+                )
+            })
+            .expect("add workspace");
+
+        store
+            .update(cx, |store, cx| {
+                store.create_terminal_tab(Some(ws.id), None, None, cx)
+            })
+            .expect("create terminal")
+            .id
+    });
+
+    let (_pane, _controller, _session) = attach_mock_terminal(&view, term_id, visual_cx);
+
+    // Deep-link to Terminal settings and verify Terminal, Appearance, and Diagnostics sections render.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.overlays().update(cx, |overlays, cx| {
+            overlays.open_terminal_settings(cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update(visual_cx, |main_view, cx| {
+        main_view.settings_dialog().update(cx, |dialog, cx| {
+            dialog.set_section_for_test(SettingsSection::Appearance, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    view.update(visual_cx, |main_view, cx| {
+        main_view.settings_dialog().update(cx, |dialog, cx| {
+            dialog.set_section_for_test(SettingsSection::Diagnostics, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let (active_ptys, _blocks_bytes) = view.read_with(visual_cx, |main_view, cx| {
+        main_view.store().read(cx).bridge().terminal_diagnostics()
+    });
+
+    assert_eq!(active_ptys, 1);
+}
+
+#[test]
+fn terminal_locales_have_matching_keys_between_en_and_zh_cn() {
+    let en: Value = from_str(include_str!("../../../ui/locales/en.json")).expect("valid en.json");
+
+    let zh: Value =
+        from_str(include_str!("../../../ui/locales/zh-CN.json")).expect("valid zh-CN.json");
+
+    for section in ["terminal", "terminal_settings", "terminal_appearance"] {
+        let en_keys: Vec<&str> = en[section]
+            .as_object()
+            .expect("en section object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+
+        let zh_keys: Vec<&str> = zh[section]
+            .as_object()
+            .expect("zh section object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+
+        assert_eq!(
+            en_keys, zh_keys,
+            "locale key mismatch in section {section:?}"
+        );
+    }
 }

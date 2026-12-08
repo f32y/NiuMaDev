@@ -147,12 +147,12 @@ pub fn resolve_terminal_display_title(
 pub fn terminal_profile_icon(icon: Option<TerminalProfileIcon>) -> IconName {
     match icon.unwrap_or(TerminalProfileIcon::Terminal) {
         TerminalProfileIcon::Terminal => IconName::Terminal,
-        TerminalProfileIcon::Powershell => IconName::ChevronRight,
+        TerminalProfileIcon::Powershell => IconName::SquareTerminal,
         TerminalProfileIcon::Cmd => IconName::Monitor,
-        TerminalProfileIcon::Bash => IconName::FileCode,
-        TerminalProfileIcon::Zsh => IconName::Sparkles,
-        TerminalProfileIcon::Fish => IconName::Layers,
-        TerminalProfileIcon::Wsl => IconName::Cpu,
+        TerminalProfileIcon::Bash => IconName::Code2,
+        TerminalProfileIcon::Zsh => IconName::Command,
+        TerminalProfileIcon::Fish => IconName::Sparkles,
+        TerminalProfileIcon::Wsl => IconName::Box,
         TerminalProfileIcon::Ssh => IconName::Globe,
         TerminalProfileIcon::Custom => IconName::Wrench,
     }

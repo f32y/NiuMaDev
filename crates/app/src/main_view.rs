@@ -18,6 +18,8 @@ mod settings_mcp;
 mod settings_providers;
 mod settings_sessions;
 mod settings_shortcuts;
+mod settings_terminal;
+mod settings_terminal_appearance;
 mod settings_workspaces;
 mod sidebar_view;
 mod status_bar;

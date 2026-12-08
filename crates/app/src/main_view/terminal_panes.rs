@@ -306,7 +306,7 @@ impl Render for TerminalDrawerPane {
         right = right
             .child(Self::header_icon_button(
                 "terminal-drawer-promote",
-                IconName::ExternalLink,
+                IconName::ArrowUpLeft,
                 tr!(cx, "terminal.promote_to_tab"),
                 TerminalDrawerAction::Promote(term_id.clone()),
                 cx,
