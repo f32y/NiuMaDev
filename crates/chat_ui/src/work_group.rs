@@ -48,8 +48,9 @@ pub struct WorkGroupRenderContext<'a> {
     pub on_open_image: Option<ImageOpenHandler>,
 }
 
-/// Renders a frameless 3-state WorkGroup (Streaming shimmer + 1 live line, Settled collapsed
-/// single line with unmounted children, or Expanded 2-level indented borderless tree).
+/// Renders a frameless 3-state WorkGroup (Streaming shimmer single line with unmounted children,
+/// Settled collapsed single line with unmounted children, or Expanded 2-level indented borderless
+/// tree).
 pub fn render_work_group(
     row: &WorkGroupRow,
     ctx: &WorkGroupRenderContext<'_>,
@@ -161,7 +162,15 @@ pub fn render_work_group(
         });
     }
 
-    let mut root = div().flex().flex_col().w_full().my(px(6.0)).child(header);
+    let root_selector = row.key.clone();
+
+    let mut root = div()
+        .debug_selector(move || format!("work-group-root:{root_selector}"))
+        .flex()
+        .flex_col()
+        .w_full()
+        .my(px(6.0))
+        .child(header);
 
     if is_mounted {
         let mut tree = div()
@@ -196,37 +205,6 @@ pub fn render_work_group(
                         tree,
                     )
                     .initial_open(initial_open),
-                ),
-        );
-    } else if row.streaming
-        && let Some(preview) = &row.active_preview
-    {
-        root = root.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .h(px(22.0))
-                .mt(px(4.0))
-                .pl(px(12.0))
-                .min_w_0()
-                .child(Spinner::new().size(px(12.0)).color(theme.fg_muted))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_muted)
-                        .child(preview.verb.clone()),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(12.5))
-                        .text_color(theme.fg_secondary)
-                        .child(preview.label.clone()),
                 ),
         );
     }

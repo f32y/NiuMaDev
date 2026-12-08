@@ -55,12 +55,6 @@ pub struct AssistantRow {
 }
 
 #[derive(Clone, Debug)]
-pub struct WorkPreviewLine {
-    pub verb: SharedString,
-    pub label: SharedString,
-}
-
-#[derive(Clone, Debug)]
 pub enum WorkStep {
     Thought {
         id: SharedString,
@@ -116,7 +110,6 @@ pub struct WorkGroupRow {
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub focus_label: SharedString,
-    pub active_preview: Option<WorkPreviewLine>,
     pub semantic_groups: Vec<SemanticWorkGroup>,
     pub plan_completed: usize,
     pub plan_total: usize,
@@ -1307,8 +1300,7 @@ fn build_or_reuse_work_group(
         Some(next_item_ts.unwrap_or(last_item_ts).max(started_at_ms))
     };
 
-    let (focus_label, active_preview) =
-        derive_focus_and_preview(slice, streaming, active_plan_step);
+    let focus_label = derive_focus_label(slice, streaming, active_plan_step);
 
     let semantic_groups = build_semantic_groups(&key, slice);
 
@@ -1321,7 +1313,6 @@ fn build_or_reuse_work_group(
         started_at_ms,
         ended_at_ms,
         focus_label,
-        active_preview,
         semantic_groups,
         plan_completed,
         plan_total,
@@ -1421,15 +1412,14 @@ fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
     tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
 }
 
-fn derive_focus_and_preview(
+fn derive_focus_label(
     slice: &[TranscriptItem],
     streaming: bool,
     active_plan_step: Option<&str>,
-) -> (SharedString, Option<WorkPreviewLine>) {
+) -> SharedString {
     let mut latest_focus_label: Option<String> = None;
     let mut latest_active_tool: Option<&ToolCallItem> = None;
     let mut latest_thought: Option<&ThoughtItem> = None;
-    let mut latest_tool: Option<&ToolCallItem> = None;
 
     for item in slice.iter().rev() {
         match item {
@@ -1450,10 +1440,6 @@ fn derive_focus_and_preview(
                     continue;
                 }
 
-                if latest_tool.is_none() {
-                    latest_tool = Some(tool);
-                }
-
                 if latest_active_tool.is_none()
                     && matches!(
                         tool.status,
@@ -1471,55 +1457,38 @@ fn derive_focus_and_preview(
     }
 
     if !streaming {
-        return (SharedString::default(), None);
+        return SharedString::default();
     }
 
-    let active_preview_for = |tool: &ToolCallItem| WorkPreviewLine {
-        verb: SharedString::from(tool_verb_label(tool.tool_kind)),
-        label: SharedString::from(compact_tool_label(tool)),
-    };
-
     if let Some(explicit_focus) = latest_focus_label {
-        let preview = latest_active_tool.map(active_preview_for);
-
-        return (SharedString::from(explicit_focus), preview);
+        return SharedString::from(explicit_focus);
     }
 
     let thought_headline =
         latest_thought.and_then(|thought| extract_thought_headline(&thought.text));
 
     if let Some(tool) = latest_active_tool {
-        let preview_verb = tool_verb_label(tool.tool_kind);
-        let preview_label = compact_tool_label(tool);
-        let tool_focus = format!("{preview_verb} {preview_label}");
-
         let focus = thought_headline
             .or_else(|| active_plan_step.map(str::to_string))
-            .unwrap_or_else(|| tool_focus.clone());
+            .unwrap_or_else(|| {
+                let verb = tool_verb_label(tool.tool_kind);
+                let label = compact_tool_label(tool);
 
-        let preview = if focus != tool_focus {
-            Some(WorkPreviewLine {
-                verb: SharedString::from(preview_verb),
-                label: SharedString::from(preview_label),
-            })
-        } else {
-            None
-        };
+                format!("{verb} {label}")
+            });
 
-        return (SharedString::from(focus), preview);
+        return SharedString::from(focus);
     }
 
     if let Some(step) = active_plan_step {
-        return (SharedString::from(step.to_string()), None);
+        return SharedString::from(step.to_string());
     }
 
     if let Some(headline) = thought_headline {
-        let preview = latest_tool.map(active_preview_for);
-
-        return (SharedString::from(headline), preview);
+        return SharedString::from(headline);
     }
 
-    (SharedString::default(), None)
+    SharedString::default()
 }
 
 fn extract_thought_headline(text: &str) -> Option<String> {

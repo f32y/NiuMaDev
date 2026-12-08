@@ -3928,3 +3928,139 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
             .is_some()
     );
 }
+
+#[gpui::test]
+async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-streaming-work-group-collapsed");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiumaTerm",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                items: vec![
+                    user_item(
+                        "u1",
+                        1,
+                        "Inspect settings provider buttons",
+                        1_750_000_000_000,
+                    ),
+                    thought_item(
+                        "th1",
+                        1,
+                        "Checking StatefulInteractiveElement imports",
+                        true,
+                        1_750_000_001_000,
+                    ),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Execute,
+                        ToolCallStatus::InProgress,
+                        "rg -n compact_row_icon_button crates/app/src",
+                        None,
+                        1_750_000_002_000,
+                    ),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Prompting,
+                    title: "Streaming WorkGroup".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let work_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) => {
+                    assert!(wg.streaming, "work group must be streaming");
+                    assert_eq!(
+                        wg.focus_label.as_ref(),
+                        "Checking StatefulInteractiveElement imports"
+                    );
+
+                    Some(wg.key.clone())
+                }
+                _ => None,
+            })
+            .expect("streaming work group row")
+    });
+
+    let root_selector: &'static str =
+        Box::leak(format!("work-group-root:{work_key}").into_boxed_str());
+
+    let header_selector: &'static str =
+        Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
+
+    let reveal_selector: &'static str =
+        Box::leak(format!("work-group-reveal:{work_key}").into_boxed_str());
+
+    let root_bounds = visual_cx
+        .debug_bounds(root_selector)
+        .expect("collapsed streaming work group root bounds");
+
+    let header_bounds = visual_cx
+        .debug_bounds(header_selector)
+        .expect("collapsed streaming work group header bounds");
+
+    assert!(
+        visual_cx.debug_bounds(reveal_selector).is_none(),
+        "collapsed streaming work group must not mount detail subtree"
+    );
+    assert!(
+        (f32::from(root_bounds.size.height) - f32::from(header_bounds.size.height)).abs() < 0.5,
+        "collapsed streaming work group must render only the header without a live preview sub-item (root={}, header={})",
+        f32::from(root_bounds.size.height),
+        f32::from(header_bounds.size.height),
+    );
+
+    // Expanding the streaming work group reveals its detail tree.
+    pane.update(visual_cx, |pane, cx| {
+        pane.toggle_work_group(work_key.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let reveal_bounds = visual_cx
+        .debug_bounds(reveal_selector)
+        .expect("expanded streaming work group reveal bounds");
+
+    assert!(
+        f32::from(reveal_bounds.size.height) > 10.0,
+        "expanding streaming work group must reveal tool call details"
+    );
+}
