@@ -1,101 +1,241 @@
 use std::collections::BTreeMap;
 
-use nmt_protocol::id::ChatId;
+use nmt_protocol::chat::StoredComposerDraft;
+use nmt_protocol::id::{ChatId, is_valid_sha256_hex};
 use nmt_protocol::state::{
     AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, PatchedAppState,
     PersistedAppState, create_default_desktop_ui_state, create_default_preferences,
-    normalize_status_bar_items,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use tracing::warn;
 
 use super::{SqliteDatabase, u64_to_i64};
 use crate::error::StorageError;
 
-const PREFERENCES_STATE_KEY: &str = "preferences";
-const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
+pub const PREFERENCES_STATE_KEY: &str = "preferences";
+pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
+
+const DRAFT_MEDIA_SOURCE_KIND: &str = "draft";
+const DRAFT_MEDIA_SOURCE_KEY: &str = "draft";
 
 impl SqliteDatabase {
-    pub fn get_all_drafts(&self) -> Result<BTreeMap<ChatId, String>, StorageError> {
+    pub fn get_draft(&self, chat_id: &ChatId) -> Result<Option<StoredComposerDraft>, StorageError> {
         let mut statement = self
             .conn
-            .prepare_cached("SELECT session_id, text FROM session_drafts")?;
+            .prepare_cached("SELECT draft_json FROM chat_drafts WHERE chat_id = ?1")?;
 
-        let mut rows = statement.query([])?;
-        let mut drafts = BTreeMap::new();
+        let raw: Option<String> = statement
+            .query_row([chat_id.as_str()], |row| row.get(0))
+            .optional()?;
 
-        while let Some(row) = rows.next()? {
-            let chat_id: String = row.get(0)?;
-            let text: String = row.get(1)?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
 
-            if !text.is_empty() {
-                drafts.insert(ChatId::from(chat_id), text);
+        match serde_json::from_str::<StoredComposerDraft>(&raw) {
+            Ok(draft) if !draft.is_empty() => Ok(Some(draft)),
+            Ok(_) => Ok(None),
+            Err(error) => {
+                warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
+
+                Ok(None)
             }
         }
-
-        Ok(drafts)
     }
 
     pub fn set_draft(
         &self,
         chat_id: &ChatId,
-        text: &str,
+        draft: &StoredComposerDraft,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        if text.is_empty() {
-            let mut statement = self
-                .conn
-                .prepare_cached("DELETE FROM session_drafts WHERE session_id = ?1")?;
-
-            statement.execute([chat_id.as_str()])?;
-
-            return Ok(());
+        if draft.is_empty() {
+            return self.delete_draft(chat_id);
         }
 
-        // Ignore drafts for unknown or deleted chats so foreign keys stay satisfied.
-        let exists: Option<i64> = self
+        let draft_json = serde_json::to_string(draft)?;
+
+        self.savepoint(|| {
+            let mut statement = self.conn.prepare_cached(
+                "INSERT INTO chat_drafts (chat_id, draft_json, updated_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET
+                   draft_json = excluded.draft_json,
+                   updated_at_ms = excluded.updated_at_ms",
+            )?;
+
+            statement.execute(params![
+                chat_id.as_str(),
+                draft_json,
+                u64_to_i64(updated_at_ms)
+            ])?;
+
+            self.conn
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
+                )?
+                .execute(params![
+                    chat_id.as_str(),
+                    DRAFT_MEDIA_SOURCE_KIND,
+                    DRAFT_MEDIA_SOURCE_KEY
+                ])?;
+
+            if !draft.attachments.is_empty() {
+                let mut insert_ref = self.conn.prepare_cached(
+                    "INSERT OR IGNORE INTO transcript_media_refs (
+                       chat_id, source_kind, source_key, media_kind, media_id
+                     ) VALUES (?1, ?2, ?3, 'blob', ?4)",
+                )?;
+
+                for attachment in &draft.attachments {
+                    if is_valid_sha256_hex(attachment.blob_id.as_str()) {
+                        insert_ref.execute(params![
+                            chat_id.as_str(),
+                            DRAFT_MEDIA_SOURCE_KIND,
+                            DRAFT_MEDIA_SOURCE_KEY,
+                            attachment.blob_id.as_str(),
+                        ])?;
+                    }
+                }
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn delete_draft(&self, chat_id: &ChatId) -> Result<(), StorageError> {
+        self.savepoint(|| {
+            self.conn
+                .prepare_cached("DELETE FROM chat_drafts WHERE chat_id = ?1")?
+                .execute([chat_id.as_str()])?;
+
+            self.conn
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
+                )?
+                .execute(params![
+                    chat_id.as_str(),
+                    DRAFT_MEDIA_SOURCE_KIND,
+                    DRAFT_MEDIA_SOURCE_KEY
+                ])?;
+
+            Ok(())
+        })
+    }
+
+    pub fn get_app_state_raw(&self, key: &str) -> Result<Option<Value>, StorageError> {
+        let mut statement = self
             .conn
-            .prepare_cached("SELECT 1 FROM sessions WHERE session_id = ?1 LIMIT 1")?
-            .query_row([chat_id.as_str()], |row| row.get(0))
-            .optional()?;
+            .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?;
 
-        if exists != Some(1) {
-            return Ok(());
+        let raw: Option<String> = statement.query_row([key], |row| row.get(0)).optional()?;
+
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => {
+                warn!(key, %error, "ignoring corrupted app_state.value_json");
+
+                Ok(None)
+            }
         }
+    }
 
-        let mut statement = self.conn.prepare_cached(
-            "INSERT INTO session_drafts (session_id, text, updated_at_ms)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(session_id) DO UPDATE SET
-               text = excluded.text,
-               updated_at_ms = excluded.updated_at_ms",
-        )?;
+    pub fn set_app_state_raw(
+        &self,
+        key: &str,
+        value: &Value,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(key, value, updated_at_ms)
+    }
 
-        statement.execute(params![chat_id.as_str(), text, u64_to_i64(updated_at_ms)])?;
+    pub fn delete_app_state_key(&self, key: &str) -> Result<bool, StorageError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("DELETE FROM app_state WHERE key = ?1")?;
 
-        Ok(())
+        let changes = statement.execute([key])?;
+
+        Ok(changes > 0)
     }
 
     pub fn get_preferences(&self) -> Result<AppPreferences, StorageError> {
-        let mut preferences =
-            self.read_merged_app_state(PREFERENCES_STATE_KEY, create_default_preferences())?;
+        self.read_merged_app_state(PREFERENCES_STATE_KEY, create_default_preferences())
+    }
 
-        preferences.status_bar_items = normalize_status_bar_items(&preferences.status_bar_items);
-
-        Ok(preferences)
+    pub fn set_preferences(
+        &self,
+        preferences: &AppPreferences,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(PREFERENCES_STATE_KEY, preferences, updated_at_ms)
     }
 
     pub fn get_desktop_ui_state(&self) -> Result<DesktopUiState, StorageError> {
         self.read_merged_app_state(DESKTOP_UI_STATE_KEY, create_default_desktop_ui_state())
     }
 
+    pub fn set_desktop_ui_state(
+        &self,
+        state: &DesktopUiState,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(DESKTOP_UI_STATE_KEY, state, updated_at_ms)
+    }
+
+    pub fn list_drafts(&self) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT chat_id, draft_json FROM chat_drafts")?;
+
+        let mut rows = statement.query([])?;
+        let mut drafts = BTreeMap::new();
+
+        while let Some(row) = rows.next()? {
+            let chat_id: String = row.get(0)?;
+            let raw: String = row.get(1)?;
+
+            match serde_json::from_str::<StoredComposerDraft>(&raw) {
+                Ok(draft) if !draft.is_empty() => {
+                    drafts.insert(ChatId::from(chat_id), draft);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    warn!(chat_id = %chat_id, %error, "ignoring corrupted chat_drafts.draft_json");
+                }
+            }
+        }
+
+        Ok(drafts)
+    }
+
     pub fn get_persisted_app_state(&self) -> Result<PersistedAppState, StorageError> {
         Ok(PersistedAppState {
             preferences: self.get_preferences()?,
             desktop_ui: self.get_desktop_ui_state()?,
-            drafts: self.get_all_drafts()?,
+            drafts: self.list_drafts()?,
+        })
+    }
+
+    pub fn set_persisted_app_state(
+        &self,
+        state: &PersistedAppState,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.savepoint(|| {
+            self.set_preferences(&state.preferences, updated_at_ms)?;
+            self.set_desktop_ui_state(&state.desktop_ui, updated_at_ms)?;
+
+            Ok(())
         })
     }
 
@@ -105,38 +245,27 @@ impl SqliteDatabase {
         desktop_ui_patch: Option<DesktopUiStatePatch>,
         updated_at_ms: u64,
     ) -> Result<PatchedAppState, StorageError> {
-        let mut preferences = self.get_preferences()?;
-        let mut desktop_ui = self.get_desktop_ui_state()?;
-
-        let write_preferences = preferences_patch.is_some();
-        let write_desktop_ui = desktop_ui_patch.is_some();
-
-        if let Some(patch) = preferences_patch {
-            preferences.apply_patch(patch);
-
-            preferences.status_bar_items =
-                normalize_status_bar_items(&preferences.status_bar_items);
-        }
-
-        if let Some(patch) = desktop_ui_patch {
-            desktop_ui.apply_patch(patch);
-        }
-
         self.savepoint(|| {
-            if write_preferences {
-                self.write_app_state_value(PREFERENCES_STATE_KEY, &preferences, updated_at_ms)?;
+            let mut preferences = self.get_preferences()?;
+
+            if let Some(patch) = preferences_patch {
+                preferences.apply_patch(patch);
+
+                self.set_preferences(&preferences, updated_at_ms)?;
             }
 
-            if write_desktop_ui {
-                self.write_app_state_value(DESKTOP_UI_STATE_KEY, &desktop_ui, updated_at_ms)?;
+            let mut desktop_ui = self.get_desktop_ui_state()?;
+
+            if let Some(patch) = desktop_ui_patch {
+                desktop_ui.apply_patch(patch);
+
+                self.set_desktop_ui_state(&desktop_ui, updated_at_ms)?;
             }
 
-            Ok(())
-        })?;
-
-        Ok(PatchedAppState {
-            preferences,
-            desktop_ui,
+            Ok(PatchedAppState {
+                preferences,
+                desktop_ui,
+            })
         })
     }
 
@@ -165,33 +294,82 @@ impl SqliteDatabase {
     where
         T: Serialize + DeserializeOwned,
     {
-        let raw: Option<String> = self
-            .conn
-            .prepare_cached("SELECT value_json FROM app_state WHERE key = ?1")?
-            .query_row([key], |row| row.get(0))
-            .optional()?;
-
-        let Some(raw) = raw else {
+        let Some(saved) = self.get_app_state_raw(key)? else {
             return Ok(fallback);
         };
 
-        let Ok(parsed_json) = serde_json::from_str::<Value>(&raw) else {
+        let Value::Object(saved_obj) = saved else {
+            warn!(key, "app_state entry is not a JSON object; using defaults");
+
             return Ok(fallback);
         };
 
-        let Ok(mut base_value) = serde_json::to_value(&fallback) else {
+        let default_value = serde_json::to_value(&fallback)?;
+
+        let Value::Object(default_obj) = default_value else {
             return Ok(fallback);
         };
 
-        if let (Value::Object(base_map), Value::Object(saved_map)) = (&mut base_value, parsed_json)
-        {
-            for (field, value) in saved_map {
-                base_map.insert(field, value);
+        let mut merged_obj = default_obj.clone();
+
+        merge_json_object(&mut merged_obj, &saved_obj);
+
+        if let Ok(parsed) = serde_json::from_value::<T>(Value::Object(merged_obj)) {
+            return Ok(parsed);
+        }
+
+        // Fast-path deserialization failed: salvage every valid top-level field individually
+        // so one corrupted field never resets unrelated user preferences.
+        let mut recovered = default_obj.clone();
+
+        for (field, saved_val) in &saved_obj {
+            let mut probe = default_obj.clone();
+
+            if let (Some(Value::Object(def_nested)), Value::Object(saved_nested)) =
+                (probe.get_mut(field), saved_val)
+            {
+                let mut nested = def_nested.clone();
+
+                merge_json_object(&mut nested, saved_nested);
+
+                probe.insert(field.clone(), Value::Object(nested));
+            } else {
+                probe.insert(field.clone(), saved_val.clone());
             }
 
-            Ok(serde_json::from_value(base_value).unwrap_or(fallback))
+            match serde_json::from_value::<T>(Value::Object(probe)) {
+                Ok(_) => {
+                    if let (Some(Value::Object(rec_nested)), Value::Object(saved_nested)) =
+                        (recovered.get_mut(field), saved_val)
+                    {
+                        merge_json_object(rec_nested, saved_nested);
+                    } else {
+                        recovered.insert(field.clone(), saved_val.clone());
+                    }
+                }
+                Err(error) => {
+                    warn!(
+                        state_key = key,
+                        field = %field,
+                        %error,
+                        "falling back corrupted app_state field to default"
+                    );
+                }
+            }
+        }
+
+        Ok(serde_json::from_value(Value::Object(recovered)).unwrap_or(fallback))
+    }
+}
+
+fn merge_json_object(target: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        if let (Some(Value::Object(target_nested)), Value::Object(patch_nested)) =
+            (target.get_mut(key), value)
+        {
+            merge_json_object(target_nested, patch_nested);
         } else {
-            Ok(fallback)
+            target.insert(key.clone(), value.clone());
         }
     }
 }

@@ -9,7 +9,6 @@ use gpui::{
 use nmt_protocol::id::{ProviderId, WorkspaceId};
 use nmt_protocol::trust::WorkspaceTrustPolicy;
 use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::provider_ops::build_prestart_config_options;
 use nmt_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
@@ -22,14 +21,6 @@ use crate::app_store::AppStore;
 
 const WORKSPACES_SELECT_PRIORITY: usize = OVERLAY_PRIORITY_DIALOG + 5;
 
-const THOUGHT_LEVELS: &[(&str, Option<&str>)] = &[
-    ("Auto", None),
-    ("Low", Some("low")),
-    ("Medium", Some("medium")),
-    ("High", Some("high")),
-    ("Max", Some("max")),
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum WorkspaceRailSelection {
     Workspace(WorkspaceId),
@@ -39,8 +30,6 @@ enum WorkspaceRailSelection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenWorkspaceSelect {
     Provider,
-    Model,
-    Thought,
 }
 
 pub(crate) struct WorkspacesSettingsPanel {
@@ -806,66 +795,7 @@ impl WorkspacesSettingsPanel {
             .position(|val| val == &ws.default_provider_id)
             .unwrap_or(0);
 
-        let effective_provider = ws
-            .default_provider_id
-            .as_ref()
-            .and_then(|id| store.provider_by_id(id))
-            .or_else(|| store.default_provider());
-
         let ws_for_prov_sel = ws_id.clone();
-
-        let mut model_values: Vec<Option<String>> = vec![None];
-
-        let mut model_options: Vec<SelectOption> =
-            vec![SelectOption::new(tr!(cx, "providers_page.model_auto"))];
-
-        if let Some(provider) = effective_provider {
-            let discovered = store.provider_models(&provider.id);
-
-            let config_options =
-                build_prestart_config_options(provider, discovered, None, None, None, None);
-
-            if let Some(model_opt) = config_options.iter().find(|opt| opt.id == "model") {
-                for choice in &model_opt.options {
-                    model_values.push(Some(choice.value.clone()));
-                    model_options.push(SelectOption::new(choice.name.clone()));
-                }
-            }
-        }
-
-        if let Some(saved_model) = &ws.default_model
-            && !model_values
-                .iter()
-                .any(|val| val.as_deref() == Some(saved_model.as_str()))
-        {
-            model_values.push(Some(saved_model.clone()));
-            model_options.push(SelectOption::new(saved_model.clone()));
-        }
-
-        let selected_model_index = model_values
-            .iter()
-            .position(|val| val == &ws.default_model)
-            .unwrap_or(0);
-
-        let ws_for_model_sel = ws_id.clone();
-
-        let thought_options: Vec<SelectOption> = THOUGHT_LEVELS
-            .iter()
-            .map(|&(label, val)| {
-                if val.is_none() {
-                    SelectOption::new(tr!(cx, "providers_page.effort_auto"))
-                } else {
-                    SelectOption::new(label)
-                }
-            })
-            .collect();
-
-        let selected_thought_index = THOUGHT_LEVELS
-            .iter()
-            .position(|&(_, val)| val == ws.default_thought_level.as_deref())
-            .unwrap_or(0);
-
-        let ws_for_thought_sel = ws_id.clone();
 
         let agent_group = SettingGroup::new()
             .title(tr!(cx, "settings.workspace_section_agent"))
@@ -896,73 +826,7 @@ impl WorkspacesSettingsPanel {
                                 this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
                                     if target.default_provider_id != next_provider {
                                         target.default_provider_id = next_provider;
-                                        target.default_model = None;
                                     }
-                                });
-                            },
-                        )),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.workspace_default_model"))
-                    .description(tr!(cx, "settings.workspace_default_model_desc"))
-                    .control(
-                        Select::new(
-                            "settings-ws-model",
-                            model_options,
-                            selected_model_index,
-                            self.open_select == Some(OpenWorkspaceSelect::Model),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(WORKSPACES_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenWorkspaceSelect::Model);
-
-                            cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &sel_idx: &usize, _window, cx| {
-                                this.open_select = None;
-
-                                let next_model = model_values.get(sel_idx).cloned().flatten();
-
-                                this.mutate_workspace(&ws_for_model_sel, cx, |target| {
-                                    target.default_model = next_model;
-                                });
-                            },
-                        )),
-                    ),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "settings.workspace_default_thought"))
-                    .description(tr!(cx, "settings.workspace_default_thought_desc"))
-                    .control(
-                        Select::new(
-                            "settings-ws-thought",
-                            thought_options,
-                            selected_thought_index,
-                            self.open_select == Some(OpenWorkspaceSelect::Thought),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(150.0))
-                        .priority(WORKSPACES_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenWorkspaceSelect::Thought);
-
-                            cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &sel_idx: &usize, _window, cx| {
-                                this.open_select = None;
-
-                                let next_level = THOUGHT_LEVELS
-                                    .get(sel_idx)
-                                    .and_then(|&(_, val)| val)
-                                    .map(str::to_string);
-
-                                this.mutate_workspace(&ws_for_thought_sel, cx, |target| {
-                                    target.default_thought_level = next_level;
                                 });
                             },
                         )),

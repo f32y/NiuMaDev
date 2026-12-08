@@ -10,7 +10,7 @@ use nmt_protocol::provider::{
     ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
     ProviderStatusState, is_valid_provider_env_name,
 };
-use nmt_storage::secret_cipher::{SecretCipher, resolve_stored_env_vars};
+use nmt_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -54,7 +54,7 @@ pub fn resolve_effective_provider_env(
     let mut overrides = BTreeMap::new();
     let mut unset_set = BTreeSet::new();
 
-    for entry in resolve_stored_env_vars(global_env, global_secrets, cipher) {
+    for entry in resolve_stored_env_vars(SecretScope::Global, global_env, global_secrets, cipher) {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
@@ -68,7 +68,12 @@ pub fn resolve_effective_provider_env(
         }
     }
 
-    for entry in resolve_stored_env_vars(&provider.env, provider_secrets, cipher) {
+    for entry in resolve_stored_env_vars(
+        SecretScope::Provider(provider.id.as_str()),
+        &provider.env,
+        provider_secrets,
+        cipher,
+    ) {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
@@ -1893,7 +1898,7 @@ mod tests {
         DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig,
         ProviderEnvVar, ProviderModelSettings, ProviderOptions, ProviderStatusState,
     };
-    use nmt_storage::secret_cipher::{SecretCipher, prepare_env_vars_for_storage};
+    use nmt_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
 
     use super::{
         PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay, apply_resolved_env,
@@ -2012,8 +2017,13 @@ mod tests {
             },
         ];
 
-        let global_sanitized = prepare_env_vars_for_storage(&global_raw, &BTreeMap::new(), &cipher)
-            .expect("prepare global");
+        let global_sanitized = prepare_env_vars_for_storage(
+            SecretScope::Global,
+            &global_raw,
+            &BTreeMap::new(),
+            &cipher,
+        )
+        .expect("prepare global");
 
         let provider_raw = vec![
             ProviderEnvVar {
@@ -2045,9 +2055,13 @@ mod tests {
             },
         ];
 
-        let provider_sanitized =
-            prepare_env_vars_for_storage(&provider_raw, &BTreeMap::new(), &cipher)
-                .expect("prepare provider");
+        let provider_sanitized = prepare_env_vars_for_storage(
+            SecretScope::Provider("claude"),
+            &provider_raw,
+            &BTreeMap::new(),
+            &cipher,
+        )
+        .expect("prepare provider");
 
         let mut provider = sample_claude_provider();
 

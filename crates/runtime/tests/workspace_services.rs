@@ -23,6 +23,7 @@ use nmt_runtime::workspace::{
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
 use nmt_storage::database::SqliteDatabase;
+use nmt_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -34,8 +35,6 @@ fn make_workspace(id: &str, root: PathBuf, additional_dirs: Vec<String>) -> Work
         additional_dirs,
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: None,
-        default_model: None,
-        default_thought_level: None,
         created_at_ms: 1,
         updated_at_ms: 1,
     }
@@ -641,12 +640,14 @@ enabled = true
 
     // 4. SQLite import conflict strategies (Overwrite vs Skip) and workspace override precedence.
     let db = SqliteDatabase::open(temp.path().join("mcp.db")).expect("open db");
+    let cipher = SecretCipher::ephemeral();
     let ws_cfg = make_workspace("ws-mcp", workspace_dir.clone(), Vec::new());
 
     db.upsert_workspace(&ws_cfg, None).expect("upsert ws");
 
     let rep1 = import_mcp_servers_into_db(
         &db,
+        &cipher,
         parsed_json.clone(),
         McpImportConflictStrategy::Overwrite,
     )
@@ -655,16 +656,24 @@ enabled = true
     assert_eq!(rep1.imported_count, 3);
     assert_eq!(rep1.updated_count, 0);
 
-    let rep_skip =
-        import_mcp_servers_into_db(&db, parsed_json.clone(), McpImportConflictStrategy::Skip)
-            .expect("skip conflict import");
+    let rep_skip = import_mcp_servers_into_db(
+        &db,
+        &cipher,
+        parsed_json.clone(),
+        McpImportConflictStrategy::Skip,
+    )
+    .expect("skip conflict import");
 
     assert_eq!(rep_skip.imported_count, 0);
     assert_eq!(rep_skip.skipped_count, 3);
 
-    let rep_overwrite =
-        import_mcp_servers_into_db(&db, parsed_json, McpImportConflictStrategy::Overwrite)
-            .expect("overwrite import");
+    let rep_overwrite = import_mcp_servers_into_db(
+        &db,
+        &cipher,
+        parsed_json,
+        McpImportConflictStrategy::Overwrite,
+    )
+    .expect("overwrite import");
 
     assert_eq!(rep_overwrite.updated_count, 3);
 
@@ -677,10 +686,15 @@ enabled = true
     )
     .expect("parse override");
 
-    import_mcp_servers_into_db(&db, ws_override, McpImportConflictStrategy::Overwrite)
-        .expect("import override");
+    import_mcp_servers_into_db(
+        &db,
+        &cipher,
+        ws_override,
+        McpImportConflictStrategy::Overwrite,
+    )
+    .expect("import override");
 
-    let all = db.list_mcp_servers().expect("list mcp");
+    let all = db.list_mcp_servers(&cipher).expect("list mcp");
     let effective = resolve_effective_mcp_servers(&all, &ws_id);
 
     // disabled_one is excluded; GitHub resolves to workspace override.

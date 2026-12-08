@@ -5,11 +5,17 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{BackgroundTaskId, ChatId, SubagentId, ToolCallId};
 use rusqlite::{Result as SqliteResult, Row, params};
-use serde_json::Value;
+use serde::Deserialize;
 
 use super::{SqliteDatabase, i64_to_u64, now_ms, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::StoredBackgroundTaskRecord;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackgroundTaskPayloadRef {
+    task_id: BackgroundTaskId,
+}
 
 fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTaskRecord> {
     let task_id: String = row.get(0)?;
@@ -36,8 +42,10 @@ fn decode_background_task_row(row: &Row<'_>) -> SqliteResult<StoredBackgroundTas
     let has_output: i64 = row.get(21)?;
     let updated_at_ms: i64 = row.get(22)?;
 
-    let links =
-        parse_validated_array_json::<BackgroundTaskResourceLink>(resource_links_json.as_deref());
+    let links = parse_validated_array_json::<BackgroundTaskResourceLink>(
+        resource_links_json.as_deref(),
+        "chat_background_tasks.resource_links_json",
+    );
 
     let summary = BackgroundTask {
         task_id: BackgroundTaskId::from(task_id),
@@ -85,8 +93,8 @@ impl SqliteDatabase {
         };
 
         let mut statement = self.conn.prepare_cached(
-            "INSERT INTO session_background_tasks (
-               session_id, task_id, group_id, turn, task_kind, label, command, cwd,
+            "INSERT INTO chat_background_tasks (
+               chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
                status, exit_code, progress, summary, error, output_preview, output_file,
                resource_links_json, parent_tool_call_id, parent_subagent_id,
                started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
@@ -95,35 +103,35 @@ impl SqliteDatabase {
                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
              )
-             ON CONFLICT(session_id, task_id) DO UPDATE SET
+             ON CONFLICT(chat_id, task_id) DO UPDATE SET
                group_id = excluded.group_id,
                turn = excluded.turn,
                task_kind = excluded.task_kind,
                label = excluded.label,
-               command = COALESCE(excluded.command, session_background_tasks.command),
-               cwd = COALESCE(excluded.cwd, session_background_tasks.cwd),
+               command = COALESCE(excluded.command, chat_background_tasks.command),
+               cwd = COALESCE(excluded.cwd, chat_background_tasks.cwd),
                status = excluded.status,
-               exit_code = COALESCE(excluded.exit_code, session_background_tasks.exit_code),
-               progress = COALESCE(excluded.progress, session_background_tasks.progress),
-               summary = COALESCE(excluded.summary, session_background_tasks.summary),
-               error = COALESCE(excluded.error, session_background_tasks.error),
-               output_preview = COALESCE(excluded.output_preview, session_background_tasks.output_preview),
-               output_file = COALESCE(excluded.output_file, session_background_tasks.output_file),
+               exit_code = COALESCE(excluded.exit_code, chat_background_tasks.exit_code),
+               progress = COALESCE(excluded.progress, chat_background_tasks.progress),
+               summary = COALESCE(excluded.summary, chat_background_tasks.summary),
+               error = COALESCE(excluded.error, chat_background_tasks.error),
+               output_preview = COALESCE(excluded.output_preview, chat_background_tasks.output_preview),
+               output_file = COALESCE(excluded.output_file, chat_background_tasks.output_file),
                resource_links_json = COALESCE(
                  excluded.resource_links_json,
-                 session_background_tasks.resource_links_json
+                 chat_background_tasks.resource_links_json
                ),
                parent_tool_call_id = COALESCE(
                  excluded.parent_tool_call_id,
-                 session_background_tasks.parent_tool_call_id
+                 chat_background_tasks.parent_tool_call_id
                ),
                parent_subagent_id = COALESCE(
                  excluded.parent_subagent_id,
-                 session_background_tasks.parent_subagent_id
+                 chat_background_tasks.parent_subagent_id
                ),
                started_at_ms = excluded.started_at_ms,
-               settled_at_ms = COALESCE(excluded.settled_at_ms, session_background_tasks.settled_at_ms),
-               duration_ms = COALESCE(excluded.duration_ms, session_background_tasks.duration_ms),
+               settled_at_ms = COALESCE(excluded.settled_at_ms, chat_background_tasks.settled_at_ms),
+               duration_ms = COALESCE(excluded.duration_ms, chat_background_tasks.duration_ms),
                can_stop = excluded.can_stop,
                has_output = excluded.has_output,
                updated_at_ms = excluded.updated_at_ms",
@@ -169,8 +177,8 @@ impl SqliteDatabase {
                progress, summary, error, output_preview, output_file, resource_links_json,
                parent_tool_call_id, parent_subagent_id, started_at_ms, settled_at_ms,
                duration_ms, can_stop, has_output, updated_at_ms
-             FROM session_background_tasks
-             WHERE session_id = ?1
+             FROM chat_background_tasks
+             WHERE chat_id = ?1
              ORDER BY started_at_ms ASC, task_id ASC",
         )?;
 
@@ -183,7 +191,7 @@ impl SqliteDatabase {
     pub fn delete_chat_background_tasks(&self, chat_id: &ChatId) -> Result<(), StorageError> {
         let mut statement = self
             .conn
-            .prepare_cached("DELETE FROM session_background_tasks WHERE session_id = ?1")?;
+            .prepare_cached("DELETE FROM chat_background_tasks WHERE chat_id = ?1")?;
 
         statement.execute([chat_id.as_str()])?;
 
@@ -192,7 +200,7 @@ impl SqliteDatabase {
 
     pub(super) fn clear_all_background_tasks(&self) -> Result<(), StorageError> {
         self.conn
-            .prepare_cached("DELETE FROM session_background_tasks")?
+            .prepare_cached("DELETE FROM chat_background_tasks")?
             .execute([])?;
 
         Ok(())
@@ -206,7 +214,7 @@ impl SqliteDatabase {
         let root_payloads: Vec<String> = {
             let mut statement = self.conn.prepare_cached(
                 "SELECT payload_json FROM transcript_items
-                 WHERE session_id = ?1 AND kind = 'background_task'",
+                 WHERE chat_id = ?1 AND kind = 'background_task'",
             )?;
 
             let mapped = statement.query_map([target_chat_id.as_str()], |row| row.get(0))?;
@@ -221,10 +229,8 @@ impl SqliteDatabase {
         let mut included = HashSet::new();
 
         for payload in root_payloads {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&payload)
-                && let Some(task_id) = map.get("taskId").and_then(Value::as_str)
-            {
-                included.insert(BackgroundTaskId::from(task_id));
+            if let Ok(parsed) = serde_json::from_str::<BackgroundTaskPayloadRef>(&payload) {
+                included.insert(parsed.task_id);
             }
         }
 
@@ -233,8 +239,8 @@ impl SqliteDatabase {
         }
 
         let mut copy_task = self.conn.prepare_cached(
-            "INSERT OR REPLACE INTO session_background_tasks (
-               session_id, task_id, group_id, turn, task_kind, label, command, cwd,
+            "INSERT OR REPLACE INTO chat_background_tasks (
+               chat_id, task_id, group_id, turn, task_kind, label, command, cwd,
                status, exit_code, progress, summary, error, output_preview, output_file,
                resource_links_json, parent_tool_call_id, parent_subagent_id,
                started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
@@ -244,8 +250,8 @@ impl SqliteDatabase {
                status, exit_code, progress, summary, error, output_preview, output_file,
                resource_links_json, parent_tool_call_id, parent_subagent_id,
                started_at_ms, settled_at_ms, duration_ms, can_stop, has_output, updated_at_ms
-             FROM session_background_tasks
-             WHERE session_id = ?2 AND task_id = ?3",
+             FROM chat_background_tasks
+             WHERE chat_id = ?2 AND task_id = ?3",
         )?;
 
         for task_id in &included {

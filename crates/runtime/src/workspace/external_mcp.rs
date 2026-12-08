@@ -7,6 +7,7 @@ use nmt_protocol::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };
 use nmt_storage::database::SqliteDatabase;
+use nmt_storage::secret_cipher::SecretCipher;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -579,10 +580,11 @@ pub fn discover_external_mcp_configs(
 /// Imports parsed MCP servers into SQLite with `Overwrite` or `Skip` conflict resolution.
 pub fn import_mcp_servers_into_db(
     db: &SqliteDatabase,
+    cipher: &SecretCipher,
     incoming: ParsedMcpImport,
     strategy: McpImportConflictStrategy,
 ) -> Result<McpImportReport, RuntimeError> {
-    let existing = db.list_mcp_servers()?;
+    let existing = db.list_mcp_servers(cipher)?;
 
     let mut existing_by_key: HashMap<(McpServerScope, Option<WorkspaceId>, String), McpServerId> =
         HashMap::new();
@@ -618,18 +620,18 @@ pub fn import_mcp_servers_into_db(
 
             server.id = existing_id;
 
-            db.upsert_mcp_server(&server)?;
+            db.upsert_mcp_server(&server, cipher)?;
 
             updated_count += 1;
         } else {
             existing_by_key.insert(key, server.id.clone());
-            db.upsert_mcp_server(&server)?;
+            db.upsert_mcp_server(&server, cipher)?;
 
             imported_count += 1;
         }
     }
 
-    let all_after = sort_mcp_servers(&db.list_mcp_servers()?);
+    let all_after = sort_mcp_servers(&db.list_mcp_servers(cipher)?);
 
     Ok(McpImportReport {
         imported_count,

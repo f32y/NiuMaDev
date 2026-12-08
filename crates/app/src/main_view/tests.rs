@@ -16,8 +16,8 @@ use nmt_chat_ui::{
     MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
 };
 use nmt_protocol::chat::{
-    AssistantMessageItem, ChatConfigOption, ChatConfigOptionType, ChatPatch, ChatPhase,
-    ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
+    AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatConfigOptionType, ChatPatch,
+    ChatPhase, ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
     PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
     QueuedPromptItem, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
@@ -61,7 +61,7 @@ use nmt_ui::{
 };
 use nmt_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9881,8 +9881,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     ws.name = "Renamed Project".to_string();
     ws.default_provider_id = Some(first_provider_id.clone());
-    ws.default_model = Some("claude-sonnet-4-6".to_string());
-    ws.default_thought_level = Some("high".to_string());
     ws.trust_policy = Some(WorkspaceTrustPolicy::AgentAsks);
 
     ws.additional_dirs = vec![
@@ -9915,11 +9913,6 @@ async fn settings_workspaces_shortcuts_mcp_and_diagnostics_roundtrip(cx: &mut Te
 
     assert_eq!(rehydrated_ws.name, "Renamed Project");
     assert_eq!(rehydrated_ws.default_provider_id, Some(first_provider_id));
-    assert_eq!(
-        rehydrated_ws.default_model.as_deref(),
-        Some("claude-sonnet-4-6")
-    );
-    assert_eq!(rehydrated_ws.default_thought_level.as_deref(), Some("high"));
 
     // Verify Workspaces renders as a full-bleed master-detail split layout and switches cleanly.
     overlays.update(visual_cx, |o, cx| o.open_settings(cx));
@@ -10199,8 +10192,6 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
-            default_model: None,
-            default_thought_level: None,
             created_at_ms: now,
             updated_at_ms: now,
         };
@@ -10210,9 +10201,8 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
         let untitled_chat = ChatRecord {
             chat_id: ChatId::from("chat-legacy-untitled"),
             workspace_id: ws.id.clone(),
-            provider_id: ProviderId::from("antigravity"),
+            provider_id: None,
             provider_kind: ProviderKind::Antigravity,
-            backend_id: "antigravity".to_string(),
             external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
             cwd: ws_path,
             title: String::new(),
@@ -10229,7 +10219,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
             archived_at_ms: None,

@@ -1,141 +1,150 @@
 use std::collections::HashSet;
 
 use nmt_protocol::chat::{
-    ConversationOutline, FileReference, OUTLINE_PREVIEW_MAX_CHARS, OutlineEntry, TranscriptItem,
-    extract_html_render_ref_from_tool_output, format_assistant_reply_preview,
-    format_user_message_preview, is_builtin_html_render_tool_name,
+    ConversationOutline, OUTLINE_PREVIEW_MAX_CHARS, OutlineEntry, TranscriptItem,
+    format_assistant_reply_preview, truncate_preview_text,
 };
 use nmt_protocol::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
-use rusqlite::{OptionalExtension, params};
-use serde_json::Value;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use tracing::warn;
 
 use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{TranscriptPage, TranscriptSlice, TranscriptSliceFilter};
 
-fn decode_transcript_rows(rows: &[(i64, String)]) -> Vec<TranscriptItem> {
-    rows.iter()
-        .filter_map(|(_, payload_json)| serde_json::from_str::<TranscriptItem>(payload_json).ok())
-        .collect()
+pub(super) const MEDIA_SOURCE_TRANSCRIPT: &str = "transcript";
+pub(super) const MEDIA_KIND_BLOB: &str = "blob";
+pub(super) const MEDIA_KIND_HTML_RENDER: &str = "html_render";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlineUserRow {
+    id: String,
+    turn: u32,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    attachments: Vec<serde_json::Value>,
+    #[serde(default)]
+    created_at_ms: u64,
 }
 
-fn parse_outline_file_references(raw: Option<&Value>) -> Vec<FileReference> {
-    let Some(Value::Array(entries)) = raw else {
-        return Vec::new();
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlineAssistantRow {
+    #[serde(default)]
+    text: String,
+}
+
+fn decode_transcript_rows(chat_id: &ChatId, rows: &[(i64, String)]) -> Vec<TranscriptItem> {
+    let mut items = Vec::with_capacity(rows.len());
+
+    for (seq, payload_json) in rows {
+        match serde_json::from_str::<TranscriptItem>(payload_json) {
+            Ok(item) => items.push(item),
+            Err(error) => {
+                warn!(
+                    chat_id = %chat_id,
+                    seq = *seq,
+                    %error,
+                    "skipping corrupted transcript_items.payload_json"
+                );
+            }
+        }
+    }
+
+    items
+}
+
+fn decode_outline_user_row(payload_json: &str, seq: usize) -> Option<OutlineEntry> {
+    let parsed: OutlineUserRow = serde_json::from_str(payload_json).ok()?;
+    let preview = truncate_preview_text(&parsed.text, OUTLINE_PREVIEW_MAX_CHARS);
+
+    let user_preview = if !preview.is_empty() {
+        preview
+    } else if !parsed.attachments.is_empty() {
+        format!("[{} attachment(s)]", parsed.attachments.len())
+    } else {
+        return None;
     };
 
-    entries
-        .iter()
-        .filter_map(|entry| serde_json::from_value::<FileReference>(entry.clone()).ok())
-        .collect()
-}
-
-fn decode_outline_user_row(raw_json: &str, seq: usize) -> Option<OutlineEntry> {
-    let parsed: Value = serde_json::from_str(raw_json).ok()?;
-    let object = parsed.as_object()?;
-
-    if object.get("kind").and_then(Value::as_str) != Some("user_message") {
-        return None;
-    }
-
-    let item_id = object.get("id").and_then(Value::as_str)?;
-
-    if item_id.is_empty() {
-        return None;
-    }
-
-    let turn = object.get("turn").and_then(Value::as_u64)?;
-    let text = object.get("text").and_then(Value::as_str)?;
-    let attachments = object.get("attachments").and_then(Value::as_array)?;
-    let created_at_ms = object.get("createdAtMs").and_then(Value::as_u64)?;
-    let references = parse_outline_file_references(object.get("references"));
-
     Some(OutlineEntry {
-        item_id: TranscriptItemId::from(item_id),
+        item_id: TranscriptItemId::from(parsed.id),
         seq,
-        turn: turn as u32,
-        user_preview: format_user_message_preview(
-            text,
-            attachments.len(),
-            &references,
-            OUTLINE_PREVIEW_MAX_CHARS,
-        ),
+        turn: parsed.turn,
+        user_preview,
         assistant_preview: None,
-        created_at_ms,
+        created_at_ms: parsed.created_at_ms,
     })
 }
 
-fn decode_outline_assistant_preview(raw_json: &str) -> Option<String> {
-    let parsed: Value = serde_json::from_str(raw_json).ok()?;
-    let object = parsed.as_object()?;
+fn decode_outline_assistant_preview(payload_json: &str) -> Option<String> {
+    let parsed: OutlineAssistantRow = serde_json::from_str(payload_json).ok()?;
 
-    if object.get("kind").and_then(Value::as_str) != Some("assistant_message") {
-        return None;
-    }
-
-    let text = object.get("text").and_then(Value::as_str)?;
-
-    format_assistant_reply_preview(text, OUTLINE_PREVIEW_MAX_CHARS)
+    format_assistant_reply_preview(&parsed.text, OUTLINE_PREVIEW_MAX_CHARS)
 }
 
-pub(super) fn collect_blob_ids_from_payload(payload_json: &str, referenced: &mut HashSet<BlobId>) {
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(payload_json) else {
-        return;
-    };
+pub(super) fn replace_media_refs_for_item(
+    conn: &Connection,
+    chat_id: &ChatId,
+    source_kind: &str,
+    source_key: &str,
+    item: &TranscriptItem,
+) -> Result<(), StorageError> {
+    conn.prepare_cached(
+        "DELETE FROM transcript_media_refs
+         WHERE chat_id = ?1 AND source_kind = ?2 AND source_key = ?3",
+    )?
+    .execute(params![chat_id.as_str(), source_kind, source_key])?;
 
-    let field = match object.get("kind").and_then(Value::as_str) {
-        Some("user_message") => "attachments",
-        Some("assistant_message" | "tool_call") => "images",
-        _ => return,
-    };
-
-    let Some(Value::Array(entries)) = object.get(field) else {
-        return;
-    };
-
-    for entry in entries {
-        if let Some(blob_id) = entry.get("blobId").and_then(Value::as_str)
-            && !blob_id.is_empty()
-        {
-            referenced.insert(BlobId::from(blob_id));
-        }
-    }
+    insert_media_refs_for_item(conn, chat_id, source_kind, source_key, item)
 }
 
-pub(super) fn collect_html_render_ids_from_payload(
-    payload_json: &str,
-    include_output_fallback: bool,
-    referenced: &mut HashSet<HtmlRenderId>,
-) {
-    if !payload_json.contains("\"htmlRender\"") {
-        return;
+pub(super) fn insert_media_refs_for_item(
+    conn: &Connection,
+    chat_id: &ChatId,
+    source_kind: &str,
+    source_key: &str,
+    item: &TranscriptItem,
+) -> Result<(), StorageError> {
+    let mut blob_ids = HashSet::new();
+    let mut render_ids = HashSet::new();
+
+    item.collect_blob_ids(&mut blob_ids);
+    item.collect_html_render_ids(&mut render_ids);
+
+    if blob_ids.is_empty() && render_ids.is_empty() {
+        return Ok(());
     }
 
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(payload_json) else {
-        return;
-    };
+    let mut insert_stmt = conn.prepare_cached(
+        "INSERT OR IGNORE INTO transcript_media_refs (
+           chat_id, source_kind, source_key, media_kind, media_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
 
-    if let Some(render_id) = object
-        .get("htmlRender")
-        .and_then(|value| value.get("renderId"))
-        .and_then(Value::as_str)
-    {
-        if !render_id.is_empty() {
-            referenced.insert(HtmlRenderId::from(render_id));
-        }
-
-        return;
+    for blob_id in blob_ids {
+        insert_stmt.execute(params![
+            chat_id.as_str(),
+            source_kind,
+            source_key,
+            MEDIA_KIND_BLOB,
+            blob_id.as_str(),
+        ])?;
     }
 
-    if include_output_fallback
-        && object.get("status").and_then(Value::as_str) == Some("completed")
-        && let Some(name) = object.get("name").and_then(Value::as_str)
-        && is_builtin_html_render_tool_name(name)
-        && let Some(output_text) = object.get("outputText").and_then(Value::as_str)
-        && let Some(extracted) = extract_html_render_ref_from_tool_output(output_text)
-    {
-        referenced.insert(extracted.render_id);
+    for render_id in render_ids {
+        insert_stmt.execute(params![
+            chat_id.as_str(),
+            source_kind,
+            source_key,
+            MEDIA_KIND_HTML_RENDER,
+            render_id.as_str(),
+        ])?;
     }
+
+    Ok(())
 }
 
 impl SqliteDatabase {
@@ -147,29 +156,94 @@ impl SqliteDatabase {
     ) -> Result<(), StorageError> {
         let sanitized = item.without_streaming();
         let payload_json = serde_json::to_string(&sanitized)?;
+        let seq_key = seq.to_string();
 
-        let mut statement = self.conn.prepare_cached(
-            "INSERT INTO transcript_items (session_id, seq, item_id, turn, kind, payload_json, created_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(session_id, seq) DO UPDATE SET
-               item_id = excluded.item_id,
-               turn = excluded.turn,
-               kind = excluded.kind,
-               payload_json = excluded.payload_json,
-               created_at_ms = excluded.created_at_ms",
-        )?;
+        self.savepoint(|| {
+            let mut statement = self.conn.prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(chat_id, seq) DO UPDATE SET
+                   item_id = excluded.item_id,
+                   turn = excluded.turn,
+                   kind = excluded.kind,
+                   payload_json = excluded.payload_json,
+                   created_at_ms = excluded.created_at_ms",
+            )?;
 
-        statement.execute(params![
-            chat_id.as_str(),
-            seq as i64,
-            sanitized.id().as_str(),
-            i64::from(sanitized.turn()),
-            sanitized.kind_str(),
-            payload_json,
-            u64_to_i64(sanitized.created_at_ms()),
-        ])?;
+            statement.execute(params![
+                chat_id.as_str(),
+                seq as i64,
+                sanitized.id().as_str(),
+                i64::from(sanitized.turn()),
+                sanitized.kind_str(),
+                payload_json,
+                u64_to_i64(sanitized.created_at_ms()),
+            ])?;
 
-        Ok(())
+            replace_media_refs_for_item(
+                &self.conn,
+                chat_id,
+                MEDIA_SOURCE_TRANSCRIPT,
+                &seq_key,
+                &sanitized,
+            )?;
+
+            Ok(())
+        })
+    }
+
+    pub fn append_transcript_items(
+        &self,
+        chat_id: &ChatId,
+        start_seq: usize,
+        items: &[TranscriptItem],
+    ) -> Result<(), StorageError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+
+        self.savepoint(|| {
+            let mut statement = self.conn.prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(chat_id, seq) DO UPDATE SET
+                   item_id = excluded.item_id,
+                   turn = excluded.turn,
+                   kind = excluded.kind,
+                   payload_json = excluded.payload_json,
+                   created_at_ms = excluded.created_at_ms",
+            )?;
+
+            for (offset, raw_item) in items.iter().enumerate() {
+                let seq = start_seq + offset;
+                let sanitized = raw_item.without_streaming();
+                let payload_json = serde_json::to_string(&sanitized)?;
+
+                statement.execute(params![
+                    chat_id.as_str(),
+                    seq as i64,
+                    sanitized.id().as_str(),
+                    i64::from(sanitized.turn()),
+                    sanitized.kind_str(),
+                    payload_json,
+                    u64_to_i64(sanitized.created_at_ms()),
+                ])?;
+
+                replace_media_refs_for_item(
+                    &self.conn,
+                    chat_id,
+                    MEDIA_SOURCE_TRANSCRIPT,
+                    &seq.to_string(),
+                    &sanitized,
+                )?;
+            }
+
+            Ok(())
+        })
     }
 
     pub fn replace_transcript(
@@ -178,13 +252,21 @@ impl SqliteDatabase {
         items: &[TranscriptItem],
     ) -> Result<(), StorageError> {
         self.savepoint(|| {
-            let mut delete_stmt =
-                self.conn.prepare_cached("DELETE FROM transcript_items WHERE session_id = ?1")?;
+            self.conn
+                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1")?
+                .execute([chat_id.as_str()])?;
 
-            delete_stmt.execute([chat_id.as_str()])?;
+            self.conn
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1 AND source_kind = ?2",
+                )?
+                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT])?;
 
             let mut insert_stmt = self.conn.prepare_cached(
-                "INSERT INTO transcript_items (session_id, seq, item_id, turn, kind, payload_json, created_at_ms)
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
 
@@ -201,13 +283,47 @@ impl SqliteDatabase {
                     payload_json,
                     u64_to_i64(sanitized.created_at_ms()),
                 ])?;
+
+                insert_media_refs_for_item(
+                    &self.conn,
+                    chat_id,
+                    MEDIA_SOURCE_TRANSCRIPT,
+                    &seq.to_string(),
+                    &sanitized,
+                )?;
             }
 
             Ok(())
         })
     }
 
-    pub(super) fn copy_transcript_prefix(
+    /// Truncates transcript items at or after `from_seq` (used during rewind to avoid
+    /// deleting and re-inserting all earlier untouched rows).
+    pub fn truncate_transcript_from_seq(
+        &self,
+        chat_id: &ChatId,
+        from_seq: i64,
+    ) -> Result<usize, StorageError> {
+        self.savepoint(|| {
+            let deleted = self
+                .conn
+                .prepare_cached("DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2")?
+                .execute(params![chat_id.as_str(), from_seq])?;
+
+            self.conn
+                .prepare_cached(
+                    "DELETE FROM transcript_media_refs
+                     WHERE chat_id = ?1
+                       AND source_kind = ?2
+                       AND CAST(source_key AS INTEGER) >= ?3",
+                )?
+                .execute(params![chat_id.as_str(), MEDIA_SOURCE_TRANSCRIPT, from_seq])?;
+
+            Ok(deleted)
+        })
+    }
+
+    pub fn copy_transcript_prefix(
         &self,
         source_chat_id: &ChatId,
         target_chat_id: &ChatId,
@@ -217,83 +333,75 @@ impl SqliteDatabase {
             return Ok(0);
         }
 
-        let mut delete_stmt = self
-            .conn
-            .prepare_cached("DELETE FROM transcript_items WHERE session_id = ?1")?;
-
-        delete_stmt.execute([target_chat_id.as_str()])?;
-
-        let mut copy_stmt = self.conn.prepare_cached(
-            "INSERT INTO transcript_items (session_id, seq, item_id, turn, kind, payload_json, created_at_ms)
-             SELECT ?1, seq, item_id, turn, kind, payload_json, created_at_ms
-             FROM transcript_items
-             WHERE session_id = ?2 AND seq <= ?3
-             ORDER BY seq ASC",
-        )?;
-
-        let copied = copy_stmt.execute(params![
-            target_chat_id.as_str(),
-            source_chat_id.as_str(),
-            max_seq_inclusive
-        ])?;
-
-        Ok(copied)
-    }
-
-    pub fn clear_transcript_cache(&self) -> Result<usize, StorageError> {
         self.savepoint(|| {
-            self.clear_all_subagents()?;
-            self.clear_all_background_tasks()?;
+            let mut copy_items = self.conn.prepare_cached(
+                "INSERT INTO transcript_items (
+                   chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                 )
+                 SELECT ?1, seq, item_id, turn, kind, payload_json, created_at_ms
+                 FROM transcript_items
+                 WHERE chat_id = ?2 AND seq <= ?3
+                 ORDER BY seq ASC",
+            )?;
 
-            let mut statement = self.conn.prepare_cached("DELETE FROM transcript_items")?;
+            let copied = copy_items.execute(params![
+                target_chat_id.as_str(),
+                source_chat_id.as_str(),
+                max_seq_inclusive
+            ])?;
 
-            let changes = statement.execute([])?;
+            let mut copy_refs = self.conn.prepare_cached(
+                "INSERT OR IGNORE INTO transcript_media_refs (
+                   chat_id, source_kind, source_key, media_kind, media_id
+                 )
+                 SELECT ?1, source_kind, source_key, media_kind, media_id
+                 FROM transcript_media_refs
+                 WHERE chat_id = ?2
+                   AND source_kind = ?3
+                   AND CAST(source_key AS INTEGER) <= ?4",
+            )?;
 
-            Ok(changes)
+            copy_refs.execute(params![
+                target_chat_id.as_str(),
+                source_chat_id.as_str(),
+                MEDIA_SOURCE_TRANSCRIPT,
+                max_seq_inclusive
+            ])?;
+
+            Ok(copied)
         })
     }
 
     pub fn list_referenced_blob_ids(&self) -> Result<HashSet<BlobId>, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
+        )?;
+
+        let mut rows = statement.query([MEDIA_KIND_BLOB])?;
         let mut referenced = HashSet::new();
 
-        {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT payload_json FROM transcript_items
-                 WHERE kind IN ('user_message', 'assistant_message', 'tool_call')",
-            )?;
+        while let Some(row) = rows.next()? {
+            let media_id: String = row.get(0)?;
 
-            let mut rows = statement.query([])?;
-
-            while let Some(row) = rows.next()? {
-                let payload_json: String = row.get(0)?;
-
-                collect_blob_ids_from_payload(&payload_json, &mut referenced);
-            }
+            referenced.insert(BlobId::from(media_id));
         }
-
-        self.collect_subagent_referenced_blob_ids(&mut referenced)?;
 
         Ok(referenced)
     }
 
     pub fn list_referenced_html_render_ids(&self) -> Result<HashSet<HtmlRenderId>, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT DISTINCT media_id FROM transcript_media_refs WHERE media_kind = ?1",
+        )?;
+
+        let mut rows = statement.query([MEDIA_KIND_HTML_RENDER])?;
         let mut referenced = HashSet::new();
 
-        {
-            let mut statement = self.conn.prepare_cached(
-                "SELECT payload_json FROM transcript_items WHERE kind = 'tool_call'",
-            )?;
+        while let Some(row) = rows.next()? {
+            let media_id: String = row.get(0)?;
 
-            let mut rows = statement.query([])?;
-
-            while let Some(row) = rows.next()? {
-                let payload_json: String = row.get(0)?;
-
-                collect_html_render_ids_from_payload(&payload_json, true, &mut referenced);
-            }
+            referenced.insert(HtmlRenderId::from(media_id));
         }
-
-        self.collect_subagent_referenced_html_render_ids(&mut referenced)?;
 
         Ok(referenced)
     }
@@ -303,14 +411,16 @@ impl SqliteDatabase {
         chat_id: &ChatId,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1) as i64;
+        let safe_limit = page_size.max(1);
+        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_chat_transcript_items(chat_id)?;
 
         if total_items == 0 {
             return Ok(TranscriptPage {
                 items: Vec::new(),
-                start_index: 0,
-                end_index: 0,
+                first_seq: None,
+                last_seq: None,
+                has_more_before: false,
                 total_items: 0,
             });
         }
@@ -318,75 +428,92 @@ impl SqliteDatabase {
         let mut rows: Vec<(i64, String)> = {
             let mut statement = self.conn.prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
-                 WHERE session_id = ?1
+                 WHERE chat_id = ?1
                  ORDER BY seq DESC
                  LIMIT ?2",
             )?;
 
-            let mapped = statement.query_map(params![chat_id.as_str(), safe_limit], |row| {
+            let mapped = statement.query_map(params![chat_id.as_str(), fetch_limit], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })?;
 
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 
+        let has_more_before = rows.len() > safe_limit;
+
+        if has_more_before {
+            rows.truncate(safe_limit);
+        }
+
         rows.reverse();
 
-        let items = decode_transcript_rows(&rows);
-        let start_index = total_items.saturating_sub(items.len());
+        let first_seq = rows.first().map(|(seq, _)| *seq);
+        let last_seq = rows.last().map(|(seq, _)| *seq);
+        let items = decode_transcript_rows(chat_id, &rows);
 
         Ok(TranscriptPage {
             items,
-            start_index,
-            end_index: total_items,
+            first_seq,
+            last_seq,
+            has_more_before,
             total_items,
         })
     }
 
-    pub fn get_transcript_page(
+    pub fn get_transcript_page_before(
         &self,
         chat_id: &ChatId,
-        before_index: usize,
+        before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, StorageError> {
-        let safe_limit = page_size.max(1) as i64;
+        let safe_limit = page_size.max(1);
+        let fetch_limit = (safe_limit + 1) as i64;
         let total_items = self.count_chat_transcript_items(chat_id)?;
-        let clamped_end = before_index.min(total_items);
 
-        if clamped_end == 0 {
+        if total_items == 0 {
             return Ok(TranscriptPage {
                 items: Vec::new(),
-                start_index: 0,
-                end_index: 0,
-                total_items,
+                first_seq: None,
+                last_seq: None,
+                has_more_before: false,
+                total_items: 0,
             });
         }
 
         let mut rows: Vec<(i64, String)> = {
             let mut statement = self.conn.prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
-                 WHERE session_id = ?1 AND seq < ?2
+                 WHERE chat_id = ?1 AND seq < ?2
                  ORDER BY seq DESC
                  LIMIT ?3",
             )?;
 
-            let mapped = statement.query_map(
-                params![chat_id.as_str(), clamped_end as i64, safe_limit],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let mapped = statement
+                .query_map(params![chat_id.as_str(), before_seq, fetch_limit], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
 
             mapped.collect::<Result<Vec<_>, _>>()?
         };
 
+        let has_more_before = rows.len() > safe_limit;
+
+        if has_more_before {
+            rows.truncate(safe_limit);
+        }
+
         rows.reverse();
 
-        let items = decode_transcript_rows(&rows);
-        let start_index = clamped_end.saturating_sub(items.len());
+        let first_seq = rows.first().map(|(seq, _)| *seq);
+        let last_seq = rows.last().map(|(seq, _)| *seq);
+        let items = decode_transcript_rows(chat_id, &rows);
 
         Ok(TranscriptPage {
             items,
-            start_index,
-            end_index: clamped_end,
+            first_seq,
+            last_seq,
+            has_more_before,
             total_items,
         })
     }
@@ -408,7 +535,7 @@ impl SqliteDatabase {
         let max_seq = *last_seq;
 
         Ok(TranscriptSlice {
-            items: decode_transcript_rows(&rows),
+            items: decode_transcript_rows(chat_id, &rows),
             max_seq,
         })
     }
@@ -420,7 +547,7 @@ impl SqliteDatabase {
         let exists: Option<i64> = {
             let mut statement = self
                 .conn
-                .prepare_cached("SELECT 1 FROM sessions WHERE session_id = ?1 LIMIT 1")?;
+                .prepare_cached("SELECT 1 FROM chats WHERE chat_id = ?1 LIMIT 1")?;
 
             statement
                 .query_row([chat_id.as_str()], |row| row.get(0))
@@ -441,11 +568,9 @@ impl SqliteDatabase {
             }));
         }
 
-        // Stream in descending seq order using idx_transcript_session_kind_seq so only
-        // the latest non-empty assistant reply per turn gets parsed.
         let mut statement = self.conn.prepare_cached(
             "SELECT seq, kind, payload_json FROM transcript_items
-             WHERE session_id = ?1 AND kind IN ('user_message', 'assistant_message')
+             WHERE chat_id = ?1 AND kind IN ('user_message', 'assistant_message')
              ORDER BY seq DESC",
         )?;
 
@@ -489,7 +614,7 @@ impl SqliteDatabase {
     fn count_chat_transcript_items(&self, chat_id: &ChatId) -> Result<usize, StorageError> {
         let mut statement = self
             .conn
-            .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE session_id = ?1")?;
+            .prepare_cached("SELECT COUNT(*) FROM transcript_items WHERE chat_id = ?1")?;
 
         let count: i64 = statement.query_row([chat_id.as_str()], |row| row.get(0))?;
 
@@ -504,7 +629,7 @@ impl SqliteDatabase {
         if let Some(through_item_id) = &filter.through_item_id {
             let target_seq: Option<i64> = {
                 let mut statement = self.conn.prepare_cached(
-                    "SELECT seq FROM transcript_items WHERE session_id = ?1 AND item_id = ?2 LIMIT 1",
+                    "SELECT seq FROM transcript_items WHERE chat_id = ?1 AND item_id = ?2 LIMIT 1",
                 )?;
 
                 statement
@@ -520,7 +645,7 @@ impl SqliteDatabase {
 
             let mut statement = self.conn.prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
-                 WHERE session_id = ?1 AND seq <= ?2
+                 WHERE chat_id = ?1 AND seq <= ?2
                  ORDER BY seq ASC",
             )?;
 
@@ -536,7 +661,7 @@ impl SqliteDatabase {
         if let Some(max_turn) = filter.max_turn {
             let mut statement = self.conn.prepare_cached(
                 "SELECT seq, payload_json FROM transcript_items
-                 WHERE session_id = ?1 AND turn <= ?2
+                 WHERE chat_id = ?1 AND turn <= ?2
                  ORDER BY seq ASC",
             )?;
 
@@ -552,7 +677,7 @@ impl SqliteDatabase {
 
         let mut statement = self.conn.prepare_cached(
             "SELECT seq, payload_json FROM transcript_items
-             WHERE session_id = ?1
+             WHERE chat_id = ?1
              ORDER BY seq ASC",
         )?;
 

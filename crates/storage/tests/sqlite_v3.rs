@@ -1,0 +1,917 @@
+use std::collections::{BTreeMap, HashSet};
+use std::slice;
+
+use nmt_protocol::chat::{
+    AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskKind,
+    BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatTurnMetrics, ContextUsage, FileReference,
+    FileReferenceKind, HtmlRenderRef, PendingNativeFork, PlanStep, PlanStepPriority,
+    PlanStepStatus, StoredComposerDraft, SubagentItem, SubagentStatus, SubagentSummary,
+    ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
+    UserMessageItem,
+};
+use nmt_protocol::id::{
+    BackgroundTaskId, BlobId, ChatId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId,
+    ProviderId, SubagentId, ToolCallId, TranscriptItemId, WorkspaceId,
+};
+use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmt_protocol::provider::{
+    ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, PromptCacheTtl,
+    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
+};
+use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmt_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
+use nmt_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
+use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource, WorkspaceConfig};
+use nmt_storage::database::SqliteDatabase;
+use nmt_storage::error::StorageError;
+use nmt_storage::migrations::CURRENT_SCHEMA_VERSION;
+use nmt_storage::records::{
+    ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord,
+    RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
+    StoredRemoteHostConfig, StoredRemotePairedDevice,
+};
+use nmt_storage::secret_cipher::{
+    SecretCipher, SecretScope, prepare_env_vars_for_storage, resolve_stored_env_vars,
+};
+use rusqlite::Connection;
+use serde_json::json;
+use tempfile::tempdir;
+
+fn make_claude_provider(id: &str) -> ProviderConfig {
+    let mut model_thought_levels = BTreeMap::new();
+
+    model_thought_levels.insert("claude-opus-4-6".to_string(), "high".to_string());
+
+    ProviderConfig {
+        id: ProviderId::from(id),
+        name: "Claude Custom".to_string(),
+        icon: "claude".to_string(),
+        accent_color: Some("#d97757".to_string()),
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Claude(ClaudeProviderOptions {
+            binary_path: String::new(),
+            config_dir: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: vec![],
+            debug_log: false,
+        }),
+        env: vec![],
+        models: Some(ProviderModelSettings {
+            default_model: Some("claude-opus-4-6".to_string()),
+            default_thought_level: Some("high".to_string()),
+            model_thought_levels: Some(model_thought_levels),
+            ..ProviderModelSettings::default()
+        }),
+        prompt_cache_ttl: Some(PromptCacheTtl::FiveMinutes),
+        sort_order: 1,
+    }
+}
+
+fn make_workspace(id: &str, path: &str, default_provider: Option<&str>) -> WorkspaceConfig {
+    WorkspaceConfig {
+        id: WorkspaceId::from(id),
+        name: "Repo".to_string(),
+        root_path: path.to_string(),
+        additional_dirs: vec!["/extra/dir".to_string()],
+        trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
+        default_provider_id: default_provider.map(ProviderId::from),
+        created_at_ms: 100,
+        updated_at_ms: 200,
+    }
+}
+
+fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
+    ChatRecord {
+        chat_id: ChatId::from(id),
+        workspace_id: WorkspaceId::from(ws_id),
+        provider_id: provider_id.map(ProviderId::from),
+        provider_kind: ProviderKind::Claude,
+        external_chat_id: ExternalChatId::from(format!("ext-{id}")),
+        cwd: "/repo".to_string(),
+        title: "Test chat".to_string(),
+        lifecycle: ChatLifecycle::Open,
+        hibernated: false,
+        chat_kind: ChatKind::Main,
+        parent_chat_id: None,
+        forked_from_turn: None,
+        forked_from_item_id: None,
+        pending_handoff_text: None,
+        tab_order: 0,
+        last_mode_id: None,
+        last_model_id: Some("claude-opus-4-6".to_string()),
+        last_thought_level: Some("xhigh".to_string()),
+        usage: Some(ContextUsage {
+            used_tokens: 1500,
+            window_tokens: 200_000,
+        }),
+        plan: vec![PlanStep {
+            content: "Audit schema".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: Some(PlanStepPriority::High),
+        }],
+        backend_meta: ChatBackendMeta::default(),
+        created_at_ms: 100,
+        updated_at_ms: 200,
+        archived_at_ms: None,
+    }
+}
+
+#[test]
+fn rejects_legacy_unversioned_database_and_initializes_v3_file_db() {
+    let dir = tempdir().expect("temp dir");
+    let legacy_path = dir.path().join("legacy.db");
+
+    {
+        let conn = Connection::open(&legacy_path).expect("open raw sqlite");
+
+        conn.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY);")
+            .expect("seed legacy table");
+    }
+
+    let err = SqliteDatabase::open(&legacy_path)
+        .err()
+        .expect("must reject legacy db");
+
+    assert!(matches!(err, StorageError::SchemaMismatch(_)));
+
+    let fresh_path = dir.path().join("v3.db");
+    let db = SqliteDatabase::open(&fresh_path).expect("open fresh v3 db");
+
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+    let auto_vacuum: i64 = db
+        .connection()
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .unwrap();
+
+    // 2 = INCREMENTAL
+    assert_eq!(auto_vacuum, 2);
+}
+
+#[test]
+fn provider_deletion_cascades_secrets_and_nulls_workspace_and_chat_refs() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let cipher = SecretCipher::ephemeral();
+
+    let mut provider = make_claude_provider("claude-custom");
+
+    let submitted_env = vec![ProviderEnvVar {
+        id: "env-1".to_string(),
+        name: "ANTHROPIC_API_KEY".to_string(),
+        value: "sk-ant-secret".to_string(),
+        enabled: true,
+        sensitive: true,
+        unset: None,
+        redacted: None,
+    }];
+
+    let prepared = prepare_env_vars_for_storage(
+        SecretScope::Provider(provider.id.as_str()),
+        &submitted_env,
+        &BTreeMap::new(),
+        &cipher,
+    )
+    .unwrap();
+
+    provider.env = prepared.sanitized_env;
+
+    db.upsert_provider(&provider, 100).unwrap();
+
+    db.replace_provider_secrets(&provider.id, &prepared.encrypted_secrets, 100)
+        .unwrap();
+
+    db.set_provider_model_cache(
+        &provider.id,
+        &[DiscoveredProviderModel {
+            slug: "claude-opus-4-6".to_string(),
+            name: "Opus 4.6".to_string(),
+            description: None,
+            is_default: Some(true),
+            options: None,
+        }],
+        100,
+    )
+    .unwrap();
+
+    // Verify secret decryption with matching AAD succeeds.
+    let stored_secrets = db.list_provider_secrets(&provider.id).unwrap();
+
+    let resolved = resolve_stored_env_vars(
+        SecretScope::Provider(provider.id.as_str()),
+        &provider.env,
+        &stored_secrets,
+        &cipher,
+    );
+
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].value, "sk-ant-secret");
+    assert!(!resolved[0].unreadable_secret);
+
+    let ws = make_workspace("ws-1", "/repo/one", Some("claude-custom"));
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let chat = make_chat("chat-1", "ws-1", Some("claude-custom"));
+
+    db.upsert_chat(&chat).unwrap();
+
+    // Deleting provider cascades provider_secrets + provider_model_cache
+    // and sets workspaces.default_provider_id + chats.provider_id to NULL.
+    assert!(db.delete_provider(&provider.id).unwrap());
+    assert!(db.list_provider_secrets(&provider.id).unwrap().is_empty());
+    assert!(db.list_provider_model_caches().unwrap().is_empty());
+
+    let ws_after = db.get_workspace(&ws.id).unwrap().unwrap();
+    let chat_after = db.get_chat(&chat.chat_id).unwrap().unwrap();
+
+    assert_eq!(ws_after.default_provider_id, None);
+    assert_eq!(chat_after.provider_id, None);
+}
+
+#[test]
+fn global_secrets_are_stored_separately_and_bound_with_global_aad() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let cipher = SecretCipher::ephemeral();
+
+    let submitted = vec![ProviderEnvVar {
+        id: "g-1".to_string(),
+        name: "GLOBAL_TOKEN".to_string(),
+        value: "tok-999".to_string(),
+        enabled: true,
+        sensitive: true,
+        unset: None,
+        redacted: None,
+    }];
+
+    let prepared =
+        prepare_env_vars_for_storage(SecretScope::Global, &submitted, &BTreeMap::new(), &cipher)
+            .unwrap();
+
+    db.set_global_env(&prepared.sanitized_env, 100).unwrap();
+
+    db.replace_global_secrets(&prepared.encrypted_secrets, 100)
+        .unwrap();
+
+    let loaded_env = db.get_global_env().unwrap();
+    let loaded_secrets = db.list_global_secrets().unwrap();
+
+    let resolved =
+        resolve_stored_env_vars(SecretScope::Global, &loaded_env, &loaded_secrets, &cipher);
+
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].value, "tok-999");
+
+    // Wrong scope AAD must fail decryption.
+    let wrong_scope = resolve_stored_env_vars(
+        SecretScope::Provider("claude"),
+        &loaded_env,
+        &loaded_secrets,
+        &cipher,
+    );
+
+    assert!(wrong_scope[0].unreadable_secret);
+}
+
+#[test]
+fn mcp_servers_encrypt_headers_and_env_at_rest_and_enforce_constraints() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let cipher = SecretCipher::ephemeral();
+    let ws = make_workspace("ws-mcp", "/repo/mcp", None);
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let http_server = McpServerConfig {
+        id: McpServerId::from("mcp-http"),
+        name: "Linear".to_string(),
+        scope: McpServerScope::Global,
+        workspace_id: None,
+        enabled: true,
+        updated_at_ms: 100,
+        transport: McpTransportConfig::Http {
+            url: "https://mcp.linear.app".to_string(),
+            headers: vec![McpKeyValueEntry {
+                name: "Authorization".to_string(),
+                value: "Bearer super-secret-token".to_string(),
+            }],
+        },
+    };
+
+    db.upsert_mcp_server(&http_server, &cipher).unwrap();
+
+    // Verify raw config_json in SQLite does NOT contain plaintext secret.
+    let raw_config: String = db
+        .connection()
+        .query_row(
+            "SELECT config_json FROM mcp_servers WHERE id = 'mcp-http'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    assert!(!raw_config.contains("super-secret-token"));
+    assert!(raw_config.contains("Authorization"));
+
+    // Roundtrip decrypts transparently.
+    let loaded = db.list_mcp_servers(&cipher).unwrap();
+
+    assert_eq!(loaded, vec![http_server.clone()]);
+
+    // Duplicate global name violates unique index.
+    let dup_global = McpServerConfig {
+        id: McpServerId::from("mcp-http-dup"),
+        ..http_server.clone()
+    };
+
+    assert!(db.upsert_mcp_server(&dup_global, &cipher).is_err());
+
+    // Invalid scope/workspace_id combination violates CHECK constraint.
+    let bad_scope = McpServerConfig {
+        id: McpServerId::from("mcp-bad"),
+        name: "Bad".to_string(),
+        scope: McpServerScope::Workspace,
+        workspace_id: None,
+        enabled: true,
+        updated_at_ms: 101,
+        transport: McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec![],
+            env: vec![],
+        },
+    };
+
+    assert!(db.upsert_mcp_server(&bad_scope, &cipher).is_err());
+
+    // Deleting server cascades mcp_secrets.
+    assert!(db.delete_mcp_server(&http_server.id).unwrap());
+
+    let remaining_secrets: i64 = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM mcp_secrets", [], |row| row.get(0))
+        .unwrap();
+
+    assert_eq!(remaining_secrets, 0);
+}
+
+#[test]
+fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let ws = make_workspace("ws-tr", "/repo/tr", None);
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let chat = make_chat("chat-tr", "ws-tr", None);
+
+    db.upsert_chat(&chat).unwrap();
+
+    let blob_a = BlobId::from("a".repeat(64));
+    let blob_b = BlobId::from("b".repeat(64));
+    let blob_draft = BlobId::from("c".repeat(64));
+    let render_id = HtmlRenderId::from("d".repeat(64));
+
+    let items = [
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u1"),
+            turn: 1,
+            text: "First".to_string(),
+            attachments: vec![BlobRef {
+                blob_id: blob_a.clone(),
+                media_type: "image/png".to_string(),
+                byte_length: 128,
+            }],
+            references: None,
+            created_at_ms: 10,
+        })),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("t1"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("tc-1"),
+            name: "html_render".to_string(),
+            title: "Chart".to_string(),
+            tool_kind: ToolCallKind::Other,
+            status: ToolCallStatus::Completed,
+            locations: vec![],
+            diffs: None,
+            images: None,
+            html_render: Some(HtmlRenderRef {
+                render_id: render_id.clone(),
+                title: "Chart".to_string(),
+                height: 300,
+                byte_length: 400,
+            }),
+            output_text: None,
+            exit_code: Some(0),
+            created_at_ms: 15,
+        })),
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from("a1"),
+            turn: 1,
+            text: "Reply 1".to_string(),
+            images: None,
+            streaming: true,
+            created_at_ms: 20,
+        })),
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u2"),
+            turn: 2,
+            text: "Second".to_string(),
+            attachments: vec![BlobRef {
+                blob_id: blob_b.clone(),
+                media_type: "image/png".to_string(),
+                byte_length: 256,
+            }],
+            references: None,
+            created_at_ms: 30,
+        })),
+    ];
+
+    // Insert with sparse seqs (0, 2, 5, 10) to verify cursor pagination handles gaps cleanly.
+    db.upsert_transcript_item(&chat.chat_id, 0, &items[0])
+        .unwrap();
+
+    db.upsert_transcript_item(&chat.chat_id, 2, &items[1])
+        .unwrap();
+
+    db.upsert_transcript_item(&chat.chat_id, 5, &items[2])
+        .unwrap();
+
+    db.upsert_transcript_item(&chat.chat_id, 10, &items[3])
+        .unwrap();
+
+    // Save draft with attachment + file ref; draft blob must appear in GC references.
+    let draft = StoredComposerDraft {
+        text: "unsent".to_string(),
+        attachments: vec![BlobRef {
+            blob_id: blob_draft.clone(),
+            media_type: "image/webp".to_string(),
+            byte_length: 64,
+        }],
+        references: vec![FileReference {
+            relative_path: "src/lib.rs".to_string(),
+            absolute_path: "/repo/tr/src/lib.rs".to_string(),
+            kind: FileReferenceKind::File,
+        }],
+    };
+
+    db.set_draft(&chat.chat_id, &draft, 50).unwrap();
+
+    assert_eq!(db.get_draft(&chat.chat_id).unwrap(), Some(draft));
+
+    let blobs = db.list_referenced_blob_ids().unwrap();
+    let renders = db.list_referenced_html_render_ids().unwrap();
+
+    assert_eq!(
+        blobs,
+        HashSet::from([blob_a.clone(), blob_b.clone(), blob_draft.clone()])
+    );
+    assert_eq!(renders, HashSet::from([render_id.clone()]));
+
+    // Cursor pagination over sparse seqs (0, 2, 5, 10).
+    let tail = db.get_transcript_tail(&chat.chat_id, 2).unwrap();
+
+    assert_eq!(tail.items.len(), 2);
+    assert_eq!(tail.first_seq, Some(5));
+    assert_eq!(tail.last_seq, Some(10));
+    assert!(tail.has_more_before);
+    assert_eq!(tail.total_items, 4);
+
+    let prev = db
+        .get_transcript_page_before(&chat.chat_id, tail.first_seq.unwrap(), 2)
+        .unwrap();
+
+    assert_eq!(prev.items.len(), 2);
+    assert_eq!(prev.first_seq, Some(0));
+    assert_eq!(prev.last_seq, Some(2));
+    assert!(!prev.has_more_before);
+
+    // Truncate from seq 5 drops a1 & u2 AND drops blob_b from media_refs while keeping blob_a + render + draft.
+    let truncated = db.truncate_transcript_from_seq(&chat.chat_id, 5).unwrap();
+
+    assert_eq!(truncated, 2);
+
+    let blobs_after = db.list_referenced_blob_ids().unwrap();
+
+    assert_eq!(blobs_after, HashSet::from([blob_a, blob_draft]));
+}
+
+#[test]
+fn app_state_salvages_valid_fields_when_one_field_is_corrupted() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+
+    let mut prefs = create_default_preferences();
+
+    prefs.theme = ThemePreference::Light;
+    prefs.font_size = 18.0;
+    prefs.locale = LocalePreference::ZhCn;
+
+    db.set_preferences(&prefs, 100).unwrap();
+
+    // Corrupt a single field (`fontSize`) directly in SQLite.
+    let mut raw = db.get_app_state_raw("preferences").unwrap().unwrap();
+
+    raw.as_object_mut()
+        .unwrap()
+        .insert("fontSize".to_string(), json!("not-a-number"));
+
+    db.set_app_state_raw("preferences", &raw, 101).unwrap();
+
+    let recovered = db.get_preferences().unwrap();
+
+    // Corrupted field falls back to default, while all other user settings survive intact.
+    assert_eq!(recovered.font_size, create_default_preferences().font_size);
+    assert_eq!(recovered.theme, ThemePreference::Light);
+    assert_eq!(recovered.locale, LocalePreference::ZhCn);
+}
+
+#[test]
+fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+
+    let provider = ProviderConfig {
+        id: ProviderId::from("codex"),
+        name: "Codex".to_string(),
+        icon: "codex".to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: true,
+        options: ProviderOptions::Codex(CodexProviderOptions {
+            binary_path: String::new(),
+            home_path: String::new(),
+            allow_bypass_permissions: true,
+            extra_args: vec![],
+            debug_log: false,
+        }),
+        env: vec![],
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 2,
+    };
+
+    db.upsert_provider(&provider, 10).unwrap();
+
+    let ws = make_workspace("ws-fork", "/repo/fork", Some("codex"));
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let mut source = make_chat("chat-src", "ws-fork", Some("codex"));
+
+    source.provider_kind = ProviderKind::Codex;
+
+    source.backend_meta.turn_checkpoints.insert(
+        1,
+        TurnCheckpointRecord {
+            user_message_id: Some("u1".to_string()),
+            assistant_message_id: Some("a1".to_string()),
+            remote_turn_id: Some("rt-1".to_string()),
+        },
+    );
+
+    source.backend_meta.last_turn_metrics = Some(ChatTurnMetrics {
+        turn: 1,
+        ttft_ms: Some(420),
+        api_ttft_ms: Some(380),
+        cache_hit_rate: Some(0.75),
+        cached_read_tokens: Some(750),
+        cache_write_tokens: Some(50),
+        total_input_tokens: Some(1000),
+        output_tokens: Some(100),
+        generation_ms: Some(1800),
+        tokens_per_sec: Some(55.5),
+        tokens_per_sec_estimated: false,
+        streaming: false,
+        updated_at_ms: 200,
+    });
+
+    db.upsert_chat(&source).unwrap();
+
+    let reloaded = db.get_chat(&source.chat_id).unwrap().unwrap();
+
+    assert_eq!(reloaded.backend_meta, source.backend_meta);
+
+    // Seed transcript with subagent + background task and test fork + rebind.
+    let sub_id = SubagentId::from("sub-old");
+    let new_sub_id = SubagentId::from("sub-new");
+    let bg_id = BackgroundTaskId::from("bg-1");
+    let sub_blob = BlobId::from("e".repeat(64));
+
+    let sub_summary = SubagentSummary {
+        subagent_id: sub_id.clone(),
+        parent_subagent_id: None,
+        group_id: "g1".to_string(),
+        turn: 1,
+        label: "Explorer".to_string(),
+        agent_type: Some("research".to_string()),
+        model: None,
+        effort: None,
+        status: SubagentStatus::Completed,
+        started_at_ms: 100,
+        settled_at_ms: Some(150),
+        tokens: Some(500),
+        current_operation: None,
+        can_stop: Some(false),
+        has_transcript: Some(true),
+    };
+
+    db.upsert_chat_subagent(&source.chat_id, &sub_summary, Some("Done"), Some(150))
+        .unwrap();
+
+    db.upsert_subagent_item(
+        &source.chat_id,
+        &sub_id,
+        0,
+        &TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("sub-u1"),
+            turn: 1,
+            text: "Inspect".to_string(),
+            attachments: vec![BlobRef {
+                blob_id: sub_blob.clone(),
+                media_type: "image/png".to_string(),
+                byte_length: 99,
+            }],
+            references: None,
+            created_at_ms: 110,
+        })),
+    )
+    .unwrap();
+
+    db.rebind_subagent_id(&source.chat_id, &sub_id, &new_sub_id)
+        .unwrap();
+
+    assert_eq!(
+        db.get_subagent_tail(&source.chat_id, &new_sub_id, 10)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert!(db.list_referenced_blob_ids().unwrap().contains(&sub_blob));
+
+    let bg_task = BackgroundTask {
+        task_id: bg_id.clone(),
+        group_id: "bg-g1".to_string(),
+        turn: 1,
+        task_kind: BackgroundTaskKind::Command,
+        label: "cargo test".to_string(),
+        command: Some("cargo test".to_string()),
+        cwd: Some("/repo/fork".to_string()),
+        status: BackgroundTaskStatus::Completed,
+        started_at_ms: 120,
+        settled_at_ms: Some(180),
+        duration_ms: Some(60),
+        exit_code: Some(0),
+        progress: None,
+        summary: Some("passed".to_string()),
+        error: None,
+        output_preview: None,
+        output_file: None,
+        resource_links: None,
+        parent_tool_call_id: None,
+        parent_subagent_id: None,
+        can_stop: Some(false),
+        has_output: Some(false),
+    };
+
+    db.upsert_chat_background_task(&source.chat_id, &bg_task, Some(180))
+        .unwrap();
+
+    db.replace_transcript(
+        &source.chat_id,
+        &[
+            TranscriptItem::Subagent(Box::new(SubagentItem {
+                id: TranscriptItemId::from("item-sub"),
+                turn: 1,
+                subagent_id: new_sub_id.clone(),
+                parent_subagent_id: None,
+                group_id: "g1".to_string(),
+                label: "Explorer".to_string(),
+                agent_type: Some("research".to_string()),
+                model: None,
+                effort: None,
+                status: SubagentStatus::Completed,
+                started_at_ms: 100,
+                settled_at_ms: Some(150),
+                tokens: Some(500),
+                current_operation: None,
+                last_message: Some("Done".to_string()),
+                can_stop: Some(false),
+                has_transcript: Some(true),
+                created_at_ms: 100,
+            })),
+            TranscriptItem::BackgroundTask(Box::new(BackgroundTaskItem {
+                id: TranscriptItemId::from("item-bg"),
+                turn: 1,
+                task_id: bg_id,
+                group_id: "bg-g1".to_string(),
+                task_kind: BackgroundTaskKind::Command,
+                label: "cargo test".to_string(),
+                command: Some("cargo test".to_string()),
+                cwd: Some("/repo/fork".to_string()),
+                status: BackgroundTaskStatus::Completed,
+                started_at_ms: 120,
+                settled_at_ms: Some(180),
+                duration_ms: Some(60),
+                exit_code: Some(0),
+                progress: None,
+                summary: Some("passed".to_string()),
+                error: None,
+                output_preview: None,
+                output_file: None,
+                resource_links: None,
+                parent_tool_call_id: None,
+                parent_subagent_id: None,
+                can_stop: Some(false),
+                has_output: Some(false),
+                created_at_ms: 120,
+            })),
+        ],
+    )
+    .unwrap();
+
+    let mut forked = make_chat("chat-fork", "ws-fork", Some("codex"));
+
+    forked.provider_kind = ProviderKind::Codex;
+    forked.parent_chat_id = Some(source.chat_id.clone());
+
+    forked.backend_meta.pending_native_fork = Some(PendingNativeFork {
+        source_chat_id: source.chat_id.as_str().to_string(),
+        source_external_chat_id: source.external_chat_id.as_str().to_string(),
+        source_provider_id: "codex".to_string(),
+        source_provider_kind: ProviderKind::Codex,
+        source_total_items: 2,
+        source_last_item_id: Some("item-bg".to_string()),
+    });
+
+    let copied = db.fork_chat_record(&forked, &source.chat_id, 1).unwrap();
+
+    assert_eq!(copied, 2);
+    assert_eq!(db.list_chat_subagents(&forked.chat_id).unwrap().len(), 1);
+    assert_eq!(
+        db.list_chat_background_tasks(&forked.chat_id)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Deleting source sets forked.parent_chat_id to NULL and records tombstone.
+    assert!(
+        db.delete_chat(&source.chat_id, &ChatDeleteOptions::default())
+            .unwrap()
+    );
+    assert!(
+        db.is_chat_deleted(ProviderKind::Codex, &source.external_chat_id)
+            .unwrap()
+    );
+    assert_eq!(
+        db.get_chat(&forked.chat_id)
+            .unwrap()
+            .unwrap()
+            .parent_chat_id,
+        None
+    );
+    // Forked chat still keeps subagent blob alive in media_refs!
+    assert!(db.list_referenced_blob_ids().unwrap().contains(&sub_blob));
+
+    // Patch chat title via dynamic update_chat.
+    let updated = db
+        .update_chat(
+            &forked.chat_id,
+            &ChatRecordPatch {
+                title: Some("Renamed Fork".to_string()),
+                ..ChatRecordPatch::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(updated.title, "Renamed Fork");
+    assert_eq!(
+        db.list_chats(&ChatListFilter {
+            workspace_id: Some(ws.id.clone()),
+            ..ChatListFilter::default()
+        })
+        .unwrap()
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn repo_trust_external_cache_and_remote_tables_roundtrip() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let ws = make_workspace("ws-misc", "/repo/misc", None);
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let trust = RepoScriptTrustRecord {
+        workspace_id: ws.id.clone(),
+        target_key: "workspace_pretrust".to_string(),
+        latest_hash: Some("hash-1".to_string()),
+        previous_hashes: vec!["hash-0".to_string()],
+        always_trust: false,
+        approved_files: vec![RepoScriptFileDigest {
+            display_path: ".claude/settings.json".to_string(),
+            sha256: "f".repeat(64),
+        }],
+        approved_at_ms: 100,
+        updated_at_ms: 200,
+    };
+
+    db.upsert_repo_script_trust(&trust).unwrap();
+
+    assert_eq!(
+        db.get_repo_script_trust(&ws.id, "workspace_pretrust")
+            .unwrap(),
+        Some(trust)
+    );
+
+    let cache = ExternalChatCacheRecord {
+        file_path: "/home/.claude/projects/chat.jsonl".to_string(),
+        source: ExternalChatSource::Claude,
+        provider_kind: ProviderKind::Claude,
+        external_chat_id: ExternalChatId::from("ext-claude-1"),
+        mtime_ms: 1000,
+        size_bytes: 2048,
+        cwd: Some("/repo/misc".to_string()),
+        title: "Imported".to_string(),
+        preview_snippet: Some("Hello".to_string()),
+        message_count: 5,
+        created_at_ms: 500,
+        updated_at_ms: 900,
+        skipped: false,
+        cached_at_ms: 1000,
+    };
+
+    db.upsert_external_chat_cache(slice::from_ref(&cache))
+        .unwrap();
+
+    assert_eq!(
+        db.find_external_chat_cache_by_external_id(ProviderKind::Claude, &cache.external_chat_id)
+            .unwrap(),
+        Some(cache)
+    );
+
+    let host = StoredRemoteHostConfig {
+        enabled: true,
+        device_name: "Devbox".to_string(),
+        lan_enabled: true,
+        lan_port: 47470,
+        relay_url: Some("https://relay.example.com".to_string()),
+        relay_access_key_enc: Some(vec![1, 2, 3]),
+        relay_host_token_enc: None,
+        device_private_key_enc: vec![4, 5, 6],
+        device_public_key_b64: "pub-host".to_string(),
+        updated_at_ms: 100,
+    };
+
+    db.upsert_remote_host_config(&host).unwrap();
+
+    assert_eq!(db.get_remote_host_config().unwrap(), Some(host));
+
+    let device = StoredRemotePairedDevice {
+        device_id: DeviceId::from("0123456789abcdef"),
+        public_key_b64: "pub-client".to_string(),
+        name: "iPhone".to_string(),
+        platform: RemoteDevicePlatform::Ios,
+        app_version: "1.0.0".to_string(),
+        paired_at_ms: 100,
+        last_seen_at_ms: 100,
+        last_hello_ms: 100,
+        push_endpoint: None,
+        push_token: None,
+        push_environment: Some(RemotePushEnvironment::Production),
+        push_key_enc: None,
+        push_kinds: vec![RemotePushKind::TurnFinished],
+    };
+
+    db.upsert_remote_paired_device(&device).unwrap();
+
+    assert!(
+        db.update_remote_paired_device_handshake(&RemoteDeviceHandshakeUpdate {
+            device_id: device.device_id.clone(),
+            name: "iPhone Pro".to_string(),
+            platform: RemoteDevicePlatform::Ios,
+            app_version: "1.1.0".to_string(),
+            last_seen_at_ms: 200,
+            last_hello_ms: 200,
+        })
+        .unwrap()
+    );
+    assert!(
+        db.update_remote_paired_device_push(&RemoteDevicePushUpdate {
+            device_id: device.device_id.clone(),
+            push_endpoint: Some("https://push.example.com".to_string()),
+            push_token: Some("tok".to_string()),
+            push_environment: Some(RemotePushEnvironment::Sandbox),
+            push_key_enc: Some(vec![9, 8, 7]),
+            push_kinds: vec![RemotePushKind::ApprovalNeeded],
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        db.find_remote_paired_device_by_public_key("pub-client")
+            .unwrap()
+            .unwrap()
+            .name,
+        "iPhone Pro"
+    );
+}

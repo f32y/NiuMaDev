@@ -45,10 +45,6 @@ pub struct WorkspaceConfig {
     pub trust_policy: Option<WorkspaceTrustPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider_id: Option<ProviderId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_thought_level: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }

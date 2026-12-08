@@ -1,4 +1,5 @@
 use nmt_protocol::id::ExternalChatId;
+use nmt_protocol::provider::ProviderKind;
 use nmt_protocol::workspace::ExternalChatSource;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
@@ -6,14 +7,14 @@ use super::{SqliteDatabase, i64_to_u64, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::ExternalChatCacheRecord;
 
-const EXTERNAL_CACHE_SELECT_COLUMNS: &str = "file_path, source, harness_id, external_session_id,
+const EXTERNAL_CACHE_SELECT_COLUMNS: &str = "file_path, source, provider_kind, external_chat_id,
   mtime_ms, size_bytes, cwd, title, preview_snippet, message_count,
   created_at_ms, updated_at_ms, skipped, cached_at_ms";
 
 fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord> {
     let file_path: String = row.get(0)?;
     let source: String = row.get(1)?;
-    let backend_id: String = row.get(2)?;
+    let provider_kind_raw: String = row.get(2)?;
     let external_chat_id: String = row.get(3)?;
     let mtime_ms: i64 = row.get(4)?;
     let size_bytes: i64 = row.get(5)?;
@@ -29,7 +30,7 @@ fn map_external_cache_row(row: &Row<'_>) -> SqliteResult<ExternalChatCacheRecord
     Ok(ExternalChatCacheRecord {
         file_path,
         source: ExternalChatSource::parse(&source),
-        backend_id,
+        provider_kind: ProviderKind::parse(&provider_kind_raw).unwrap_or(ProviderKind::Acp),
         external_chat_id: ExternalChatId::from(external_chat_id),
         mtime_ms,
         size_bytes: i64_to_u64(size_bytes),
@@ -52,7 +53,7 @@ impl SqliteDatabase {
         if let Some(source) = source {
             let sql = format!(
                 "SELECT {EXTERNAL_CACHE_SELECT_COLUMNS}
-                 FROM external_session_cache
+                 FROM external_chat_cache
                  WHERE source = ?1
                  ORDER BY updated_at_ms DESC"
             );
@@ -68,7 +69,7 @@ impl SqliteDatabase {
 
         let sql = format!(
             "SELECT {EXTERNAL_CACHE_SELECT_COLUMNS}
-             FROM external_session_cache
+             FROM external_chat_cache
              ORDER BY updated_at_ms DESC"
         );
 
@@ -82,13 +83,13 @@ impl SqliteDatabase {
 
     pub fn find_external_chat_cache_by_external_id(
         &self,
-        backend_id: &str,
+        provider_kind: ProviderKind,
         external_chat_id: &ExternalChatId,
     ) -> Result<Option<ExternalChatCacheRecord>, StorageError> {
         let sql = format!(
             "SELECT {EXTERNAL_CACHE_SELECT_COLUMNS}
-             FROM external_session_cache
-             WHERE harness_id = ?1 AND external_session_id = ?2 AND skipped = 0
+             FROM external_chat_cache
+             WHERE provider_kind = ?1 AND external_chat_id = ?2 AND skipped = 0
              ORDER BY updated_at_ms DESC
              LIMIT 1"
         );
@@ -97,7 +98,7 @@ impl SqliteDatabase {
 
         statement
             .query_row(
-                params![backend_id, external_chat_id.as_str()],
+                params![provider_kind.as_str(), external_chat_id.as_str()],
                 map_external_cache_row,
             )
             .optional()
@@ -114,15 +115,15 @@ impl SqliteDatabase {
 
         self.savepoint(|| {
             let mut statement = self.conn.prepare_cached(
-                "INSERT INTO external_session_cache (
-                   file_path, source, harness_id, external_session_id, mtime_ms, size_bytes,
+                "INSERT INTO external_chat_cache (
+                   file_path, source, provider_kind, external_chat_id, mtime_ms, size_bytes,
                    cwd, title, preview_snippet, message_count, created_at_ms, updated_at_ms,
                    skipped, cached_at_ms
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(file_path) DO UPDATE SET
                    source = excluded.source,
-                   harness_id = excluded.harness_id,
-                   external_session_id = excluded.external_session_id,
+                   provider_kind = excluded.provider_kind,
+                   external_chat_id = excluded.external_chat_id,
                    mtime_ms = excluded.mtime_ms,
                    size_bytes = excluded.size_bytes,
                    cwd = excluded.cwd,
@@ -139,7 +140,7 @@ impl SqliteDatabase {
                 statement.execute(params![
                     record.file_path,
                     record.source.as_str(),
-                    record.backend_id,
+                    record.provider_kind.as_str(),
                     record.external_chat_id.as_str(),
                     record.mtime_ms,
                     u64_to_i64(record.size_bytes),
@@ -166,7 +167,7 @@ impl SqliteDatabase {
         self.savepoint(|| {
             let mut statement = self
                 .conn
-                .prepare_cached("DELETE FROM external_session_cache WHERE file_path = ?1")?;
+                .prepare_cached("DELETE FROM external_chat_cache WHERE file_path = ?1")?;
 
             let mut deleted = 0;
 

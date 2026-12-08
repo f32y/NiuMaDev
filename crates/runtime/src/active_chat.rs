@@ -15,8 +15,8 @@ use nmt_protocol::chat::{
     NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentItem, SubagentSummary,
-    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome,
-    TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
+    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
+    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch, ViewSlots,
     derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
@@ -31,8 +31,7 @@ use nmt_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media
 use nmt_storage::database::SqliteDatabase;
 use nmt_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
@@ -55,19 +54,7 @@ use crate::thought_level_memory::{
 };
 use crate::view_publisher::{ViewPublisher, ViewPublisherConfig};
 
-pub const TURN_CHECKPOINTS_META_KEY: &str = "turn_checkpoints";
 const MAX_INLINE_IMAGES_PER_ITEM: usize = 16;
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TurnCheckpointRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assistant_message_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_turn_id: Option<String>,
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RewoundPromptDraft {
@@ -393,15 +380,20 @@ impl ActiveChat {
                 derive_last_model_activity_at_ms(&initial_items);
         }
 
-        let turn_checkpoints = parse_turn_checkpoints(&record.backend_meta);
+        let turn_checkpoints = record.backend_meta.turn_checkpoints.clone();
         let initial_metrics = parse_cached_turn_metrics(&record.backend_meta);
 
         if initial_slots.turn_metrics.is_none() {
             initial_slots.turn_metrics = initial_metrics.clone();
         }
 
+        let resolved_provider_id = record
+            .provider_id
+            .clone()
+            .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+
         let mut thought_level_tracker =
-            SessionThoughtLevelTracker::new(record.provider_id.clone(), thought_level_memory);
+            SessionThoughtLevelTracker::new(resolved_provider_id.clone(), thought_level_memory);
 
         let (initial_model, initial_thought) =
             extract_selected_model_and_thought(&initial_slots.config_options);
@@ -418,7 +410,7 @@ impl ActiveChat {
         let core = Arc::new(Mutex::new(ChatCore {
             chat_id: record.chat_id.clone(),
             workspace_id: record.workspace_id.clone(),
-            provider_id: record.provider_id.clone(),
+            provider_id: resolved_provider_id,
             provider_kind: record.provider_kind,
             cwd: record.cwd.clone(),
             external_chat_id: record.external_chat_id.clone(),
@@ -1024,14 +1016,14 @@ impl ActiveChat {
             };
 
             let db = self.db.lock();
-            let _ = db.replace_transcript(&chat_id, &remaining_items);
+            let _ = db.truncate_transcript_from_seq(&chat_id, remaining_items.len() as i64);
 
             if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
                 if let Some(new_ext) = new_ext_id {
                     record.external_chat_id = new_ext;
                 }
 
-                write_turn_checkpoints(&mut record.backend_meta, &checkpoints);
+                record.backend_meta.turn_checkpoints = checkpoints;
 
                 record.usage = None;
                 record.plan = Vec::new();
@@ -2767,7 +2759,8 @@ impl ActiveChat {
 
         let mut next_meta = existing_meta.clone();
 
-        write_turn_checkpoints(&mut next_meta, &turn_checkpoints);
+        next_meta.turn_checkpoints = turn_checkpoints;
+
         write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
 
         let backend_meta = (next_meta != existing_meta).then_some(next_meta);
@@ -2833,50 +2826,6 @@ impl ChatCore {
             }
         }
     }
-}
-
-fn parse_turn_checkpoints(
-    backend_meta: &Map<String, Value>,
-) -> BTreeMap<u32, TurnCheckpointRecord> {
-    let Some(map) = backend_meta
-        .get(TURN_CHECKPOINTS_META_KEY)
-        .and_then(Value::as_object)
-    else {
-        return BTreeMap::new();
-    };
-
-    let mut parsed = BTreeMap::new();
-
-    for (key, value) in map {
-        if let Ok(turn) = key.parse::<u32>()
-            && let Ok(record) = serde_json::from_value::<TurnCheckpointRecord>(value.clone())
-        {
-            parsed.insert(turn, record);
-        }
-    }
-
-    parsed
-}
-
-fn write_turn_checkpoints(
-    backend_meta: &mut Map<String, Value>,
-    checkpoints: &BTreeMap<u32, TurnCheckpointRecord>,
-) {
-    if checkpoints.is_empty() {
-        backend_meta.remove(TURN_CHECKPOINTS_META_KEY);
-
-        return;
-    }
-
-    let mut map = Map::with_capacity(checkpoints.len());
-
-    for (turn, record) in checkpoints {
-        if let Ok(val) = serde_json::to_value(record) {
-            map.insert(turn.to_string(), val);
-        }
-    }
-
-    backend_meta.insert(TURN_CHECKPOINTS_META_KEY.to_string(), Value::Object(map));
 }
 
 fn apply_tool_call_update(
@@ -3261,7 +3210,7 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::ViewOp;
+    use nmt_protocol::chat::{ChatBackendMeta, ViewOp};
     use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
     use tempfile::TempDir;
 
@@ -3417,9 +3366,8 @@ mod tests {
         let record = ChatRecord {
             chat_id: ChatId::from("chat-drain"),
             workspace_id: WorkspaceId::from("ws-drain"),
-            provider_id: ProviderId::from("codex"),
+            provider_id: None,
             provider_kind: ProviderKind::Codex,
-            backend_id: "mock".to_string(),
             external_chat_id: ExternalChatId::from("ext-drain"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Drain test".to_string(),
@@ -3436,7 +3384,7 @@ mod tests {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: 0,
             updated_at_ms: 0,
             archived_at_ms: None,
@@ -3849,9 +3797,8 @@ mod tests {
         let record = ChatRecord {
             chat_id: chat_id.clone(),
             workspace_id: WorkspaceId::from("ws-img"),
-            provider_id: ProviderId::from("claude"),
+            provider_id: None,
             provider_kind: ProviderKind::Claude,
-            backend_id: "mock".to_string(),
             external_chat_id: ExternalChatId::from("ext-img"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Inline images".to_string(),
@@ -3868,7 +3815,7 @@ mod tests {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: 0,
             updated_at_ms: 0,
             archived_at_ms: None,
@@ -3881,8 +3828,6 @@ mod tests {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
-            default_model: None,
-            default_thought_level: None,
             created_at_ms: 0,
             updated_at_ms: 0,
         };
@@ -4123,9 +4068,8 @@ mod tests {
         let record = ChatRecord {
             chat_id: ChatId::from("chat-activity"),
             workspace_id: WorkspaceId::from("ws-activity"),
-            provider_id: ProviderId::from("claude"),
+            provider_id: None,
             provider_kind: ProviderKind::Claude,
-            backend_id: "mock".to_string(),
             external_chat_id: ExternalChatId::from("ext-activity"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Activity test".to_string(),
@@ -4142,7 +4086,7 @@ mod tests {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: 0,
             updated_at_ms: 0,
             archived_at_ms: None,

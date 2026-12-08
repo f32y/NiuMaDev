@@ -13,9 +13,9 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmt_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, RewindCapabilities, RewindScope, SlashCommand, TranscriptItem, ViewCursor,
-    ViewSlots, derive_last_model_activity_at_ms,
+    BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ConversationOutline, FileReference, RewindCapabilities, RewindScope, SlashCommand,
+    TranscriptItem, ViewCursor, ViewSlots, derive_last_model_activity_at_ms,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, McpServerId, ProviderId, ThemeId, WorkspaceId};
@@ -68,12 +68,11 @@ use nmt_storage::records::{
     StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmt_storage::secret_cipher::{
-    GLOBAL_SECRET_OWNER_ID, SecretCipher, load_or_create_secret_key, prepare_env_vars_for_storage,
+    SecretCipher, SecretScope, load_or_create_secret_key, prepare_env_vars_for_storage,
     redact_env_vars_for_client,
 };
 use nmt_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use parking_lot::Mutex;
-use serde_json::Map;
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 use tokio::time::timeout;
@@ -476,13 +475,13 @@ impl RuntimeBridge {
         let mut providers = db.list_providers()?;
 
         for provider in &mut providers {
-            let secrets = db.list_provider_secrets(provider.id.as_str())?;
+            let secrets = db.list_provider_secrets(&provider.id)?;
 
             provider.env = redact_env_vars_for_client(&provider.env, &secrets);
         }
 
         let raw_global_env = db.get_global_env()?;
-        let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+        let global_secrets = db.list_global_secrets()?;
         let global_env = redact_env_vars_for_client(&raw_global_env, &global_secrets);
         let provider_model_caches = db.list_provider_model_caches()?;
 
@@ -494,7 +493,7 @@ impl RuntimeBridge {
         })?;
 
         let persisted_app_state = db.get_persisted_app_state()?;
-        let mcp_servers = sort_mcp_servers(&db.list_mcp_servers()?);
+        let mcp_servers = sort_mcp_servers(&db.list_mcp_servers(&self.inner.cipher)?);
         let repo_script_trusts = db.list_repo_script_trusts(Some(WORKSPACE_PRETRUST_TARGET_KEY))?;
 
         drop(db);
@@ -556,11 +555,17 @@ impl RuntimeBridge {
     }
 
     pub fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>> {
-        Ok(sort_mcp_servers(&self.inner.db.lock().list_mcp_servers()?))
+        Ok(sort_mcp_servers(
+            &self.inner.db.lock().list_mcp_servers(&self.inner.cipher)?,
+        ))
     }
 
     pub fn upsert_mcp_server(&self, server: &McpServerConfig) -> Result<()> {
-        Ok(self.inner.db.lock().upsert_mcp_server(server)?)
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .upsert_mcp_server(server, &self.inner.cipher)?)
     }
 
     pub fn delete_mcp_server(&self, server_id: &McpServerId) -> Result<bool> {
@@ -588,7 +593,12 @@ impl RuntimeBridge {
     ) -> Result<McpImportReport> {
         let db = self.inner.db.lock();
 
-        Ok(import_mcp_servers_into_db(&db, incoming, strategy)?)
+        Ok(import_mcp_servers_into_db(
+            &db,
+            &self.inner.cipher,
+            incoming,
+            strategy,
+        )?)
     }
 
     /// Probes an MCP server's executable path or HTTP/SSE socket reachability off the UI thread.
@@ -650,9 +660,10 @@ impl RuntimeBridge {
                 .into_iter()
                 .find(|entry| entry.id == submitted.id);
 
-            let existing_secrets = db.list_provider_secrets(submitted.id.as_str())?;
+            let existing_secrets = db.list_provider_secrets(&submitted.id)?;
 
             let prepared = prepare_env_vars_for_storage(
+                SecretScope::Provider(submitted.id.as_str()),
                 &submitted.env,
                 &existing_secrets,
                 &self.inner.cipher,
@@ -668,7 +679,7 @@ impl RuntimeBridge {
                 || prepared.encrypted_secrets != existing_secrets;
 
             db.upsert_provider(&sanitized, now)?;
-            db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
+            db.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, now)?;
 
             let prev_models = previous.and_then(|prev| prev.models);
 
@@ -772,7 +783,7 @@ impl RuntimeBridge {
             }
 
             db.upsert_provider(&template, now)?;
-            db.delete_provider_secrets(provider_id.as_str())?;
+            db.delete_provider_secrets(provider_id)?;
         }
 
         if let Some(runtime) = self.runtime() {
@@ -796,13 +807,17 @@ impl RuntimeBridge {
 
         let redacted = {
             let db = self.inner.db.lock();
-            let existing_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let existing_secrets = db.list_global_secrets()?;
 
-            let prepared =
-                prepare_env_vars_for_storage(submitted, &existing_secrets, &self.inner.cipher)?;
+            let prepared = prepare_env_vars_for_storage(
+                SecretScope::Global,
+                submitted,
+                &existing_secrets,
+                &self.inner.cipher,
+            )?;
 
             db.set_global_env(&prepared.sanitized_env, now)?;
-            db.replace_provider_secrets(GLOBAL_SECRET_OWNER_ID, &prepared.encrypted_secrets, now)?;
+            db.replace_global_secrets(&prepared.encrypted_secrets, now)?;
 
             redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
         };
@@ -840,13 +855,9 @@ impl RuntimeBridge {
                 let guard = db.lock();
 
                 (
-                    guard
-                        .list_provider_secrets(draft.id.as_str())
-                        .unwrap_or_default(),
+                    guard.list_provider_secrets(&draft.id).unwrap_or_default(),
                     guard.get_global_env().unwrap_or_default(),
-                    guard
-                        .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
-                        .unwrap_or_default(),
+                    guard.list_global_secrets().unwrap_or_default(),
                 )
             };
 
@@ -902,9 +913,7 @@ impl RuntimeBridge {
                 let providers = guard.list_providers().unwrap_or_default();
                 let global_env = guard.get_global_env().unwrap_or_default();
 
-                let global_secrets = guard
-                    .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
-                    .unwrap_or_default();
+                let global_secrets = guard.list_global_secrets().unwrap_or_default();
 
                 let model_caches = guard.list_provider_model_caches().unwrap_or_default();
 
@@ -912,7 +921,7 @@ impl RuntimeBridge {
 
                 for provider in &providers {
                     let secrets = guard
-                        .list_provider_secrets(provider.id.as_str())
+                        .list_provider_secrets(&provider.id)
                         .unwrap_or_default();
 
                     secrets_by_provider.insert(provider.id.clone(), secrets);
@@ -1002,14 +1011,12 @@ impl RuntimeBridge {
                     .find(|entry| entry.id == provider_id)?;
 
                 let provider_secrets = guard
-                    .list_provider_secrets(provider_id.as_str())
+                    .list_provider_secrets(&provider_id)
                     .unwrap_or_default();
 
                 let global_env = guard.get_global_env().unwrap_or_default();
 
-                let global_secrets = guard
-                    .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
-                    .unwrap_or_default();
+                let global_secrets = guard.list_global_secrets().unwrap_or_default();
 
                 let cached = guard
                     .list_provider_model_caches()
@@ -1131,9 +1138,8 @@ impl RuntimeBridge {
         let record = ChatRecord {
             chat_id: chat_id.clone(),
             workspace_id: workspace_id.clone(),
-            provider_id: provider.id.clone(),
+            provider_id: Some(provider.id.clone()),
             provider_kind: provider.kind(),
-            backend_id: provider.id.as_str().to_string(),
             external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
             cwd,
             title: resolved_title,
@@ -1150,7 +1156,7 @@ impl RuntimeBridge {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
             archived_at_ms: None,
@@ -1218,9 +1224,8 @@ impl RuntimeBridge {
             return Ok(None);
         };
 
-        record.provider_id = provider.id.clone();
+        record.provider_id = Some(provider.id.clone());
         record.provider_kind = provider.kind();
-        record.backend_id = provider.id.as_str().to_string();
         record.last_mode_id = None;
         record.last_model_id = None;
         record.last_thought_level = None;
@@ -1338,9 +1343,8 @@ impl RuntimeBridge {
             let record = ChatRecord {
                 chat_id: new_chat_id.clone(),
                 workspace_id: old_record.workspace_id,
-                provider_id: provider.id.clone(),
+                provider_id: Some(provider.id.clone()),
                 provider_kind: provider.kind(),
-                backend_id: provider.id.as_str().to_string(),
                 external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
                 cwd: old_record.cwd,
                 title: "New Chat".to_string(),
@@ -1357,7 +1361,7 @@ impl RuntimeBridge {
                 last_thought_level: inherited_thought.clone(),
                 usage: None,
                 plan: Vec::new(),
-                backend_meta: Map::new(),
+                backend_meta: ChatBackendMeta::default(),
                 created_at_ms: now,
                 updated_at_ms: now,
                 archived_at_ms: None,
@@ -1716,7 +1720,8 @@ impl RuntimeBridge {
         let db = self.inner.db.lock();
         let record = db.get_chat(chat_id)?.context("conversation not found")?;
         let page = db.get_transcript_tail(chat_id, page_size)?;
-        let end_index = page.start_index + page.items.len();
+        let start_index = page.cursor_start_index();
+        let end_index = start_index + page.items.len();
 
         let last_model_activity_at_ms = derive_last_model_activity_at_ms(&page.items);
         let turn_metrics = parse_cached_turn_metrics(&record.backend_meta);
@@ -1725,7 +1730,7 @@ impl RuntimeBridge {
             chat_id: record.chat_id,
             cursor: ViewCursor {
                 revision: 0,
-                start_index: page.start_index,
+                start_index,
                 end_index,
                 total_items: page.total_items,
             },
@@ -2272,15 +2277,11 @@ impl RuntimeBridge {
         let effective = {
             let db = self.inner.db.lock();
 
-            let provider_secrets = db
-                .list_provider_secrets(provider.id.as_str())
-                .unwrap_or_default();
+            let provider_secrets = db.list_provider_secrets(&provider.id).unwrap_or_default();
 
             let global_env = db.get_global_env().unwrap_or_default();
 
-            let global_secrets = db
-                .list_provider_secrets(GLOBAL_SECRET_OWNER_ID)
-                .unwrap_or_default();
+            let global_secrets = db.list_global_secrets().unwrap_or_default();
 
             resolve_effective_provider_env(
                 provider,
@@ -2368,14 +2369,14 @@ impl RuntimeBridge {
     pub fn load_history_page(
         &self,
         chat_id: &ChatId,
-        before_index: usize,
+        before_seq: usize,
         page_size: usize,
     ) -> Result<TranscriptPage> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .get_transcript_page(chat_id, before_index, page_size)?)
+        Ok(self.inner.db.lock().get_transcript_page_before(
+            chat_id,
+            before_seq as i64,
+            page_size,
+        )?)
     }
 
     pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
@@ -2390,47 +2391,57 @@ impl RuntimeBridge {
             .context("conversation outline not found")
     }
 
-    /// Loads all history pages from `before_index` back through `target_seq` in one batched result.
+    /// Loads all history pages from `before_seq` back through `target_seq` in one batched result.
     pub fn load_history_through_seq(
         &self,
         chat_id: &ChatId,
-        before_index: usize,
+        before_seq: usize,
         target_seq: usize,
     ) -> Result<TranscriptPage> {
         let db = self.inner.db.lock();
 
         let mut pages: Vec<TranscriptPage> = Vec::new();
-        let mut cursor = before_index;
-        let mut total_items = before_index;
+        let mut cursor = before_seq as i64;
+        let mut total_items = before_seq;
 
-        while cursor > target_seq {
-            let page = db.get_transcript_page(chat_id, cursor, HISTORY_PAGE_SIZE)?;
+        while cursor > target_seq as i64 {
+            let page = db.get_transcript_page_before(chat_id, cursor, HISTORY_PAGE_SIZE)?;
 
             total_items = total_items.max(page.total_items);
 
-            if page.items.is_empty() || page.start_index >= cursor {
+            let Some(oldest_seq) = page.first_seq else {
+                break;
+            };
+
+            if page.items.is_empty() || oldest_seq >= cursor {
                 break;
             }
 
-            cursor = page.start_index;
+            cursor = oldest_seq;
+
+            let reached_start = !page.has_more_before;
 
             pages.push(page);
+
+            if reached_start {
+                break;
+            }
         }
 
         if pages.is_empty() {
             return Ok(TranscriptPage {
-                start_index: before_index,
-                end_index: before_index,
+                first_seq: None,
+                last_seq: None,
+                has_more_before: false,
                 total_items,
                 items: Vec::new(),
             });
         }
 
         let total_len: usize = pages.iter().map(|page| page.items.len()).sum();
-
-        let start_index = pages
-            .last()
-            .map_or(before_index, |oldest| oldest.start_index);
+        let first_seq = pages.last().and_then(|oldest| oldest.first_seq);
+        let last_seq = pages.first().and_then(|newest| newest.last_seq);
+        let has_more_before = pages.last().is_some_and(|oldest| oldest.has_more_before);
 
         let mut combined = Vec::with_capacity(total_len);
 
@@ -2438,11 +2449,10 @@ impl RuntimeBridge {
             combined.append(&mut page.items);
         }
 
-        let end_index = start_index + combined.len();
-
         Ok(TranscriptPage {
-            start_index,
-            end_index,
+            first_seq,
+            last_seq,
+            has_more_before,
             total_items,
             items: combined,
         })

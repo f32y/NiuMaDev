@@ -230,8 +230,10 @@ impl ProjectHistoryDialog {
                     return true;
                 }
 
-                store
-                    .provider_by_id(&record.provider_id)
+                record
+                    .provider_id
+                    .as_ref()
+                    .and_then(|id| store.provider_by_id(id))
                     .is_some_and(|provider| provider.name.to_lowercase().contains(&needle))
             })
             .collect()
@@ -358,11 +360,14 @@ impl Render for ProjectHistoryDialog {
             );
         } else {
             for record in filtered {
-                let provider = store_ref.provider_by_id(&record.provider_id);
+                let provider = record
+                    .provider_id
+                    .as_ref()
+                    .and_then(|id| store_ref.provider_by_id(id));
 
                 let logo_hint = provider
                     .map(|p| p.icon.as_str())
-                    .or(Some(record.backend_id.as_str()));
+                    .or(Some(record.provider_kind.as_str()));
 
                 let accent = provider.and_then(|p| p.accent_color.as_deref());
 

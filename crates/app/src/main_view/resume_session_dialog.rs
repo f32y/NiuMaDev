@@ -168,7 +168,10 @@ impl ResumeSessionDialog {
         let mut rows: Vec<ResumeSessionRow> = records
             .into_iter()
             .map(|record| {
-                let provider = store.provider_by_id(&record.provider_id);
+                let provider = record
+                    .provider_id
+                    .as_ref()
+                    .and_then(|id| store.provider_by_id(id));
 
                 let provider_name = provider
                     .map(|p| p.name.clone())

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{fs, process};
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
@@ -10,9 +11,9 @@ use nmt_protocol::provider::ProviderEnvVar;
 
 use crate::error::StorageError;
 
-pub const GLOBAL_SECRET_OWNER_ID: &str = "__global__";
+static KEY_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-const FORMAT_VERSION: u8 = 1;
+const FORMAT_VERSION: u8 = 2;
 const IV_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
@@ -68,7 +69,11 @@ pub fn load_or_create_secret_key(path: &Path) -> Result<[u8; KEY_BYTES], Storage
 
             return Ok(key);
         }
-        Ok(_) => {}
+        Ok(_) => {
+            return Err(StorageError::Crypto(
+                "corrupted secret key file; refusing to overwrite existing key".to_string(),
+            ));
+        }
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(StorageError::Io(error)),
     }
@@ -205,18 +210,36 @@ fn write_key_file_atomic(path: &Path, payload: &[u8]) -> Result<(), StorageError
         fs::create_dir_all(parent)?;
     }
 
-    let temp_path = path.with_extension("key.tmp");
+    let seq = KEY_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
 
-    fs::write(&temp_path, payload)?;
+    let mut temp_name = path.as_os_str().to_os_string();
+
+    temp_name.push(format!(".tmp-{}-{seq}", process::id()));
+
+    let temp_path = PathBuf::from(temp_name);
+
+    if let Err(error) = fs::write(&temp_path, payload) {
+        let _ = fs::remove_file(&temp_path);
+
+        return Err(StorageError::Io(error));
+    }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600))?;
+        if let Err(error) = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600)) {
+            let _ = fs::remove_file(&temp_path);
+
+            return Err(StorageError::Io(error));
+        }
     }
 
-    fs::rename(&temp_path, path)?;
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+
+        return Err(StorageError::Io(error));
+    }
 
     Ok(())
 }
@@ -562,8 +585,35 @@ mod linux_secret_service {
     }
 }
 
-/// AES-256-GCM cipher matching v2 binary layout:
-/// `[version=1 (1B) | iv (12B) | authTag (16B) | ciphertext]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretScope<'a> {
+    Global,
+    Provider(&'a str),
+}
+
+impl SecretScope<'_> {
+    pub fn env_aad(self, env_name: &str) -> String {
+        match self {
+            Self::Global => global_env_aad(env_name),
+            Self::Provider(provider_id) => provider_env_aad(provider_id, env_name),
+        }
+    }
+}
+
+pub fn global_env_aad(env_name: &str) -> String {
+    format!("global:{env_name}")
+}
+
+pub fn provider_env_aad(provider_id: &str, env_name: &str) -> String {
+    format!("provider:{provider_id}:{env_name}")
+}
+
+pub fn mcp_secret_aad(server_id: &str, entry_kind: &str, entry_name: &str) -> String {
+    format!("mcp:{server_id}:{entry_kind}:{entry_name}")
+}
+
+/// AES-256-GCM cipher with binary layout:
+/// `[version=2 (1B) | iv (12B) | authTag (16B) | ciphertext]`.
 pub struct SecretCipher {
     cipher: Aes256Gcm,
 }
@@ -597,17 +647,29 @@ impl SecretCipher {
     }
 
     pub fn encrypt(&self, plaintext: &str) -> Result<Vec<u8>, StorageError> {
-        self.encrypt_bytes(plaintext.as_bytes())
+        self.encrypt_bytes_with_aad(plaintext.as_bytes(), b"")
+    }
+
+    pub fn encrypt_with_aad(&self, plaintext: &str, aad: &[u8]) -> Result<Vec<u8>, StorageError> {
+        self.encrypt_bytes_with_aad(plaintext.as_bytes(), aad)
     }
 
     pub fn encrypt_bytes(&self, plaintext: &[u8]) -> Result<Vec<u8>, StorageError> {
+        self.encrypt_bytes_with_aad(plaintext, b"")
+    }
+
+    pub fn encrypt_bytes_with_aad(
+        &self,
+        plaintext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, StorageError> {
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
 
         let mut buffer = plaintext.to_vec();
 
         let tag = self
             .cipher
-            .encrypt_in_place_detached(&nonce, b"", &mut buffer)
+            .encrypt_in_place_detached(&nonce, aad, &mut buffer)
             .map_err(|_| StorageError::Crypto("aes-256-gcm encrypt failed".to_string()))?;
 
         let mut output = Vec::with_capacity(1 + IV_BYTES + TAG_BYTES + buffer.len());
@@ -621,12 +683,20 @@ impl SecretCipher {
     }
 
     pub fn decrypt(&self, payload: &[u8]) -> Option<String> {
-        let bytes = self.decrypt_bytes(payload)?;
+        self.decrypt_with_aad(payload, b"")
+    }
+
+    pub fn decrypt_with_aad(&self, payload: &[u8], aad: &[u8]) -> Option<String> {
+        let bytes = self.decrypt_bytes_with_aad(payload, aad)?;
 
         String::from_utf8(bytes).ok()
     }
 
     pub fn decrypt_bytes(&self, payload: &[u8]) -> Option<Vec<u8>> {
+        self.decrypt_bytes_with_aad(payload, b"")
+    }
+
+    pub fn decrypt_bytes_with_aad(&self, payload: &[u8], aad: &[u8]) -> Option<Vec<u8>> {
         if payload.len() < 1 + IV_BYTES + TAG_BYTES || payload[0] != FORMAT_VERSION {
             return None;
         }
@@ -637,7 +707,7 @@ impl SecretCipher {
         let mut buffer = payload[1 + IV_BYTES + TAG_BYTES..].to_vec();
 
         self.cipher
-            .decrypt_in_place_detached(nonce, b"", &mut buffer, tag)
+            .decrypt_in_place_detached(nonce, aad, &mut buffer, tag)
             .ok()?;
 
         Some(buffer)
@@ -651,6 +721,7 @@ pub struct SanitizedEnvSecrets {
 }
 
 pub fn prepare_env_vars_for_storage(
+    scope: SecretScope<'_>,
     submitted: &[ProviderEnvVar],
     existing_secrets: &BTreeMap<String, Vec<u8>>,
     cipher: &SecretCipher,
@@ -695,7 +766,12 @@ pub fn prepare_env_vars_for_storage(
         }
 
         if !raw_entry.value.is_empty() {
-            encrypted_secrets.insert(name.to_string(), cipher.encrypt(&raw_entry.value)?);
+            let aad = scope.env_aad(name);
+
+            encrypted_secrets.insert(
+                name.to_string(),
+                cipher.encrypt_with_aad(&raw_entry.value, aad.as_bytes())?,
+            );
 
             sanitized_env.push(ProviderEnvVar {
                 id,
@@ -800,6 +876,7 @@ pub struct ResolvedEnvVar {
 }
 
 pub fn resolve_stored_env_vars(
+    scope: SecretScope<'_>,
     env: &[ProviderEnvVar],
     encrypted_secrets: &BTreeMap<String, Vec<u8>>,
     cipher: &SecretCipher,
@@ -837,7 +914,9 @@ pub fn resolve_stored_env_vars(
             continue;
         };
 
-        match cipher.decrypt(blob) {
+        let aad = scope.env_aad(&entry.name);
+
+        match cipher.decrypt_with_aad(blob, aad.as_bytes()) {
             Some(decrypted) => resolved.push(ResolvedEnvVar {
                 name: entry.name.clone(),
                 value: decrypted,
@@ -919,5 +998,37 @@ mod tests {
         fs::write(&key_path, bad).expect("write broken key");
 
         assert!(load_or_create_secret_key(&key_path).is_err());
+    }
+
+    #[test]
+    fn truncated_non_magic_key_file_refuses_to_overwrite() {
+        let dir = tempdir().expect("temp dir");
+        let key_path = dir.path().join("truncated.key");
+        let junk = b"not-a-valid-key";
+
+        fs::write(&key_path, junk).expect("write junk");
+
+        let err = load_or_create_secret_key(&key_path).unwrap_err();
+
+        assert!(matches!(err, StorageError::Crypto(_)));
+        assert_eq!(fs::read(&key_path).expect("read key"), junk);
+    }
+
+    #[test]
+    fn aad_prevents_cross_scope_ciphertext_substitution() {
+        let cipher = SecretCipher::ephemeral();
+        let aad_a = provider_env_aad("claude", "API_KEY");
+        let aad_b = provider_env_aad("codex", "API_KEY");
+
+        let ciphertext = cipher
+            .encrypt_with_aad("sk-secret-123", aad_a.as_bytes())
+            .expect("encrypt");
+
+        assert_eq!(
+            cipher.decrypt_with_aad(&ciphertext, aad_a.as_bytes()),
+            Some("sk-secret-123".to_string())
+        );
+        assert_eq!(cipher.decrypt_with_aad(&ciphertext, aad_b.as_bytes()), None);
+        assert_eq!(cipher.decrypt(&ciphertext), None);
     }
 }

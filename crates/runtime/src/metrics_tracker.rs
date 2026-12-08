@@ -2,12 +2,10 @@
 
 use std::collections::HashMap;
 
-use nmt_protocol::chat::{ChatTurnMetrics, TurnOutcome};
-use serde_json::{Map, Value};
+use nmt_protocol::chat::{ChatBackendMeta, ChatTurnMetrics, TurnOutcome};
 
 use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
 
-pub const LAST_TURN_METRICS_META_KEY: &str = "lastTurnMetrics";
 pub const DEFAULT_METRICS_EMIT_THROTTLE_MS: u64 = 400;
 
 const IDLE_BURST_GAP_MS: u64 = 2_000;
@@ -50,11 +48,9 @@ pub fn estimate_token_count(text: &str) -> f64 {
     estimate
 }
 
-/// Parses previously persisted settled turn metrics from `ChatRecord.backend_meta`.
-pub fn parse_cached_turn_metrics(backend_meta: &Map<String, Value>) -> Option<ChatTurnMetrics> {
-    let raw = backend_meta.get(LAST_TURN_METRICS_META_KEY)?;
-
-    let mut parsed: ChatTurnMetrics = serde_json::from_value(raw.clone()).ok()?;
+/// Parses previously persisted settled turn metrics from `ChatBackendMeta`.
+pub fn parse_cached_turn_metrics(backend_meta: &ChatBackendMeta) -> Option<ChatTurnMetrics> {
+    let mut parsed = backend_meta.last_turn_metrics.clone()?;
 
     parsed.streaming = false;
 
@@ -69,13 +65,13 @@ pub fn parse_cached_turn_metrics(backend_meta: &Map<String, Value>) -> Option<Ch
     Some(parsed)
 }
 
-/// Writes or clears settled turn metrics in `ChatRecord.backend_meta`.
+/// Writes or clears settled turn metrics in `ChatBackendMeta`.
 pub fn write_cached_turn_metrics(
-    backend_meta: &mut Map<String, Value>,
+    backend_meta: &mut ChatBackendMeta,
     metrics: Option<&ChatTurnMetrics>,
 ) {
     let Some(metrics) = metrics else {
-        backend_meta.remove(LAST_TURN_METRICS_META_KEY);
+        backend_meta.last_turn_metrics = None;
 
         return;
     };
@@ -84,9 +80,7 @@ pub fn write_cached_turn_metrics(
 
     settled.streaming = false;
 
-    if let Ok(value) = serde_json::to_value(settled) {
-        backend_meta.insert(LAST_TURN_METRICS_META_KEY.to_string(), value);
-    }
+    backend_meta.last_turn_metrics = Some(settled);
 }
 
 struct ActiveTurnState {
@@ -711,7 +705,7 @@ mod tests {
             MetricsUpdate::EmitNow(Some(first_settled.clone()))
         );
 
-        let mut meta = Map::new();
+        let mut meta = ChatBackendMeta::default();
 
         write_cached_turn_metrics(&mut meta, tracker.last_settled_metrics());
 

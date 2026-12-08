@@ -2,29 +2,22 @@ use std::collections::BTreeMap;
 
 use nmt_protocol::id::ProviderId;
 use nmt_protocol::provider::{
-    DiscoveredProviderModel, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderModelSettings,
-    ProviderOptions,
+    AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
+    DiscoveredProviderModel, DshProviderOptions, PromptCacheTtl, ProviderConfig, ProviderEnvVar,
+    ProviderKind, ProviderModelSettings, ProviderOptions,
 };
-use rusqlite::{OptionalExtension, Row, params};
-use serde_json::{Map, Value};
+use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
+use tracing::warn;
 
 use super::{SqliteDatabase, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 
-const GLOBAL_ENV_STATE_KEY: &str = "global_env";
+pub const GLOBAL_ENV_STATE_KEY: &str = "global_env";
 
-fn parse_provider_options(driver: &str, config_json: &str) -> Option<ProviderOptions> {
-    let config_value: Value = serde_json::from_str(config_json).ok()?;
+const PROVIDER_SELECT_COLUMNS: &str = "id, kind, name, icon, accent_color, enabled, is_builtin,
+  options_json, env_json, models_json, cache_ttl_json, sort_order";
 
-    let mut wrapper = Map::new();
-
-    wrapper.insert("driver".to_string(), Value::String(driver.to_string()));
-    wrapper.insert("config".to_string(), config_value);
-
-    serde_json::from_value(Value::Object(wrapper)).ok()
-}
-
-fn serialize_provider_inner_config(options: &ProviderOptions) -> Result<String, StorageError> {
+fn serialize_provider_options(options: &ProviderOptions) -> Result<String, StorageError> {
     let json = match options {
         ProviderOptions::Antigravity(inner) => serde_json::to_string(inner)?,
         ProviderOptions::Claude(inner) => serde_json::to_string(inner)?,
@@ -36,36 +29,81 @@ fn serialize_provider_inner_config(options: &ProviderOptions) -> Result<String, 
     Ok(json)
 }
 
-fn parse_prompt_cache_ttl(raw: Option<&str>) -> Option<PromptCacheTtl> {
-    let parsed: PromptCacheTtl = serde_json::from_str(raw?).ok()?;
-
-    parsed.normalize()
+fn deserialize_provider_options(
+    kind: ProviderKind,
+    options_json: &str,
+) -> Result<ProviderOptions, serde_json::Error> {
+    match kind {
+        ProviderKind::Antigravity => Ok(ProviderOptions::Antigravity(serde_json::from_str::<
+            AntigravityProviderOptions,
+        >(options_json)?)),
+        ProviderKind::Claude => Ok(ProviderOptions::Claude(serde_json::from_str::<
+            ClaudeProviderOptions,
+        >(options_json)?)),
+        ProviderKind::Codex => Ok(ProviderOptions::Codex(serde_json::from_str::<
+            CodexProviderOptions,
+        >(options_json)?)),
+        ProviderKind::Dsh => Ok(ProviderOptions::Dsh(serde_json::from_str::<
+            DshProviderOptions,
+        >(options_json)?)),
+        ProviderKind::Acp => Ok(ProviderOptions::Acp(serde_json::from_str::<
+            AcpProviderOptions,
+        >(options_json)?)),
+    }
 }
 
-fn map_provider_row(row: &Row<'_>) -> Result<Option<ProviderConfig>, rusqlite::Error> {
+fn decode_provider_row(row: &Row<'_>) -> SqliteResult<Option<ProviderConfig>> {
     let id: String = row.get(0)?;
-    let driver: String = row.get(1)?;
+    let kind_raw: String = row.get(1)?;
     let name: String = row.get(2)?;
     let icon: String = row.get(3)?;
     let accent_color: Option<String> = row.get(4)?;
     let enabled: i64 = row.get(5)?;
     let is_builtin: i64 = row.get(6)?;
-    let config_json: String = row.get(7)?;
+    let options_json: String = row.get(7)?;
     let env_json: String = row.get(8)?;
     let models_json: Option<String> = row.get(9)?;
     let cache_ttl_json: Option<String> = row.get(10)?;
     let sort_order: i64 = row.get(11)?;
 
-    let Some(options) = parse_provider_options(&driver, &config_json) else {
+    let Some(kind) = ProviderKind::parse(&kind_raw) else {
+        warn!(provider_id = %id, kind = %kind_raw, "skipping provider row with unknown kind");
+
         return Ok(None);
     };
 
-    let models = models_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<ProviderModelSettings>(raw).ok());
+    let options = match deserialize_provider_options(kind, &options_json) {
+        Ok(options) => options,
+        Err(error) => {
+            warn!(provider_id = %id, %error, "skipping provider row with invalid options_json");
 
-    let prompt_cache_ttl = parse_prompt_cache_ttl(cache_ttl_json.as_deref());
-    let env = parse_validated_array_json::<ProviderEnvVar>(Some(&env_json));
+            return Ok(None);
+        }
+    };
+
+    let env = parse_validated_array_json::<ProviderEnvVar>(Some(&env_json), "providers.env_json");
+
+    let models = models_json.as_deref().and_then(|raw| {
+        match serde_json::from_str::<ProviderModelSettings>(raw) {
+            Ok(settings) => Some(settings),
+            Err(error) => {
+                warn!(provider_id = %id, %error, "ignoring corrupted providers.models_json");
+
+                None
+            }
+        }
+    });
+
+    let prompt_cache_ttl = cache_ttl_json.as_deref().and_then(|raw| {
+        match serde_json::from_str::<PromptCacheTtl>(raw) {
+            Ok(ttl) => ttl.normalize(),
+            Err(error) => {
+                warn!(provider_id = %id, %error, "ignoring corrupted providers.cache_ttl_json");
+
+                None
+            }
+        }
+    });
 
     Ok(Some(ProviderConfig {
         id: ProviderId::from(id),
@@ -87,32 +125,35 @@ impl SqliteDatabase {
         &self,
         provider_id: &ProviderId,
     ) -> Result<Option<ProviderConfig>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, driver, name, icon, accent_color, enabled, is_builtin,
-                    config_json, env_json, models_json, cache_ttl_json, sort_order
+        let sql = format!(
+            "SELECT {PROVIDER_SELECT_COLUMNS}
              FROM providers
-             WHERE id = ?1",
-        )?;
+             WHERE id = ?1"
+        );
 
-        Ok(statement
-            .query_row([provider_id.as_str()], map_provider_row)
-            .optional()?
-            .flatten())
+        let mut statement = self.conn.prepare_cached(&sql)?;
+
+        let row = statement
+            .query_row([provider_id.as_str()], decode_provider_row)
+            .optional()?;
+
+        Ok(row.flatten())
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, driver, name, icon, accent_color, enabled, is_builtin,
-                    config_json, env_json, models_json, cache_ttl_json, sort_order
+        let sql = format!(
+            "SELECT {PROVIDER_SELECT_COLUMNS}
              FROM providers
-             ORDER BY sort_order ASC, updated_at_ms ASC",
-        )?;
+             ORDER BY sort_order ASC, id ASC"
+        );
+
+        let mut statement = self.conn.prepare_cached(&sql)?;
 
         let mut rows = statement.query([])?;
         let mut providers = Vec::new();
 
         while let Some(row) = rows.next()? {
-            if let Some(provider) = map_provider_row(row)? {
+            if let Some(provider) = decode_provider_row(row)? {
                 providers.push(provider);
             }
         }
@@ -125,7 +166,7 @@ impl SqliteDatabase {
         provider: &ProviderConfig,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
-        let config_json = serialize_provider_inner_config(&provider.options)?;
+        let options_json = serialize_provider_options(&provider.options)?;
         let env_json = serde_json::to_string(&provider.env)?;
 
         let models_json = match &provider.models {
@@ -143,17 +184,17 @@ impl SqliteDatabase {
 
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO providers (
-               id, driver, name, icon, accent_color, enabled, is_builtin,
-               config_json, env_json, models_json, cache_ttl_json, sort_order, updated_at_ms
+               id, kind, name, icon, accent_color, enabled, is_builtin,
+               options_json, env_json, models_json, cache_ttl_json, sort_order, updated_at_ms
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
-               driver = excluded.driver,
+               kind = excluded.kind,
                name = excluded.name,
                icon = excluded.icon,
                accent_color = excluded.accent_color,
                enabled = excluded.enabled,
                is_builtin = excluded.is_builtin,
-               config_json = excluded.config_json,
+               options_json = excluded.options_json,
                env_json = excluded.env_json,
                models_json = excluded.models_json,
                cache_ttl_json = excluded.cache_ttl_json,
@@ -169,7 +210,7 @@ impl SqliteDatabase {
             provider.accent_color.as_deref(),
             i64::from(provider.enabled),
             i64::from(provider.is_builtin),
-            config_json,
+            options_json,
             env_json,
             models_json.as_deref(),
             cache_ttl_json.as_deref(),
@@ -181,27 +222,13 @@ impl SqliteDatabase {
     }
 
     pub fn delete_provider(&self, provider_id: &ProviderId) -> Result<bool, StorageError> {
-        self.savepoint(|| {
-            let mut delete_secrets = self
-                .conn
-                .prepare_cached("DELETE FROM provider_secrets WHERE owner_id = ?1")?;
+        let mut statement = self
+            .conn
+            .prepare_cached("DELETE FROM providers WHERE id = ?1")?;
 
-            delete_secrets.execute([provider_id.as_str()])?;
+        let changes = statement.execute([provider_id.as_str()])?;
 
-            let mut delete_cache = self
-                .conn
-                .prepare_cached("DELETE FROM provider_model_cache WHERE provider_id = ?1")?;
-
-            delete_cache.execute([provider_id.as_str()])?;
-
-            let mut delete_row = self
-                .conn
-                .prepare_cached("DELETE FROM providers WHERE id = ?1")?;
-
-            let changes = delete_row.execute([provider_id.as_str()])?;
-
-            Ok(changes > 0)
-        })
+        Ok(changes > 0)
     }
 
     pub fn list_provider_model_caches(
@@ -220,7 +247,10 @@ impl SqliteDatabase {
 
             caches.insert(
                 ProviderId::from(provider_id),
-                parse_validated_array_json::<DiscoveredProviderModel>(Some(&models_json)),
+                parse_validated_array_json::<DiscoveredProviderModel>(
+                    Some(&models_json),
+                    "provider_model_cache.models_json",
+                ),
             );
         }
 
@@ -274,7 +304,10 @@ impl SqliteDatabase {
             .query_row([GLOBAL_ENV_STATE_KEY], |row| row.get(0))
             .optional()?;
 
-        Ok(parse_validated_array_json::<ProviderEnvVar>(raw.as_deref()))
+        Ok(parse_validated_array_json::<ProviderEnvVar>(
+            raw.as_deref(),
+            "app_state.global_env",
+        ))
     }
 
     pub fn set_global_env(
@@ -285,15 +318,70 @@ impl SqliteDatabase {
         self.write_app_state_value(GLOBAL_ENV_STATE_KEY, env, updated_at_ms)
     }
 
+    pub fn list_global_secrets(&self) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT env_name, ciphertext FROM global_secrets")?;
+
+        let mut rows = statement.query([])?;
+        let mut secrets = BTreeMap::new();
+
+        while let Some(row) = rows.next()? {
+            let env_name: String = row.get(0)?;
+            let ciphertext: Vec<u8> = row.get(1)?;
+
+            secrets.insert(env_name, ciphertext);
+        }
+
+        Ok(secrets)
+    }
+
+    pub fn replace_global_secrets(
+        &self,
+        secrets: &BTreeMap<String, Vec<u8>>,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.savepoint(|| {
+            self.conn
+                .prepare_cached("DELETE FROM global_secrets")?
+                .execute([])?;
+
+            if secrets.is_empty() {
+                return Ok(());
+            }
+
+            let mut insert_stmt = self.conn.prepare_cached(
+                "INSERT INTO global_secrets (env_name, ciphertext, updated_at_ms)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+
+            let updated_at = u64_to_i64(updated_at_ms);
+
+            for (env_name, ciphertext) in secrets {
+                insert_stmt.execute(params![env_name, ciphertext, updated_at])?;
+            }
+
+            Ok(())
+        })
+    }
+
+    pub fn delete_global_secrets(&self) -> Result<(), StorageError> {
+        self.conn
+            .prepare_cached("DELETE FROM global_secrets")?
+            .execute([])?;
+
+        Ok(())
+    }
+
     pub fn list_provider_secrets(
         &self,
-        owner_id: &str,
+        provider_id: &ProviderId,
     ) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT env_name, ciphertext FROM provider_secrets WHERE owner_id = ?1",
+            "SELECT env_name, ciphertext FROM provider_secrets WHERE provider_id = ?1",
         )?;
 
-        let mut rows = statement.query([owner_id])?;
+        let mut rows = statement.query([provider_id.as_str()])?;
         let mut secrets = BTreeMap::new();
 
         while let Some(row) = rows.next()? {
@@ -308,42 +396,47 @@ impl SqliteDatabase {
 
     pub fn replace_provider_secrets(
         &self,
-        owner_id: &str,
+        provider_id: &ProviderId,
         secrets: &BTreeMap<String, Vec<u8>>,
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
         self.savepoint(|| {
             let mut delete_stmt = self
                 .conn
-                .prepare_cached("DELETE FROM provider_secrets WHERE owner_id = ?1")?;
+                .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
 
-            delete_stmt.execute([owner_id])?;
+            delete_stmt.execute([provider_id.as_str()])?;
 
             if secrets.is_empty() {
                 return Ok(());
             }
 
             let mut insert_stmt = self.conn.prepare_cached(
-                "INSERT INTO provider_secrets (owner_id, env_name, ciphertext, updated_at_ms)
+                "INSERT INTO provider_secrets (provider_id, env_name, ciphertext, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4)",
             )?;
 
             let updated_at = u64_to_i64(updated_at_ms);
 
             for (env_name, ciphertext) in secrets {
-                insert_stmt.execute(params![owner_id, env_name, ciphertext, updated_at])?;
+                insert_stmt.execute(params![
+                    provider_id.as_str(),
+                    env_name,
+                    ciphertext,
+                    updated_at
+                ])?;
             }
 
             Ok(())
         })
     }
 
-    pub fn delete_provider_secrets(&self, owner_id: &str) -> Result<(), StorageError> {
+    pub fn delete_provider_secrets(&self, provider_id: &ProviderId) -> Result<(), StorageError> {
         let mut statement = self
             .conn
-            .prepare_cached("DELETE FROM provider_secrets WHERE owner_id = ?1")?;
+            .prepare_cached("DELETE FROM provider_secrets WHERE provider_id = ?1")?;
 
-        statement.execute([owner_id])?;
+        statement.execute([provider_id.as_str()])?;
 
         Ok(())
     }

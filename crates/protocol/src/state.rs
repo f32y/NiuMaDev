@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::chat::StoredComposerDraft;
 use crate::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, ThemeId, WorkspaceId};
 use crate::provider::DEFAULT_PROVIDER_ID;
 use crate::terminal::{
@@ -1050,7 +1051,7 @@ pub struct PatchedAppState {
 pub struct PersistedAppState {
     pub preferences: AppPreferences,
     pub desktop_ui: DesktopUiState,
-    pub drafts: BTreeMap<ChatId, String>,
+    pub drafts: BTreeMap<ChatId, StoredComposerDraft>,
 }
 
 #[cfg(test)]

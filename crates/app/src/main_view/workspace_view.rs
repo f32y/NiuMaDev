@@ -1408,10 +1408,12 @@ impl WorkspaceView {
 
                 cx.spawn(async move |_this, cx| match bg_task.await {
                     Ok(page) => {
+                        let start_index = page.cursor_start_index();
+
                         let _ = pane_weak.update(cx, |pane, cx| {
                             pane.prepend_history_page(
                                 page.items,
-                                page.start_index,
+                                start_index,
                                 page.total_items,
                                 cx,
                             );
@@ -1610,10 +1612,12 @@ impl WorkspaceView {
                     });
 
                     if let Ok(page) = result {
+                        let start_index = page.cursor_start_index();
+
                         let _ = pane_weak.update(cx, |pane, cx| {
                             pane.prepend_history_page(
                                 page.items,
-                                page.start_index,
+                                start_index,
                                 page.total_items,
                                 cx,
                             );

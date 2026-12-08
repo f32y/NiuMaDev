@@ -732,8 +732,6 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
-            default_model: None,
-            default_thought_level: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         },
@@ -775,6 +773,8 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
         prompt_cache_ttl: None,
         sort_order: 0,
     };
+
+    runtime.upsert_provider(&provider).expect("seed provider");
 
     TestHarness {
         _temp: temp,
@@ -2147,7 +2147,7 @@ async fn fork_local_chat_prefers_native_fork_for_latest_turn_and_clears_handoff(
         .expect("forked chat exists");
 
     assert!(reloaded.pending_handoff_text.is_none());
-    assert!(!reloaded.backend_meta.contains_key("pending_native_fork"));
+    assert!(reloaded.backend_meta.pending_native_fork.is_none());
 
     harness
         .runtime
@@ -2348,7 +2348,7 @@ async fn fork_local_chat_falls_back_to_handoff_when_native_fork_fails() {
         .expect("load forked chat")
         .expect("forked chat exists");
 
-    assert!(!reloaded.backend_meta.contains_key("pending_native_fork"));
+    assert!(reloaded.backend_meta.pending_native_fork.is_none());
     assert!(reloaded.pending_handoff_text.is_some());
 
     harness
@@ -2841,8 +2841,6 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
                 ],
                 trust_policy: None,
                 default_provider_id: None,
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 2,
             },

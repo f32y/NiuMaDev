@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmt_protocol::chat::{
-    BlobRef, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline,
-    FileReference, RewindScope, TranscriptItem, ViewSlots,
+    BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
+    ConversationOutline, FileReference, PendingNativeFork, RewindScope, TranscriptItem, ViewSlots,
 };
 use nmt_protocol::error::DomainErrorCode;
 use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
@@ -16,8 +16,7 @@ use nmt_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
     ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions,
-    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
-    ProviderStatusSnapshot,
+    ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
 };
 use nmt_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
@@ -31,11 +30,9 @@ use nmt_storage::records::{
     TranscriptSliceFilter,
 };
 use nmt_storage::secret_cipher::{
-    GLOBAL_SECRET_OWNER_ID, SecretCipher, prepare_env_vars_for_storage, redact_env_vars_for_client,
+    SecretCipher, SecretScope, prepare_env_vars_for_storage, redact_env_vars_for_client,
 };
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
@@ -70,17 +67,6 @@ use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mc
 
 const MAX_HYDRATED_TRANSCRIPT_ITEMS: usize = 50_000;
 const MODEL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
-const PENDING_NATIVE_FORK_META_KEY: &str = "pending_native_fork";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct PendingNativeFork {
-    source_chat_id: String,
-    source_external_chat_id: String,
-    source_provider_id: String,
-    source_provider_kind: ProviderKind,
-    source_total_items: usize,
-    source_last_item_id: Option<String>,
-}
 
 #[derive(Clone, Debug)]
 pub struct ClientSpawnRequest {
@@ -647,7 +633,7 @@ impl AppRuntime {
         let mut providers = db.list_providers()?;
 
         for provider in &mut providers {
-            let secrets = db.list_provider_secrets(provider.id.as_str())?;
+            let secrets = db.list_provider_secrets(&provider.id)?;
 
             provider.env = redact_env_vars_for_client(&provider.env, &secrets);
         }
@@ -676,10 +662,14 @@ impl AppRuntime {
             .into_iter()
             .find(|entry| entry.id == submitted.id);
 
-        let existing_secrets = db.list_provider_secrets(submitted.id.as_str())?;
+        let existing_secrets = db.list_provider_secrets(&submitted.id)?;
 
-        let prepared =
-            prepare_env_vars_for_storage(&submitted.env, &existing_secrets, &self.cipher)?;
+        let prepared = prepare_env_vars_for_storage(
+            SecretScope::Provider(submitted.id.as_str()),
+            &submitted.env,
+            &existing_secrets,
+            &self.cipher,
+        )?;
 
         let mut sanitized = submitted.clone();
 
@@ -691,7 +681,7 @@ impl AppRuntime {
             || prepared.encrypted_secrets != existing_secrets;
 
         db.upsert_provider(&sanitized, now)?;
-        db.replace_provider_secrets(submitted.id.as_str(), &prepared.encrypted_secrets, now)?;
+        db.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, now)?;
 
         drop(db);
 
@@ -774,7 +764,7 @@ impl AppRuntime {
             }
 
             db.upsert_provider(&template, now)?;
-            db.delete_provider_secrets(provider_id.as_str())?;
+            db.delete_provider_secrets(provider_id)?;
         }
 
         self.invalidate_provider_pools(Some(provider_id)).await;
@@ -785,7 +775,7 @@ impl AppRuntime {
     pub fn get_global_env(&self) -> Result<Vec<ProviderEnvVar>, RuntimeError> {
         let db = self.db.lock();
         let env = db.get_global_env()?;
-        let secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+        let secrets = db.list_global_secrets()?;
 
         Ok(redact_env_vars_for_client(&env, &secrets))
     }
@@ -798,13 +788,17 @@ impl AppRuntime {
 
         let redacted = {
             let db = self.db.lock();
-            let existing_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let existing_secrets = db.list_global_secrets()?;
 
-            let prepared =
-                prepare_env_vars_for_storage(submitted, &existing_secrets, &self.cipher)?;
+            let prepared = prepare_env_vars_for_storage(
+                SecretScope::Global,
+                submitted,
+                &existing_secrets,
+                &self.cipher,
+            )?;
 
             db.set_global_env(&prepared.sanitized_env, now)?;
-            db.replace_provider_secrets(GLOBAL_SECRET_OWNER_ID, &prepared.encrypted_secrets, now)?;
+            db.replace_global_secrets(&prepared.encrypted_secrets, now)?;
 
             redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
         };
@@ -834,9 +828,9 @@ impl AppRuntime {
             let db = self.db.lock();
 
             (
-                db.list_provider_secrets(draft.id.as_str())?,
+                db.list_provider_secrets(&draft.id)?,
                 db.get_global_env()?,
-                db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?,
+                db.list_global_secrets()?,
             )
         };
 
@@ -869,9 +863,9 @@ impl AppRuntime {
                     ))
                 })?;
 
-            let provider_secrets = db.list_provider_secrets(provider_id.as_str())?;
+            let provider_secrets = db.list_provider_secrets(provider_id)?;
             let global_env = db.get_global_env()?;
-            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let global_secrets = db.list_global_secrets()?;
             let cached_models = db.list_provider_model_caches()?.remove(provider_id);
 
             (
@@ -903,13 +897,13 @@ impl AppRuntime {
             let db = self.db.lock();
             let providers = db.list_providers()?;
             let global_env = db.get_global_env()?;
-            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let global_secrets = db.list_global_secrets()?;
             let model_caches = db.list_provider_model_caches()?;
 
             let mut secrets_by_provider = BTreeMap::new();
 
             for provider in &providers {
-                let secrets = db.list_provider_secrets(provider.id.as_str())?;
+                let secrets = db.list_provider_secrets(&provider.id)?;
 
                 secrets_by_provider.insert(provider.id.clone(), secrets);
             }
@@ -982,9 +976,9 @@ impl AppRuntime {
                     ))
                 })?;
 
-            let provider_secrets = db.list_provider_secrets(provider_id.as_str())?;
+            let provider_secrets = db.list_provider_secrets(provider_id)?;
             let global_env = db.get_global_env()?;
-            let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+            let global_secrets = db.list_global_secrets()?;
 
             let effective_env = resolve_effective_provider_env(
                 &provider,
@@ -1029,9 +1023,9 @@ impl AppRuntime {
         provider: &ProviderConfig,
     ) -> Result<(BTreeMap<String, String>, Vec<String>), RuntimeError> {
         let db = self.db.lock();
-        let provider_secrets = db.list_provider_secrets(provider.id.as_str())?;
+        let provider_secrets = db.list_provider_secrets(&provider.id)?;
         let global_env = db.get_global_env()?;
-        let global_secrets = db.list_provider_secrets(GLOBAL_SECRET_OWNER_ID)?;
+        let global_secrets = db.list_global_secrets()?;
 
         let effective = resolve_effective_provider_env(
             provider,
@@ -1100,7 +1094,7 @@ impl AppRuntime {
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<McpServerConfig>, RuntimeError> {
-        let all = self.db.lock().list_mcp_servers()?;
+        let all = self.db.lock().list_mcp_servers(&self.cipher)?;
 
         Ok(resolve_effective_mcp_servers(&all, workspace_id))
     }
@@ -1138,9 +1132,8 @@ impl AppRuntime {
         let record = ChatRecord {
             chat_id: chat_id.clone(),
             workspace_id: workspace_id.clone(),
-            provider_id: provider.id.clone(),
+            provider_id: Some(provider.id.clone()),
             provider_kind: provider.kind(),
-            backend_id: provider.id.as_str().to_string(),
             external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
             cwd,
             title: resolved_title,
@@ -1157,7 +1150,7 @@ impl AppRuntime {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
             archived_at_ms: None,
@@ -1249,16 +1242,16 @@ impl AppRuntime {
         Ok(self.db.lock().get_transcript_tail(chat_id, page_size)?)
     }
 
-    pub fn load_history_page(
+    pub fn load_history_page_before(
         &self,
         chat_id: &ChatId,
-        before_index: usize,
+        before_seq: i64,
         page_size: usize,
     ) -> Result<TranscriptPage, RuntimeError> {
         Ok(self
             .db
             .lock()
-            .get_transcript_page(chat_id, before_index, page_size)?)
+            .get_transcript_page_before(chat_id, before_seq, page_size)?)
     }
 
     fn resolve_debug_log_path(&self, provider: &ProviderConfig) -> Option<PathBuf> {
@@ -1403,9 +1396,8 @@ impl AppRuntime {
         let record = ChatRecord {
             chat_id: chat_id.clone(),
             workspace_id: request.workspace_id,
-            provider_id: request.provider.id.clone(),
+            provider_id: Some(request.provider.id.clone()),
             provider_kind: request.provider.kind(),
-            backend_id: request.provider.kind().as_str().to_string(),
             external_chat_id: session_start.external_chat_id,
             cwd: request.cwd,
             title: title.clone(),
@@ -1422,7 +1414,7 @@ impl AppRuntime {
             last_thought_level: None,
             usage: None,
             plan: Vec::new(),
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
             archived_at_ms: None,
@@ -1561,10 +1553,14 @@ impl AppRuntime {
 
         let native_fork_source_id =
             if is_local_placeholder && init_outcome.capabilities.supports_fork {
-                parse_pending_native_fork(&record.backend_meta).and_then(|pending| {
-                    self.is_pending_native_fork_eligible(&pending, &request.provider)
-                        .then(|| ExternalChatId::from(pending.source_external_chat_id))
-                })
+                record
+                    .backend_meta
+                    .pending_native_fork
+                    .as_ref()
+                    .and_then(|pending| {
+                        self.is_pending_native_fork_eligible(pending, &request.provider)
+                            .then(|| ExternalChatId::from(pending.source_external_chat_id.clone()))
+                    })
             } else {
                 None
             };
@@ -1699,11 +1695,7 @@ impl AppRuntime {
                         dirty = true;
                     }
 
-                    if latest
-                        .backend_meta
-                        .remove(PENDING_NATIVE_FORK_META_KEY)
-                        .is_some()
-                    {
+                    if latest.backend_meta.pending_native_fork.take().is_some() {
                         dirty = true;
                     }
 
@@ -1931,7 +1923,7 @@ impl AppRuntime {
                 .external_chat_id
                 .as_str()
                 .starts_with("local-")
-            && source_record.provider_id == request.provider.id
+            && source_record.provider_id.as_ref() == Some(&request.provider.id)
             && source_record.provider_kind == request.provider.kind()
             && init_outcome.capabilities.supports_fork;
 
@@ -1987,9 +1979,8 @@ impl AppRuntime {
         let mut fork_record = ChatRecord {
             chat_id: new_chat_id.clone(),
             workspace_id: source_record.workspace_id,
-            provider_id: request.provider.id.clone(),
+            provider_id: Some(request.provider.id.clone()),
             provider_kind: request.provider.kind(),
-            backend_id: request.provider.kind().as_str().to_string(),
             external_chat_id: session_start.external_chat_id,
             cwd: source_record.cwd,
             title: format!("{} (Fork)", source_record.title),
@@ -2014,7 +2005,7 @@ impl AppRuntime {
             } else {
                 source_record.plan
             },
-            backend_meta: Map::new(),
+            backend_meta: ChatBackendMeta::default(),
             created_at_ms: now,
             updated_at_ms: now,
             archived_at_ms: None,
@@ -2024,9 +2015,9 @@ impl AppRuntime {
             let db = self.db.lock();
 
             if max_seq_i64 >= 0
-                && let Ok(boundary_page) = db.get_transcript_page(
+                && let Ok(boundary_page) = db.get_transcript_page_before(
                     &request.source_chat_id,
-                    (max_seq_i64 as usize).saturating_add(1),
+                    max_seq_i64.saturating_add(1),
                     1,
                 )
                 && let Some(last_item) = boundary_page.items.last()
@@ -2777,12 +2768,6 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
     ]
 }
 
-fn parse_pending_native_fork(backend_meta: &Map<String, Value>) -> Option<PendingNativeFork> {
-    backend_meta
-        .get(PENDING_NATIVE_FORK_META_KEY)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-}
-
 fn resolve_pending_native_fork(
     source: &ChatRecord,
     total_items: usize,
@@ -2794,27 +2779,28 @@ fn resolve_pending_native_fork(
         return None;
     }
 
+    let source_provider_id = source.provider_id.as_ref()?.as_str();
     let last_id_str = last_item_id.map(|id| id.as_str().to_string());
 
     if !source.external_chat_id.as_str().starts_with("local-") {
         return Some(PendingNativeFork {
             source_chat_id: source.chat_id.as_str().to_string(),
             source_external_chat_id: source.external_chat_id.as_str().to_string(),
-            source_provider_id: source.provider_id.as_str().to_string(),
+            source_provider_id: source_provider_id.to_string(),
             source_provider_kind: source.provider_kind,
             source_total_items: total_items,
             source_last_item_id: last_id_str,
         });
     }
 
-    let inherited = parse_pending_native_fork(&source.backend_meta)?;
+    let inherited = source.backend_meta.pending_native_fork.as_ref()?;
 
-    if inherited.source_provider_id == source.provider_id.as_str()
+    if inherited.source_provider_id == source_provider_id
         && inherited.source_provider_kind == source.provider_kind
         && inherited.source_total_items == total_items
         && inherited.source_last_item_id == last_id_str
     {
-        Some(inherited)
+        Some(inherited.clone())
     } else {
         None
     }
@@ -2874,18 +2860,16 @@ fn fork_local_chat_in_db_with_options(
         DEFAULT_HANDOFF_CHAR_BUDGET,
     );
 
-    let mut backend_meta = Map::new();
-
-    if let Some(pending_native_fork) = resolve_pending_native_fork(
-        &source,
-        total_items,
-        forked_from_item_id.as_ref(),
-        is_truncated,
-        allow_native_fork,
-    ) && let Ok(serialized) = serde_json::to_value(pending_native_fork)
-    {
-        backend_meta.insert(PENDING_NATIVE_FORK_META_KEY.to_string(), serialized);
-    }
+    let backend_meta = ChatBackendMeta {
+        pending_native_fork: resolve_pending_native_fork(
+            &source,
+            total_items,
+            forked_from_item_id.as_ref(),
+            is_truncated,
+            allow_native_fork,
+        ),
+        ..ChatBackendMeta::default()
+    };
 
     let now = now_ms();
     let chat_id = ChatId::from(Uuid::new_v4().to_string());
@@ -2911,7 +2895,6 @@ fn fork_local_chat_in_db_with_options(
         workspace_id: source.workspace_id,
         provider_id: source.provider_id,
         provider_kind: source.provider_kind,
-        backend_id: source.backend_id,
         external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
         cwd: source.cwd,
         title: resolved_title,

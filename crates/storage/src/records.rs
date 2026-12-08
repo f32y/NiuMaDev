@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use nmt_protocol::chat::{BackgroundTask, ContextUsage, PlanStep, SubagentSummary, TranscriptItem};
+use nmt_protocol::chat::{
+    BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
+};
 use nmt_protocol::id::{
     ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId,
 };
@@ -8,15 +10,13 @@ use nmt_protocol::provider::ProviderKind;
 use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use nmt_protocol::trust::RepoScriptFileDigest;
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
-use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRecord {
     pub chat_id: ChatId,
     pub workspace_id: WorkspaceId,
-    pub provider_id: ProviderId,
+    pub provider_id: Option<ProviderId>,
     pub provider_kind: ProviderKind,
-    pub backend_id: String,
     pub external_chat_id: ExternalChatId,
     pub cwd: String,
     pub title: String,
@@ -33,7 +33,7 @@ pub struct ChatRecord {
     pub last_thought_level: Option<String>,
     pub usage: Option<ContextUsage>,
     pub plan: Vec<PlanStep>,
-    pub backend_meta: Map<String, Value>,
+    pub backend_meta: ChatBackendMeta,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
     pub archived_at_ms: Option<u64>,
@@ -41,6 +41,7 @@ pub struct ChatRecord {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRecordPatch {
+    pub provider_id: Option<Option<ProviderId>>,
     pub title: Option<String>,
     pub lifecycle: Option<ChatLifecycle>,
     pub hibernated: Option<bool>,
@@ -55,7 +56,7 @@ pub struct ChatRecordPatch {
     pub last_thought_level: Option<Option<String>>,
     pub usage: Option<Option<ContextUsage>>,
     pub plan: Option<Vec<PlanStep>>,
-    pub backend_meta: Option<Map<String, Value>>,
+    pub backend_meta: Option<ChatBackendMeta>,
     pub updated_at_ms: Option<u64>,
     pub archived_at_ms: Option<Option<u64>>,
 }
@@ -70,7 +71,7 @@ pub struct ChatListFilter {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChatDeleteOptions {
-    pub backend_id: Option<String>,
+    pub provider_kind: Option<ProviderKind>,
     pub external_chat_id: Option<ExternalChatId>,
     pub deleted_at_ms: Option<u64>,
 }
@@ -78,9 +79,22 @@ pub struct ChatDeleteOptions {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptPage {
     pub items: Vec<TranscriptItem>,
-    pub start_index: usize,
-    pub end_index: usize,
+    pub first_seq: Option<i64>,
+    pub last_seq: Option<i64>,
+    pub has_more_before: bool,
     pub total_items: usize,
+}
+
+impl TranscriptPage {
+    /// Returns the exclusive `before_seq` cursor for loading older history, or `0` when the
+    /// beginning of the transcript has already been reached.
+    pub fn cursor_start_index(&self) -> usize {
+        if !self.has_more_before {
+            0
+        } else {
+            self.first_seq.unwrap_or(0).max(0) as usize
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +137,7 @@ pub struct StorageStats {
 pub struct ExternalChatCacheRecord {
     pub file_path: String,
     pub source: ExternalChatSource,
-    pub backend_id: String,
+    pub provider_kind: ProviderKind,
     pub external_chat_id: ExternalChatId,
     pub mtime_ms: i64,
     pub size_bytes: u64,

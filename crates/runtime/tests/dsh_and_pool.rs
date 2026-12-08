@@ -1500,6 +1500,10 @@ async fn setup_dsh_runtime(
     let cwd = workspace_dir.to_string_lossy().to_string();
 
     db.lock()
+        .upsert_provider(&make_dsh_provider("dsh", "", true, Vec::new()), 1)
+        .expect("seed dsh provider");
+
+    db.lock()
         .upsert_workspace(
             &WorkspaceConfig {
                 id: workspace_id.clone(),
@@ -1508,8 +1512,6 @@ async fn setup_dsh_runtime(
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: Some(ProviderId::from("dsh")),
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },
@@ -2207,6 +2209,9 @@ async fn dsh_config_mutations_not_found_resume_and_pool_key_isolation() {
             redacted: None,
         }],
     );
+
+    runtime.upsert_provider(&provider_a).expect("seed dsh-a");
+    runtime.upsert_provider(&provider_b).expect("seed dsh-b");
 
     let chat_a = runtime
         .create_chat(CreateChatRequest {

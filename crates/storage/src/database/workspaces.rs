@@ -11,34 +11,81 @@ use super::{
 use crate::error::StorageError;
 use crate::records::RepoScriptTrustRecord;
 
-const REPO_SCRIPT_TRUST_COLUMNS: &str =
-    "workspace_id, target_key, latest_hash, previous_hashes_json,
-  always_trust, approved_files_json, approved_at_ms, updated_at_ms";
+const WORKSPACE_SELECT_COLUMNS: &str = "id, name, root_path, additional_dirs_json, trust_policy,
+  default_provider_id, created_at_ms, updated_at_ms";
+
+const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
+  previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
+
+pub fn normalize_workspace_path_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    #[cfg(windows)]
+    let normalized = {
+        let slashed = trimmed.replace('\\', "/");
+        let bytes = slashed.as_bytes();
+        let is_drive_root = bytes.len() >= 2 && bytes[1] == b':';
+
+        let stripped = slashed.trim_end_matches('/');
+
+        if is_drive_root && stripped.len() == 2 {
+            format!("{stripped}/").to_ascii_lowercase()
+        } else if stripped.is_empty() && !slashed.is_empty() {
+            "/".to_string()
+        } else {
+            stripped.to_ascii_lowercase()
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let normalized = {
+        let stripped = trimmed.trim_end_matches('/');
+
+        if stripped.is_empty() && !trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            stripped.to_lowercase()
+        }
+    };
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let normalized = {
+        let stripped = trimmed.trim_end_matches('/');
+
+        if stripped.is_empty() && !trimmed.is_empty() {
+            "/".to_string()
+        } else {
+            stripped.to_string()
+        }
+    };
+
+    normalized
+}
 
 fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
     let id: String = row.get(0)?;
     let name: String = row.get(1)?;
     let root_path: String = row.get(2)?;
-    let additional_dirs_json: String = row.get(3)?;
+    let additional_dirs_json: Option<String> = row.get(3)?;
     let trust_policy: Option<String> = row.get(4)?;
     let default_provider_id: Option<String> = row.get(5)?;
-    let default_model: Option<String> = row.get(6)?;
-    let default_thought_level: Option<String> = row.get(7)?;
-    let created_at_ms: i64 = row.get(8)?;
-    let updated_at_ms: i64 = row.get(9)?;
+    let created_at_ms: i64 = row.get(6)?;
+    let updated_at_ms: i64 = row.get(7)?;
 
     Ok(WorkspaceConfig {
         id: WorkspaceId::from(id),
         name,
         root_path,
-        additional_dirs: parse_string_array_json(Some(&additional_dirs_json)),
-        trust_policy: (trust_policy.as_deref() == Some("agent-asks"))
-            .then_some(WorkspaceTrustPolicy::AgentAsks),
+        additional_dirs: parse_string_array_json(
+            additional_dirs_json.as_deref(),
+            "workspaces.additional_dirs_json",
+        ),
+        trust_policy: trust_policy
+            .as_deref()
+            .map(|value| WorkspaceTrustPolicy::parse(Some(value))),
         default_provider_id: default_provider_id
             .filter(|value| !value.is_empty())
             .map(ProviderId::from),
-        default_model: default_model.filter(|value| !value.is_empty()),
-        default_thought_level: default_thought_level.filter(|value| !value.is_empty()),
         created_at_ms: i64_to_u64(created_at_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
@@ -48,9 +95,9 @@ fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecor
     let workspace_id: String = row.get(0)?;
     let target_key: String = row.get(1)?;
     let latest_hash: Option<String> = row.get(2)?;
-    let previous_hashes_json: String = row.get(3)?;
+    let previous_hashes_json: Option<String> = row.get(3)?;
     let always_trust: i64 = row.get(4)?;
-    let approved_files_json: String = row.get(5)?;
+    let approved_files_json: Option<String> = row.get(5)?;
     let approved_at_ms: i64 = row.get(6)?;
     let updated_at_ms: i64 = row.get(7)?;
 
@@ -58,45 +105,51 @@ fn map_repo_script_trust_row(row: &Row<'_>) -> SqliteResult<RepoScriptTrustRecor
         workspace_id: WorkspaceId::from(workspace_id),
         target_key,
         latest_hash,
-        previous_hashes: parse_string_array_json(Some(&previous_hashes_json)),
+        previous_hashes: parse_string_array_json(
+            previous_hashes_json.as_deref(),
+            "repo_script_trust.previous_hashes_json",
+        ),
         always_trust: always_trust == 1,
-        approved_files: parse_validated_array_json::<RepoScriptFileDigest>(Some(
-            &approved_files_json,
-        )),
+        approved_files: parse_validated_array_json::<RepoScriptFileDigest>(
+            approved_files_json.as_deref(),
+            "repo_script_trust.approved_files_json",
+        ),
         approved_at_ms: i64_to_u64(approved_at_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
 }
 
 impl SqliteDatabase {
-    pub fn get_workspace(
-        &self,
-        workspace_id: &WorkspaceId,
-    ) -> Result<Option<WorkspaceConfig>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, name, root_path, additional_dirs_json, trust_policy, default_provider_id,
-                    default_model, default_thought_level, created_at_ms, updated_at_ms
-             FROM workspaces
-             WHERE id = ?1",
-        )?;
-
-        statement
-            .query_row([workspace_id.as_str()], map_workspace_row)
-            .optional()
-            .map_err(StorageError::from)
-    }
-
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceConfig>, StorageError> {
-        let mut statement = self.conn.prepare_cached(
-            "SELECT id, name, root_path, additional_dirs_json, trust_policy, default_provider_id,
-                    default_model, default_thought_level, created_at_ms, updated_at_ms
+        let sql = format!(
+            "SELECT {WORKSPACE_SELECT_COLUMNS}
              FROM workspaces
-             ORDER BY sort_order ASC, created_at_ms ASC",
-        )?;
+             ORDER BY sort_order ASC, created_at_ms ASC"
+        );
+
+        let mut statement = self.conn.prepare_cached(&sql)?;
 
         let rows = statement.query_map([], map_workspace_row)?;
 
         rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    pub fn get_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<Option<WorkspaceConfig>, StorageError> {
+        let sql = format!(
+            "SELECT {WORKSPACE_SELECT_COLUMNS}
+             FROM workspaces
+             WHERE id = ?1"
+        );
+
+        let mut statement = self.conn.prepare_cached(&sql)?;
+
+        statement
+            .query_row([workspace_id.as_str()], map_workspace_row)
+            .optional()
             .map_err(StorageError::from)
     }
 
@@ -105,49 +158,47 @@ impl SqliteDatabase {
         workspace: &WorkspaceConfig,
         sort_order: Option<i64>,
     ) -> Result<(), StorageError> {
-        let existing_order: Option<i64> = {
-            let mut statement = self
-                .conn
-                .prepare_cached("SELECT sort_order FROM workspaces WHERE id = ?1")?;
-
-            statement
-                .query_row([workspace.id.as_str()], |row| row.get(0))
-                .optional()?
-        };
-
-        let resolved_order = match sort_order.or(existing_order) {
-            Some(order) => order,
+        let resolved_sort_order = match sort_order {
+            Some(explicit) => explicit,
             None => {
-                let mut statement = self
-                    .conn
-                    .prepare_cached("SELECT COALESCE(MAX(sort_order), -1) FROM workspaces")?;
+                let existing_sort_order: Option<i64> = {
+                    let mut statement = self
+                        .conn
+                        .prepare_cached("SELECT sort_order FROM workspaces WHERE id = ?1")?;
 
-                let max_order: i64 = statement.query_row([], |row| row.get(0))?;
+                    statement
+                        .query_row([workspace.id.as_str()], |row| row.get(0))
+                        .optional()?
+                };
 
-                max_order + 1
+                match existing_sort_order {
+                    Some(order) => order,
+                    None => {
+                        let mut statement = self.conn.prepare_cached(
+                            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM workspaces",
+                        )?;
+
+                        statement.query_row([], |row| row.get(0))?
+                    }
+                }
             }
         };
 
-        let trust_policy = match workspace.trust_policy {
-            Some(WorkspaceTrustPolicy::AgentAsks) => "agent-asks",
-            _ => "pre-trust",
-        };
-
+        let root_path_key = normalize_workspace_path_key(&workspace.root_path);
         let additional_dirs_json = serde_json::to_string(&workspace.additional_dirs)?;
 
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO workspaces (
-               id, name, root_path, additional_dirs_json, trust_policy, default_provider_id,
-               default_model, default_thought_level, sort_order, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+               id, name, root_path, root_path_key, additional_dirs_json, trust_policy,
+               default_provider_id, sort_order, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                root_path = excluded.root_path,
+               root_path_key = excluded.root_path_key,
                additional_dirs_json = excluded.additional_dirs_json,
                trust_policy = excluded.trust_policy,
                default_provider_id = excluded.default_provider_id,
-               default_model = excluded.default_model,
-               default_thought_level = excluded.default_thought_level,
                sort_order = excluded.sort_order,
                updated_at_ms = excluded.updated_at_ms",
         )?;
@@ -156,12 +207,11 @@ impl SqliteDatabase {
             workspace.id.as_str(),
             workspace.name,
             workspace.root_path,
+            root_path_key,
             additional_dirs_json,
-            trust_policy,
+            workspace.trust_policy.map(WorkspaceTrustPolicy::as_str),
             workspace.default_provider_id.as_deref(),
-            workspace.default_model.as_deref(),
-            workspace.default_thought_level.as_deref(),
-            resolved_order,
+            resolved_sort_order,
             u64_to_i64(workspace.created_at_ms),
             u64_to_i64(workspace.updated_at_ms),
         ])?;
@@ -169,32 +219,32 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) -> Result<(), StorageError> {
+    pub fn reorder_workspaces(&self, ordered_ids: &[WorkspaceId]) -> Result<(), StorageError> {
         let existing_ids: Vec<String> = {
             let mut statement = self.conn.prepare_cached(
                 "SELECT id FROM workspaces ORDER BY sort_order ASC, created_at_ms ASC",
             )?;
 
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let rows = statement.query_map([], |row| row.get(0))?;
 
             rows.collect::<Result<Vec<_>, _>>()?
         };
 
-        if existing_ids.is_empty() {
-            return Ok(());
-        }
+        let existing_set: HashSet<&str> = existing_ids.iter().map(String::as_str).collect();
 
-        let mut remaining: HashSet<String> = existing_ids.iter().cloned().collect();
+        let mut seen = HashSet::new();
         let mut resolved = Vec::with_capacity(existing_ids.len());
 
-        for id in workspace_ids {
-            if remaining.remove(id.as_str()) {
-                resolved.push(id.as_str().to_string());
+        for id in ordered_ids {
+            let raw = id.as_str();
+
+            if existing_set.contains(raw) && seen.insert(raw.to_string()) {
+                resolved.push(raw.to_string());
             }
         }
 
         for id in existing_ids {
-            if remaining.remove(&id) {
+            if seen.insert(id.clone()) {
                 resolved.push(id);
             }
         }
@@ -216,7 +266,7 @@ impl SqliteDatabase {
         &self,
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ChatId>, StorageError> {
-        self.savepoint(|| {
+        let chat_ids = self.savepoint(|| {
             let chat_ids = self.list_workspace_chat_ids(workspace_id)?;
 
             let mut statement = self
@@ -226,7 +276,11 @@ impl SqliteDatabase {
             statement.execute([workspace_id.as_str()])?;
 
             Ok(chat_ids)
-        })
+        })?;
+
+        self.incremental_vacuum(200);
+
+        Ok(chat_ids)
     }
 
     pub fn get_repo_script_trust(

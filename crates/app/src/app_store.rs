@@ -86,7 +86,9 @@ impl From<ChatRecord> for ChatSummary {
         Self {
             chat_id: record.chat_id,
             workspace_id: record.workspace_id,
-            provider_id: record.provider_id,
+            provider_id: record
+                .provider_id
+                .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str())),
             provider_kind: record.provider_kind,
             cwd: record.cwd,
             title: record.title,
@@ -1134,8 +1136,6 @@ impl AppStore {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
-            default_model: None,
-            default_thought_level: None,
             created_at_ms: now,
             updated_at_ms: now,
         };

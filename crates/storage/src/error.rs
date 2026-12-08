@@ -16,4 +16,6 @@ pub enum StorageError {
     InvalidInput(String),
     #[error("secret encryption failed: {0}")]
     Crypto(String),
+    #[error("incompatible database schema: {0}")]
+    SchemaMismatch(String),
 }

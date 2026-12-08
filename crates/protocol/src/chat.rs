@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -627,6 +629,114 @@ impl TranscriptItem {
             }
             other => other.clone(),
         }
+    }
+
+    pub fn collect_blob_ids(&self, out: &mut HashSet<BlobId>) {
+        match self {
+            Self::UserMessage(item) => {
+                for attachment in &item.attachments {
+                    if is_valid_sha256_hex(attachment.blob_id.as_str()) {
+                        out.insert(attachment.blob_id.clone());
+                    }
+                }
+            }
+            Self::AssistantMessage(item) => {
+                if let Some(images) = &item.images {
+                    for image in images {
+                        if is_valid_sha256_hex(image.blob_id.as_str()) {
+                            out.insert(image.blob_id.clone());
+                        }
+                    }
+                }
+            }
+            Self::ToolCall(item) => {
+                if let Some(images) = &item.images {
+                    for image in images {
+                        if is_valid_sha256_hex(image.blob_id.as_str()) {
+                            out.insert(image.blob_id.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn collect_html_render_ids(&self, out: &mut HashSet<HtmlRenderId>) {
+        let Self::ToolCall(item) = self else {
+            return;
+        };
+
+        if let Some(render) = &item.html_render
+            && is_valid_sha256_hex(render.render_id.as_str())
+        {
+            out.insert(render.render_id.clone());
+        }
+
+        if let Some(output_text) = &item.output_text
+            && let Some(render) = extract_html_render_ref_from_tool_output(output_text)
+        {
+            out.insert(render.render_id);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheckpointRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_turn_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingNativeFork {
+    pub source_chat_id: String,
+    pub source_external_chat_id: String,
+    pub source_provider_id: String,
+    pub source_provider_kind: ProviderKind,
+    pub source_total_items: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_last_item_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatBackendMeta {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_checkpoints: BTreeMap<u32, TurnCheckpointRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_native_fork: Option<PendingNativeFork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_metrics: Option<ChatTurnMetrics>,
+}
+
+impl ChatBackendMeta {
+    pub fn is_empty(&self) -> bool {
+        self.turn_checkpoints.is_empty()
+            && self.pending_native_fork.is_none()
+            && self.last_turn_metrics.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredComposerDraft {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<BlobRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<FileReference>,
+}
+
+impl StoredComposerDraft {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attachments.is_empty() && self.references.is_empty()
     }
 }
 

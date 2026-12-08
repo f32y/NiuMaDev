@@ -835,8 +835,6 @@ async fn setup_claude_harness() -> ClaudeHarness {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
-            default_model: None,
-            default_thought_level: None,
             created_at_ms: 1,
             updated_at_ms: 1,
         },
@@ -882,6 +880,8 @@ async fn setup_claude_harness() -> ClaudeHarness {
         prompt_cache_ttl: None,
         sort_order: 1,
     };
+
+    runtime.upsert_provider(&provider).expect("seed provider");
 
     ClaudeHarness {
         _temp: temp,
@@ -1894,8 +1894,6 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
                 ],
                 trust_policy: None,
                 default_provider_id: None,
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 2,
             },

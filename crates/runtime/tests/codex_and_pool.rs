@@ -1153,6 +1153,10 @@ async fn setup_codex_runtime(
     let cwd = workspace_dir.to_string_lossy().to_string();
 
     db.lock()
+        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
+        .expect("seed codex provider");
+
+    db.lock()
         .upsert_workspace(
             &WorkspaceConfig {
                 id: workspace_id.clone(),
@@ -1161,8 +1165,6 @@ async fn setup_codex_runtime(
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: Some(ProviderId::from("codex")),
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },
@@ -1784,6 +1786,14 @@ async fn codex_config_mutations_serialized_and_pool_key_isolation() {
             redacted: None,
         }],
     );
+
+    runtime
+        .upsert_provider(&provider_restricted)
+        .expect("seed codex-a");
+
+    runtime
+        .upsert_provider(&provider_other_home)
+        .expect("seed codex-b");
 
     let chat_a = runtime
         .create_chat(CreateChatRequest {
@@ -2786,6 +2796,10 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
     ));
 
     db.lock()
+        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
+        .expect("seed codex provider");
+
+    db.lock()
         .upsert_workspace(
             &WorkspaceConfig {
                 id: WorkspaceId::from("ws-codex-dirs"),
@@ -2800,8 +2814,6 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
                 ],
                 trust_policy: None,
                 default_provider_id: None,
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },
@@ -2821,6 +2833,8 @@ async fn codex_forwards_workspace_additional_dirs_to_thread_and_sandbox_policy()
 
     let runtime = AppRuntime::start(config).await.expect("start runtime");
     let provider = make_codex_provider("codex-dirs", "", true, Vec::new());
+
+    runtime.upsert_provider(&provider).expect("seed provider");
 
     let expected_roots = json!([root, extra_a, extra_b]);
 
@@ -2937,6 +2951,10 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
     ));
 
     db.lock()
+        .upsert_provider(&make_codex_provider("codex", "", true, Vec::new()), 1)
+        .expect("seed codex provider");
+
+    db.lock()
         .upsert_workspace(
             &WorkspaceConfig {
                 id: WorkspaceId::from("ws-sticky"),
@@ -2945,8 +2963,6 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: None,
-                default_model: None,
-                default_thought_level: None,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },

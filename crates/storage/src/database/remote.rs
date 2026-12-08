@@ -69,7 +69,10 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
             .as_deref()
             .and_then(RemotePushEnvironment::parse),
         push_key_enc,
-        push_kinds: parse_validated_array_json::<RemotePushKind>(push_kinds_json.as_deref()),
+        push_kinds: parse_validated_array_json::<RemotePushKind>(
+            push_kinds_json.as_deref(),
+            "remote_paired_devices.push_kinds_json",
+        ),
     })
 }
 
