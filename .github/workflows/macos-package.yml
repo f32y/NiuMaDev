@@ -54,7 +54,7 @@ jobs:
     runs-on: macos-26
     defaults:
       run:
-        working-directory: NiumaTerm
+        working-directory: NiuMaDev
     outputs:
       artifact: ${{ steps.names.outputs.artifact }}
       asset: ${{ steps.names.outputs.dmg }}
@@ -65,20 +65,20 @@ jobs:
     env:
       SPARKLE_VERSION: 2.9.6
       SPARKLE_SHA256: 52bf9e88cdd972fc0c81501377a880e90d47031bd8ca5462488f843e2609e192
-      SPARKLE_FEED_URL: https://niumaterm-updates.f32.io/appcast.xml
+      SPARKLE_FEED_URL: https://niumadev-updates.f32.io/appcast.xml
 
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
-          path: NiumaTerm
+          path: NiuMaDev
 
       - id: zed-check
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
-          if grep -q '../zed/' NiumaTerm/Cargo.toml; then
+          if grep -q '../zed/' NiuMaDev/Cargo.toml; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
           else
             echo "needed=false" >> "$GITHUB_OUTPUT"
@@ -89,7 +89,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ${{ vars.NMT_ZED_REPO || 'f32y/zed' }}
-          ref: ${{ vars.NMT_ZED_REF || 'nmt' }}
+          ref: ${{ vars.NMT_ZED_REF || 'nmd' }}
           token: ${{ secrets.NMT_ZED_TOKEN || github.token }}
           path: zed
 
@@ -99,8 +99,8 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            NiumaTerm/target/
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('NiumaTerm/Cargo.lock') }}
+            NiuMaDev/target/
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('NiuMaDev/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-release-
 
       - name: Check Sparkle public EdDSA key is configured
@@ -116,7 +116,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          artifact="NiumaTerm-macos-arm64-$TAG"
+          artifact="NiuMaDev-macos-arm64-$TAG"
           {
             echo "artifact=$artifact"
             echo "dmg=$artifact.dmg"
@@ -137,12 +137,12 @@ jobs:
 
       - name: Build release binary
         env:
-          NIUMATERM_VERSION: ${{ inputs.version }}
+          NIUMADEV_VERSION: ${{ inputs.version }}
           NMT_SPARKLE_FRAMEWORK_DIR: ${{ env.SPARKLE_DIR }}
           MACOSX_DEPLOYMENT_TARGET: '13.0'
-        run: cargo build --release --locked -p nmt_app --bin NiumaTerm
+        run: cargo build --release --locked -p nmd_app --bin NiuMaDev
 
-      - name: Assemble NiumaTerm.app bundle
+      - name: Assemble NiuMaDev.app bundle
         env:
           VERSION: ${{ inputs.version }}
           TAG: ${{ inputs.tag }}
@@ -153,7 +153,7 @@ jobs:
           NMT_SPARKLE_PUBLIC_ED_KEY: ${{ vars.NMT_SPARKLE_PUBLIC_ED_KEY }}
           BUNDLE_VERSION: ${{ steps.names.outputs.bundle }}
         run: |
-          plist=dist/NiumaTerm.app/Contents/Info.plist
+          plist=dist/NiuMaDev.app/Contents/Info.plist
           plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$plist"
           plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$plist"
           plutil -replace SUPublicEDKey -string "$NMT_SPARKLE_PUBLIC_ED_KEY" "$plist"
@@ -189,7 +189,7 @@ jobs:
         env:
           IDENTITY: ${{ secrets.NMT_MACOS_SIGN_IDENTITY }}
         run: |
-          app=dist/NiumaTerm.app
+          app=dist/NiuMaDev.app
           fw="$app/Contents/Frameworks/Sparkle.framework"
           sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@"; }
 
@@ -200,13 +200,13 @@ jobs:
 
           codesign --verify --deep --strict --verbose=2 "$app"
 
-      - name: Notarize and staple NiumaTerm.app
+      - name: Notarize and staple NiuMaDev.app
         env:
           NMT_AC_API_KEY_P8: ${{ secrets.NMT_AC_API_KEY_P8 }}
           NMT_AC_API_KEY_ID: ${{ secrets.NMT_AC_API_KEY_ID }}
           NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
         run: |
-          app=dist/NiumaTerm.app
+          app=dist/NiuMaDev.app
           echo "$NMT_AC_API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/api_key.p8"
 
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
@@ -229,7 +229,7 @@ jobs:
           NMT_AC_API_ISSUER_ID: ${{ secrets.NMT_AC_API_ISSUER_ID }}
           DMG: ${{ steps.names.outputs.dmg }}
         run: |
-          ./scripts/make-dmg.sh dist/NiumaTerm.app "dist/$DMG"
+          ./scripts/make-dmg.sh dist/NiuMaDev.app "dist/$DMG"
 
           codesign --force --timestamp --sign "$NMT_MACOS_SIGN_IDENTITY" "dist/$DMG"
 
@@ -273,5 +273,5 @@ jobs:
           name: ${{ steps.names.outputs.artifact }}
           retention-days: 1
           path: |
-            NiumaTerm/dist/${{ steps.names.outputs.dmg }}
-            NiumaTerm/dist/${{ steps.names.outputs.dmg }}.sha256
+            NiuMaDev/dist/${{ steps.names.outputs.dmg }}
+            NiuMaDev/dist/${{ steps.names.outputs.dmg }}.sha256

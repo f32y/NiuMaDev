@@ -1,5 +1,5 @@
 #!/bin/sh
-# Assemble NiumaTerm.app around a built macOS binary and Sparkle.framework.
+# Assemble NiuMaDev.app around a built macOS binary and Sparkle.framework.
 #
 # Usage:
 #   scripts/bundle-macos.sh [--profile release] [--binary PATH] [--out DIR]
@@ -13,7 +13,7 @@ set -eu
 profile=release
 binary=
 out=dist
-identifier=${NMT_BUNDLE_ID:-io.f32.NiumaTerm}
+identifier=${NMT_BUNDLE_ID:-io.f32.NiuMaDev}
 icon=assets/app-icon.png
 sign=-
 min_macos=13.0
@@ -37,7 +37,7 @@ done
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
-[ -n "$binary" ] || binary="target/$profile/NiumaTerm"
+[ -n "$binary" ] || binary="target/$profile/NiuMaDev"
 if [ ! -x "$binary" ]; then
   echo "no executable at $binary; build it first" >&2
   exit 1
@@ -52,11 +52,11 @@ crate_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 # CFBundleShortVersionString and CFBundleVersion must start with numeric dotted
 # components; strip any prerelease suffix for Info.plist while keeping the full
 # version label in NMTVersionLabel.
-raw_version=${short_version_override:-${NIUMATERM_VERSION:-$crate_version}}
+raw_version=${short_version_override:-${NIUMADEV_VERSION:-$crate_version}}
 short_version=$(printf '%s' "$raw_version" | sed 's/^v//; s/[-+].*$//')
-version_label=${version_label_override:-${NIUMATERM_VERSION:-v$crate_version}}
+version_label=${version_label_override:-${NIUMADEV_VERSION:-v$crate_version}}
 
-app="$out/NiumaTerm.app"
+app="$out/NiuMaDev.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -70,7 +70,7 @@ for spec in 16:16x16 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x
 done
 iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconset/AppIcon.iconset"
 
-cp "$binary" "$app/Contents/MacOS/NiumaTerm"
+cp "$binary" "$app/Contents/MacOS/NiuMaDev"
 
 framework=$(dirname "$binary")/Sparkle.framework
 if [ ! -d "$framework" ]; then

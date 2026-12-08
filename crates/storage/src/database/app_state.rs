@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use nmt_protocol::chat::StoredComposerDraft;
-use nmt_protocol::id::{ChatId, is_valid_sha256_hex};
-use nmt_protocol::state::{
+use nmd_protocol::chat::StoredComposerDraft;
+use nmd_protocol::id::{ChatId, is_valid_sha256_hex};
+use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, PatchedAppState,
     PersistedAppState, create_default_desktop_ui_state, create_default_preferences,
 };

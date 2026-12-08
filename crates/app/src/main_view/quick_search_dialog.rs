@@ -5,8 +5,8 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, px,
 };
-use nmt_protocol::id::{ChatId, WorkspaceId};
-use nmt_ui::{
+use nmd_protocol::id::{ChatId, WorkspaceId};
+use nmd_ui::{
     ActiveTheme, Icon, IconName, ModalDialog, ProviderIcon, ProviderLogo, Scrollbar,
     TextInputEvent, TextInputView, Theme, UiLocale, tr,
 };

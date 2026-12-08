@@ -37,8 +37,8 @@ class AppcastTests(unittest.TestCase):
                 label="v3.0.0",
                 bundle_version="1765000100",
                 channel="",
-                url="https://niumaterm-downloads.f32.io/v3.0.0/NiumaTerm-macos-arm64-v3.0.0.dmg",
-                page_url="https://github.com/f32y/NiumaTerm/releases/tag/v3.0.0",
+                url="https://niumadev-downloads.f32.io/v3.0.0/NiuMaDev-macos-arm64-v3.0.0.dmg",
+                page_url="https://github.com/f32y/NiuMaDev/releases/tag/v3.0.0",
                 length="45678901",
                 signature="ed25519-sig-stable",
                 notes_html="<h3>Features</h3><ul><li>New UI</li></ul>",
@@ -48,8 +48,8 @@ class AppcastTests(unittest.TestCase):
                 label="nightly-20261207-abc1234",
                 bundle_version="1765000200",
                 channel="nightly",
-                url="https://niumaterm-downloads.f32.io/nightly-20261207-abc1234/NiumaTerm-macos-arm64-nightly-20261207-abc1234.dmg",
-                page_url="https://github.com/f32y/NiumaTerm/releases/tag/nightly-20261207-abc1234",
+                url="https://niumadev-downloads.f32.io/nightly-20261207-abc1234/NiuMaDev-macos-arm64-nightly-20261207-abc1234.dmg",
+                page_url="https://github.com/f32y/NiuMaDev/releases/tag/nightly-20261207-abc1234",
                 length="45678999",
                 signature="ed25519-sig-nightly",
             )
@@ -59,8 +59,8 @@ class AppcastTests(unittest.TestCase):
                 label="nightly-20261207-abc1234",
                 bundle_version="1765000200",
                 channel="nightly",
-                url="https://niumaterm-downloads.f32.io/nightly-20261207-abc1234/NiumaTerm-macos-arm64-nightly-20261207-abc1234.dmg",
-                page_url="https://github.com/f32y/NiumaTerm/releases/tag/nightly-20261207-abc1234",
+                url="https://niumadev-downloads.f32.io/nightly-20261207-abc1234/NiuMaDev-macos-arm64-nightly-20261207-abc1234.dmg",
+                page_url="https://github.com/f32y/NiuMaDev/releases/tag/nightly-20261207-abc1234",
                 length="45679000",
                 signature="ed25519-sig-nightly-v2",
             )
@@ -99,7 +99,7 @@ class V3FeedTests(unittest.TestCase):
                 version="3.0.1",
                 tag="v3.0.1",
                 target="windows-x86_64",
-                asset="NiumaTerm-windows-x86_64-v3.0.1.zip",
+                asset="NiuMaDev-windows-x86_64-v3.0.1.zip",
                 sha256=SAMPLE_SHA_WIN.upper(),
                 size=12345678,
                 release_notes="### Fixes\n\n- Improved updater",
@@ -109,7 +109,7 @@ class V3FeedTests(unittest.TestCase):
                 version="3.0.1",
                 tag="v3.0.1",
                 target="linux-x86_64",
-                asset="NiumaTerm-linux-x86_64-v3.0.1.AppImage",
+                asset="NiuMaDev-linux-x86_64-v3.0.1.AppImage",
                 sha256=SAMPLE_SHA_LINUX,
                 size=22345678,
             )
@@ -121,7 +121,7 @@ class V3FeedTests(unittest.TestCase):
             self.assertEqual(
                 data["targets"]["windows-x86_64"],
                 {
-                    "url": "https://niumaterm-downloads.f32.io/v3.0.1/NiumaTerm-windows-x86_64-v3.0.1.zip",
+                    "url": "https://niumadev-downloads.f32.io/v3.0.1/NiuMaDev-windows-x86_64-v3.0.1.zip",
                     "sha256": SAMPLE_SHA_WIN,
                     "size": 12345678,
                 },
@@ -134,7 +134,7 @@ class V3FeedTests(unittest.TestCase):
                 version="3.0.2",
                 tag="v3.0.2",
                 target="windows-x86_64",
-                asset="NiumaTerm-windows-x86_64-v3.0.2.zip",
+                asset="NiuMaDev-windows-x86_64-v3.0.2.zip",
                 sha256=SAMPLE_SHA_WIN,
                 size=12345999,
             )
@@ -151,7 +151,7 @@ class V3FeedTests(unittest.TestCase):
                     version="not-semver",
                     tag="v3.0.1",
                     target="windows-x86_64",
-                    asset="NiumaTerm.zip",
+                    asset="NiuMaDev.zip",
                     sha256=SAMPLE_SHA_WIN,
                     size=100,
                 )
@@ -161,7 +161,7 @@ class V3FeedTests(unittest.TestCase):
                     version="3.0.1",
                     tag="v3.0.1",
                     target="windows-x86_64",
-                    asset="NiumaTerm.zip",
+                    asset="NiuMaDev.zip",
                     sha256="short",
                     size=100,
                 )

@@ -7,8 +7,8 @@ use gpui::{
     Modifiers, MouseButton, OperatingSystem, ParentElement, Render, SharedString, Styled,
     TestAppContext, VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
-use nmt_protocol::state::ResolvedLocale;
-use nmt_ui::{
+use nmd_protocol::state::ResolvedLocale;
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
     ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
     Radio, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView, TextInputEvent,
@@ -17,7 +17,7 @@ use nmt_ui::{
 
 #[gpui::test]
 fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let (view, visual_cx) = cx.add_window_view(|_window, cx| TextInputView::new(cx).value("A🙂Z"));
 
@@ -52,7 +52,7 @@ fn text_input_supports_cjk_emoji_utf16_ime_and_unmark(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let changes: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
     let changes_clone = Rc::clone(&changes);
@@ -84,7 +84,7 @@ fn text_input_strips_newlines_and_emits_clear_change(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn text_area_preserves_multiline_ime_and_handles_submit_shortcut(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let (view, visual_cx) = cx.add_window_view(|_window, cx| {
         TextAreaView::new(cx)
@@ -213,7 +213,7 @@ impl Render for OverlayLayoutTestView {
 
 #[gpui::test]
 fn overlay_host_preserves_full_window_bounds_for_modals_and_toasts(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let clicks = Rc::new(Cell::new(0));
     let toasts = cx.new(|_| ToastQueue::new());
@@ -299,7 +299,7 @@ impl Render for ToggleSpringTestView {
 
 #[gpui::test]
 fn toggle_switch_animates_thumb_transition_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let window = cx.open_window(size(px(200.0), px(100.0)), |_window, _cx| {
         ToggleSpringTestView { checked: false }
@@ -458,7 +458,7 @@ impl Render for ModalTransitionTestView {
 
 #[gpui::test]
 fn modal_transition_animates_enter_exit_reopen_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let clicks = Rc::new(Cell::new(0));
     let clicks_for_view = Rc::clone(&clicks);
@@ -729,7 +729,7 @@ impl Render for CheckboxSpringTestView {
 
 #[gpui::test]
 fn checkbox_animates_stroke_draw_in_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let window = cx.open_window(size(px(260.0), px(100.0)), |_window, _cx| {
         CheckboxSpringTestView { checked: false }
@@ -861,7 +861,7 @@ impl Render for RadioSpringTestView {
 
 #[gpui::test]
 fn radio_animates_spring_dot_pop_and_respects_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let window = cx.open_window(size(px(320.0), px(100.0)), |_window, _cx| {
         RadioSpringTestView { selected: 0 }
@@ -952,7 +952,7 @@ impl Render for SegmentedSpringTestView {
 
 #[gpui::test]
 fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let window = cx.open_window(size(px(360.0), px(100.0)), |_window, _cx| {
         SegmentedSpringTestView { selected: 0 }
@@ -1082,7 +1082,7 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
 fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     struct RevealHarness {
         disclosure: AnimatedDisclosureSet,
@@ -1411,7 +1411,7 @@ impl Render for InlineInputTestView {
 
 #[gpui::test]
 fn text_input_inline_selects_all_and_sizes_to_content(cx: &mut TestAppContext) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let input = cx.new(|cx| TextInputView::new(cx).inline().value("Hi"));
     let input_for_view = input.clone();
@@ -1526,7 +1526,7 @@ impl Render for ConfirmDialogTestView {
 fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
     cx: &mut TestAppContext,
 ) {
-    cx.update(|cx| nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
 
     let confirmed = Rc::new(Cell::new(0usize));
     let cancelled = Rc::new(Cell::new(0usize));

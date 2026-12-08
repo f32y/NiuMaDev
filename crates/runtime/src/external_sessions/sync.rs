@@ -1,15 +1,15 @@
 use std::path::Path;
 
-use nmt_protocol::id::ChatId;
-use nmt_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::error::StorageError;
-use nmt_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_protocol::id::ChatId;
+use nmd_protocol::workspace::{ExternalChatSyncState, ExternalChatSyncStatus};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::error::StorageError;
+use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 
 use super::jsonl::read_file_watermark;
 use super::paths::now_ms;
 
-/// Suppresses external change detection right after NiumaTerm writes to the same session.
+/// Suppresses external change detection right after NiuMaDev writes to the same session.
 pub const LOCAL_WRITE_SUPPRESSION_MS: u64 = 5_000;
 
 /// Initial delay after a local write finishes before refreshing the disk sync watermark.
@@ -19,7 +19,7 @@ pub const EXTERNAL_WATERMARK_FOLLOWUP_MS: u64 = 1_500;
 pub const EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS: u64 = 3_000;
 
 /// Builds an `UpToDate` status for an imported chat whose log file is actively managed by a
-/// live NiumaTerm session.
+/// live NiuMaDev session.
 pub fn build_local_activity_sync_status(record: &ChatRecord) -> ExternalChatSyncStatus {
     let Some(import_meta) = record.backend_meta.external_import.as_ref() else {
         return ExternalChatSyncStatus {

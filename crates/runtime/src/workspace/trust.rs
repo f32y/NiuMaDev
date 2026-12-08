@@ -5,15 +5,15 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use nmt_protocol::id::WorkspaceId;
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::trust::{
+use nmd_protocol::id::WorkspaceId;
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::trust::{
     InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustApproveResult, WorkspaceTrustDisabledReason, WorkspaceTrustPolicy,
     WorkspaceTrustPrepareResult, WorkspaceTrustRecordSummary,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_storage::records::RepoScriptTrustRecord;
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_storage::records::RepoScriptTrustRecord;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -1599,12 +1599,12 @@ mod path_normalization_tests {
     #[test]
     fn strips_windows_verbatim_and_unc_prefixes_cleanly() {
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\Workspace\NiumaTerm"),
-            r"C:\Workspace\NiumaTerm"
+            strip_windows_verbatim_prefix(r"\\?\C:\Workspace\NiuMaDev"),
+            r"C:\Workspace\NiuMaDev"
         );
         assert_eq!(
-            strip_windows_verbatim_prefix("//?/C:/Workspace/NiumaTerm"),
-            "C:/Workspace/NiumaTerm"
+            strip_windows_verbatim_prefix("//?/C:/Workspace/NiuMaDev"),
+            "C:/Workspace/NiuMaDev"
         );
         assert_eq!(
             strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
@@ -1612,23 +1612,23 @@ mod path_normalization_tests {
         );
         assert!(is_unc_path(r"\\fileserver\share\repo"));
         assert!(is_unc_path("//fileserver/share/repo"));
-        assert!(!is_unc_path(r"C:\Workspace\NiumaTerm"));
+        assert!(!is_unc_path(r"C:\Workspace\NiuMaDev"));
 
         assert_eq!(
-            normalize_comparison_key(r"\\?\C:\Workspace\NiumaTerm"),
-            normalize_comparison_key(r"C:\Workspace\NiumaTerm")
+            normalize_comparison_key(r"\\?\C:\Workspace\NiuMaDev"),
+            normalize_comparison_key(r"C:\Workspace\NiuMaDev")
         );
         assert_eq!(
             normalize_comparison_key(r"\\?\UNC\fileserver\share\repo"),
             normalize_comparison_key(r"\\fileserver\share\repo")
         );
 
-        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Workspace\NiumaTerm");
+        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Workspace\NiuMaDev");
 
-        assert!(initial.contains(r#"[projects."C:\\Workspace\\NiumaTerm"]"#));
+        assert!(initial.contains(r#"[projects."C:\\Workspace\\NiuMaDev"]"#));
         assert!(!initial.contains(r"\\?\"));
         assert_eq!(
-            upsert_codex_project_trust_content(&initial, r"C:\Workspace\NiumaTerm"),
+            upsert_codex_project_trust_content(&initial, r"C:\Workspace\NiuMaDev"),
             initial
         );
 

@@ -14,7 +14,7 @@ use libghostty_vt_sys::{
 
 use crate::ghostty::types::{ClipboardKind, ProgressReport, ProgressState};
 
-const XTVERSION_REPLY: &[u8] = b"NiumaTerm 3";
+const XTVERSION_REPLY: &[u8] = b"NiuMaDev 3";
 
 /// Synchronous side-effect buffer filled by libghostty-vt callbacks during `write_vt`.
 /// Owned inside a `Box` so its heap address stays fixed across terminal moves.

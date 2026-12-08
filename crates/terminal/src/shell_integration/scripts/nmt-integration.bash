@@ -1,4 +1,4 @@
-# NiumaTerm Bash shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
+# NiuMaDev Bash shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
 # Compatible with macOS bash 3.2 and modern GNU bash.
 
 # Clear the echoed bootstrap line before running user startup files.

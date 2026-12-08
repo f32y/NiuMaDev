@@ -3,10 +3,10 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nmt_protocol::chat::{ToolCallKind, ToolLocation};
-use nmt_protocol::id::{ExternalChatId, ProviderId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
-use nmt_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
+use nmd_protocol::chat::{ToolCallKind, ToolLocation};
+use nmd_protocol::id::{ExternalChatId, ProviderId};
+use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
+use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
 use serde_json::Value;
 
 use super::jsonl::FileWatermark;

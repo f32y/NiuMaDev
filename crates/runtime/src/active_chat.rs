@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch,
     ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
     NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
@@ -20,15 +20,15 @@ use nmt_protocol::chat::{
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
     ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
-use nmt_protocol::mcp::McpServerConfig;
-use nmt_protocol::provider::{ModelThoughtLevelsPolicy, ProviderKind};
-use nmt_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::records::{ChatRecord, ChatRecordPatch};
+use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderKind};
+use nmd_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
@@ -4115,11 +4115,11 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{
+    use nmd_protocol::chat::{
         BackgroundTaskKind, ChatBackendMeta, ToolCallKind, ToolCallStatus, ViewOp,
     };
-    use nmt_protocol::id::ToolCallId;
-    use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+    use nmd_protocol::id::ToolCallId;
+    use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use tempfile::TempDir;
 
     use super::*;
@@ -4504,7 +4504,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn persists_assistant_and_tool_inline_images_deduplicated_and_rejects_invalid() {
-        use nmt_protocol::workspace::WorkspaceConfig;
+        use nmd_protocol::workspace::WorkspaceConfig;
 
         use crate::agent_client::{
             AgentClient, BoxFuture, ChatSessionStart, InitializeOutcome, ListedExternalChat,

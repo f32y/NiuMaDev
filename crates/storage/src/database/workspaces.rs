@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use nmt_protocol::id::{ChatId, ProviderId, WorkspaceId};
-use nmt_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmt_protocol::workspace::WorkspaceConfig;
+use nmd_protocol::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
+use nmd_protocol::workspace::WorkspaceConfig;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::{

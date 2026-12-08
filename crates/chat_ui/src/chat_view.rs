@@ -15,17 +15,17 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Subscription, Task, Window, canvas, div, list,
     px,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
     FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities,
     TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
     format_assistant_reply_preview, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, SubagentId, TranscriptItemId};
-use nmt_protocol::state::{
+use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
+use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
-use nmt_ui::{
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme,
     UiLocale, blend_hsla, tr,
 };

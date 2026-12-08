@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, ContextUsage,
     SlashCommand, SlashCommandKind, SteeringMode, SubagentStatus, SubagentStopOutcome,
     ToolCallStatus,
 };
-use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
-use nmt_protocol::mcp::McpServerConfig;
+use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};

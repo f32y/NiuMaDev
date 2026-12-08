@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Packages NiumaTerm for Windows as a portable .zip archive with SHA-256 and JSON metadata.
+    Packages NiuMaDev for Windows as a portable .zip archive with SHA-256 and JSON metadata.
 .DESCRIPTION
-    Builds NiumaTerm.exe (unless -SkipBuild is provided), compresses a flat zip archive
+    Builds NiuMaDev.exe (unless -SkipBuild is provided), compresses a flat zip archive
     ready for both direct download and in-place self-updates, writes a sha256sum-compatible
     .sha256 sidecar, and writes a .meta.json file consumed by the release feed publisher.
 #>
@@ -42,8 +42,8 @@ try {
     }
 
     if (-not $SkipBuild) {
-        $env:NIUMATERM_VERSION = $cleanVersion
-        $cargoArgs = @("build", "-p", "nmt_app", "--bin", "NiumaTerm")
+        $env:NIUMADEV_VERSION = $cleanVersion
+        $cargoArgs = @("build", "-p", "nmd_app", "--bin", "NiuMaDev")
         if ($Profile -eq "release") {
             $cargoArgs += "--release"
         } elseif ($Profile -ne "debug") {
@@ -61,13 +61,13 @@ try {
     }
 
     if ([string]::IsNullOrWhiteSpace($Binary)) {
-        $Binary = Join-Path $repoRoot "target/$Profile/NiumaTerm.exe"
+        $Binary = Join-Path $repoRoot "target/$Profile/NiuMaDev.exe"
     }
     if (-not (Test-Path $Binary -PathType Leaf)) {
         throw "Executable not found at $Binary"
     }
 
-    $packageName = "NiumaTerm-windows-$Arch-$Tag"
+    $packageName = "NiuMaDev-windows-$Arch-$Tag"
     $outPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $repoRoot $OutDir }
     $stageDir = Join-Path $outPath $packageName
     $zipPath = Join-Path $outPath "$packageName.zip"
@@ -80,7 +80,7 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
-    Copy-Item -Path $Binary -Destination (Join-Path $stageDir "NiumaTerm.exe")
+    Copy-Item -Path $Binary -Destination (Join-Path $stageDir "NiuMaDev.exe")
 
     foreach ($runtimeAsset in @("conpty.dll", "OpenConsole.exe")) {
         $builtAsset = Join-Path (Split-Path -Parent $Binary) $runtimeAsset

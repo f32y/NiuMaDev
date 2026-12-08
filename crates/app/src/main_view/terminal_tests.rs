@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
 use gpui_tokio::Tokio;
-use nmt_chat_ui::ChatViewEvent;
-use nmt_protocol::id::TerminalId;
-use nmt_protocol::state::ResolvedLocale;
-use nmt_protocol::terminal::TerminalPlacement;
-use nmt_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
-use nmt_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
+use nmd_chat_ui::ChatViewEvent;
+use nmd_protocol::id::TerminalId;
+use nmd_protocol::state::ResolvedLocale;
+use nmd_protocol::terminal::TerminalPlacement;
+use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
+use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 use serde_json::{Value, from_str};
 use tempfile::TempDir;
 
@@ -23,7 +23,7 @@ fn init_terminal_test_app(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 }
 

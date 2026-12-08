@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{TestAppContext, WindowAppearance};
-use nmt_protocol::state::ResolvedLocale;
-use nmt_ui::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
+use nmd_protocol::state::ResolvedLocale;
+use nmd_ui::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
 use serde_json::Value;
 
 const EN_JSON: &str = include_str!("../locales/en.json");
@@ -100,10 +100,10 @@ fn interpolation_formats_named_placeholders_across_locales() {
         translate_shared_args_for(
             ResolvedLocale::En,
             "confirm.delete_workspace_title",
-            &[("name", "NiumaTerm")]
+            &[("name", "NiuMaDev")]
         )
         .as_ref(),
-        "Remove workspace \"NiumaTerm\"?"
+        "Remove workspace \"NiuMaDev\"?"
     );
     assert_eq!(
         translate_shared_args_for(
@@ -119,7 +119,7 @@ fn interpolation_formats_named_placeholders_across_locales() {
 #[gpui::test]
 fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
 
         assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "New Chat");
         assert_eq!(
@@ -133,8 +133,8 @@ fn tr_macro_tracks_gpui_locale_global_and_formats_arguments(cx: &mut TestAppCont
         assert_eq!(tr!(cx, "nav.new_chat").as_ref(), "新建对话");
         assert_eq!(tr!(cx, "workspace.count", count = 4).as_ref(), "4 个工作区");
         assert_eq!(
-            tr!(cx, "confirm.delete_workspace_title", name = "NiumaTerm").as_ref(),
-            "移除工作区“NiumaTerm”？"
+            tr!(cx, "confirm.delete_workspace_title", name = "NiuMaDev").as_ref(),
+            "移除工作区“NiuMaDev”？"
         );
     });
 }

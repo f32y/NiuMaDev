@@ -15,41 +15,41 @@ use gpui::{
     Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
     Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
 };
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
     flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, FileReference, SubagentStopOutcome, SubagentSummary, ViewSlots,
 };
-use nmt_protocol::id::{
+use nmd_protocol::id::{
     ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
 };
-use nmt_protocol::provider::ProviderConfig;
-use nmt_protocol::state::{
+use nmd_protocol::provider::ProviderConfig;
+use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
 };
-use nmt_protocol::terminal::{
+use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT, TerminalPreferencesPatch,
 };
-use nmt_protocol::trust::{
+use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustPrepareResult,
 };
-use nmt_protocol::workspace::{
+use nmd_protocol::workspace::{
     ExternalChatSource, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
 };
-use nmt_runtime::active_chat::RewoundPromptDraft;
-use nmt_runtime::provider_ops::{
+use nmd_runtime::active_chat::RewoundPromptDraft;
+use nmd_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
     is_chat_phase_working,
 };
-use nmt_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
-use nmt_terminal::{LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession};
-use nmt_terminal_ui::{
+use nmd_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
+use nmd_terminal::{LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession};
+use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
     WakeReceiver, WakeSignal, create_wake_hook,
 };
-use nmt_ui::{
+use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Disableable, Icon, IconName,
     InsetCanvas, OverlayMotion, PaneSlot, ProviderLogo, ResizableSplit, Selectable, Spinner,
     SplitDirection, Theme, ToastTone, UiLocale, UiSize, UiTone, tr,

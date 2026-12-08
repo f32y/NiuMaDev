@@ -8,7 +8,7 @@ pub use crate::macos::sparkle::StartError;
 
 mod sparkle;
 
-use nmt_protocol::state::UpdateChannel;
+use nmd_protocol::state::UpdateChannel;
 
 use crate::macos::sparkle::{Channel, Updater as SparkleUpdater};
 

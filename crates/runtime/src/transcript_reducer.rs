@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
     TranscriptItem, UserMessageItem, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
 };
-use nmt_protocol::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
+use nmd_protocol::id::{ChatId, SubagentId, ToolCallId, TranscriptItemId};
 use uuid::Uuid;
 
 use crate::agent_client::{ToolCallUpdateData, TranscriptEvent};

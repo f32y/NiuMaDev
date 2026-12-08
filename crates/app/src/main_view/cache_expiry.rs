@@ -1,7 +1,7 @@
 //! Prompt cache TTL expiration evaluation and localized duration formatting.
 
 use gpui::{App, SharedString};
-use nmt_ui::tr;
+use nmd_ui::tr;
 
 pub(crate) const EXPIRED_REFRESH_INTERVAL_MS: u64 = 30_000;
 pub(crate) const MAX_CACHE_TIMER_DELAY_MS: u64 = 2_147_483_647;
@@ -108,8 +108,8 @@ pub(crate) fn format_elapsed_cache_duration(elapsed_ms: u64, cx: &App) -> Shared
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmt_protocol::state::ResolvedLocale;
-    use nmt_ui::UiLocale;
+    use nmd_protocol::state::ResolvedLocale;
+    use nmd_ui::UiLocale;
 
     use super::*;
 

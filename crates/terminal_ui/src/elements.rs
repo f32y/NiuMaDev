@@ -10,7 +10,7 @@ use gpui::{
     Pixels, ScrollDelta, ScrollEvent, SharedString, Style, Styled, TextRun, Window, fill, list, px,
     relative,
 };
-use nmt_terminal::{
+use nmd_terminal::{
     BlockEntry, BlockReader, MouseAction, MouseButton, MouseEventInput, PtySize, PublishedFrame,
     Rgb, SearchMatch, SearchMatchLocation, SelectionRange, TerminalModifiers, TerminalSession,
 };

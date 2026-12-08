@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use gpui::{ElementId, HighlightStyle};
-use nmt_protocol::id::TranscriptItemId;
+use nmd_protocol::id::TranscriptItemId;
 
 pub const MAX_STREAM_FADE_CHUNKS: usize = 32;
 pub const INITIAL_FADE_MAX_BYTES: usize = 512;

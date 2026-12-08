@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
     SubagentStatus, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
     UrlPrompt,
 };
-use nmt_protocol::id::{SubagentId, ToolCallId};
-use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
-use nmt_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_protocol::id::{SubagentId, ToolCallId};
+use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -2268,7 +2268,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use std::collections::HashMap;
 
-    use nmt_protocol::chat::{SlashCommand, SlashCommandKind};
+    use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
     use serde_json::json;
 
     use super::{map_prompt_to_codex_inputs, normalize_codex_skills};
@@ -2391,14 +2391,14 @@ mod tests {
 
     #[test]
     fn codex_collab_subagent_deltas_handle_multi_receiver_started_completed_and_close() {
-        use nmt_protocol::chat::SubagentStatus;
+        use nmd_protocol::chat::SubagentStatus;
 
         use super::{
             extract_codex_parent_thread_id, normalize_codex_collab_subagent_deltas,
             normalize_codex_thread_read_history,
         };
         use crate::agent_client::TranscriptEvent;
-        use nmt_protocol::id::SubagentId;
+        use nmd_protocol::id::SubagentId;
 
         let started = json!({
             "id": "call-1",

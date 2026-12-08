@@ -3,8 +3,8 @@
 
 use std::fmt::Write as _;
 
-use nmt_chat_ui::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
-use nmt_protocol::chat::{
+use nmd_chat_ui::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
+use nmd_protocol::chat::{
     NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem, ToolCallStatus,
     TranscriptItem,
 };
@@ -502,14 +502,14 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{
+    use nmd_protocol::chat::{
         AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeLevel,
         QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
         QuestionAnswerRequestKind, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
         ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
         TranscriptItem, UserMessageItem,
     };
-    use nmt_protocol::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
+    use nmd_protocol::id::{BlobId, SubagentId, ToolCallId, TranscriptItemId};
 
     use super::{ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename};
 
@@ -534,8 +534,8 @@ mod tests {
     fn format_markdown_renders_metadata_turns_tools_diffs_and_safe_fences() {
         let meta = ChatExportMetadata {
             title: "Refactor Auth".to_string(),
-            workspace_name: Some("NiumaTerm".to_string()),
-            cwd: Some("/Users/yu/Workspace/NiumaTerm".to_string()),
+            workspace_name: Some("NiuMaDev".to_string()),
+            cwd: Some("/Users/yu/Workspace/NiuMaDev".to_string()),
             provider_name: Some("Claude Code".to_string()),
             exported_at_ms: 1_765_000_000_000,
         };
@@ -650,7 +650,7 @@ mod tests {
         let md = format_chat_as_markdown(&meta, &items);
 
         assert!(md.starts_with("# Refactor Auth\n\n"));
-        assert!(md.contains("- **Workspace:** NiumaTerm"));
+        assert!(md.contains("- **Workspace:** NiuMaDev"));
         assert!(md.contains("- **Provider:** Claude Code"));
         assert!(md.contains("UTC"));
         assert!(md.contains("## User"));

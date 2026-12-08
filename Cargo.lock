@@ -4170,7 +4170,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt-readability"
+name = "nmd-readability"
 version = "0.1.0"
 dependencies = [
  "proc-macro2",
@@ -4182,7 +4182,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_app"
+name = "nmd_app"
 version = "3.0.0-alpha.0"
 dependencies = [
  "anyhow",
@@ -4194,15 +4194,15 @@ dependencies = [
  "hex",
  "image",
  "mimalloc",
- "nmt_chat_ui",
- "nmt_profiling",
- "nmt_protocol",
- "nmt_runtime",
- "nmt_storage",
- "nmt_terminal",
- "nmt_terminal_ui",
- "nmt_ui",
- "nmt_updater",
+ "nmd_chat_ui",
+ "nmd_profiling",
+ "nmd_protocol",
+ "nmd_runtime",
+ "nmd_storage",
+ "nmd_terminal",
+ "nmd_terminal_ui",
+ "nmd_ui",
+ "nmd_updater",
  "notify-rust",
  "parking_lot",
  "serde_json",
@@ -4215,7 +4215,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_chat_ui"
+name = "nmd_chat_ui"
 version = "3.0.0-alpha.0"
 dependencies = [
  "base64 0.23.1",
@@ -4224,8 +4224,8 @@ dependencies = [
  "image",
  "imara-diff",
  "merman",
- "nmt_protocol",
- "nmt_ui",
+ "nmd_protocol",
+ "nmd_ui",
  "parking_lot",
  "pulldown-cmark",
  "serde_json",
@@ -4235,7 +4235,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_profiling"
+name = "nmd_profiling"
 version = "3.0.0-alpha.0"
 dependencies = [
  "libc",
@@ -4243,7 +4243,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_protocol"
+name = "nmd_protocol"
 version = "3.0.0-alpha.0"
 dependencies = [
  "serde",
@@ -4253,7 +4253,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_runtime"
+name = "nmd_runtime"
 version = "3.0.0-alpha.0"
 dependencies = [
  "agent-client-protocol",
@@ -4261,8 +4261,8 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "libc",
- "nmt_protocol",
- "nmt_storage",
+ "nmd_protocol",
+ "nmd_storage",
  "parking_lot",
  "rmcp",
  "rusqlite",
@@ -4278,12 +4278,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_storage"
+name = "nmd_storage"
 version = "3.0.0-alpha.0"
 dependencies = [
  "aes-gcm",
  "hex",
- "nmt_protocol",
+ "nmd_protocol",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4294,7 +4294,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_terminal"
+name = "nmd_terminal"
 version = "3.0.0-alpha.0"
 dependencies = [
  "base64 0.23.1",
@@ -4304,7 +4304,7 @@ dependencies = [
  "libc",
  "libghostty-vt-sys",
  "memchr",
- "nmt_protocol",
+ "nmd_protocol",
  "parking_lot",
  "rustc-hash 2.1.4",
  "tempfile",
@@ -4316,15 +4316,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_terminal_ui"
+name = "nmd_terminal_ui"
 version = "3.0.0-alpha.0"
 dependencies = [
  "futures",
  "gpui",
  "image",
- "nmt_protocol",
- "nmt_terminal",
- "nmt_ui",
+ "nmd_protocol",
+ "nmd_terminal",
+ "nmd_ui",
  "parking_lot",
  "rustc-hash 2.1.4",
  "smallvec",
@@ -4333,22 +4333,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "nmt_ui"
+name = "nmd_ui"
 version = "3.0.0-alpha.0"
 dependencies = [
  "gpui",
- "nmt_protocol",
+ "nmd_protocol",
  "rust-i18n",
  "serde_json",
  "unicode-segmentation",
 ]
 
 [[package]]
-name = "nmt_updater"
+name = "nmd_updater"
 version = "3.0.0-alpha.0"
 dependencies = [
  "hex",
- "nmt_protocol",
+ "nmd_protocol",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "parking_lot",

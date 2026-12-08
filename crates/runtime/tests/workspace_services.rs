@@ -3,16 +3,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::{fs, slice};
 
-use nmt_protocol::chat::FileReferenceKind;
-use nmt_protocol::id::WorkspaceId;
-use nmt_protocol::mcp::{McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::trust::{
+use nmd_protocol::chat::FileReferenceKind;
+use nmd_protocol::id::WorkspaceId;
+use nmd_protocol::mcp::{McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, RepoScriptFileStatus,
     WorkspaceTrustDisabledReason, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::workspace::{
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::workspace::{
     ExternalMcpSource, GitBranchReader, McpImportConflictStrategy, TrustWriteOutcome,
     WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileIndexOptions,
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
@@ -22,8 +22,8 @@ use nmt_runtime::workspace::{
     prepare_workspace_pre_trust, resolve_effective_mcp_servers, scan_workspace_repo_scripts,
     strip_windows_verbatim_prefix, upsert_codex_project_trust_content,
 };
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::secret_cipher::SecretCipher;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::Value;
 use tempfile::TempDir;
 

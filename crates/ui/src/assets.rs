@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
-use nmt_protocol::provider::ProviderKind;
+use nmd_protocol::provider::ProviderKind;
 
 macro_rules! define_svg_enum {
     ($enum_name:ident, $prefix:literal, $( $variant:ident => $file:literal ),+ $(,)?) => {

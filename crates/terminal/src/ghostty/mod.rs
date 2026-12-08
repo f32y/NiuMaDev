@@ -77,7 +77,7 @@ use libghostty_vt_sys::{
     ghostty_terminal_scroll_viewport, ghostty_terminal_set, ghostty_terminal_vt_write,
     sized as vt_sized,
 };
-use nmt_protocol::terminal::{
+use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
 };

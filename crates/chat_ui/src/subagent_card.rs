@@ -7,9 +7,9 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use nmt_protocol::chat::{SubagentStatus, SubagentSummary};
-use nmt_protocol::id::SubagentId;
-use nmt_ui::{
+use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
+use nmd_protocol::id::SubagentId;
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Spinner, Theme,
     render_rotating_chevron, tooltip_text, tr,
 };

@@ -11,12 +11,12 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
-use nmt_protocol::chat::{ChatPhase, ChatTurnMetrics};
-use nmt_protocol::state::{
+use nmd_protocol::chat::{ChatPhase, ChatTurnMetrics};
+use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
 };
-use nmt_protocol::workspace::WorkspaceGitBranch;
-use nmt_ui::{
+use nmd_protocol::workspace::WorkspaceGitBranch;
+use nmd_ui::{
     ActiveTheme, Checkbox, Icon, IconName, OVERLAY_PRIORITY_POPOVER, PopoverMenu, Theme, UiLocale,
     tooltip_text, tr,
 };
@@ -695,8 +695,8 @@ pub(crate) fn format_tokens_per_sec_display(
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
-    use nmt_protocol::state::ResolvedLocale;
-    use nmt_ui::UiLocale;
+    use nmd_protocol::state::ResolvedLocale;
+    use nmd_ui::UiLocale;
 
     use super::*;
 

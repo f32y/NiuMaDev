@@ -5,12 +5,12 @@ use gpui::{
     Entity, EntityInputHandler, Focusable, KeyDownEvent, Keystroke, Modifiers, MouseButton,
     TestAppContext, VisualTestContext, WindowAppearance, point, px,
 };
-use nmt_protocol::state::ResolvedLocale;
-use nmt_protocol::terminal::TerminalPromptPosition;
-use nmt_terminal::{
+use nmd_protocol::state::ResolvedLocale;
+use nmd_protocol::terminal::TerminalPromptPosition;
+use nmd_terminal::{
     MockPty, MockPtyController, PtySize, SearchMatchLocation, SessionConfig, TerminalSession,
 };
-use nmt_terminal_ui::{
+use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme, bind_terminal_keys,
     create_wake_hook,
 };
@@ -38,7 +38,7 @@ fn setup_pane<'a>(
     cx.background_executor.allow_parking();
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
         bind_terminal_keys(cx);
     });
 

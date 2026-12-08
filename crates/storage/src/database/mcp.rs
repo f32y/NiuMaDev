@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use nmt_protocol::id::{McpServerId, WorkspaceId};
-use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::id::{McpServerId, WorkspaceId};
+use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tracing::warn;

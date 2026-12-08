@@ -15,26 +15,26 @@ use gpui::{
     ParentElement, PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, StyledImage, Subscription, Task, Window, anchored, deferred, div, img, point, px,
 };
-use nmt_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
-use nmt_protocol::chat::{
+use nmd_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
+use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
     FileReference, FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, ProviderId, SubagentId};
-use nmt_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
-use nmt_protocol::state::{
+use nmd_protocol::id::{ChatId, ProviderId, SubagentId};
+use nmd_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
+use nmd_protocol::state::{
     BusySubmitBehavior, CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference,
     SendShortcut,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::active_chat::RewoundPromptDraft;
-use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmt_runtime::provider_ops::is_chat_phase_working;
-use nmt_storage::blob_store::{
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::active_chat::RewoundPromptDraft;
+use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_runtime::provider_ops::is_chat_phase_working;
+use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };
-use nmt_ui::{
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
     Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
     SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut,

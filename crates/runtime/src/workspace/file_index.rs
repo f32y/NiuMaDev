@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
-use nmt_protocol::chat::{FileReference, FileReferenceKind};
-use nmt_protocol::id::WorkspaceId;
-use nmt_protocol::workspace::WorkspaceConfig;
+use nmd_protocol::chat::{FileReference, FileReferenceKind};
+use nmd_protocol::id::WorkspaceId;
+use nmd_protocol::workspace::WorkspaceConfig;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;

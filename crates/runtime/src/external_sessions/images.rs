@@ -3,8 +3,8 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use nmt_protocol::chat::BlobRef;
-use nmt_storage::blob_store::{
+use nmd_protocol::chat::BlobRef;
+use nmd_storage::blob_store::{
     BlobStore, MAX_IMAGE_BLOB_BYTES, is_supported_image_media_type, normalize_image_media_type,
     sniff_image_media_type,
 };

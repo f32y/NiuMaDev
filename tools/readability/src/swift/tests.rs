@@ -180,11 +180,11 @@ fn separates_top_level_items() {
 
 #[test]
 fn groups_imports_by_source() {
-    let source = "import SwiftUI\n\nimport UIKit\nimport NiumaTermCore\n\nstruct View {}\n";
+    let source = "import SwiftUI\n\nimport UIKit\nimport NiuMaDevCore\n\nstruct View {}\n";
 
     assert_fixes(
         source,
-        "import SwiftUI\nimport UIKit\n\nimport NiumaTermCore\n\nstruct View {}\n",
+        "import SwiftUI\nimport UIKit\n\nimport NiuMaDevCore\n\nstruct View {}\n",
     );
 
     assert_eq!(
@@ -195,7 +195,7 @@ fn groups_imports_by_source() {
 
 #[test]
 fn reports_import_order_position_and_alphabetical_order() {
-    let source = "import NiumaTermCore\n\nimport SwiftUI\nimport Foundation\n@preconcurrency import struct Combine.Published\n\nstruct View {}\n\nimport os\n";
+    let source = "import NiuMaDevCore\n\nimport SwiftUI\nimport Foundation\n@preconcurrency import struct Combine.Published\n\nstruct View {}\n\nimport os\n";
 
     assert_eq!(
         finding_rules(&check(source)),
@@ -209,7 +209,7 @@ fn reports_import_order_position_and_alphabetical_order() {
     );
 
     let sorted =
-        "import Foundation\nimport SwiftUI\nimport os\nimport Combine\n\nimport NiumaTermCore\n";
+        "import Foundation\nimport SwiftUI\nimport os\nimport Combine\n\nimport NiuMaDevCore\n";
 
     assert_eq!(finding_rules(&check(sorted)), [(4, "import-alphabetical")]);
 }

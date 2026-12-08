@@ -1,4 +1,4 @@
-//! Cross-platform client auto-update engine for NiumaTerm.
+//! Cross-platform client auto-update engine for NiuMaDev.
 //!
 //! - macOS delegates to the pinned Sparkle 2.9.6 framework with native AppKit dialogs and reads
 //!   the legacy-compatible `SUFeedURL` (`/appcast.xml`) stamped into `Info.plist`.
@@ -97,12 +97,12 @@ mod tests {
     #[test]
     fn parses_await_exit_pid_flag() {
         assert_eq!(
-            parse_await_exit_pid(["NiumaTerm.exe", AWAIT_EXIT_FLAG, "4242"]),
+            parse_await_exit_pid(["NiuMaDev.exe", AWAIT_EXIT_FLAG, "4242"]),
             Some(4242)
         );
-        assert_eq!(parse_await_exit_pid(["NiumaTerm.exe"]), None);
+        assert_eq!(parse_await_exit_pid(["NiuMaDev.exe"]), None);
         assert_eq!(
-            parse_await_exit_pid(["NiumaTerm.exe", AWAIT_EXIT_FLAG, "not-a-pid"]),
+            parse_await_exit_pid(["NiuMaDev.exe", AWAIT_EXIT_FLAG, "not-a-pid"]),
             None
         );
     }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nmt_protocol::chat::ChatPhase;
+use nmd_protocol::chat::ChatPhase;
 
 const MAX_TITLE_CHARS: usize = 120;
 const MAX_BODY_CHARS: usize = 300;
@@ -75,7 +75,7 @@ pub fn deliver_os_notification(notification: &DesktopNotification) {
     };
 
     if let Err(err) = notify_rust::Notification::new()
-        .appname("NiumaTerm")
+        .appname("NiuMaDev")
         .summary(&title)
         .body(&body)
         .show()

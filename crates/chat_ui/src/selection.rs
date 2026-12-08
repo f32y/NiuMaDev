@@ -13,7 +13,7 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
     StyledText, TextLayout, Window, fill, point, px,
 };
-use nmt_ui::AnimatedDisclosureSet;
+use nmd_ui::AnimatedDisclosureSet;
 
 use crate::grouper::{PreparedRow, WorkStep};
 use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock};
@@ -1688,7 +1688,7 @@ fn has_known_extension(filename: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::id::TranscriptItemId;
+    use nmd_protocol::id::TranscriptItemId;
 
     use super::*;
     use crate::grouper::{AssistantRow, UserRow};

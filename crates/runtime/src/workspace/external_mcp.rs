@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmt_protocol::id::{McpServerId, WorkspaceId};
-use nmt_protocol::mcp::{
+use nmd_protocol::id::{McpServerId, WorkspaceId};
+use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::secret_cipher::SecretCipher;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 

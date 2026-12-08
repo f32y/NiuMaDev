@@ -1,6 +1,6 @@
-use nmt_protocol::id::ExternalChatId;
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::workspace::ExternalChatSource;
+use nmd_protocol::id::ExternalChatId;
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::workspace::ExternalChatSource;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::{SqliteDatabase, i64_to_u64, u64_to_i64};

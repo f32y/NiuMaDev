@@ -36,7 +36,7 @@ use crate::pty::{AsyncPty, PtySize, PtySpawnOptions};
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_SHELL: &str = "powershell.exe";
-const TERM_PROGRAM_NAME: &str = "NiumaTerm";
+const TERM_PROGRAM_NAME: &str = "NiuMaDev";
 
 type CreatePseudoConsoleFn =
     unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;

@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema as acp;
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepPriority, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
     SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
     UrlPrompt,
 };
-use nmt_protocol::id::ToolCallId;
+use nmd_protocol::id::ToolCallId;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -1442,7 +1442,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::PlanStepStatus;
+    use nmd_protocol::chat::PlanStepStatus;
     use serde_json::json;
 
     use super::normalize_session_update_params;
@@ -1672,7 +1672,7 @@ mod tests {
 
     #[test]
     fn normalizes_generic_acp_subagent_summary_and_meta_attributed_tools() {
-        use nmt_protocol::chat::SubagentStatus;
+        use nmd_protocol::chat::SubagentStatus;
 
         use crate::agent_client::TranscriptEvent;
 

@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ConversationOutline, OUTLINE_PREVIEW_MAX_CHARS, OutlineEntry, TranscriptItem,
     format_assistant_reply_preview, truncate_preview_text,
 };
-use nmt_protocol::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
+use nmd_protocol::id::{BlobId, ChatId, HtmlRenderId, TranscriptItemId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use tracing::warn;

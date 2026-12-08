@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
     StyledText, Window, div, px, relative, svg,
 };
-use nmt_ui::{ActiveTheme, IconName, tooltip_text, tr};
+use nmd_ui::{ActiveTheme, IconName, tooltip_text, tr};
 
 use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
 use crate::grouper::UserRow;

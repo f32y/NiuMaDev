@@ -32,17 +32,17 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
-        working-directory: NiumaTerm
+        working-directory: NiuMaDev
     steps:
       - uses: actions/checkout@v5
         with:
-          path: NiumaTerm
+          path: NiuMaDev
 
       - id: zed-check
         shell: bash
         working-directory: ${{ github.workspace }}
         run: |
-          if grep -q '../zed/' NiumaTerm/Cargo.toml; then
+          if grep -q '../zed/' NiuMaDev/Cargo.toml; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
           else
             echo "needed=false" >> "$GITHUB_OUTPUT"
@@ -53,7 +53,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ${{ vars.NMT_ZED_REPO || 'f32y/zed' }}
-          ref: ${{ vars.NMT_ZED_REF || 'nmt' }}
+          ref: ${{ vars.NMT_ZED_REF || 'nmd' }}
           token: ${{ secrets.NMT_ZED_TOKEN || github.token }}
           path: zed
 
@@ -63,8 +63,8 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            NiumaTerm/target/
-          key: ${{ runner.os }}-ci-${{ hashFiles('NiumaTerm/rust-toolchain.toml', 'NiumaTerm/Cargo.lock') }}
+            NiuMaDev/target/
+          key: ${{ runner.os }}-ci-${{ hashFiles('NiuMaDev/rust-toolchain.toml', 'NiuMaDev/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-ci-
 
       - name: Check formatting (rustfmt)
@@ -79,17 +79,17 @@ jobs:
         shell: bash
         run: |
           cargo clippy --locked \
-            -p nmt_protocol -p nmt_storage -p nmt_terminal -p nmt_terminal_ui -p nmt_runtime -p nmt_ui -p nmt_chat_ui -p nmt_updater -p nmt_app \
+            -p nmd_protocol -p nmd_storage -p nmd_terminal -p nmd_terminal_ui -p nmd_runtime -p nmd_ui -p nmd_chat_ui -p nmd_updater -p nmd_app \
             --all-targets --no-deps -- \
             -D clippy::absolute_paths -D clippy::complexity -D clippy::perf -D clippy::style -D warnings
 
       - name: Run workspace unit and GPUI tests
         shell: bash
         run: |
-          cargo test --locked -p libghostty-vt-sys -p nmt_protocol -p nmt_storage -p nmt_terminal -p nmt_updater
-          cargo test --locked -p nmt_ui
-          cargo test --locked -p nmt_terminal_ui
-          cargo test --locked -p nmt_runtime --lib
-          cargo test --locked -p nmt_runtime --test workspace_services
-          cargo test --locked -p nmt_app --lib
-          cargo check --locked -p nmt_app --bins
+          cargo test --locked -p libghostty-vt-sys -p nmd_protocol -p nmd_storage -p nmd_terminal -p nmd_updater
+          cargo test --locked -p nmd_ui
+          cargo test --locked -p nmd_terminal_ui
+          cargo test --locked -p nmd_runtime --lib
+          cargo test --locked -p nmd_runtime --test workspace_services
+          cargo test --locked -p nmd_app --lib
+          cargo check --locked -p nmd_app --bins

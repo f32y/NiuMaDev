@@ -1,14 +1,14 @@
 use std::collections::{BTreeMap, HashMap};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
     SlashCommandKind, ToolCallKind, ToolDiff, ToolDiffChangeKind, ToolLocation, UrlPrompt,
 };
-use nmt_protocol::id::ToolCallId;
-use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
-use nmt_protocol::provider::{format_thought_level_label, thought_level_description};
+use nmd_protocol::id::ToolCallId;
+use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_protocol::provider::{format_thought_level_label, thought_level_description};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -1850,7 +1850,7 @@ pub fn apply_env_overrides(
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::SlashCommandKind;
+    use nmd_protocol::chat::SlashCommandKind;
     use serde_json::json;
 
     use super::{

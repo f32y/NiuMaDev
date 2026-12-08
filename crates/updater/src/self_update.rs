@@ -288,19 +288,19 @@ mod tests {
         let staging = TempDir::new().unwrap();
         let install = TempDir::new().unwrap();
 
-        fs::write(install.path().join("NiumaTerm.exe"), b"old-exe").unwrap();
-        fs::write(staging.path().join("NiumaTerm.exe"), b"new-exe").unwrap();
+        fs::write(install.path().join("NiuMaDev.exe"), b"old-exe").unwrap();
+        fs::write(staging.path().join("NiuMaDev.exe"), b"new-exe").unwrap();
         fs::write(staging.path().join("extra.dll"), b"new-dll").unwrap();
 
         replace_files(
             staging.path(),
             install.path(),
-            &["NiumaTerm.exe", "extra.dll"],
+            &["NiuMaDev.exe", "extra.dll"],
         )
         .unwrap();
 
         assert_eq!(
-            fs::read(install.path().join("NiumaTerm.exe")).unwrap(),
+            fs::read(install.path().join("NiuMaDev.exe")).unwrap(),
             b"new-exe"
         );
         assert_eq!(
@@ -311,7 +311,7 @@ mod tests {
             fs::read(
                 install
                     .path()
-                    .join(format!("NiumaTerm.exe{PREVIOUS_SUFFIX}"))
+                    .join(format!("NiuMaDev.exe{PREVIOUS_SUFFIX}"))
             )
             .unwrap(),
             b"old-exe"
@@ -322,7 +322,7 @@ mod tests {
         assert!(
             !install
                 .path()
-                .join(format!("NiumaTerm.exe{PREVIOUS_SUFFIX}"))
+                .join(format!("NiuMaDev.exe{PREVIOUS_SUFFIX}"))
                 .exists()
         );
     }
@@ -332,25 +332,25 @@ mod tests {
         let staging = TempDir::new().unwrap();
         let install = TempDir::new().unwrap();
 
-        fs::write(install.path().join("NiumaTerm.exe"), b"old-exe").unwrap();
-        fs::write(staging.path().join("NiumaTerm.exe"), b"new-exe").unwrap();
+        fs::write(install.path().join("NiuMaDev.exe"), b"old-exe").unwrap();
+        fs::write(staging.path().join("NiuMaDev.exe"), b"new-exe").unwrap();
 
         let err = replace_files(
             staging.path(),
             install.path(),
-            &["NiumaTerm.exe", "missing.dll"],
+            &["NiuMaDev.exe", "missing.dll"],
         )
         .unwrap_err();
 
         assert!(err.to_string().contains("missing.dll"));
         assert_eq!(
-            fs::read(install.path().join("NiumaTerm.exe")).unwrap(),
+            fs::read(install.path().join("NiuMaDev.exe")).unwrap(),
             b"old-exe"
         );
         assert!(
             !install
                 .path()
-                .join(format!("NiumaTerm.exe{INCOMING_SUFFIX}"))
+                .join(format!("NiuMaDev.exe{INCOMING_SUFFIX}"))
                 .exists()
         );
     }

@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use nmt_protocol::workspace::WorkspaceGitBranch;
+use nmd_protocol::workspace::WorkspaceGitBranch;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 use tokio::task;

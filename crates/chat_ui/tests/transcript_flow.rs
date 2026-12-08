@@ -5,7 +5,7 @@ use gpui::{
     Modifiers, ScrollDelta, ScrollEvent, ScrollSource, SharedString, TestAppContext, TouchPhase,
     WindowAppearance, point, px,
 };
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
@@ -14,15 +14,15 @@ use nmt_chat_ui::{
     highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
     peek_or_queue_code_highlight, resolve_syntax_theme,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
     ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
     ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem, ViewCursor, ViewOp,
     ViewSlotPatch, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
-use nmt_protocol::state::{ChatWidthPreference, ResolvedLocale};
-use nmt_ui::{CollapsibleMotion, Theme};
+use nmd_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
+use nmd_protocol::state::{ChatWidthPreference, ResolvedLocale};
+use nmd_ui::{CollapsibleMotion, Theme};
 use parking_lot::Mutex;
 
 fn user_item(id: &str, turn: u32, text: &str, ts: u64) -> TranscriptItem {
@@ -267,7 +267,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
 #[gpui::test]
 async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-stream-1");
@@ -275,7 +275,7 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -389,7 +389,7 @@ async fn chat_view_applies_streaming_patches_and_history_prepends(cx: &mut TestA
 #[gpui::test]
 async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-scroll-reborrow");
@@ -397,7 +397,7 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -461,7 +461,7 @@ async fn chat_view_wheel_scroll_handler_does_not_reborrow_list_state(cx: &mut Te
 #[gpui::test]
 async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-optimistic");
@@ -469,7 +469,7 @@ async fn chat_view_optimistic_user_message_reconciles_without_duplicates(cx: &mu
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -628,7 +628,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-hover-actions");
@@ -636,7 +636,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -955,7 +955,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-work-and-interrupt");
@@ -963,7 +963,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -1305,7 +1305,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
 #[gpui::test]
 async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-diff-card");
@@ -1313,7 +1313,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -1556,7 +1556,7 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
     clear_highlight_cache();
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-syntax-highlight");
@@ -1564,7 +1564,7 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -1842,7 +1842,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-plan-dock");
@@ -1850,7 +1850,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -2025,7 +2025,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-collapsible-anim");
@@ -2033,7 +2033,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -2320,7 +2320,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
 async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_motion(
     cx: &mut TestAppContext,
 ) {
-    use nmt_ui::init as init_ui;
+    use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
         init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
@@ -2331,7 +2331,7 @@ async fn chat_view_streaming_text_fades_smoothly_settles_and_respects_reduce_mot
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -2746,7 +2746,7 @@ fn grouper_places_fork_banner_and_boundary_around_inherited_turns() {
 
 #[gpui::test]
 fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppContext) {
-    use nmt_ui::init as init_ui;
+    use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
         init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
@@ -2879,7 +2879,7 @@ fn chat_view_fork_banner_renders_and_emits_open_parent_event(cx: &mut TestAppCon
 fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_scroll(
     cx: &mut TestAppContext,
 ) {
-    use nmt_ui::init as init_ui;
+    use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
         init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
@@ -2975,7 +2975,7 @@ fn chat_view_renders_upgraded_markdown_tables_footnotes_linked_images_and_code_s
 
 #[gpui::test]
 fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext) {
-    use nmt_ui::init as init_ui;
+    use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
         init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
@@ -3087,7 +3087,7 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
 
 #[gpui::test]
 fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAppContext) {
-    use nmt_ui::init as init_ui;
+    use nmd_ui::init as init_ui;
 
     cx.update(|cx| {
         init_ui(cx, WindowAppearance::Light, ResolvedLocale::En);
@@ -3239,7 +3239,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
 
 #[test]
 fn split_display_file_path_strips_workspace_root_and_separates_dir() {
-    use nmt_chat_ui::split_display_file_path;
+    use nmd_chat_ui::split_display_file_path;
 
     let (base, dir) = split_display_file_path("crates/chat_ui/src/diff_summary.rs", None);
 
@@ -3252,8 +3252,8 @@ fn split_display_file_path_strips_workspace_root_and_separates_dir() {
     assert_eq!(root_dir, None);
 
     let (win_base, win_dir) = split_display_file_path(
-        "C:\\Workspace\\NiumaTerm\\crates\\app\\src\\main.rs",
-        Some("c:\\workspace\\niumaterm\\"),
+        "C:\\Workspace\\NiuMaDev\\crates\\app\\src\\main.rs",
+        Some("c:\\workspace\\niumadev\\"),
     );
 
     assert_eq!(win_base.as_ref(), "main.rs");
@@ -3271,7 +3271,7 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
 ) {
     use std::path::PathBuf;
 
-    use nmt_chat_ui::{
+    use nmd_chat_ui::{
         ImageByteLoader, ImageGalleryItem, ImageLightboxEvent, ImageLightboxRequest,
         ImageLightboxView, ImageSourceRef, LightboxPayload, LoadedImageBytes,
     };
@@ -3285,7 +3285,7 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
     ];
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let expected_path = PathBuf::from("/tmp/sample-preview.png");
@@ -3417,11 +3417,11 @@ async fn lightbox_open_source_file_button_and_controls_hint_render_and_emit(
 async fn work_group_read_and_image_view_tools_render_local_image_fallback_previews(
     cx: &mut TestAppContext,
 ) {
-    use nmt_chat_ui::{
+    use nmd_chat_ui::{
         ImageByteLoader, ImageLightboxRequest, ImageSourceRef, LoadedImageBytes, clear_image_cache,
     };
-    use nmt_protocol::chat::BlobRef;
-    use nmt_protocol::id::BlobId;
+    use nmd_protocol::chat::BlobRef;
+    use nmd_protocol::id::BlobId;
 
     const TINY_PNG: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
@@ -3432,7 +3432,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
     ];
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
         clear_image_cache(cx);
     });
 
@@ -3441,7 +3441,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -3710,10 +3710,10 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
 
 #[gpui::test]
 async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut TestAppContext) {
-    use nmt_chat_ui::{ImageLightboxRequest, ImageSourceRef};
+    use nmd_chat_ui::{ImageLightboxRequest, ImageSourceRef};
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-link-preview-image");
@@ -3721,7 +3721,7 @@ async fn link_menu_exposes_preview_image_only_for_local_image_links(cx: &mut Tes
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -3840,7 +3840,7 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     use gpui::MouseButton;
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-right-click-links");
@@ -3848,7 +3848,7 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -3979,7 +3979,7 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
 #[gpui::test]
 async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-streaming-work-group-collapsed");
@@ -3987,7 +3987,7 @@ async fn streaming_work_group_hides_live_tool_preview_until_expanded(cx: &mut Te
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -4119,7 +4119,7 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     use gpui::MouseButton;
 
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-scroll-to-bottom-sync");
@@ -4127,7 +4127,7 @@ async fn scroll_to_bottom_button_hides_at_bottom_across_scroll_click_and_scrollb
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )
@@ -4298,7 +4298,7 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| {
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 
     let chat_id = ChatId::from("chat-optimistic-ready");
@@ -4306,7 +4306,7 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
     let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
         ChatView::new(
             chat_id.clone(),
-            "NiumaTerm",
+            "NiuMaDev",
             ChatWidthPreference::Comfortable,
             cx,
         )

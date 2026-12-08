@@ -15,7 +15,7 @@ pub(super) enum ImportGroup {
 }
 
 pub(super) fn import_group(node: Node, source: &str) -> ImportGroup {
-    if import_path(node, source).starts_with("NiumaTerm") {
+    if import_path(node, source).starts_with("NiuMaDev") {
         ImportGroup::Project
     } else {
         ImportGroup::External
@@ -82,7 +82,7 @@ fn imports(root: Node, source: &str, lines: &[&str], findings: &mut Vec<Finding>
             match import_group(child, source).cmp(&import_group(previous, source)) {
                 Ordering::Less => Some((
                     "import-order",
-                    "place NiumaTerm module imports after framework and package imports",
+                    "place NiuMaDev module imports after framework and package imports",
                 )),
                 Ordering::Equal if import_path(child, source) < import_path(previous, source) => {
                     Some((

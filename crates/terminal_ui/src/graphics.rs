@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use nmt_terminal::{BlockHandle, BlockReader, BlockRef, GraphicData, ImageDelta, PixelFormat};
+use nmd_terminal::{BlockHandle, BlockReader, BlockRef, GraphicData, ImageDelta, PixelFormat};
 use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -317,7 +317,7 @@ pub fn expanded_full_bounds(dest: [f32; 4], source: [f32; 4]) -> Option<[f32; 4]
 
 #[cfg(test)]
 mod tests {
-    use nmt_terminal::GraphicId;
+    use nmd_terminal::GraphicId;
 
     use super::*;
 

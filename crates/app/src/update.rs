@@ -9,16 +9,16 @@ use std::time::Duration;
 
 use gpui::{Context, Entity, Subscription, Task};
 use gpui_tokio::Tokio;
-use nmt_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
+use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
 #[cfg(target_os = "linux")]
-use nmt_updater::linux::{
+use nmd_updater::linux::{
     current_appimage_path, install_and_relaunch as linux_install_and_relaunch,
 };
 #[cfg(target_os = "macos")]
-use nmt_updater::macos::Updater as SparkleUpdater;
+use nmd_updater::macos::Updater as SparkleUpdater;
 #[cfg(windows)]
-use nmt_updater::windows::install_and_relaunch as windows_install_and_relaunch;
-use nmt_updater::{
+use nmd_updater::windows::install_and_relaunch as windows_install_and_relaunch;
+use nmd_updater::{
     AvailableUpdate, CheckOutcome, GITHUB_RELEASES_URL, InstallError, UpdaterError,
     check_for_update, current_install_dir, current_target_key, download_and_verify,
     is_install_dir_writable, resolve_feed_base_url,
@@ -64,7 +64,7 @@ impl UpdaterRuntimeConfig {
     pub fn for_app(data_dir: Option<&Path>) -> Self {
         let updates_dir = data_dir
             .map(|dir| dir.join("updates"))
-            .unwrap_or_else(|| env::temp_dir().join("niumaterm-updates"));
+            .unwrap_or_else(|| env::temp_dir().join("niumadev-updates"));
 
         Self {
             feed_base_url: resolve_feed_base_url(),

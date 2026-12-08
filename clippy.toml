@@ -3,6 +3,6 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
-    { path = "gpui::Entity::cached", reason = "use nmt_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
-    { path = "gpui::AnyView::cached", reason = "use nmt_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
+    { path = "gpui::Entity::cached", reason = "use nmd_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
+    { path = "gpui::AnyView::cached", reason = "use nmd_ui::PaneSlot for top-level layout isolation instead of calling .cached() in view code" },
 ]

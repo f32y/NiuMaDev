@@ -9,15 +9,15 @@ use gpui::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
-use nmt_protocol::id::{ChatId, TerminalId, TerminalProfileId};
-use nmt_protocol::terminal::{
+use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId};
+use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TerminalColorScheme, TerminalProfile, TerminalProfileIcon,
 };
-use nmt_protocol::terminal_theme::builtin_terminal_color_schemes;
-use nmt_protocol::theme::ThemeAppearance;
-use nmt_terminal::CursorShape;
-use nmt_terminal_ui::{TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme};
-use nmt_ui::{
+use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_terminal::CursorShape;
+use nmd_terminal_ui::{TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme};
+use nmd_ui::{
     ActiveTheme, Badge, Icon, IconName, Spinner, Theme, UiLocale, UiTone, default_font_fallbacks,
     tooltip_text, tr,
 };

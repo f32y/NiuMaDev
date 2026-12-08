@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
     Styled, Window, anchored, deferred, div, point, px,
 };
-use nmt_ui::{
+use nmd_ui::{
     ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayMotion,
     overlay_surface_transition, tr,
 };

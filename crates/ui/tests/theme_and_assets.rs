@@ -1,10 +1,10 @@
 use std::str;
 
 use gpui::{AssetSource, Rgba};
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::theme::{DiffPalettePreference, ThemeAppearance};
-use nmt_ui::assets::{IconName, ProviderLogo, UiAssets};
-use nmt_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_css_color};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance};
+use nmd_ui::assets::{IconName, ProviderLogo, UiAssets};
+use nmd_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_css_color};
 
 #[test]
 fn all_embedded_svg_assets_load_and_contain_svg_markup() {

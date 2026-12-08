@@ -1,15 +1,15 @@
 use std::path::PathBuf;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, ChatBackendMeta, ContextUsage, PlanStep, SubagentSummary, TranscriptItem,
 };
-use nmt_protocol::id::{
+use nmd_protocol::id::{
     ChatId, DeviceId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId,
 };
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
-use nmt_protocol::trust::RepoScriptFileDigest;
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::trust::RepoScriptFileDigest;
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRecord {

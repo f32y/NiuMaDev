@@ -14,10 +14,10 @@ use gpui::{
 };
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     MINIMAP_RESTING_MAX_BARS, MessageActionTarget, PreparedRow, clear_mermaid_cache,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, ChatBackendMeta, ChatConfigOption, ChatConfigOptionType, ChatPatch,
     ChatPhase, ChatSnapshot, ConfigSelectOption, ContextUsage, FileReference, FileReferenceKind,
     PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
@@ -26,43 +26,43 @@ use nmt_protocol::chat::{
     ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
     UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmt_protocol::id::{
+use nmd_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, ToolCallId,
     TranscriptItemId, WorkspaceId,
 };
-use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
     PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
-use nmt_protocol::state::{
+use nmd_protocol::state::{
     AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
     HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
     StatusBarItemConfig, StatusBarItemId, ThemePreference, UpdateChannel,
 };
-use nmt_protocol::theme::DiffPalettePreference;
-use nmt_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
-use nmt_runtime::agent_client::{
+use nmd_protocol::theme::DiffPalettePreference;
+use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+use nmd_runtime::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, PermissionDecision, PromptOutcome, PromptStopReason, PromptSubmission,
     QuestionDecision, SharedAgentClient, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision,
 };
-use nmt_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
-use nmt_runtime::error::RuntimeError;
-use nmt_runtime::external_sessions::ExternalScanRootsOverride;
-use nmt_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
-use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
-use nmt_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::records::ChatRecord;
-use nmt_ui::{
+use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
+use nmd_runtime::error::RuntimeError;
+use nmd_runtime::external_sessions::ExternalScanRootsOverride;
+use nmd_runtime::handoff::FORK_HANDOFF_OPEN_TAG;
+use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
+use nmd_runtime::workspace::{McpImportConflictStrategy, parse_mcp_config_json};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::ChatRecord;
+use nmd_ui::{
     ActiveLocale, ActiveTheme, CollapsibleMotion, EditPaste, OverlayMotion, ThemeContrast,
     set_system_font_catalog,
 };
-use nmt_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
+use nmd_updater::{WINDOWS_EXECUTABLE_NAME, install_zip_package};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -109,7 +109,7 @@ fn init_test_app(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
     });
 }
 
@@ -1145,7 +1145,7 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
     assert_eq!(
         en_menu_titles,
-        vec!["NiumaTerm", "File", "Edit", "View", "Window"]
+        vec!["NiuMaDev", "File", "Edit", "View", "Window"]
     );
 
     let dispatch = |visual_cx: &mut VisualTestContext, spec: &str| {
@@ -1201,7 +1201,7 @@ async fn keyboard_shortcuts_and_localized_menus_drive_main_view_actions(cx: &mut
 
     assert_eq!(
         zh_menu_titles,
-        vec!["NiumaTerm", "文件", "编辑", "视图", "窗口"]
+        vec!["NiuMaDev", "文件", "编辑", "视图", "窗口"]
     );
 
     // Applying a user override updates both live keymap dispatch and formatted UI labels.
@@ -3353,7 +3353,7 @@ async fn composer_toolbar_positions_mode_left_and_model_with_effort_radio_group_
         visual_cx
             .debug_bounds("segmented-pill:composer-extra-thought_level")
             .is_some(),
-        "reasoning effort footer must render nmt_ui SegmentedControl with animated pill"
+        "reasoning effort footer must render nmd_ui SegmentedControl with animated pill"
     );
 
     let low_bounds = visual_cx
@@ -5443,9 +5443,9 @@ fn permission_mode_highlight_matches_only_full_access() {
 async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
     cx: &mut TestAppContext,
 ) {
-    use nmt_chat_ui::clear_image_cache;
-    use nmt_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus};
-    use nmt_protocol::id::ToolCallId;
+    use nmd_chat_ui::clear_image_cache;
+    use nmd_protocol::chat::{AssistantMessageItem, ToolCallItem, ToolCallKind, ToolCallStatus};
+    use nmd_protocol::id::ToolCallId;
 
     init_test_app(cx);
 
@@ -6348,8 +6348,8 @@ async fn fork_from_historical_turn_confirms_truncates_and_sends_handoff_context(
 async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills_composer(
     cx: &mut TestAppContext,
 ) {
-    use nmt_protocol::chat::RewindScope;
-    use nmt_runtime::agent_client::{RewindChatOutcome, RewindChatRequest};
+    use nmd_protocol::chat::RewindScope;
+    use nmd_runtime::agent_client::{RewindChatOutcome, RewindChatRequest};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tokio::time::sleep;
 
@@ -6821,7 +6821,7 @@ async fn rewind_turn_ui_gates_by_capability_selects_scope_truncates_and_prefills
 async fn queued_prompts_full_controls_edit_reorder_pause_overflow_and_steer(
     cx: &mut TestAppContext,
 ) {
-    use nmt_protocol::chat::{QueuePauseReason, SteeringMode, TranscriptItem, TurnOutcome};
+    use nmd_protocol::chat::{QueuePauseReason, SteeringMode, TranscriptItem, TurnOutcome};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
     use tokio::sync::oneshot;
 
@@ -10193,7 +10193,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
 
     {
         let db =
-            SqliteDatabase::open(temp_dir.path().join("niumaterm.sqlite")).expect("open sqlite");
+            SqliteDatabase::open(temp_dir.path().join("niumadev.sqlite")).expect("open sqlite");
 
         let now = now_ms();
 
@@ -10368,8 +10368,8 @@ async fn topbar_breadcrumb_inline_rename_selects_old_title_and_cancels_on_outsid
     let chat = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
-                "/tmp/niumaterm-repo".to_string(),
-                Some("NiumaTerm".to_string()),
+                "/tmp/niumadev-repo".to_string(),
+                Some("NiuMaDev".to_string()),
                 cx,
             )
             .expect("add workspace");
@@ -10598,8 +10598,8 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
-                "/tmp/niumaterm-sidebar".to_string(),
-                Some("NiumaTerm".to_string()),
+                "/tmp/niumadev-sidebar".to_string(),
+                Some("NiuMaDev".to_string()),
                 cx,
             )
             .expect("add workspace");
@@ -10839,7 +10839,7 @@ async fn popup_menu_buttons_toggle_switch_and_reopen_cleanly(cx: &mut TestAppCon
     let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
-                "/tmp/niumaterm-menus".to_string(),
+                "/tmp/niumadev-menus".to_string(),
                 Some("Menus".to_string()),
                 cx,
             )
@@ -14116,7 +14116,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
         let mut ws_a = store
             .add_workspace(
-                "/tmp/niumaterm-ws-a".to_string(),
+                "/tmp/niumadev-ws-a".to_string(),
                 Some("Alpha".to_string()),
                 cx,
             )
@@ -14128,7 +14128,7 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
         let mut ws_b = store
             .add_workspace(
-                "/tmp/niumaterm-ws-b".to_string(),
+                "/tmp/niumadev-ws-b".to_string(),
                 Some("Beta".to_string()),
                 cx,
             )
@@ -14211,7 +14211,7 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
     let (ws_1, ws_2, chat_1, chat_2, chat_3) = store.update(visual_cx, |store, cx| {
         let ws_1 = store
             .add_workspace(
-                "/tmp/niumaterm-order-1".to_string(),
+                "/tmp/niumadev-order-1".to_string(),
                 Some("One".to_string()),
                 cx,
             )
@@ -14219,7 +14219,7 @@ async fn sidebar_workspace_and_chat_reorder_persists_across_rehydration(cx: &mut
 
         let ws_2 = store
             .add_workspace(
-                "/tmp/niumaterm-order-2".to_string(),
+                "/tmp/niumadev-order-2".to_string(),
                 Some("Two".to_string()),
                 cx,
             )
@@ -14334,7 +14334,7 @@ async fn sidebar_workspace_context_menu_rename_settings_history_and_bulk_actions
     let (ws, chat_a, chat_b) = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
-                "/tmp/niumaterm-ws-menu".to_string(),
+                "/tmp/niumadev-ws-menu".to_string(),
                 Some("Original Project".to_string()),
                 cx,
             )
@@ -14534,7 +14534,7 @@ async fn sidebar_chat_row_indicators_and_lifecycle_menus(cx: &mut TestAppContext
     let (ws, parent_chat, forked_chat) = store.update(visual_cx, |store, cx| {
         let ws = store
             .add_workspace(
-                "/tmp/niumaterm-chat-menus".to_string(),
+                "/tmp/niumadev-chat-menus".to_string(),
                 Some("Indicators".to_string()),
                 cx,
             )
@@ -14709,7 +14709,7 @@ async fn hibernated_chat_persists_across_restart_closes_and_resumes_with_backgro
         let (ws, chat_a) = store.update(visual_cx, |s, cx| {
             let ws = s
                 .add_workspace(
-                    "/tmp/niumaterm-hib-persist".to_string(),
+                    "/tmp/niumadev-hib-persist".to_string(),
                     Some("PersistWs".to_string()),
                     cx,
                 )
@@ -15424,7 +15424,7 @@ async fn window_bounds_close_guard_and_dont_ask_again_roundtrip(cx: &mut TestApp
     let chat = store.update(visual_cx, |s, cx| {
         let ws = s
             .add_workspace(
-                "/tmp/niumaterm-close-guard".to_string(),
+                "/tmp/niumadev-close-guard".to_string(),
                 Some("GuardWs".to_string()),
                 cx,
             )
@@ -15815,7 +15815,7 @@ fn spawn_mock_update_feed_server(
                     "releaseNotes": "Highlights:\n- Faster startup\n- Auto-update flow",
                     "targets": {{
                         "windows-x86_64": {{
-                            "url": "{base_url}/NiumaTerm-{version}.zip",
+                            "url": "{base_url}/NiuMaDev-{version}.zip",
                             "sha256": "{sha256}",
                             "size": {}
                         }}
@@ -15833,7 +15833,7 @@ fn spawn_mock_update_feed_server(
 
                 let manifest_body = manifest.clone();
                 let payload = zip_bytes.clone();
-                let zip_route = format!("/NiumaTerm-{version}.zip");
+                let zip_route = format!("/NiuMaDev-{version}.zip");
 
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
@@ -15930,7 +15930,7 @@ async fn settings_about_copies_system_info_and_persists_update_preferences(
         .update(|_w, app| app.read_from_clipboard().and_then(|item| item.text()))
         .expect("clipboard should contain copied system info");
 
-    assert!(clipboard_text.contains("NiumaTerm"));
+    assert!(clipboard_text.contains("NiuMaDev"));
     assert!(clipboard_text.contains(env!("CARGO_PKG_VERSION")));
 
     store.update(visual_cx, |store, cx| {
@@ -18375,7 +18375,7 @@ async fn background_subagent_approval_notification_includes_subagent_label_prefi
 async fn antigravity_startup_and_resume_preserve_provider_defaults_and_saved_options(
     cx: &mut TestAppContext,
 ) {
-    use nmt_protocol::provider::{
+    use nmd_protocol::provider::{
         ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ProviderModelSettings,
     };
 
@@ -19190,11 +19190,11 @@ async fn composer_clipboard_paste_images_files_limit_and_generation_guard(cx: &m
 async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_sync_banner(
     cx: &mut TestAppContext,
 ) {
-    use nmt_protocol::chat::ExternalImportMeta;
-    use nmt_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
-    use nmt_runtime::external_sessions::jsonl::read_file_watermark;
-    use nmt_runtime::external_sessions::{LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync};
-    use nmt_storage::records::ChatRecordPatch;
+    use nmd_protocol::chat::ExternalImportMeta;
+    use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
+    use nmd_runtime::external_sessions::jsonl::read_file_watermark;
+    use nmd_runtime::external_sessions::{LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync};
+    use nmd_storage::records::ChatRecordPatch;
 
     init_test_app(cx);
 

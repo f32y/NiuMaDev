@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use nmt_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
-use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind};
-use nmt_protocol::workspace::{
+use nmd_protocol::chat::{ChatBackendMeta, ExternalImportMeta, TranscriptItem};
+use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId};
+use nmd_protocol::provider::{ProviderConfig, ProviderKind};
+use nmd_protocol::workspace::{
     ChatKind, ChatLifecycle, ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview,
     ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
 };
-use nmt_storage::blob_store::BlobStore;
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord};
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::{ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord};
 use uuid::Uuid;
 
 use crate::agent_client::ListedExternalChat;

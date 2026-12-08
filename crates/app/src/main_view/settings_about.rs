@@ -9,12 +9,12 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmt_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
-use nmt_ui::{
+use nmd_protocol::state::{AppUpdateState, AppUpdateStatus, UpdateChannel, UpdateDownloadProgress};
+use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconName, ProgressBar, SegmentOption,
     SegmentedControl, SettingGroup, SettingRow, ToastTone, ToggleSwitch, UiSize, UiTone, tr,
 };
-use nmt_updater::GITHUB_RELEASES_URL;
+use nmd_updater::GITHUB_RELEASES_URL;
 
 use super::ShellOverlayState;
 use crate::app_store::AppStore;
@@ -63,7 +63,7 @@ impl AboutSettingsPanel {
         };
 
         let summary = format!(
-            "NiumaTerm {}\nPlatform: {}/{}\nUpdate Channel: {}\nData Directory: {}",
+            "NiuMaDev {}\nPlatform: {}/{}\nUpdate Channel: {}\nData Directory: {}",
             update_state.current_version, OS, ARCH, channel, data_dir
         );
 
@@ -187,7 +187,7 @@ impl AboutSettingsPanel {
                                             .text_size(px(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.fg_primary)
-                                            .child("NiumaTerm"),
+                                            .child("NiuMaDev"),
                                     )
                                     .child(
                                         Badge::new(format!("v{}", update_state.current_version))

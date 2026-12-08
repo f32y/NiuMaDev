@@ -8,8 +8,8 @@ use gpui::{
     App, AppContext, Bounds, Pixels, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
-use nmt_protocol::state::PersistedWindowBounds;
-use nmt_ui::Theme;
+use nmd_protocol::state::PersistedWindowBounds;
+use nmd_ui::Theme;
 
 use crate::main_view::MainView;
 use crate::runtime_bridge::RuntimeBridge;
@@ -132,7 +132,7 @@ pub fn main_window_options_with_saved_bounds(
     WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions {
-            title: Some("NiumaTerm".into()),
+            title: Some("NiuMaDev".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(
                 px(MACOS_TRAFFIC_LIGHT_X),
@@ -141,7 +141,7 @@ pub fn main_window_options_with_saved_bounds(
         }),
         window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
         window_background: WindowBackgroundAppearance::Opaque,
-        app_id: Some("io.f32.NiumaTerm".to_string()),
+        app_id: Some("io.f32.NiuMaDev".to_string()),
         ..WindowOptions::default()
     }
 }
@@ -149,7 +149,7 @@ pub fn main_window_options_with_saved_bounds(
 /// Opens the primary application window, restoring persisted geometry and constructing the root view.
 pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandle<MainView>> {
     let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
-        let fallback = env::temp_dir().join("niumaterm-fallback");
+        let fallback = env::temp_dir().join("niumadev-fallback");
 
         RuntimeBridge::open_in_memory(&fallback).expect("in-memory fallback storage should open")
     });

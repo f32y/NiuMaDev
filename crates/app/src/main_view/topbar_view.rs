@@ -15,8 +15,8 @@ use gpui::{
 };
 #[cfg(target_os = "windows")]
 use gpui::{Hsla, Rgba, svg};
-use nmt_protocol::id::{ChatId, TerminalId};
-use nmt_ui::{
+use nmd_protocol::id::{ChatId, TerminalId};
+use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
     Spinner, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize,
     UiTone, tooltip_text, tr,
@@ -923,7 +923,7 @@ impl TopbarView {
                                 store.set_surface(ActiveSurface::Workspace, cx);
                             });
                         })
-                        .child("NiumaTerm"),
+                        .child("NiuMaDev"),
                 )
                 .child(div().text_color(theme.fg_muted).child("/"))
                 .child(
@@ -939,7 +939,7 @@ impl TopbarView {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.fg_primary)
-                    .child("NiumaTerm"),
+                    .child("NiuMaDev"),
             );
         };
 

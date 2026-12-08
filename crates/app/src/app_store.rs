@@ -8,42 +8,42 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, Context, SharedString, TextRenderingMode, WindowAppearance};
-use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{
+use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::id::{
     ChatId, McpServerId, ProviderId, TerminalId, TerminalProfileId, ThemeId, TranscriptItemId,
     WorkspaceId,
 };
-use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::{
     DiscoveredProviderModel, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderStatusSnapshot,
 };
-use nmt_protocol::state::{
+use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, BusySubmitBehavior, ChatWidthPreference,
     DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
     LocalePreference, PersistedWindowBounds, ResolvedLocale, SendShortcut, StatusBarItemConfig,
     StatusBarItemId, ThemeContrastPreference, ThemePreference, UpdateChannel, clamp_chat_font_size,
     normalize_font_family_preference, normalize_status_bar_items,
 };
-use nmt_protocol::terminal::{
+use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
     TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
     TerminalRecord, normalize_terminal_custom_title,
 };
-use nmt_protocol::theme::{
+use nmd_protocol::theme::{
     CustomThemeFile, DEFAULT_THEME_ID, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
-use nmt_protocol::workspace::{
+use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
 };
-use nmt_runtime::workspace::{
+use nmd_runtime::workspace::{
     McpImportConflictStrategy, McpImportReport, ParsedMcpImport, normalize_mcp_key_value_entries,
     sort_mcp_servers, validate_mcp_http_url,
 };
-use nmt_storage::records::{ChatRecord, RepoScriptTrustRecord};
-use nmt_terminal::{
+use nmd_storage::records::{ChatRecord, RepoScriptTrustRecord};
+use nmd_terminal::{
     merge_profiles, resolve_default_shell, resolve_effective_default_profile, resolve_profile_cwd,
 };
-use nmt_ui::{
+use nmd_ui::{
     MotionConfig, Theme, ThemeContrast, TypographyScale, UiLocale, is_dark_window,
     resolve_default_mono_font_family, resolve_default_ui_font_family, tr,
 };

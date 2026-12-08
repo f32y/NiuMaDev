@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, str};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
     HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
 };
-use nmt_protocol::id::{ChatId, McpServerId};
-use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_storage::html_render_store::HtmlRenderStore;
+use nmd_protocol::id::{ChatId, McpServerId};
+use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -30,14 +30,14 @@ use tokio::time::timeout;
 
 use crate::error::RuntimeError;
 
-pub const HTML_RENDER_MCP_SERVER_NAME: &str = "niumaterm_ui";
+pub const HTML_RENDER_MCP_SERVER_NAME: &str = "niumadev_ui";
 pub const HTML_RENDER_TOOL_NAME: &str = "html_render";
 pub const HTML_RENDER_MAX_SOURCE_BYTES: usize = 512 * 1024;
 pub const MAX_MCP_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 pub const MCP_BRIDGE_URL_ENV: &str = "NMT_MCP_URL";
 pub const MCP_BRIDGE_TOKEN_ENV: &str = "NMT_MCP_TOKEN";
 pub const MCP_BRIDGE_BIN_ENV: &str = "NMT_MCP_BRIDGE_BIN";
-pub const MCP_BRIDGE_BINARY_NAME: &str = "nmt-mcp-bridge";
+pub const MCP_BRIDGE_BINARY_NAME: &str = "nmd-mcp-bridge";
 
 const MCP_PATH: &str = "/mcp";
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -354,7 +354,7 @@ pub fn is_loopback_http_url(url: &str) -> bool {
 }
 
 /// Resolves the stdio MCP bridge executable from override env, sibling binary, `PATH`, or the
-/// `NiumaTerm` app binary itself (which supports `--url` + `NMT_MCP_TOKEN` bridge mode inline).
+/// `NiuMaDev` app binary itself (which supports `--url` + `NMT_MCP_TOKEN` bridge mode inline).
 pub fn resolve_mcp_bridge_binary(
     current_exe: Option<&Path>,
     env_override: Option<&str>,
@@ -408,7 +408,7 @@ pub fn resolve_mcp_bridge_binary(
         && exe
             .file_stem()
             .and_then(|stem| stem.to_str())
-            .is_some_and(|stem| stem.eq_ignore_ascii_case("niumaterm"))
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("niumadev"))
     {
         return Some(exe.to_string_lossy().into_owned());
     }
@@ -429,7 +429,7 @@ pub fn discover_mcp_bridge_binary() -> Option<String> {
     )
 }
 
-/// Official `rmcp` stdio `ServerHandler` used by the `nmt-mcp-bridge` helper binary to expose
+/// Official `rmcp` stdio `ServerHandler` used by the `nmd-mcp-bridge` helper binary to expose
 /// `BuiltinMcpServer` over stdio to agents that do not support Streamable HTTP MCP directly.
 #[derive(Clone, Debug)]
 pub struct McpBridgeHandler {
@@ -1432,15 +1432,15 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
 
         let app_name = if cfg!(windows) {
-            "NiumaTerm.exe"
+            "NiuMaDev.exe"
         } else {
-            "NiumaTerm"
+            "NiuMaDev"
         };
 
         let bridge_name = if cfg!(windows) {
-            "nmt-mcp-bridge.exe"
+            "nmd-mcp-bridge.exe"
         } else {
-            "nmt-mcp-bridge"
+            "nmd-mcp-bridge"
         };
 
         let app_exe = dir.path().join(app_name);
@@ -1449,19 +1449,19 @@ mod tests {
         fs::write(&app_exe, b"").expect("write fake app");
         fs::write(&override_exe, b"").expect("write fake override");
 
-        // Without sibling or override, NiumaTerm executable serves the stdio bridge itself.
+        // Without sibling or override, NiuMaDev executable serves the stdio bridge itself.
         let fallback = resolve_mcp_bridge_binary(Some(&app_exe), None, None);
 
         assert_eq!(fallback, Some(app_exe.to_string_lossy().into_owned()));
 
-        // Non-NiumaTerm executables (such as cargo test runners) must not self-fallback.
-        let test_exe = dir.path().join("nmt_app-deadbeef.exe");
+        // Non-NiuMaDev executables (such as cargo test runners) must not self-fallback.
+        let test_exe = dir.path().join("nmd_app-deadbeef.exe");
 
         fs::write(&test_exe, b"").expect("write fake test runner");
 
         assert_eq!(resolve_mcp_bridge_binary(Some(&test_exe), None, None), None);
 
-        // Once sibling nmt-mcp-bridge exists, it takes priority over the app binary fallback.
+        // Once sibling nmd-mcp-bridge exists, it takes priority over the app binary fallback.
         let sibling_bridge = dir.path().join(bridge_name);
 
         fs::write(&sibling_bridge, b"").expect("write fake sibling bridge");

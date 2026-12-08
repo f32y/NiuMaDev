@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::App;
-use nmt_protocol::chat::SlashCommand;
-use nmt_ui::tr;
+use nmd_protocol::chat::SlashCommand;
+use nmd_ui::tr;
 
 /// Runtime capability flags controlling which client-side built-in slash commands are active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -184,7 +184,7 @@ pub(crate) fn merge_slash_commands(
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::SlashCommand;
+    use nmd_protocol::chat::SlashCommand;
 
     use super::{
         ClientCommandCapabilities, ClientCommandDescriptions, ClientSlashCommand, ResetCommandKind,

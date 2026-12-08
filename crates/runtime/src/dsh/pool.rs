@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use nmt_protocol::id::ProviderId;
-use nmt_protocol::mcp::McpServerConfig;
+use nmd_protocol::id::ProviderId;
+use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};

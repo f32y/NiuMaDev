@@ -8,8 +8,8 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, SharedString, Styled, div, px,
 };
-use nmt_protocol::chat::PlanStepStatus;
-use nmt_ui::{ActiveTheme, Icon, IconName};
+use nmd_protocol::chat::PlanStepStatus;
+use nmd_ui::{ActiveTheme, Icon, IconName};
 
 use crate::grouper::PlanCardRow;
 

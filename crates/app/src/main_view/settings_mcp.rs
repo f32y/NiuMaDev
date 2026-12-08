@@ -8,15 +8,15 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
 };
-use nmt_protocol::id::{McpServerId, WorkspaceId};
-use nmt_protocol::mcp::{
+use nmd_protocol::id::{McpServerId, WorkspaceId};
+use nmd_protocol::mcp::{
     McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
 };
-use nmt_runtime::workspace::{
+use nmd_runtime::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
     parse_mcp_config_json,
 };
-use nmt_ui::{
+use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup, SettingRow,
     Spinner, TextAreaView, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale,

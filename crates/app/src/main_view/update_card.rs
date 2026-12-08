@@ -5,8 +5,8 @@ use gpui::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, Styled, deferred, div, px,
 };
-use nmt_protocol::state::AppUpdateStatus;
-use nmt_ui::{
+use nmd_protocol::state::AppUpdateStatus;
+use nmd_ui::{
     ActiveTheme, Button, Icon, IconName, OVERLAY_PRIORITY_TOAST, ProgressBar, Spinner, UiSize, tr,
 };
 

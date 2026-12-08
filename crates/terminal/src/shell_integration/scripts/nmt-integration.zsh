@@ -1,4 +1,4 @@
-# NiumaTerm Zsh shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
+# NiuMaDev Zsh shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
 # Started with NO_RCS, ZLE disabled, and HIST_IGNORE_SPACE, then sourced via a
 # leading-space line placed in the PTY input queue with ECHO disabled.
 

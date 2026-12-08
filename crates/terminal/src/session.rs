@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use nmt_protocol::id::TerminalId;
-use nmt_protocol::terminal::{
+use nmd_protocol::id::TerminalId;
+use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
 };

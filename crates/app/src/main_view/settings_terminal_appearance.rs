@@ -7,20 +7,20 @@ use gpui::{
     IntoElement, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
     Window, div, px,
 };
-use nmt_protocol::terminal::{
+use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
     TERMINAL_LINE_HEIGHT_MIN, TERMINAL_SCHEME_NAME_MAX_LEN, TerminalColorScheme,
     TerminalColorSchemeSource, TerminalPreferencesPatch, detect_terminal_scheme_appearance,
     normalize_hex_color,
 };
-use nmt_protocol::terminal_theme::{
+use nmd_protocol::terminal_theme::{
     builtin_terminal_color_schemes, create_custom_terminal_color_scheme,
     export_terminal_color_scheme_to_json, list_all_terminal_color_schemes,
     parse_terminal_color_scheme_import,
 };
-use nmt_protocol::theme::ThemeAppearance;
-use nmt_ui::{
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, FontSelect, FontSelectEvent, FontSelectPreset,
     IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
     SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme,
@@ -1027,7 +1027,7 @@ impl TerminalAppearanceSection {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(div().text_color(blue).child("~/niumaterm"))
+                    .child(div().text_color(blue).child("~/niumadev"))
                     .child(div().text_color(purple).child("main"))
                     .child(div().text_color(fg).child("$ cargo test --locked")),
             )
@@ -1037,7 +1037,7 @@ impl TerminalAppearanceSection {
                     .items_center()
                     .gap(px(8.0))
                     .child(div().text_color(green).child("ok"))
-                    .child(div().text_color(fg).child("nmt_terminal::ghostty"))
+                    .child(div().text_color(fg).child("nmd_terminal::ghostty"))
                     .child(
                         div()
                             .px(px(4.0))

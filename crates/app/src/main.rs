@@ -8,8 +8,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use mimalloc::MiMalloc;
-use nmt_profiling::allocation::ProfilingAllocator;
-use nmt_runtime::builtin_mcp::{
+use nmd_profiling::allocation::ProfilingAllocator;
+use nmd_runtime::builtin_mcp::{
     MCP_BRIDGE_TOKEN_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge,
 };
 use tokio::runtime::Builder;
@@ -26,11 +26,11 @@ fn main() -> ExitCode {
     }
 
     let started_at = Instant::now();
-    let data_dir = nmt_app::resolve_data_dir();
+    let data_dir = nmd_app::resolve_data_dir();
 
-    nmt_updater::settle_startup_update(Some(&data_dir));
+    nmd_updater::settle_startup_update(Some(&data_dir));
 
-    nmt_app::run_application(started_at);
+    nmd_app::run_application(started_at);
 
     ExitCode::SUCCESS
 }
@@ -39,7 +39,7 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
     let runtime = match Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(error) => {
-            eprintln!("NiumaTerm MCP stdio bridge: failed to build Tokio runtime: {error}");
+            eprintln!("NiuMaDev MCP stdio bridge: failed to build Tokio runtime: {error}");
 
             return ExitCode::FAILURE;
         }
@@ -48,7 +48,7 @@ fn run_inline_mcp_stdio_bridge(endpoint_url: String, bearer_token: String) -> Ex
     match runtime.block_on(run_mcp_stdio_bridge(endpoint_url, bearer_token)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("NiumaTerm MCP stdio bridge: {error}");
+            eprintln!("NiuMaDev MCP stdio bridge: {error}");
 
             ExitCode::FAILURE
         }

@@ -22,7 +22,7 @@
 #   --optimize  Zig optimize mode: Debug, ReleaseSafe, ReleaseFast (default),
 #               or ReleaseSmall
 #   --skip-verify
-#               skip linking nmt_terminal's tests against the new package
+#               skip linking nmd_terminal's tests against the new package
 #
 # Environment:
 #   CARGO_TARGET_DIR          parent of the scratch target directory; the build

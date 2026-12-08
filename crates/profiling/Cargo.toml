@@ -1,5 +1,5 @@
 [package]
-name = "nmt_profiling"
+name = "nmd_profiling"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

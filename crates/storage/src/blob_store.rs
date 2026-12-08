@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, process};
 
-use nmt_protocol::chat::BlobRef;
-use nmt_protocol::id::{BlobId, is_valid_sha256_hex};
+use nmd_protocol::chat::BlobRef;
+use nmd_protocol::id::{BlobId, is_valid_sha256_hex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

@@ -11,20 +11,20 @@ use gpui::{
     ParentElement, Pixels, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
     Subscription, Task, Transformation, WeakEntity, Window, div, px, radians, svg,
 };
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     ChatView, MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
     render_markdown_blocks, render_plan_dots_indicator,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
-use nmt_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::agent_client::{PermissionDecision, UrlDecision};
-use nmt_ui::{
+use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
+use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::agent_client::{PermissionDecision, UrlDecision};
+use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, TextAreaView,
     TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla, render_rotating_chevron,

@@ -12,9 +12,9 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred,
     div, px,
 };
-use nmt_profiling::memory::{MemorySnapshot, read_process_memory};
-use nmt_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
-use nmt_ui::{
+use nmd_profiling::memory::{MemorySnapshot, read_process_memory};
+use nmd_protocol::state::{BusySubmitBehavior, FrameRateLimit, SendShortcut};
+use nmd_ui::{
     ActiveTheme, Badge, Button, Icon, IconButton, IconName, Kbd, OVERLAY_PRIORITY_DIALOG,
     OverlayMotion, Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption,
     SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,

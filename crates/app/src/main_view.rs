@@ -48,17 +48,17 @@ use gpui::{
 };
 #[cfg(not(test))]
 use gpui_tokio::Tokio;
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
 };
-use nmt_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
-use nmt_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
-use nmt_protocol::provider::ProviderConfig;
-use nmt_runtime::active_chat::RewindRuntimeOutcome;
+use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
+use nmd_protocol::provider::ProviderConfig;
+use nmd_runtime::active_chat::RewindRuntimeOutcome;
 #[cfg(not(test))]
-use nmt_terminal::detect_terminal_profiles;
-use nmt_ui::{
+use nmd_terminal::detect_terminal_profiles;
+use nmd_ui::{
     ActiveTheme, AnimatedPresence, Button, ConfirmDialog, ConfirmTone, Icon, IconName, ModalDialog,
     OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
     TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize, tr,
@@ -874,7 +874,7 @@ impl MainView {
     /// Creates the root view backed by the default persistent desktop data directory.
     pub fn new(started_at: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
-            let fallback = env::temp_dir().join("niumaterm-fallback");
+            let fallback = env::temp_dir().join("niumadev-fallback");
 
             RuntimeBridge::open_in_memory(&fallback)
                 .expect("in-memory fallback storage should open")

@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
-use nmt_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
+use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
 use crate::diff_stats::{DiffLineKind, FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};

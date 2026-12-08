@@ -3,7 +3,7 @@
 
 Sparkle reads one `<item>` per published macOS build ordered by
 `<sparkle:version>` (`CFBundleVersion`). Each enclosure points directly to the
-signed `.dmg` on `niumaterm-downloads.f32.io` with its EdDSA signature.
+signed `.dmg` on `niumadev-downloads.f32.io` with its EdDSA signature.
 Rebuilding a commit replaces its existing item instead of duplicating it.
 """
 
@@ -23,9 +23,9 @@ KEEP_PER_CHANNEL = 10
 SKELETON = f"""<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="{SPARKLE}">
   <channel>
-    <title>NiumaTerm</title>
-    <link>https://github.com/f32y/NiumaTerm</link>
-    <description>NiumaTerm updates</description>
+    <title>NiuMaDev</title>
+    <link>https://github.com/f32y/NiuMaDev</link>
+    <description>NiuMaDev updates</description>
   </channel>
 </rss>
 """

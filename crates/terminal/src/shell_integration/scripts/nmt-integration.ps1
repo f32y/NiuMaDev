@@ -1,4 +1,4 @@
-# NiumaTerm PowerShell shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
+# NiuMaDev PowerShell shell integration: FinalTerm OSC 133 + OSC 7 + ;K marks.
 # Evaluated at session start via `-NoExit -EncodedCommand <utf16le-base64>`.
 # Installs prompt and ReadLine hooks together behind a PSReadLine check so
 # sessions without PSReadLine emit no partial marks.

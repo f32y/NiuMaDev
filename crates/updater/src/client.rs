@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use nmt_protocol::state::{UpdateChannel, UpdateDownloadProgress};
+use nmd_protocol::state::{UpdateChannel, UpdateDownloadProgress};
 use reqwest::Client;
 use reqwest::header::ACCEPT;
 use reqwest::redirect::Policy;
@@ -159,8 +159,8 @@ where
 
     let safe_version = sanitize_version_filename(&update.release.version);
     let extension = infer_archive_extension(&download_url);
-    let final_path = updates_dir.join(format!("NiumaTerm-{safe_version}{extension}"));
-    let part_path = updates_dir.join(format!("NiumaTerm-{safe_version}{extension}.part"));
+    let final_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}"));
+    let part_path = updates_dir.join(format!("NiuMaDev-{safe_version}{extension}.part"));
 
     let _ = fs::remove_file(&part_path);
 
@@ -302,7 +302,7 @@ fn build_client(
     connect_or_request_timeout: Duration,
     read_timeout: Option<Duration>,
 ) -> Result<Client, UpdaterError> {
-    let user_agent = format!("NiumaTerm/{current_version}");
+    let user_agent = format!("NiuMaDev/{current_version}");
 
     let redirect_policy = Policy::custom(move |attempt| {
         if attempt.previous().len() >= MAX_REDIRECTS {
@@ -392,7 +392,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use nmt_protocol::state::UpdateChannel;
+    use nmd_protocol::state::UpdateChannel;
     use sha2::{Digest, Sha256};
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -486,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn full_check_download_verify_and_install_round_trip() {
-        let zip_bytes = build_sample_zip_bytes(b"new-niumaterm-exe");
+        let zip_bytes = build_sample_zip_bytes(b"new-niumadev-exe");
         let sha256 = hex::encode(Sha256::digest(&zip_bytes));
 
         let manifest = format!(
@@ -552,7 +552,7 @@ mod tests {
 
         assert_eq!(
             fs::read(install_dir.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
-            b"new-niumaterm-exe"
+            b"new-niumadev-exe"
         );
     }
 

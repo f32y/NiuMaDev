@@ -105,7 +105,7 @@ function Copy-StrippedArchive {
 
     $ar = Find-LlvmTool "llvm-ar"
     $objcopy = Find-LlvmTool "llvm-objcopy"
-    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "niumaterm-archive-$([guid]::NewGuid())"
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) "niumadev-archive-$([guid]::NewGuid())"
     New-Item -ItemType Directory -Path $tempDir | Out-Null
 
     try {

@@ -4,24 +4,24 @@
 use std::collections::BTreeMap;
 use std::env;
 
-use nmt_protocol::state::{UpdateChannel, UpdateReleaseInfo};
+use nmd_protocol::state::{UpdateChannel, UpdateReleaseInfo};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 /// Default base origin hosting v3 JSON update feeds (`/v3/stable.json`, `/v3/nightly.json`).
-pub const DEFAULT_FEED_BASE_URL: &str = "https://niumaterm-updates.f32.io";
+pub const DEFAULT_FEED_BASE_URL: &str = "https://niumadev-updates.f32.io";
 
 /// Default download origin hosting release zip and dmg binaries.
-pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://niumaterm-downloads.f32.io";
+pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://niumadev-downloads.f32.io";
 
 /// Legacy-compatible macOS Sparkle Appcast URL stamped into `Info.plist` as `SUFeedURL`.
 /// Existing v1 macOS installations poll this path directly; stable items omit `<sparkle:channel>`
 /// and nightly items declare `<sparkle:channel>nightly</sparkle:channel>`.
-pub const MACOS_SPARKLE_APPCAST_URL: &str = "https://niumaterm-updates.f32.io/appcast.xml";
+pub const MACOS_SPARKLE_APPCAST_URL: &str = "https://niumadev-updates.f32.io/appcast.xml";
 
 /// Public GitHub releases listing used for manual downloads and release notes fallback.
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiumaTerm/releases";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
 
 /// Optional environment override for the update feed base URL (or full `.json` feed URL).
 pub const FEED_URL_OVERRIDE_ENV: &str = "NMT_UPDATE_FEED_URL";
@@ -179,7 +179,7 @@ pub fn validate_release_page_url(raw: Option<&str>, tag: &str) -> String {
         && parsed
             .path()
             .to_ascii_lowercase()
-            .starts_with("/f32y/niumaterm/releases");
+            .starts_with("/f32y/niumadev/releases");
 
     if is_github_release {
         parsed.to_string()
@@ -285,7 +285,7 @@ fn is_loopback_url(url: &Url) -> bool {
 mod tests {
     use std::collections::BTreeMap;
 
-    use nmt_protocol::state::UpdateChannel;
+    use nmd_protocol::state::UpdateChannel;
     use url::Url;
 
     use super::{
@@ -303,11 +303,11 @@ mod tests {
 
         assert_eq!(
             stable.as_str(),
-            "https://niumaterm-updates.f32.io/v3/stable.json"
+            "https://niumadev-updates.f32.io/v3/stable.json"
         );
         assert_eq!(
             nightly.as_str(),
-            "https://niumaterm-updates.f32.io/v3/nightly.json"
+            "https://niumadev-updates.f32.io/v3/nightly.json"
         );
 
         let local = feed_url_for_channel("http://127.0.0.1:8080", UpdateChannel::Stable).unwrap();
@@ -323,31 +323,31 @@ mod tests {
 
         assert!(
             validate_download_url(
-                &format!("{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiumaTerm.zip"),
+                &format!("{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiuMaDev.zip"),
                 &prod_feed
             )
             .is_ok()
         );
         assert!(
             validate_download_url(
-                &format!("{DEFAULT_FEED_BASE_URL}/v3/v3.0.1/NiumaTerm.zip"),
+                &format!("{DEFAULT_FEED_BASE_URL}/v3/v3.0.1/NiuMaDev.zip"),
                 &prod_feed
             )
             .is_ok()
         );
         assert!(
-            validate_download_url("https://evil.example.com/NiumaTerm.zip", &prod_feed).is_err()
+            validate_download_url("https://evil.example.com/NiuMaDev.zip", &prod_feed).is_err()
         );
         assert!(
             validate_download_url(
-                "http://niumaterm-downloads.f32.io/v3/v3.0.1/NiumaTerm.zip",
+                "http://niumadev-downloads.f32.io/v3/v3.0.1/NiuMaDev.zip",
                 &prod_feed
             )
             .is_err()
         );
         assert!(
             validate_download_url(
-                "https://user:pass@niumaterm-downloads.f32.io/NiumaTerm.zip",
+                "https://user:pass@niumadev-downloads.f32.io/NiuMaDev.zip",
                 &prod_feed
             )
             .is_err()
@@ -355,8 +355,8 @@ mod tests {
 
         let local_feed = Url::parse("http://127.0.0.1:9999/v3/stable.json").unwrap();
 
-        assert!(validate_download_url("http://127.0.0.1:9999/NiumaTerm.zip", &local_feed).is_ok());
-        assert!(validate_download_url("http://127.0.0.1:8888/NiumaTerm.zip", &local_feed).is_err());
+        assert!(validate_download_url("http://127.0.0.1:9999/NiuMaDev.zip", &local_feed).is_ok());
+        assert!(validate_download_url("http://127.0.0.1:8888/NiuMaDev.zip", &local_feed).is_err());
     }
 
     #[test]
@@ -379,10 +379,10 @@ mod tests {
 
         assert_eq!(
             validate_release_page_url(
-                Some("https://github.com/f32y/NiumaTerm/releases/tag/v3.0.1"),
+                Some("https://github.com/f32y/NiuMaDev/releases/tag/v3.0.1"),
                 "v3.0.1"
             ),
-            "https://github.com/f32y/NiumaTerm/releases/tag/v3.0.1"
+            "https://github.com/f32y/NiuMaDev/releases/tag/v3.0.1"
         );
         assert_eq!(
             validate_release_page_url(Some("https://evil.example.com/phish"), "v3.0.1"),
@@ -400,7 +400,7 @@ mod tests {
             "windows-x86_64".to_string(),
             UpdateTargetAsset {
                 url: format!(
-                    "{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiumaTerm-3.0.1-windows-x86_64.zip"
+                    "{DEFAULT_DOWNLOAD_ORIGIN}/v3/v3.0.1/NiuMaDev-3.0.1-windows-x86_64.zip"
                 ),
                 sha256: SAMPLE_SHA.to_uppercase(),
                 size: Some(1234),

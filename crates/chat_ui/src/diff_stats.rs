@@ -13,8 +13,8 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{Hsla, SharedString};
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
-use nmt_protocol::chat::{ToolDiff, ToolDiffChangeKind};
-use nmt_ui::{Theme, hex_hsla};
+use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
+use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
 
 pub const INITIAL_VISIBLE_DIFF_LINES: usize = 160;

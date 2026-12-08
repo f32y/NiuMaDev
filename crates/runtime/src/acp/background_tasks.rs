@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind, ToolCallStatus,
 };
-use nmt_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
+use nmd_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
 use crate::active_chat::now_ms;
@@ -1120,7 +1120,7 @@ mod tests {
                     "kind": "execute",
                     "status": "in_progress",
                     "rawInput": {
-                        "CommandLine": "cargo test -p nmt_app",
+                        "CommandLine": "cargo test -p nmd_app",
                         "toolSummary": "Run unit tests"
                     }
                 }

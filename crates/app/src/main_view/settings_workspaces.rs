@@ -6,10 +6,10 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, point, px,
 };
-use nmt_protocol::id::{ProviderId, WorkspaceId};
-use nmt_protocol::trust::WorkspaceTrustPolicy;
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_ui::{
+use nmd_protocol::id::{ProviderId, WorkspaceId};
+use nmd_protocol::trust::WorkspaceTrustPolicy;
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_ui::{
     ActiveTheme, Badge, Button, Divider, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
     SettingRow, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize,

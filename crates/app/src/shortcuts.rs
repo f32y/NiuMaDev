@@ -8,14 +8,14 @@ use gpui::{
     Action, App, Global, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem,
     SharedString, actions,
 };
-use nmt_protocol::state::SendShortcut;
-use nmt_terminal_ui::bind_terminal_keys;
-use nmt_ui::bind_input_keys;
+use nmd_protocol::state::SendShortcut;
+use nmd_terminal_ui::bind_terminal_keys;
+use nmd_ui::bind_input_keys;
 
 use crate::menus::refresh_app_menus;
 
 actions!(
-    niumaterm,
+    niumadev,
     [
         Quit,
         Hide,

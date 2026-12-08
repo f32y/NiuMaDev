@@ -2,8 +2,8 @@ use gpui::{
     Bounds, Font, FontFeatures, FontStyle, FontWeight, Pixels, Point, SharedString, TextRun,
     Window, hsla, point, px, size,
 };
-use nmt_protocol::terminal::TerminalPromptPosition;
-use nmt_terminal::{LinkTarget, PtySize, PublishedFrame, SearchMatchLocation, SelectionPoint};
+use nmd_protocol::terminal::TerminalPromptPosition;
+use nmd_terminal::{LinkTarget, PtySize, PublishedFrame, SearchMatchLocation, SelectionPoint};
 
 use crate::block_list::BlockChrome;
 use crate::config::TerminalConfig;
@@ -377,7 +377,7 @@ impl FrozenHitMap {
 
 #[cfg(test)]
 mod tests {
-    use nmt_terminal::TerminalPalette;
+    use nmd_terminal::TerminalPalette;
 
     use super::*;
 

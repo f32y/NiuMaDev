@@ -470,7 +470,7 @@ impl Repository {
     }
 
     fn tool(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_nmt-readability"))
+        Command::new(env!("CARGO_BIN_EXE_nmd-readability"))
             .current_dir(self.0.path())
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")

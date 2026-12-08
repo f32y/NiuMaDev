@@ -4,14 +4,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nmt_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
-use nmt_protocol::provider::{
+use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
+use nmd_protocol::provider::{
     ACP_PRESETS, DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor,
     ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings,
     ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, format_thought_level_label,
     is_valid_provider_env_name,
 };
-use nmt_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
+use nmd_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -2086,14 +2086,14 @@ fn refresh_thought_option_for_model(
 mod tests {
     use std::collections::BTreeMap;
 
-    use nmt_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
-    use nmt_protocol::id::ProviderId;
-    use nmt_protocol::provider::{
+    use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
+    use nmd_protocol::id::ProviderId;
+    use nmd_protocol::provider::{
         ClaudeProviderOptions, CodexProviderOptions, CustomModelEntry, DiscoveredProviderModel,
         DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor, ProviderConfig,
         ProviderEnvVar, ProviderModelSettings, ProviderOptions, ProviderStatusState,
     };
-    use nmt_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
+    use nmd_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
 
     use super::{
         PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay, apply_resolved_env,
@@ -2751,7 +2751,7 @@ mod tests {
 
     #[test]
     fn resolve_effective_thought_option_supports_inherit_disabled_custom_and_native_id() {
-        use nmt_protocol::provider::{
+        use nmd_protocol::provider::{
             ModelThoughtLevelSpec, ModelThoughtLevelsPolicy, ThoughtLevelOption,
         };
 
@@ -2904,7 +2904,7 @@ mod tests {
 
     #[test]
     fn antigravity_mode_defaults_template_override_and_saved_model_suffix_resolution() {
-        use nmt_protocol::provider::{
+        use nmd_protocol::provider::{
             AcpProviderOptions, AntigravityProviderOptions, ModelThoughtLevelSpec,
             ModelThoughtLevelsPolicy, ProviderKind,
         };

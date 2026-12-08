@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BlobRef, ChatPhase, ChatSnapshot, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     SubagentViewSnapshot, ToolCallStatus, TranscriptItem, UserMessageItem, ViewCursor,
     ViewSlotPatch, ViewSlots, truncate_preview_text,
 };
-use nmt_protocol::id::{ChatId, SubagentId, TranscriptItemId};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::records::StoredSubagentRecord;
+use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::records::StoredSubagentRecord;
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -1385,11 +1385,11 @@ fn subagent_status_to_phase(status: SubagentStatus) -> ChatPhase {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
-    use nmt_protocol::id::{ExternalChatId, WorkspaceId};
-    use nmt_protocol::provider::ProviderKind;
-    use nmt_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
-    use nmt_storage::records::ChatRecord;
+    use nmd_protocol::chat::{ChatBackendMeta, SubagentStreamEvent};
+    use nmd_protocol::id::{ExternalChatId, WorkspaceId};
+    use nmd_protocol::provider::ProviderKind;
+    use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
+    use nmd_storage::records::ChatRecord;
     use tempfile::TempDir;
 
     use super::*;

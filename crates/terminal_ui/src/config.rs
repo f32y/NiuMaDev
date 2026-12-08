@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 
 use gpui::{FontFallbacks, Hsla, Rgba, SharedString, hsla, rgb};
-use nmt_protocol::terminal::{
+use nmd_protocol::terminal::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT, TerminalColorScheme,
     TerminalPromptPosition,
 };
-use nmt_protocol::terminal_theme::builtin_terminal_color_schemes;
-use nmt_protocol::theme::ThemeAppearance;
-use nmt_terminal::{CursorShape, Rgb, TerminalPalette};
-use nmt_ui::{Theme, default_font_fallbacks, default_mono_font_family};
+use nmd_protocol::terminal_theme::builtin_terminal_color_schemes;
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_terminal::{CursorShape, Rgb, TerminalPalette};
+use nmd_ui::{Theme, default_font_fallbacks, default_mono_font_family};
 
 /// Pure value-type display configuration for `TerminalPane`.
 #[derive(Clone, Debug, PartialEq)]
@@ -175,7 +175,7 @@ impl Default for TerminalTheme {
 }
 
 /// Host-provided labels for command block hover actions and find bar UI so
-/// `nmt_terminal_ui` stays decoupled from application i18n bundles.
+/// `nmd_terminal_ui` stays decoupled from application i18n bundles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalActionLabels {
     pub copy_command: SharedString,

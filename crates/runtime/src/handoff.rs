@@ -7,8 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nmt_protocol::chat::TranscriptItem;
-use nmt_protocol::workspace::ChatKind;
+use nmd_protocol::chat::TranscriptItem;
+use nmd_protocol::workspace::ChatKind;
 
 pub const FORK_HANDOFF_OPEN_TAG: &str = "<niuma_fork_context>";
 pub const FORK_HANDOFF_CLOSE_TAG: &str = "</niuma_fork_context>";
@@ -267,10 +267,10 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{
+    use nmd_protocol::chat::{
         AssistantMessageItem, FileReference, FileReferenceKind, UserMessageItem,
     };
-    use nmt_protocol::id::TranscriptItemId;
+    use nmd_protocol::id::TranscriptItemId;
 
     use super::*;
 

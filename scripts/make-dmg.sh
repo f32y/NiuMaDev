@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build NiumaTerm.dmg containing NiumaTerm.app, an /Applications link, and the
+# Build NiuMaDev.dmg containing NiuMaDev.app, an /Applications link, and the
 # recorded Finder window layout (assets/macos/dmg-DS_Store).
 #
 # Usage:
-#   scripts/make-dmg.sh <NiumaTerm.app> <out.dmg>   build from recorded layout
-#   scripts/make-dmg.sh --arrange <NiumaTerm.app>   re-record layout on macOS
+#   scripts/make-dmg.sh <NiuMaDev.app> <out.dmg>   build from recorded layout
+#   scripts/make-dmg.sh --arrange <NiuMaDev.app>   re-record layout on macOS
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-volume=NiumaTerm
+volume=NiuMaDev
 layout=$root/assets/macos/dmg-DS_Store
 
 arrange=no
@@ -17,10 +17,10 @@ if [ "${1:-}" = "--arrange" ]; then
   shift
 fi
 
-app=${1:?usage: make-dmg.sh [--arrange] <NiumaTerm.app> [out.dmg]}
+app=${1:?usage: make-dmg.sh [--arrange] <NiuMaDev.app> [out.dmg]}
 out=${2:-}
 if [ "$arrange" = no ] && [ -z "$out" ]; then
-  echo "usage: make-dmg.sh <NiumaTerm.app> <out.dmg>" >&2
+  echo "usage: make-dmg.sh <NiuMaDev.app> <out.dmg>" >&2
   exit 2
 fi
 
@@ -35,7 +35,7 @@ tiffutil -cathidpicheck \
   -out "$stage/.background/background.tiff" >/dev/null
 
 # Use ditto to preserve extended attributes and nested code signatures.
-ditto "$app" "$stage/NiumaTerm.app"
+ditto "$app" "$stage/NiuMaDev.app"
 ln -s /Applications "$stage/Applications"
 
 if [ "$arrange" = no ]; then
@@ -48,7 +48,7 @@ if [ "$arrange" = no ]; then
   exit 0
 fi
 
-work=/tmp/NiumaTerm-dmg
+work=/tmp/NiuMaDev-dmg
 rm -rf "$work"
 mkdir -p "$work"
 rw=$work/rw.dmg
@@ -71,7 +71,7 @@ tell application "Finder"
         set icon size of options to 128
         set text size of options to 13
         set background picture of options to POSIX file "$mount/.background/background.tiff"
-        set position of item "NiumaTerm.app" of container window to {165, 155}
+        set position of item "NiuMaDev.app" of container window to {165, 155}
         set position of item "Applications" of container window to {495, 155}
         close
         open

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use nmt_terminal::{
+use nmd_terminal::{
     BlockReader, BlockStore, MouseAction, MouseButton, MouseEventInput, PublishedFrame,
     SearchCache, SearchMatch, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
     SelectionSurface, TerminalKey, TerminalModes, TerminalModifiers, expand_logical_line,
@@ -500,7 +500,7 @@ impl PaneController {
 
 #[cfg(test)]
 mod tests {
-    use nmt_terminal::{
+    use nmd_terminal::{
         CellStyle, CellText, CellWide, RowMeta, SelectionLine, SnapshotRow, TerminalCell,
         TerminalPalette, extract_selected_text,
     };

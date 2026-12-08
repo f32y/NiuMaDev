@@ -4,7 +4,7 @@ use gpui::{
     App, Bounds, ContentMask, Corners, Edges, Font, Hsla, PaintQuad, PathBuilder, Pixels,
     SharedString, TextAlign, TextRun, Window, fill, point, px, quad, size, transparent_black,
 };
-use nmt_terminal::{
+use nmd_terminal::{
     BlockHandle, BlockPlacement, BlockReader, CursorShape, CursorSnapshot, IncompletePlacement,
     SelectionRange, SnapshotPlacement, SnapshotRow, UnderlineStyle, compute_run_geometry,
 };

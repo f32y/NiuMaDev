@@ -29,7 +29,7 @@ use merman::{
     MermaidConfig, OperationControl, RenderOutput, RenderRequest, Renderer, SemanticParser,
     SvgRequest,
 };
-use nmt_ui::Theme;
+use nmd_ui::Theme;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 

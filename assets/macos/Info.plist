@@ -11,7 +11,7 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleExecutable</key>
-  <string>NiumaTerm</string>
+  <string>NiuMaDev</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
@@ -19,9 +19,9 @@
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>NiumaTerm</string>
+  <string>NiuMaDev</string>
   <key>CFBundleDisplayName</key>
-  <string>NiumaTerm</string>
+  <string>NiuMaDev</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -39,16 +39,16 @@
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
   <key>NSDesktopFolderUsageDescription</key>
-  <string>NiumaTerm needs access so commands you run can read and write files on your Desktop.</string>
+  <string>NiuMaDev needs access so commands you run can read and write files on your Desktop.</string>
   <key>NSDocumentsFolderUsageDescription</key>
-  <string>NiumaTerm needs access so commands you run can read and write files in your Documents.</string>
+  <string>NiuMaDev needs access so commands you run can read and write files in your Documents.</string>
   <key>NSDownloadsFolderUsageDescription</key>
-  <string>NiumaTerm needs access so commands you run can read and write files in your Downloads.</string>
+  <string>NiuMaDev needs access so commands you run can read and write files in your Downloads.</string>
   <key>NSRemovableVolumesUsageDescription</key>
-  <string>NiumaTerm needs access so commands you run can read and write files on removable volumes.</string>
+  <string>NiuMaDev needs access so commands you run can read and write files on removable volumes.</string>
   <key>NSNetworkVolumesUsageDescription</key>
-  <string>NiumaTerm needs access so commands you run can read and write files on network volumes.</string>
+  <string>NiuMaDev needs access so commands you run can read and write files on network volumes.</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>NiumaTerm uses the local network to connect with local developer tools and services.</string>
+  <string>NiuMaDev uses the local network to connect with local developer tools and services.</string>
 </dict>
 </plist>

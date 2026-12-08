@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nmt_protocol::id::TerminalId;
-use nmt_terminal::{
+use nmd_protocol::id::TerminalId;
+use nmd_terminal::{
     ClipboardKind, GhosttyTerminal, KeyAction, KeyInput, MockPty, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, PasteOutcome, ProgressState, PtySize, SearchCache,
     SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
@@ -44,13 +44,13 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
     })
     .unwrap();
 
-    // XTVERSION query (CSI > q) replies with NiumaTerm 3.
+    // XTVERSION query (CSI > q) replies with NiuMaDev 3.
     term.write_vt(b"\x1b[>q");
 
     let reply = String::from_utf8_lossy(&term.take_pty_writes()).into_owned();
 
     assert!(
-        reply.contains("NiumaTerm 3"),
+        reply.contains("NiuMaDev 3"),
         "unexpected XTVERSION: {reply:?}"
     );
 

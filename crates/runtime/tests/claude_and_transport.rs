@@ -4,32 +4,32 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatPhase, FileReference, FileReferenceKind, PermissionOptionKind, QueuePauseReason,
     RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind, TranscriptItem, TurnOutcome,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ProviderId, WorkspaceId};
-use nmt_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::active_chat::ActiveChat;
-use nmt_runtime::agent_client::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{ProviderId, WorkspaceId};
+use nmd_protocol::provider::{ClaudeProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::active_chat::ActiveChat;
+use nmd_runtime::agent_client::{
     AgentClient, BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
     UrlDecision,
 };
-use nmt_runtime::app_runtime::{
+use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
     ForkChatRequest, ResumeChatRequest, RewindRuntimeRequest,
 };
-use nmt_runtime::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
-use nmt_runtime::error::RuntimeError;
-use nmt_runtime::stdio_transport::{
+use nmd_runtime::claude::{ClaudeClient, ClaudeStreamConnector, ConnectedClaudeStreams};
+use nmd_runtime::error::RuntimeError;
+use nmd_runtime::stdio_transport::{
     MAX_STDIO_FRAME_BYTES, StdioIncoming, StdioLineTransport, StdioTransportConfig,
     WriteCancelOutcome,
 };
-use nmt_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::blob_store::{BlobStore, MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -824,7 +824,7 @@ async fn setup_claude_harness() -> ClaudeHarness {
 
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
-    let db = SqliteDatabase::open(temp.path().join("niumaterm.db")).expect("open sqlite");
+    let db = SqliteDatabase::open(temp.path().join("niumadev.db")).expect("open sqlite");
     let workspace_id = WorkspaceId::from("ws-claude");
 
     db.upsert_workspace(

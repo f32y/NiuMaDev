@@ -11,7 +11,7 @@ use embed_resource::{NONE, compile};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=NIUMATERM_VERSION");
+    println!("cargo:rerun-if-env-changed=NIUMADEV_VERSION");
 
     let app_version = resolve_app_version();
 
@@ -32,7 +32,7 @@ fn main() {
 }
 
 fn resolve_app_version() -> String {
-    let from_env = env::var("NIUMATERM_VERSION")
+    let from_env = env::var("NIUMADEV_VERSION")
         .ok()
         .map(|raw| raw.trim().trim_start_matches('v').to_string())
         .filter(|raw| !raw.is_empty());
@@ -48,7 +48,7 @@ fn embed_windows_resources(app_version: &str) {
     println!("cargo:rerun-if-changed={}", icon_path.display());
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let rc_path = out_dir.join("niumaterm.rc");
+    let rc_path = out_dir.join("niumadev.rc");
     let escaped_icon = icon_path.to_string_lossy().replace('\\', "\\\\");
     let escaped_version = app_version.replace('"', "\"\"");
 
@@ -69,10 +69,10 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "NiumaTerm\0"
-            VALUE "ProductName", "NiumaTerm\0"
-            VALUE "InternalName", "NiumaTerm\0"
-            VALUE "OriginalFilename", "NiumaTerm.exe\0"
+            VALUE "FileDescription", "NiuMaDev\0"
+            VALUE "ProductName", "NiuMaDev\0"
+            VALUE "InternalName", "NiuMaDev\0"
+            VALUE "OriginalFilename", "NiuMaDev.exe\0"
             VALUE "FileVersion", "{escaped_version}\0"
             VALUE "ProductVersion", "{escaped_version}\0"
         END

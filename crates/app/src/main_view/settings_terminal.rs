@@ -9,14 +9,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use gpui_tokio::Tokio;
-use nmt_protocol::id::TerminalProfileId;
-use nmt_protocol::terminal::{
+use nmd_protocol::id::TerminalProfileId;
+use nmd_protocol::terminal::{
     TERMINAL_COLOR_SCHEME_FOLLOW_APP, TERMINAL_PROFILE_NAME_MAX_LEN, TerminalPreferencesPatch,
     TerminalProfile, TerminalProfileIcon, TerminalProfileSource, TerminalPromptPosition,
 };
-use nmt_protocol::terminal_theme::list_all_terminal_color_schemes;
-use nmt_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
-use nmt_ui::{
+use nmd_protocol::terminal_theme::list_all_terminal_color_schemes;
+use nmd_terminal::{detect_terminal_profiles, format_args, parse_args, resolve_default_shell};
+use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
     SettingRow, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,

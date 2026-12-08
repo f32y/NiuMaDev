@@ -25,9 +25,9 @@ use gpui::{
 };
 use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
-use nmt_protocol::chat::BlobRef;
-use nmt_protocol::id::BlobId;
-use nmt_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
+use nmd_protocol::chat::BlobRef;
+use nmd_protocol::id::BlobId;
+use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 
@@ -162,7 +162,7 @@ pub struct LoadedImageBytes {
     pub reveal_path: Option<PathBuf>,
 }
 
-/// Callback supplied by `nmt_app` to load blob or local image bytes off the UI thread.
+/// Callback supplied by `nmd_app` to load blob or local image bytes off the UI thread.
 pub type ImageByteLoader =
     Arc<dyn Fn(&ImageSourceRef) -> Result<LoadedImageBytes, String> + Send + Sync>;
 
@@ -740,7 +740,7 @@ fn join_local_path(root: &str, relative: &str) -> String {
     }
 }
 
-/// Default local-file reader used by `nmt_app` when constructing its `ImageByteLoader`.
+/// Default local-file reader used by `nmd_app` when constructing its `ImageByteLoader`.
 pub fn read_local_image_file(path: &Path) -> Result<LoadedImageBytes, String> {
     let meta = fs::metadata(path).map_err(|err| format!("Could not read file: {err}"))?;
 

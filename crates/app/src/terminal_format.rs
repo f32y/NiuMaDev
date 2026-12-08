@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use nmt_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
-use nmt_ui::IconName;
+use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
+use nmd_ui::IconName;
 
 const MAX_ASK_AGENT_CHARS: usize = 12_000;
 const ASK_AGENT_HEAD_CHARS: usize = 3_000;

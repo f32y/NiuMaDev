@@ -98,15 +98,15 @@ merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
     "svg",
 ] }
 mimalloc = "0.1.48"
-nmt_chat_ui = { path = "crates/chat_ui" }
-nmt_profiling = { path = "crates/profiling" }
-nmt_protocol = { path = "crates/protocol" }
-nmt_runtime = { path = "crates/runtime" }
-nmt_storage = { path = "crates/storage" }
-nmt_terminal = { path = "crates/terminal" }
-nmt_terminal_ui = { path = "crates/terminal_ui" }
-nmt_ui = { path = "crates/ui" }
-nmt_updater = { path = "crates/updater" }
+nmd_chat_ui = { path = "crates/chat_ui" }
+nmd_profiling = { path = "crates/profiling" }
+nmd_protocol = { path = "crates/protocol" }
+nmd_runtime = { path = "crates/runtime" }
+nmd_storage = { path = "crates/storage" }
+nmd_terminal = { path = "crates/terminal" }
+nmd_terminal_ui = { path = "crates/terminal_ui" }
+nmd_ui = { path = "crates/ui" }
+nmd_updater = { path = "crates/updater" }
 notify-rust = "4"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [

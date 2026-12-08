@@ -195,7 +195,7 @@ fn materialize_script(
 ) -> Option<PathBuf> {
     let base_dir = data_dir
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| env::temp_dir().join("niumaterm-shell-integration"));
+        .unwrap_or_else(|| env::temp_dir().join("niumadev-shell-integration"));
 
     let target_dir = base_dir.join("shell-integration").join(shell);
     let target_path = target_dir.join(file_name);

@@ -4,13 +4,13 @@ use gpui::{
     App, BoxShadow, Font, FontFallbacks, Global, Hsla, Rgba, SharedString, WindowAppearance, font,
     hsla, px,
 };
-use nmt_protocol::id::ThemeId;
-use nmt_protocol::state::{
+use nmd_protocol::id::ThemeId;
+use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
     TERMINAL_LINE_HEIGHT_MIN, clamp_chat_font_size,
 };
-use nmt_protocol::theme::{
+use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
     builtin_themes,
 };

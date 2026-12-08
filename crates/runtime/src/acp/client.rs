@@ -9,9 +9,9 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmt_protocol::chat::{ChatConfigOption, SteeringMode};
-use nmt_protocol::id::{ExternalChatId, SubagentId};
-use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
+use nmd_protocol::chat::{ChatConfigOption, SteeringMode};
+use nmd_protocol::id::{ExternalChatId, SubagentId};
+use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -45,7 +45,7 @@ use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
-const CLIENT_NAME: &str = "NiumaTerm";
+const CLIENT_NAME: &str = "NiuMaDev";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

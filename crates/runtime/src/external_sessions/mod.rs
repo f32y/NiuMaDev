@@ -32,18 +32,18 @@ mod tests {
 
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    use nmt_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
-    use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
-    use nmt_protocol::provider::{
+    use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, TranscriptItem};
+    use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
+    use nmd_protocol::provider::{
         AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions, ProviderConfig,
         ProviderOptions,
     };
-    use nmt_protocol::workspace::{
+    use nmd_protocol::workspace::{
         ChatLifecycle, ExternalChatSource, ExternalChatSyncState, WorkspaceConfig,
     };
-    use nmt_storage::blob_store::BlobStore;
-    use nmt_storage::database::SqliteDatabase;
-    use nmt_storage::records::{ChatDeleteOptions, ChatRecordPatch};
+    use nmd_storage::blob_store::BlobStore;
+    use nmd_storage::database::SqliteDatabase;
+    use nmd_storage::records::{ChatDeleteOptions, ChatRecordPatch};
     use rusqlite::{Connection, params};
     use serde_json::json;
     use tempfile::TempDir;

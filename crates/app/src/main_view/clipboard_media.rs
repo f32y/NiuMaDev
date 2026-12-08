@@ -9,8 +9,8 @@ use gpui::{ClipboardEntry, ClipboardItem, Image};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat as RasterImageFormat};
-use nmt_protocol::chat::{FileReference, FileReferenceKind};
-use nmt_storage::blob_store::{
+use nmd_protocol::chat::{FileReference, FileReferenceKind};
+use nmd_storage::blob_store::{
     MAX_IMAGE_BLOB_BYTES, normalize_image_media_type, sniff_image_media_type,
 };
 
@@ -342,7 +342,7 @@ mod tests {
 
     use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
     use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
-    use nmt_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
+    use nmd_storage::blob_store::{MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
     use tempfile::tempdir;
 
     use super::{

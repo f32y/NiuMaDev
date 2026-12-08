@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use nmt_protocol::id::ProviderId;
-use nmt_protocol::provider::{
+use nmd_protocol::id::ProviderId;
+use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DiscoveredProviderModel, DshProviderOptions, PromptCacheTtl, ProviderConfig, ProviderEnvVar,
     ProviderKind, ProviderModelSettings, ProviderOptions,

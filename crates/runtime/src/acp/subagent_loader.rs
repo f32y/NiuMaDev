@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use nmt_protocol::chat::{SubagentStatus, ToolCallStatus};
-use nmt_protocol::id::{SubagentId, ToolCallId};
+use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
+use nmd_protocol::id::{SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
 use crate::active_chat::now_ms;
@@ -1387,7 +1387,7 @@ mod tests {
                 },
                 "state": "SUBAGENT_STATE_ALIVE",
                 "spawnStepIndex": 20,
-                "workspaceUris": ["file:///C:/Workspace/NiumaTerm"]
+                "workspaceUris": ["file:///C:/Workspace/NiuMaDev"]
             }))
             .unwrap(),
         )

@@ -5,37 +5,37 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, PendingNativeFork, RewindScope, SubagentStopOutcome,
     SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{
     ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
-use nmt_protocol::mcp::McpServerConfig;
-use nmt_protocol::provider::{
+use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
     ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, DshProviderOptions,
     ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
     ProviderStatusSnapshot,
 };
-use nmt_protocol::state::{
+use nmd_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
 };
-use nmt_protocol::workspace::{
+use nmd_protocol::workspace::{
     ChatKind, ChatLifecycle, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
 };
-use nmt_storage::blob_store::BlobStore;
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
-use nmt_storage::records::{
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, TranscriptPage,
     TranscriptSliceFilter,
 };
-use nmt_storage::secret_cipher::{
+use nmd_storage::secret_cipher::{
     SecretCipher, SecretScope, prepare_env_vars_for_storage, redact_env_vars_for_client,
 };
 use parking_lot::Mutex;
@@ -2935,7 +2935,7 @@ fn resolve_provider_debug_log_path(
 
     let logs_dir = debug_log_dir
         .map(PathBuf::from)
-        .unwrap_or_else(|| env::temp_dir().join("niumaterm-logs"));
+        .unwrap_or_else(|| env::temp_dir().join("niumadev-logs"));
 
     let sanitized: String = provider
         .id
@@ -3299,7 +3299,7 @@ fn fork_local_chat_in_db_with_options(
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::provider::AcpProviderOptions;
+    use nmd_protocol::provider::AcpProviderOptions;
 
     use super::*;
 

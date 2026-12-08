@@ -1,24 +1,24 @@
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTaskKind, BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, NoticeLevel,
     QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentStatus, ToolCallKind, ToolCallStatus,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, build_conversation_outline_entries,
     derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
     format_assistant_reply_preview,
 };
-use nmt_protocol::id::{ChatId, McpServerId, ProviderId, WorkspaceId};
-use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::id::{ChatId, McpServerId, ProviderId, WorkspaceId};
+use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig};
+use nmd_protocol::provider::{
     ClaudeProviderOptions, PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
-use nmt_protocol::remote::{
+use nmd_protocol::remote::{
     REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteDevicePlatform, RemoteHostHello,
     RemotePushKind, RemotePushPayload,
 };
-use nmt_protocol::state::{
+use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, FontAntialiasing,
     ThemePreference, create_default_desktop_ui_state, create_default_preferences,
 };
-use nmt_protocol::theme::{
+use nmd_protocol::theme::{
     builtin_themes, css_color_to_hex, is_safe_css_color, parse_theme_import_json,
     pick_contrast_foreground,
 };

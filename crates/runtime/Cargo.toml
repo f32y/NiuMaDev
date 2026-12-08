@@ -1,17 +1,17 @@
 [package]
-name = "nmt_runtime"
+name = "nmd_runtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "nmt_runtime"
+name = "nmd_runtime"
 path = "src/lib.rs"
 
 [[bin]]
-name = "nmt-mcp-bridge"
-path = "src/bin/nmt-mcp-bridge.rs"
+name = "nmd-mcp-bridge"
+path = "src/bin/nmd-mcp-bridge.rs"
 
 [lints]
 workspace = true
@@ -21,8 +21,8 @@ agent-client-protocol.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-nmt_protocol.workspace = true
-nmt_storage.workspace = true
+nmd_protocol.workspace = true
+nmd_storage.workspace = true
 parking_lot.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create or update a v3 JSON update feed (/v3/stable.json or /v3/nightly.json).
 
-Produces the exact `UpdateManifest` schema read by `nmt_updater::manifest`.
+Produces the exact `UpdateManifest` schema read by `nmd_updater::manifest`.
 When an existing manifest has the same version and tag, new platform targets
 are merged into its `targets` map so parallel platform jobs preserve each
 other's assets.
@@ -71,7 +71,7 @@ def update_v3_feed(
     asset: str,
     sha256: str,
     size: int,
-    download_base: str = "https://niumaterm-downloads.f32.io",
+    download_base: str = "https://niumadev-downloads.f32.io",
     release_page_url: str = "",
     release_date: str = "",
     release_notes: str = "",
@@ -115,7 +115,7 @@ def update_v3_feed(
 
     resolved_page = release_page_url.strip()
     if not resolved_page:
-        resolved_page = f"https://github.com/f32y/NiumaTerm/releases/tag/{tag.strip()}"
+        resolved_page = f"https://github.com/f32y/NiuMaDev/releases/tag/{tag.strip()}"
 
     manifest = {
         "version": clean_version,
@@ -147,7 +147,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--size", required=True, type=int, help="archive byte size")
     parser.add_argument(
         "--download-base",
-        default="https://niumaterm-downloads.f32.io",
+        default="https://niumadev-downloads.f32.io",
         help="base origin for two-segment /<tag>/<asset> downloads",
     )
     parser.add_argument("--release-page-url", default="", help="GitHub release page URL")

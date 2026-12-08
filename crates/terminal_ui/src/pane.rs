@@ -13,15 +13,15 @@ use gpui::{
     Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Subscription, Task, UTF16Selection,
     Window, div, point, px,
 };
-use nmt_protocol::terminal::TerminalPromptPosition;
-use nmt_terminal::{
+use nmd_protocol::terminal::TerminalPromptPosition;
+use nmd_terminal::{
     BlockEntry, BlockStore, KeyAction, KeyInput, LinkTarget, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, ProgressReport, PublishedFrame, RowLinkInput, SearchMatch,
     SearchMatchLocation, SelectionRange, TerminalEvent, TerminalKey, TerminalModes,
     TerminalModifiers, TerminalSession, UnifiedSurface, WakeHook, escape_path_for_shell,
     extract_selected_text, format_shell_command_for_input, resolve_link,
 };
-use nmt_ui::{ActiveTheme, TextInputEvent, TextInputView};
+use nmd_ui::{ActiveTheme, TextInputEvent, TextInputView};
 use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc;
@@ -91,7 +91,7 @@ struct TerminalContextMenuState {
     transition_key: u64,
 }
 
-/// Reusable GPUI terminal view backed by `nmt_terminal::TerminalSession`.
+/// Reusable GPUI terminal view backed by `nmd_terminal::TerminalSession`.
 pub struct TerminalPane {
     session: TerminalSession,
     config: TerminalConfig,

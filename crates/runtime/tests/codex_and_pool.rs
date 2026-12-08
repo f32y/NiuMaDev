@@ -4,36 +4,36 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatPhase, QueuePauseReason, RewindScope, SlashCommandKind, ToolCallStatus, ToolDiffChangeKind,
     TranscriptItem, TurnOutcome,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
-use nmt_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
+use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::{
     CodexProviderOptions, ProviderConfig, ProviderEnvVar, ProviderModelSettings, ProviderOptions,
 };
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::active_chat::ActiveChat;
-use nmt_runtime::agent_client::{
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::active_chat::ActiveChat;
+use nmd_runtime::agent_client::{
     AgentClient, BoxFuture, PermissionDecision, PromptStopReason, PromptSubmission,
     QuestionDecision, UrlDecision,
 };
-use nmt_runtime::app_runtime::{
+use nmd_runtime::app_runtime::{
     AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
     ResumeChatRequest, RewindRuntimeRequest,
 };
-use nmt_runtime::codex::{
+use nmd_runtime::codex::{
     CodexClient, CodexPoolKey, CodexProcessPool, CodexServerConfig, CodexServerConnector,
     ConnectedCodexServer,
 };
-use nmt_runtime::error::RuntimeError;
-use nmt_runtime::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
-use nmt_runtime::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
-use nmt_storage::blob_store::BlobStore;
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
+use nmd_runtime::error::RuntimeError;
+use nmd_runtime::json_rpc::{DEFAULT_JSON_RPC_TIMEOUT, JsonRpcClient};
+use nmd_runtime::stdio_transport::{StdioLineTransport, StdioTransportConfig, WriteCancelOutcome};
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -738,7 +738,7 @@ async fn run_fake_turn(
                     "item": {
                         "id": "mcp-1",
                         "type": "mcpToolCall",
-                        "server": "niumaterm",
+                        "server": "niumadev",
                         "tool": "render_html",
                         "status": "inProgress"
                     }
@@ -753,7 +753,7 @@ async fn run_fake_turn(
                     "item": {
                         "id": "mcp-1",
                         "type": "mcpToolCall",
-                        "server": "niumaterm",
+                        "server": "niumadev",
                         "tool": "render_html",
                         "status": "completed",
                         "result": {
@@ -1141,7 +1141,7 @@ async fn setup_codex_runtime(
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
     let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("niumaterm.db")).expect("open db"),
+        SqliteDatabase::open(dir.path().join("niumadev.db")).expect("open db"),
     ));
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
@@ -1374,7 +1374,7 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
 
     assert!(final_a.items.iter().any(|item| match item {
         TranscriptItem::ToolCall(tc) => {
-            tc.name == "niumaterm__render_html"
+            tc.name == "niumadev__render_html"
                 && tc
                     .output_text
                     .as_deref()

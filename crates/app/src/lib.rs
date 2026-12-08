@@ -59,8 +59,8 @@ use gpui_platform::application;
 #[cfg(test)]
 use mimalloc::MiMalloc;
 #[cfg(test)]
-use nmt_profiling::allocation::ProfilingAllocator;
-use nmt_ui::UiAssets;
+use nmd_profiling::allocation::ProfilingAllocator;
+use nmd_ui::UiAssets;
 use tracing::error;
 
 #[cfg(test)]
@@ -71,7 +71,7 @@ static TEST_ALLOCATOR: ProfilingAllocator<MiMalloc> = ProfilingAllocator::new(Mi
 pub fn run_application(started_at: Instant) {
     if env::var_os("NMT_FRAME_STATS").is_some() {
         frame_stats::set_enabled(true);
-        nmt_profiling::set_enabled(true);
+        nmd_profiling::set_enabled(true);
     }
 
     let app = application().with_assets(UiAssets);
@@ -92,7 +92,7 @@ pub fn run_application(started_at: Instant) {
 
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
-        nmt_ui::init(cx, WindowAppearance::Light, detect_os_system_locale());
+        nmd_ui::init(cx, WindowAppearance::Light, detect_os_system_locale());
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
 

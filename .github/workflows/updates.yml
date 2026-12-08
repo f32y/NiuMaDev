@@ -74,8 +74,8 @@ jobs:
       cancel-in-progress: false
     env:
       ASSETS_DIR: infra/cloudflare/updates/public
-      UPDATES_BASE: https://niumaterm-updates.f32.io
-      DOWNLOAD_BASE: https://niumaterm-downloads.f32.io
+      UPDATES_BASE: https://niumadev-updates.f32.io
+      DOWNLOAD_BASE: https://niumadev-downloads.f32.io
     steps:
       - uses: actions/checkout@v5
 

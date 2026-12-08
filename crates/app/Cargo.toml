@@ -1,16 +1,16 @@
 [package]
-name = "nmt_app"
+name = "nmd_app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "nmt_app"
+name = "nmd_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "NiumaTerm"
+name = "NiuMaDev"
 path = "src/main.rs"
 
 [lints]
@@ -24,15 +24,15 @@ gpui_platform.workspace = true
 gpui_tokio.workspace = true
 image.workspace = true
 mimalloc.workspace = true
-nmt_chat_ui.workspace = true
-nmt_profiling.workspace = true
-nmt_protocol.workspace = true
-nmt_runtime.workspace = true
-nmt_storage.workspace = true
-nmt_terminal.workspace = true
-nmt_terminal_ui.workspace = true
-nmt_ui.workspace = true
-nmt_updater.workspace = true
+nmd_chat_ui.workspace = true
+nmd_profiling.workspace = true
+nmd_protocol.workspace = true
+nmd_runtime.workspace = true
+nmd_storage.workspace = true
+nmd_terminal.workspace = true
+nmd_terminal_ui.workspace = true
+nmd_ui.workspace = true
+nmd_updater.workspace = true
 notify-rust.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true

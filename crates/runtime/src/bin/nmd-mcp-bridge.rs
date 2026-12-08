@@ -1,7 +1,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use nmt_runtime::builtin_mcp::{
+use nmd_runtime::builtin_mcp::{
     MCP_BRIDGE_TOKEN_ENV, MCP_BRIDGE_URL_ENV, parse_mcp_bridge_url_arg, run_mcp_stdio_bridge,
 };
 
@@ -12,19 +12,19 @@ async fn main() -> ExitCode {
         .filter(|url| !url.trim().is_empty());
 
     let Some(endpoint_url) = endpoint_url else {
-        eprintln!("nmt-mcp-bridge: missing --url <http://127.0.0.1:PORT/mcp>");
+        eprintln!("nmd-mcp-bridge: missing --url <http://127.0.0.1:PORT/mcp>");
 
         return ExitCode::FAILURE;
     };
 
     let Ok(bearer_token) = env::var(MCP_BRIDGE_TOKEN_ENV) else {
-        eprintln!("nmt-mcp-bridge: missing {MCP_BRIDGE_TOKEN_ENV} environment variable");
+        eprintln!("nmd-mcp-bridge: missing {MCP_BRIDGE_TOKEN_ENV} environment variable");
 
         return ExitCode::FAILURE;
     };
 
     if let Err(error) = run_mcp_stdio_bridge(endpoint_url, bearer_token).await {
-        eprintln!("nmt-mcp-bridge: {error}");
+        eprintln!("nmd-mcp-bridge: {error}");
 
         return ExitCode::FAILURE;
     }

@@ -7,7 +7,7 @@ use gpui::{
     FontStyle, FontWeight, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun,
     UnderlineStyle as GpuiUnderlineStyle, Window, px, rgb,
 };
-use nmt_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
+use nmd_terminal::{CellFlags, CellWide, PLACEHOLDER, Rgb, SnapshotRow, UnderlineStyle};
 use rustc_hash::FxHashMap;
 
 use crate::config::rgb_to_u32;
@@ -426,7 +426,7 @@ fn build_gpui_runs(line: &DisplayLine, base: &TextRun) -> Vec<TextRun> {
 
 #[cfg(test)]
 mod tests {
-    use nmt_terminal::{CellStyle, CellText, RowMeta, TerminalCell};
+    use nmd_terminal::{CellStyle, CellText, RowMeta, TerminalCell};
 
     use super::*;
 

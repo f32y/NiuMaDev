@@ -1,5 +1,5 @@
-use nmt_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmt_protocol::terminal::{TerminalPlacement, TerminalRecord, normalize_terminal_custom_title};
+use nmd_protocol::id::{ChatId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_protocol::terminal::{TerminalPlacement, TerminalRecord, normalize_terminal_custom_title};
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
 
 use super::{SqliteDatabase, i64_to_u64, u64_to_i64};

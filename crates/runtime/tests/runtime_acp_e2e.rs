@@ -9,37 +9,37 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, ChatPhase, ContextUsage, PermissionOptionKind, QueuePauseReason,
     TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, ViewSlots,
 };
-use nmt_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
-use nmt_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::acp::{AcpClient, AcpDialect};
-use nmt_runtime::active_chat::ActiveChat;
-use nmt_runtime::agent_client::{
+use nmd_protocol::id::{ChatId, HtmlRenderId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::provider::{AntigravityProviderOptions, ProviderConfig, ProviderOptions};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::acp::{AcpClient, AcpDialect};
+use nmd_runtime::active_chat::ActiveChat;
+use nmd_runtime::agent_client::{
     BoxFuture, ClientEvent, PermissionDecision, QuestionDecision, SharedAgentClient,
 };
-use nmt_runtime::app_runtime::{
+use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ClientSpawnRequest, CreateChatRequest,
     ForkChatRequest, ResumeChatRequest,
 };
-use nmt_runtime::builtin_mcp::{
+use nmd_runtime::builtin_mcp::{
     BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME, HTML_RENDER_TOOL_NAME,
     MCP_BRIDGE_TOKEN_ENV, post_mcp_loopback_request,
 };
-use nmt_runtime::error::RuntimeError;
-use nmt_runtime::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
-use nmt_runtime::login_env::LoginShellEnv;
-use nmt_runtime::managed_process::{
+use nmd_runtime::error::RuntimeError;
+use nmd_runtime::handoff::{FORK_HANDOFF_CLOSE_TAG, FORK_HANDOFF_OPEN_TAG};
+use nmd_runtime::login_env::LoginShellEnv;
+use nmd_runtime::managed_process::{
     DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec, StderrRingBuffer,
 };
-use nmt_runtime::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
-use nmt_runtime::view_publisher::{ViewPublisher, ViewPublisherConfig};
-use nmt_storage::blob_store::BlobStore;
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
+use nmd_runtime::prompt_queue::{MAX_QUEUED_PROMPTS, PromptQueue};
+use nmd_runtime::view_publisher::{ViewPublisher, ViewPublisherConfig};
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -488,7 +488,7 @@ async fn handle_fake_prompt(
             json!({
                 "sessionUpdate": "tool_call",
                 "toolCallId": "tc-html-1",
-                "name": "niumaterm_ui__html_render",
+                "name": "niumadev_ui__html_render",
                 "title": "Render HTML",
                 "kind": "other",
                 "status": "in_progress"
@@ -721,7 +721,7 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
 
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
-    let db = SqliteDatabase::open(temp.path().join("niumaterm.db")).expect("open sqlite");
+    let db = SqliteDatabase::open(temp.path().join("niumadev.db")).expect("open sqlite");
     let workspace_id = WorkspaceId::from("ws-1");
 
     db.upsert_workspace(
@@ -1539,8 +1539,8 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
 
     assert_eq!(inside_reply["result"]["isError"], Value::Bool(false));
 
-    // 6. Real `nmt-mcp-bridge` binary test over stdio powered by `rmcp` ServerHandler.
-    let bridge_bin = PathBuf::from(env!("CARGO_BIN_EXE_nmt-mcp-bridge"));
+    // 6. Real `nmd-mcp-bridge` binary test over stdio powered by `rmcp` ServerHandler.
+    let bridge_bin = PathBuf::from(env!("CARGO_BIN_EXE_nmd-mcp-bridge"));
 
     let mut env = BTreeMap::new();
 
@@ -1554,7 +1554,7 @@ async fn builtin_mcp_security_checks_and_stdio_bridge_binary() {
         unset_env: Vec::new(),
         debug_log_path: None,
     })
-    .expect("spawn nmt-mcp-bridge");
+    .expect("spawn nmd-mcp-bridge");
 
     let mut lines = BufReader::new(stdout).lines();
 

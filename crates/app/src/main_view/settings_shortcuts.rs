@@ -6,9 +6,9 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmt_protocol::state::SendShortcut;
-use nmt_ui::i18n::translate_in_app;
-use nmt_ui::{
+use nmd_protocol::state::SendShortcut;
+use nmd_ui::i18n::translate_in_app;
+use nmd_ui::{
     ActiveTheme, Badge, Button, Disableable, Icon, IconButton, IconName, Kbd, SegmentOption,
     SegmentedControl, SettingGroup, SettingRow, TextInputEvent, TextInputView, Theme, UiLocale,
     UiSize, UiTone, tr,

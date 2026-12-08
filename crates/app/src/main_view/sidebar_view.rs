@@ -11,10 +11,10 @@ use gpui::{
     ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window, div, hsla, linear_color_stop, linear_gradient, point, px, svg,
 };
-use nmt_protocol::chat::ChatPhase;
-use nmt_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_ui::{
+use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_ui::{
     ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
     MenuTrigger, OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, Spinner, TextInputEvent,
     TextInputView, Theme, ToastTone, UiLocale, UiSize, blend_hsla, hex_hsla, tooltip_text, tr,

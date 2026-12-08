@@ -18,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::pty::{AsyncPty, PtySize, PtySpawnOptions, home_directory};
 
-const TERM_PROGRAM_NAME: &str = "NiumaTerm";
+const TERM_PROGRAM_NAME: &str = "NiuMaDev";
 
 #[link(name = "util")]
 unsafe extern "C" {

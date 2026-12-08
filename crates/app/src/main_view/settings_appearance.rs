@@ -9,18 +9,18 @@ use gpui::{
     ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmt_chat_ui::CURATED_CODE_THEMES;
-use nmt_protocol::id::ThemeId;
-use nmt_protocol::state::{
+use nmd_chat_ui::CURATED_CODE_THEMES;
+use nmd_protocol::id::ThemeId;
+use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
     ChatWidthPreference, FontAntialiasing, LocalePreference, StatusBarItemConfig, StatusBarItemId,
     ThemePreference, clamp_chat_font_size, normalize_status_bar_items,
 };
-use nmt_protocol::theme::{
+use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,
 };
-use nmt_ui::i18n::translate_in_app;
-use nmt_ui::{
+use nmd_ui::i18n::translate_in_app;
+use nmd_ui::{
     ActiveLocale, ActiveTheme, Button, Disableable, FontSelect, FontSelectEvent, FontSelectPreset,
     Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
     SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputEvent,
@@ -2647,7 +2647,7 @@ fn apply_status_bar_drop(
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::state::create_default_status_bar_items;
+    use nmd_protocol::state::create_default_status_bar_items;
 
     use super::*;
 

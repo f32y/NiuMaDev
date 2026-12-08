@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use gpui::Hsla;
-use nmt_terminal::{BlockEntry, BlockMeta, BlockStore};
+use nmd_terminal::{BlockEntry, BlockMeta, BlockStore};
 
 use crate::config::TerminalTheme;
 

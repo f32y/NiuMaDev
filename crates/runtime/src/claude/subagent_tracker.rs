@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use nmt_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
-use nmt_protocol::id::{SubagentId, ToolCallId};
+use nmd_protocol::chat::{SubagentOperation, SubagentStatus, ToolCallStatus};
+use nmd_protocol::id::{SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
 use crate::agent_client::{

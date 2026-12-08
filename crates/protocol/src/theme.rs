@@ -670,7 +670,7 @@ fn default_theme_file() -> CustomThemeFile {
         version: 1,
         id: ThemeId::from("default"),
         name: "Default".to_string(),
-        author: Some("NiumaTerm".to_string()),
+        author: Some("NiuMaDev".to_string()),
         variants: ThemeVariants {
             light: Some(ThemeVariantConfig {
                 colors: ThemeColorPalette {
@@ -749,7 +749,7 @@ fn ocean_theme_file() -> CustomThemeFile {
         version: 1,
         id: ThemeId::from("ocean"),
         name: "Ocean".to_string(),
-        author: Some("NiumaTerm".to_string()),
+        author: Some("NiuMaDev".to_string()),
         variants: ThemeVariants {
             light: Some(ThemeVariantConfig {
                 colors: ThemeColorPalette {
@@ -828,7 +828,7 @@ fn grove_theme_file() -> CustomThemeFile {
         version: 1,
         id: ThemeId::from("grove"),
         name: "Grove".to_string(),
-        author: Some("NiumaTerm".to_string()),
+        author: Some("NiuMaDev".to_string()),
         variants: ThemeVariants {
             light: Some(ThemeVariantConfig {
                 colors: ThemeColorPalette {

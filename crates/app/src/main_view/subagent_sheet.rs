@@ -11,20 +11,20 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
     relative,
 };
-use nmt_chat_ui::{
+use nmd_chat_ui::{
     ChatView, ChatViewEvent, ImageByteLoader, ImageLightboxRequest, MermaidLightboxRequest,
     format_compact_tokens, format_subagent_elapsed, subagent_status_colors, subagent_status_icon,
     subagent_status_label,
 };
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentStreamEvent, SubagentSummary,
     UrlPrompt,
 };
-use nmt_protocol::id::{ChatId, SubagentId};
-use nmt_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmt_runtime::subagent_coordinator::SubagentStreamHandle;
-use nmt_ui::{
+use nmd_protocol::id::{ChatId, SubagentId};
+use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
+use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_runtime::subagent_coordinator::SubagentStreamHandle;
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, Button, Disableable, Icon, IconName, Spinner, Theme,
     UiLocale, UiSize, blend_hsla, tooltip_text, tr,
 };

@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use nmt_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
-use nmt_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle};
+use nmd_protocol::chat::{ChatBackendMeta, ContextUsage, PlanStep};
+use nmd_protocol::id::{ChatId, ExternalChatId, ProviderId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params, params_from_iter};
 use tracing::warn;

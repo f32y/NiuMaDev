@@ -3,14 +3,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, ChatConfigOption, ContextUsage, FileReference, NoticeLevel, PermissionPrompt,
     PlanStep, QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode,
     SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff,
     ToolLocation, UrlPrompt,
 };
-use nmt_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
-use nmt_protocol::mcp::McpServerConfig;
+use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::mcp::McpServerConfig;
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 

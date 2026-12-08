@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use nmt_protocol::chat::{BlobRef, FileReference, QueuePauseReason, QueuedPromptItem};
+use nmd_protocol::chat::{BlobRef, FileReference, QueuePauseReason, QueuedPromptItem};
 
 use crate::error::RuntimeError;
 
@@ -210,8 +210,8 @@ impl PromptQueue {
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{BlobRef, FileReference, FileReferenceKind, QueuePauseReason};
-    use nmt_protocol::id::BlobId;
+    use nmd_protocol::chat::{BlobRef, FileReference, FileReferenceKind, QueuePauseReason};
+    use nmd_protocol::id::BlobId;
 
     use super::PromptQueue;
 

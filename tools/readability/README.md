@@ -381,7 +381,7 @@ from being written. Replacement uses a temporary file in the same directory.
 
 Exit status is `0` when clean or successfully fixed, `1` for remaining readability
 issues, and `2` for invalid arguments, syntax errors, or tool failures. The first invocation
-builds the `nmt-readability` workspace member; subsequent runs reuse it.
+builds the `nmd-readability` workspace member; subsequent runs reuse it.
 
 ## Swift
 
@@ -447,7 +447,7 @@ Imports must come before other file-level declarations (`declarations/header`)
 in two groups, separated by a blank line:
 
 1. Frameworks and packages, such as `Foundation`, `SwiftUI`, and `os`.
-2. Project modules, whose names start with `NiumaTerm`.
+2. Project modules, whose names start with `NiuMaDev`.
 
 An import names only a module, so Apple frameworks and third-party packages
 cannot be told apart and share the first group. Within a group, imports are
@@ -498,9 +498,9 @@ There is no Swift rule for immediately called closures, because
 ## Validation
 
 ```sh
-cargo test --locked -p nmt-readability
-cargo fmt -p nmt-readability -- --check
-cargo clippy --locked -p nmt-readability --all-targets -- -D warnings
+cargo test --locked -p nmd-readability
+cargo fmt -p nmd-readability -- --check
+cargo clippy --locked -p nmd-readability --all-targets -- -D warnings
 sh .githooks/pre-commit-tests.sh
 ```
 

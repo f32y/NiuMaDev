@@ -1,5 +1,5 @@
 [package]
-name = "nmt_updater"
+name = "nmd_updater"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 hex.workspace = true
-nmt_protocol.workspace = true
+nmd_protocol.workspace = true
 reqwest = { workspace = true, features = [
     "rustls-tls-native-roots",
     "system-proxy",

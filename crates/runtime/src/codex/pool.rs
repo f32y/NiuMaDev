@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use nmt_protocol::id::ProviderId;
+use nmd_protocol::id::ProviderId;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
@@ -30,7 +30,7 @@ pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 
 const CODEX_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
 
-const CLIENT_NAME: &str = "NiumaTerm";
+const CLIENT_NAME: &str = "NiuMaDev";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

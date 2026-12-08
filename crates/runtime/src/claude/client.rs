@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ChatConfigOption, SlashCommand,
     SlashCommandKind, SteeringMode, SubagentStopOutcome, ToolCallStatus,
 };
-use nmt_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
-use nmt_protocol::mcp::McpServerConfig;
+use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -3092,8 +3092,8 @@ fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
 
 #[cfg(test)]
 mod error_dedup_tests {
-    use nmt_protocol::chat::SubagentStatus;
-    use nmt_protocol::error::DomainErrorCode;
+    use nmd_protocol::chat::SubagentStatus;
+    use nmd_protocol::error::DomainErrorCode;
     use serde_json::json;
 
     use super::*;

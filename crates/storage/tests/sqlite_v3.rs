@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::slice;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, BackgroundTask, BackgroundTaskItem, BackgroundTaskKind,
     BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatTurnMetrics, ContextUsage, FileReference,
     FileReferenceKind, HtmlRenderRef, PendingNativeFork, PlanStep, PlanStepPriority,
@@ -9,31 +9,31 @@ use nmt_protocol::chat::{
     ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem, TurnCheckpointRecord,
     UserMessageItem,
 };
-use nmt_protocol::id::{
+use nmd_protocol::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId,
     ProviderId, SubagentId, TerminalId, TerminalProfileId, ToolCallId, TranscriptItemId,
     WorkspaceId,
 };
-use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::{
     ClaudeProviderOptions, CodexProviderOptions, DiscoveredProviderModel, ModelThoughtLevelSpec,
     ModelThoughtLevelsPolicy, PromptCacheTtl, ProviderConfig, ProviderEnvVar, ProviderKind,
     ProviderModelSettings, ProviderOptions, ThoughtLevelOption,
 };
-use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
-use nmt_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
-use nmt_protocol::terminal::{TerminalPlacement, TerminalRecord};
-use nmt_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
-use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource, WorkspaceConfig};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::error::StorageError;
-use nmt_storage::migrations::CURRENT_SCHEMA_VERSION;
-use nmt_storage::records::{
+use nmd_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
+use nmd_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
+use nmd_protocol::terminal::{TerminalPlacement, TerminalRecord};
+use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
+use nmd_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource, WorkspaceConfig};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::error::StorageError;
+use nmd_storage::migrations::CURRENT_SCHEMA_VERSION;
+use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
     StoredRemoteHostConfig, StoredRemotePairedDevice,
 };
-use nmt_storage::secret_cipher::{
+use nmd_storage::secret_cipher::{
     SecretCipher, SecretScope, prepare_env_vars_for_storage, resolve_stored_env_vars,
 };
 use rusqlite::Connection;

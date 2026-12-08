@@ -1,7 +1,7 @@
 //! Native application menu bar construction and app-level window/lifecycle action handlers.
 
 use gpui::{App, Menu, MenuItem, OperatingSystem, OsAction, SystemMenuType};
-use nmt_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr};
+use nmd_ui::{EditCopy, EditCut, EditPaste, EditRedo, EditSelectAll, EditUndo, tr};
 
 use crate::main_view::MainView;
 use crate::shortcuts::{
@@ -94,7 +94,7 @@ pub fn register_app_actions(cx: &mut App) {
 /// Builds the localized native menu bar tree backed by GPUI's keymap and action validation.
 pub fn build_app_menus(cx: &App) -> Vec<Menu> {
     vec![
-        Menu::new("NiumaTerm").items([
+        Menu::new("NiuMaDev").items([
             MenuItem::action(tr!(cx, "menu.settings_ellipsis"), OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu(tr!(cx, "menu.services"), SystemMenuType::Services),

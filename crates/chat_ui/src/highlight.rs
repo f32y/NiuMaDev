@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, WeakEntity};
-use nmt_protocol::theme::ThemeAppearance;
-use nmt_ui::Theme;
+use nmd_protocol::theme::ThemeAppearance;
+use nmd_ui::Theme;
 use parking_lot::Mutex;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{FontStyle as SyntectFontStyle, Style as SyntectStyle};
@@ -450,7 +450,7 @@ fn parse_syntax_theme_override(raw: &str) -> Option<EmbeddedThemeName> {
     }
 }
 
-/// Maps the active NiumaTerm theme and appearance to an embedded `two-face` TextMate theme.
+/// Maps the active NiuMaDev theme and appearance to an embedded `two-face` TextMate theme.
 pub fn resolve_syntax_theme(theme: &Theme) -> EmbeddedThemeName {
     if let Some(override_name) = theme
         .code_theme
@@ -822,7 +822,7 @@ fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
 
 #[cfg(test)]
 mod tests {
-    use nmt_ui::Theme;
+    use nmd_ui::Theme;
     use two_face::theme::EmbeddedThemeName;
 
     use super::resolve_syntax_theme;

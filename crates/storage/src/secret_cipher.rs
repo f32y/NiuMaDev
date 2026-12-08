@@ -7,7 +7,7 @@ use std::{fs, process};
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
-use nmt_protocol::provider::ProviderEnvVar;
+use nmd_protocol::provider::ProviderEnvVar;
 
 use crate::error::StorageError;
 
@@ -18,7 +18,7 @@ const IV_BYTES: usize = 12;
 const TAG_BYTES: usize = 16;
 const KEY_BYTES: usize = 32;
 
-const KEY_FILE_MAGIC: &[u8; 4] = b"NMTK";
+const KEY_FILE_MAGIC: &[u8; 4] = b"NMDK";
 const KEY_TAG_WINDOWS_DPAPI: u8 = 1;
 const KEY_TAG_MACOS_KEYCHAIN: u8 = 2;
 const KEY_TAG_LINUX_SECRET_SERVICE: u8 = 3;
@@ -280,7 +280,7 @@ mod windows_dpapi {
     use super::{KEY_BYTES, StorageError};
 
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x01;
-    const DPAPI_ENTROPY: &[u8] = b"NiumaTerm.SecretKey.v3";
+    const DPAPI_ENTROPY: &[u8] = b"NiuMaDev.SecretKey.v3";
 
     #[repr(C)]
     struct DataBlob {
@@ -460,7 +460,7 @@ mod macos_keychain {
 
     use super::{KEY_BYTES, StorageError, decode_hex_secret_key};
 
-    const KEYCHAIN_SERVICE: &str = "com.niumaterm.secret-key";
+    const KEYCHAIN_SERVICE: &str = "io.f32.NiuMaDev.secret-key";
 
     pub(super) fn store_key(account: &str, key: &[u8; KEY_BYTES]) -> Result<(), StorageError> {
         let mut child = Command::new("/usr/bin/security")
@@ -533,9 +533,9 @@ mod linux_secret_service {
         let mut child = Command::new("secret-tool")
             .args([
                 "store",
-                "--label=NiumaTerm Secret Key",
+                "--label=NiuMaDev Secret Key",
                 "service",
-                "niumaterm",
+                "niumadev",
                 "account",
                 account,
             ])
@@ -568,7 +568,7 @@ mod linux_secret_service {
 
     pub(super) fn load_key(account: &str) -> Result<[u8; KEY_BYTES], StorageError> {
         let output = Command::new("secret-tool")
-            .args(["lookup", "service", "niumaterm", "account", account])
+            .args(["lookup", "service", "niumadev", "account", account])
             .output()
             .map_err(|err| StorageError::Crypto(format!("failed to run secret-tool: {err}")))?;
 

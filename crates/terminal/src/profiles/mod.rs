@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{env, fs, mem};
 
-use nmt_protocol::id::TerminalProfileId;
-use nmt_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
+use nmd_protocol::id::TerminalProfileId;
+use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use parking_lot::Mutex;
 use tokio::process::Command as AsyncCommand;
 use tokio::runtime::Handle as TokioHandle;

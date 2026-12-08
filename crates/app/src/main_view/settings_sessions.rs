@@ -8,14 +8,14 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
-use nmt_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
-use nmt_protocol::provider::{ProviderConfig, ProviderKind};
-use nmt_protocol::workspace::{
+use nmd_protocol::id::{ExternalChatId, ProviderId, WorkspaceId};
+use nmd_protocol::provider::{ProviderConfig, ProviderKind};
+use nmd_protocol::workspace::{
     ChatLifecycle, ExternalChatCandidate, ExternalChatPreview, ExternalChatPreviewRole,
     ExternalChatSource, WorkspaceConfig, does_backend_require_cwd_match,
 };
-use nmt_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
-use nmt_ui::{
+use nmd_runtime::external_sessions::DEFAULT_PREVIEW_MAX_MESSAGES;
+use nmd_ui::{
     ActiveTheme, Badge, Button, Checkbox, Disableable, Divider, Icon, IconName,
     OVERLAY_PRIORITY_DIALOG, ProviderIcon, ProviderLogo, Scrollbar, Select, SelectAlign,
     SelectOption, Spinner, TextInputEvent, TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale,

@@ -1,8 +1,8 @@
-// Caching front for NiumaTerm GitHub Release artifacts (/<tag>/<asset>).
+// Caching front for NiuMaDev GitHub Release artifacts (/<tag>/<asset>).
 // Limits requests to two strict path segments so the worker cannot act as an
 // open proxy, and forwards Range headers for resumable downloads.
 
-const RELEASE_PREFIX = 'https://github.com/f32y/NiumaTerm/releases/download/'
+const RELEASE_PREFIX = 'https://github.com/f32y/NiuMaDev/releases/download/'
 const SEGMENT = /^[A-Za-z0-9._-]+$/
 const CACHE_TTL_SECONDS = 86400
 

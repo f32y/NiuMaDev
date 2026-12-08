@@ -1366,7 +1366,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui::{TestAppContext, WindowAppearance};
-    use nmt_protocol::state::ResolvedLocale;
+    use nmd_protocol::state::ResolvedLocale;
 
     use super::*;
 

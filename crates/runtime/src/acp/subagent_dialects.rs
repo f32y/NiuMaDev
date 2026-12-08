@@ -1,5 +1,5 @@
-use nmt_protocol::chat::{SubagentOperation, SubagentStatus};
-use nmt_protocol::id::SubagentId;
+use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
+use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
 
 use crate::active_chat::now_ms;

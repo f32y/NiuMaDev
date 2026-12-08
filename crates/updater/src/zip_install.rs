@@ -13,7 +13,7 @@ use crate::self_update::{
 };
 
 /// Main desktop executable required inside every Windows zip update archive.
-pub const WINDOWS_EXECUTABLE_NAME: &str = "NiumaTerm.exe";
+pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
 
 /// Upper bound on total unpacked bytes to block zip bombs.
 pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
@@ -44,9 +44,9 @@ impl InstallError {
 
 /// Safely unpacks a Windows release zip into `staging_dir` and returns the extracted file names.
 ///
-/// Supports either flat archive files (`NiumaTerm.exe`) or files nested under a single top-level
-/// directory (`NiumaTerm-3.0.1-windows-x86_64/NiumaTerm.exe`). Rejects path traversal, symlinks,
-/// nested subdirectories, duplicate names, archives missing `NiumaTerm.exe`, and oversized output.
+/// Supports either flat archive files (`NiuMaDev.exe`) or files nested under a single top-level
+/// directory (`NiuMaDev-3.0.1-windows-x86_64/NiuMaDev.exe`). Rejects path traversal, symlinks,
+/// nested subdirectories, duplicate names, archives missing `NiuMaDev.exe`, and oversized output.
 pub fn unpack_zip_safely(zip_path: &Path, staging_dir: &Path) -> Result<Vec<String>, InstallError> {
     let file = File::open(zip_path).map_err(|err| InstallError::Unpack(err.to_string()))?;
 
@@ -354,14 +354,14 @@ mod tests {
         write_test_zip(
             &zip_path,
             &[
-                ("NiumaTerm-3.0.1/NiumaTerm.exe", b"v2-binary"),
-                ("NiumaTerm-3.0.1/LICENSE.txt", b"MIT"),
+                ("NiuMaDev-3.0.1/NiuMaDev.exe", b"v2-binary"),
+                ("NiuMaDev-3.0.1/LICENSE.txt", b"MIT"),
             ],
         );
 
         let installed = install_zip_package(&zip_path, &staging, &install).unwrap();
 
-        assert_eq!(installed, vec!["NiumaTerm.exe", "LICENSE.txt"]);
+        assert_eq!(installed, vec!["NiuMaDev.exe", "LICENSE.txt"]);
         assert_eq!(
             fs::read(install.join(WINDOWS_EXECUTABLE_NAME)).unwrap(),
             b"v2-binary"
@@ -376,7 +376,7 @@ mod tests {
         let missing_exe_zip = dir.path().join("missing.zip");
         let staging = dir.path().join("staging");
 
-        write_test_zip(&traversal_zip, &[("../NiumaTerm.exe", b"evil")]);
+        write_test_zip(&traversal_zip, &[("../NiuMaDev.exe", b"evil")]);
 
         let err = unpack_zip_safely(&traversal_zip, &staging).unwrap_err();
 

@@ -3,7 +3,7 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
     div, px,
 };
-use nmt_ui::{ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView};
+use nmd_ui::{ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, TextInputView};
 
 use crate::block_list::BlockChrome;
 use crate::config::{TerminalActionLabels, TerminalTheme};
@@ -338,7 +338,7 @@ pub fn render_overlay_scrollbar(
         .into_any_element()
 }
 
-/// Renders the terminal right-click context menu via `nmt_ui::ContextMenu`.
+/// Renders the terminal right-click context menu via `nmd_ui::ContextMenu`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_terminal_context_menu(
     position: Point<Pixels>,

@@ -4,16 +4,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
     UserMessageItem,
 };
-use nmt_protocol::id::{ExternalChatId, ToolCallId, TranscriptItemId};
-use nmt_protocol::provider::ProviderKind;
-use nmt_protocol::workspace::{
+use nmd_protocol::id::{ExternalChatId, ToolCallId, TranscriptItemId};
+use nmd_protocol::provider::ProviderKind;
+use nmd_protocol::workspace::{
     ExternalChatPreview, ExternalChatPreviewMessage, ExternalChatPreviewRole, ExternalChatSource,
 };
-use nmt_storage::blob_store::BlobStore;
+use nmd_storage::blob_store::BlobStore;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use gpui::{App, Global, SharedString};
-use nmt_protocol::state::ResolvedLocale;
+use nmd_protocol::state::ResolvedLocale;
 use rust_i18n::{set_locale, t};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

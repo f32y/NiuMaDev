@@ -4,34 +4,34 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{fs, io};
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     BackgroundTaskStatus, ChatPhase, QueuePauseReason, SlashCommandKind, ToolCallStatus,
     TranscriptItem, TurnOutcome,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
-use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
-use nmt_protocol::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
-use nmt_protocol::workspace::WorkspaceConfig;
-use nmt_runtime::active_chat::ActiveChat;
-use nmt_runtime::agent_client::{AgentClient, BoxFuture, PermissionDecision, QuestionDecision};
-use nmt_runtime::app_runtime::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
+use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
+use nmd_protocol::provider::{DshProviderOptions, ProviderConfig, ProviderEnvVar, ProviderOptions};
+use nmd_protocol::workspace::WorkspaceConfig;
+use nmd_runtime::active_chat::ActiveChat;
+use nmd_runtime::agent_client::{AgentClient, BoxFuture, PermissionDecision, QuestionDecision};
+use nmd_runtime::app_runtime::{
     AppRuntime, AppRuntimeConfig, CreateChatRequest, DefaultAgentClientFactory, ForkChatRequest,
     ResumeChatRequest,
 };
-use nmt_runtime::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
-use nmt_runtime::dsh::normalize::{
+use nmd_runtime::builtin_mcp::{HTML_RENDER_MCP_SERVER_NAME, post_mcp_loopback_request};
+use nmd_runtime::dsh::normalize::{
     build_dsh_patch_spec, build_dsh_web_cli_args, compute_dsh_mcp_fingerprint,
     parse_dsh_launch_url_line,
 };
-use nmt_runtime::dsh::{
+use nmd_runtime::dsh::{
     DshBackendHandle, DshClient, DshProcessPool, DshServerConfig, DshServerConnector,
     compute_ws_accept, parse_http_url,
 };
-use nmt_runtime::error::RuntimeError;
-use nmt_storage::blob_store::BlobStore;
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
+use nmd_runtime::error::RuntimeError;
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1488,7 +1488,7 @@ async fn setup_dsh_runtime(
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
     let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("niumaterm.db")).expect("open db"),
+        SqliteDatabase::open(dir.path().join("niumadev.db")).expect("open db"),
     ));
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));
@@ -1601,7 +1601,7 @@ fn dsh_patch_yaml_and_http_ws_primitives() {
     let servers = vec![
         McpServerConfig {
             id: McpServerId::from("srv-1"),
-            name: "niumaterm".to_string(),
+            name: "niumadev".to_string(),
             scope: McpServerScope::Global,
             workspace_id: None,
             enabled: true,

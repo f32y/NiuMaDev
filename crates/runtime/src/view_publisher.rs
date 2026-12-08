@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     ChatPatch, ChatSnapshot, ConversationOutline, TranscriptItem, ViewCursor, ViewOp,
     ViewSlotPatch, ViewSlots, build_conversation_outline_entries,
 };
-use nmt_protocol::id::{ChatId, TranscriptItemId};
+use nmd_protocol::id::{ChatId, TranscriptItemId};
 use tokio::sync::broadcast;
 
 pub const DEFAULT_COALESCE_MS: u64 = 16;

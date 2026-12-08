@@ -8,8 +8,8 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
     div, point, px,
 };
-use nmt_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
-use nmt_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, tr};
+use nmd_protocol::chat::{FileReference, FileReferenceKind, SlashCommand, SlashCommandKind};
+use nmd_ui::{ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, tr};
 
 use super::client_commands::MergedSlashCommand;
 

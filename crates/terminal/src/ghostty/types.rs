@@ -7,7 +7,7 @@ use libghostty_vt_sys::{
     KITTY_KEY_REPORT_ALTERNATES, KITTY_KEY_REPORT_ASSOCIATED, KITTY_KEY_REPORT_EVENTS,
     SgrUnderline as VtSgrUnderline, ghostty_color_palette_default, ghostty_color_rgb_get,
 };
-use nmt_protocol::terminal::{TerminalColorScheme, normalize_hex_color};
+use nmd_protocol::terminal::{TerminalColorScheme, normalize_hex_color};
 
 /// 24-bit sRGB color triple.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

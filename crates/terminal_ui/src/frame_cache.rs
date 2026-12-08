@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nmt_terminal::{CursorShape, PublishedFrame, Rgb};
+use nmd_terminal::{CursorShape, PublishedFrame, Rgb};
 
 use crate::config::TerminalTheme;
 use crate::display_line::{DisplayLine, build_display_line};

@@ -7,13 +7,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::SharedString;
-use nmt_protocol::chat::{
+use nmd_protocol::chat::{
     AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, FileReference,
     NoticeItem, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
 };
-use nmt_protocol::id::{ChatId, TranscriptItemId};
+use nmd_protocol::id::{ChatId, TranscriptItemId};
 
 use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,

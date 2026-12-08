@@ -9,8 +9,8 @@ use gpui::{
     IntoElement, MouseButton, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
-use nmt_protocol::chat::ToolDiffChangeKind;
-use nmt_ui::{
+use nmd_protocol::chat::ToolDiffChangeKind;
+use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Theme,
     render_rotating_chevron, tooltip_text, tr,
 };

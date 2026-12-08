@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use nmt_protocol::chat::{ChatBackendMeta, ChatTurnMetrics, TurnOutcome};
+use nmd_protocol::chat::{ChatBackendMeta, ChatTurnMetrics, TurnOutcome};
 
 use crate::agent_client::{TurnUsageMetricsSample, TurnUsageMetricsScope};
 

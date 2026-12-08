@@ -13,8 +13,8 @@ use gpui::{
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, point};
-use nmt_protocol::id::ProviderId;
-use nmt_protocol::provider::{
+use nmd_protocol::id::ProviderId;
+use nmd_protocol::provider::{
     ACP_PRESETS, AcpPreset, AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
     CodexProviderOptions, CustomModelEntry, DEFAULT_CUSTOM_CACHE_TTL_MINUTES, DshProviderOptions,
     ModelOptionDescriptor, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
@@ -23,14 +23,14 @@ use nmt_protocol::provider::{
     ProviderStatusState, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
     is_valid_provider_env_name, thought_level_sort_rank,
 };
-use nmt_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
-use nmt_runtime::provider_ops::{
+use nmd_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
+use nmd_runtime::provider_ops::{
     build_command_preview, default_mode_option_for_provider, format_shell_args,
     is_provider_runtime_equal, is_sensitive_env_name, parse_dotenv, parse_shell_args,
     resolve_provider_default_mode,
 };
-use nmt_runtime::thought_level_memory::is_thought_level_option_id;
-use nmt_ui::{
+use nmd_runtime::thought_level_memory::is_thought_level_option_id;
+use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, ConfirmDialog, Disableable, Divider, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, ProviderIcon, ProviderLogo,
     Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, Selectable,

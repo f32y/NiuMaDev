@@ -4,8 +4,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
-use nmt_protocol::state::SendShortcut;
-use nmt_ui::{
+use nmd_protocol::state::SendShortcut;
+use nmd_ui::{
     ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
     ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable,
     IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,

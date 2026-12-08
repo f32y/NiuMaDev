@@ -1,7 +1,7 @@
 use std::io;
 
-use nmt_protocol::error::{DomainError, DomainErrorCode};
-use nmt_storage::error::StorageError;
+use nmd_protocol::error::{DomainError, DomainErrorCode};
+use nmd_storage::error::StorageError;
 use thiserror::Error;
 
 /// Unified runtime error type mapping cleanly to protocol `DomainError` responses.

@@ -11,68 +11,68 @@ use std::{env, fs};
 use anyhow::{Context as _, Result, anyhow, bail};
 use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
-use nmt_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
-use nmt_protocol::chat::{
+use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
+use nmd_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
     ConversationOutline, FileReference, RewindCapabilities, RewindScope, SlashCommand,
     SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, ViewCursor, ViewSlots,
     derive_last_model_activity_at_ms, has_active_plan,
 };
-use nmt_protocol::error::DomainErrorCode;
-use nmt_protocol::id::{
+use nmd_protocol::error::DomainErrorCode;
+use nmd_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId,
 };
-use nmt_protocol::mcp::{McpServerConfig, McpTransportConfig};
-use nmt_protocol::provider::{
+use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
     ProviderStatusSnapshot, ProviderStatusState,
 };
-use nmt_protocol::state::{
+use nmd_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
     PersistedWindowBounds,
 };
-use nmt_protocol::terminal::TerminalRecord;
-use nmt_protocol::theme::CustomThemeFile;
-use nmt_protocol::trust::{
+use nmd_protocol::terminal::TerminalRecord;
+use nmd_protocol::theme::CustomThemeFile;
+use nmd_protocol::trust::{
     RepoScriptApprovalMode, RepoScriptFileDigest, WorkspaceTrustApproveResult,
     WorkspaceTrustPrepareResult,
 };
-use nmt_protocol::workspace::{
+use nmd_protocol::workspace::{
     ChatKind, ChatLifecycle, ExternalChatBatchImportFailure, ExternalChatBatchImportOutcome,
     ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource,
     ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
 };
-use nmt_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
-use nmt_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmt_runtime::app_runtime::{
+use nmd_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
+use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
     default_builtin_providers, fork_local_chat_in_db,
 };
-use nmt_runtime::builtin_mcp::discover_mcp_bridge_binary;
-use nmt_runtime::error::RuntimeError;
-use nmt_runtime::external_sessions::jsonl::read_file_watermark;
-use nmt_runtime::external_sessions::{
+use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
+use nmd_runtime::error::RuntimeError;
+use nmd_runtime::external_sessions::jsonl::read_file_watermark;
+use nmd_runtime::external_sessions::{
     DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, build_local_activity_sync_status,
     commit_external_scan_cache_updates, dismiss_chat_external_sync, hydrate_external_chat_file,
     import_external_chat_into_db, inspect_chat_external_sync, load_external_scan_db_snapshot,
     merge_remote_external_chats, preview_external_chat_file, run_parallel_external_disk_scan,
 };
-use nmt_runtime::login_env::LoginShellEnv;
-use nmt_runtime::metrics_tracker::parse_cached_turn_metrics;
-use nmt_runtime::provider_ops::{
+use nmd_runtime::login_env::LoginShellEnv;
+use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
+use nmd_runtime::provider_ops::{
     PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
     resolve_saved_model_choice, verify_provider_draft as run_verify_provider_draft,
 };
-use nmt_runtime::subagent_coordinator::{
+use nmd_runtime::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
 };
-use nmt_runtime::thought_level_memory::{
+use nmd_runtime::thought_level_memory::{
     ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
     did_provider_default_thought_level_change, is_thought_level_option, is_thought_level_option_id,
 };
-use nmt_runtime::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE};
-use nmt_runtime::workspace::{
+use nmd_runtime::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE};
+use nmd_runtime::workspace::{
     DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
     ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
     WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
@@ -80,19 +80,19 @@ use nmt_runtime::workspace::{
     read_git_branch_for_dir, resolve_agent_trust_preset, should_pre_trust_workspace,
     sort_mcp_servers, validate_mcp_http_url,
 };
-use nmt_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
-use nmt_storage::database::SqliteDatabase;
-use nmt_storage::html_render_store::HtmlRenderStore;
-use nmt_storage::records::{
+use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
+use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, RepoScriptTrustRecord,
     StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
-use nmt_storage::secret_cipher::{
+use nmd_storage::secret_cipher::{
     SecretCipher, SecretScope, load_or_create_secret_key, prepare_env_vars_for_storage,
     redact_env_vars_for_client,
 };
-use nmt_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
-use nmt_terminal::TerminalRuntimeRegistry;
+use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
+use nmd_terminal::TerminalRuntimeRegistry;
 use parking_lot::Mutex;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle as TokioHandle;
@@ -220,7 +220,7 @@ impl RuntimeBridge {
         fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
 
-        let db_path = data_dir.join("niumaterm.sqlite");
+        let db_path = data_dir.join("niumadev.sqlite");
 
         let db = SqliteDatabase::open(&db_path)
             .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
@@ -3237,12 +3237,12 @@ pub fn resolve_data_dir() -> PathBuf {
         return PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("NiumaTerm");
+            .join("NiuMaDev");
     }
 
     #[cfg(target_os = "windows")]
     if let Some(app_data) = env::var_os("APPDATA") {
-        return PathBuf::from(app_data).join("NiumaTerm");
+        return PathBuf::from(app_data).join("NiuMaDev");
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -3250,18 +3250,18 @@ pub fn resolve_data_dir() -> PathBuf {
         if let Some(xdg) = env::var_os("XDG_DATA_HOME")
             && !xdg.is_empty()
         {
-            return PathBuf::from(xdg).join("NiumaTerm");
+            return PathBuf::from(xdg).join("NiuMaDev");
         }
 
         if let Some(home) = env::var_os("HOME") {
             return PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("NiumaTerm");
+                .join("NiuMaDev");
         }
     }
 
-    env::temp_dir().join("NiumaTerm")
+    env::temp_dir().join("NiuMaDev")
 }
 
 pub fn now_ms() -> u64 {
@@ -3839,8 +3839,8 @@ fn find_config_option_value(options: &[ChatConfigOption], key: &str) -> Option<S
 
 #[cfg(test)]
 mod tests {
-    use nmt_protocol::chat::{ChatConfigOptionType, ConfigSelectOption};
-    use nmt_protocol::provider::{
+    use nmd_protocol::chat::{ChatConfigOptionType, ConfigSelectOption};
+    use nmd_protocol::provider::{
         AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
     };
 
