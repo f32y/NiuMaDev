@@ -1088,15 +1088,8 @@ impl Render for TextAreaView {
         }
 
         let theme = cx.theme();
-        let is_focused = self.focus_handle.is_focused(window);
         let min_height = px(self.min_lines as f32 * LINE_HEIGHT);
         let max_height = px(self.max_lines as f32 * LINE_HEIGHT);
-
-        let border = if is_focused {
-            theme.accent
-        } else {
-            theme.border_strong
-        };
 
         let mut container = div()
             .relative()
@@ -1139,12 +1132,8 @@ impl Render for TextAreaView {
             container = container
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(border)
+                .border_color(theme.border_strong)
                 .bg(theme.bg_panel);
-
-            if is_focused {
-                container = container.shadow(theme.focus_ring());
-            }
         }
 
         if self.disabled {

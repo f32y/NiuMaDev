@@ -887,9 +887,7 @@ impl Render for TextInputView {
             theme.bg_panel
         };
 
-        let border = if is_focused {
-            theme.accent
-        } else if self.search_style {
+        let border = if self.search_style && !is_focused {
             theme.border_subtle
         } else {
             theme.border_strong
@@ -956,10 +954,6 @@ impl Render for TextInputView {
                 container = container.rounded_full();
             } else {
                 container = container.rounded(px(8.0));
-            }
-
-            if is_focused {
-                container = container.shadow(theme.focus_ring());
             }
         }
 

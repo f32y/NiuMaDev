@@ -724,10 +724,6 @@ impl Theme {
     pub fn is_dark(&self) -> bool {
         self.appearance == ThemeAppearance::Dark
     }
-
-    pub fn focus_ring(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow::new(px(0.0), px(0.0), self.accent.opacity(0.35)).spread_radius(px(2.0))]
-    }
 }
 
 pub fn is_dark_window(appearance: WindowAppearance) -> bool {
