@@ -491,7 +491,10 @@ pub(crate) fn spawn_managed_pty(options: &PtySpawnOptions) -> io::Result<UnixPty
         .map_err(|_| Error::other("child process id out of range"))?;
 
     let job = KillOnCloseJob::attach_or_kill(&mut child_process)?;
-    let master = AsyncFd::new(owned_main)?;
+
+    // SAFETY: `owned_main` is an exclusively owned, open PTY master fd whose raw descriptor
+    // stays unchanged for the entire lifetime of the `AsyncFd`.
+    let master = unsafe { AsyncFd::register(owned_main) }?;
 
     Ok(UnixPty {
         master,

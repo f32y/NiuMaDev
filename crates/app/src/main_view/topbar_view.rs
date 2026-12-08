@@ -123,6 +123,7 @@ impl TopbarView {
             this.cancel_inline_rename(window, cx);
         });
 
+        #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
         let mut subscriptions = vec![
             store_sub,
             theme_sub,
@@ -858,7 +859,7 @@ impl Render for TopbarView {
 
         right_controls = right_controls.child(more_menu);
 
-        let mut root = div()
+        let root = div()
             .flex()
             .items_center()
             .size_full()
@@ -880,9 +881,11 @@ impl Render for TopbarView {
             );
 
         #[cfg(target_os = "windows")]
-        if show_windows_controls {
-            root = root.child(self.render_windows_controls(window, cx));
-        }
+        let root = if show_windows_controls {
+            root.child(self.render_windows_controls(window, cx))
+        } else {
+            root
+        };
 
         root
     }

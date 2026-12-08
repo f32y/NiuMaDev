@@ -132,7 +132,7 @@ smol_str = { version = "0.3", features = ["serde"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3.27"
 thiserror = "2.0"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }

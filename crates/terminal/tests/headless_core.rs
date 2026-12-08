@@ -6,13 +6,15 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use nmd_protocol::id::TerminalId;
+#[cfg(windows)]
+use nmd_terminal::TerminalModes;
 use nmd_terminal::{
     ClipboardKind, GhosttyTerminal, KeyAction, KeyInput, MockPty, MouseAction, MouseButton,
     MouseEventInput, OptionAsAlt, PasteOutcome, ProgressState, PtySize, SearchCache,
     SearchMatchLocation, SearchOptions, SelectionMode, SelectionPoint, SelectionRange,
-    SessionConfig, TerminalEvent, TerminalInitConfig, TerminalKey, TerminalModes,
-    TerminalModifiers, TerminalRuntimeRegistry, TerminalSession, UnifiedSurface, encode_focus,
-    encode_paste, extract_selected_text, format_shell_command_for_input, is_paste_safe,
+    SessionConfig, TerminalEvent, TerminalInitConfig, TerminalKey, TerminalModifiers,
+    TerminalRuntimeRegistry, TerminalSession, UnifiedSurface, encode_focus, encode_paste,
+    extract_selected_text, format_shell_command_for_input, is_paste_safe,
 };
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
