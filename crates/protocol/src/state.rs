@@ -1,17 +1,19 @@
+pub use crate::terminal::{
+    DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
+    TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
+    TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX, TERMINAL_LINE_HEIGHT_MIN,
+    clamp_terminal_font_size, clamp_terminal_line_height,
+};
+
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::chat::StoredComposerDraft;
-use crate::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, ThemeId, WorkspaceId};
+use crate::id::{ChatId, ProviderId, TerminalId, ThemeId, WorkspaceId};
 use crate::provider::DEFAULT_PROVIDER_ID;
-use crate::terminal::{
-    DEFAULT_TERMINAL_COMMAND_BLOCKS, DEFAULT_TERMINAL_PROMPT_POSITION,
-    DEFAULT_TERMINAL_SHELL_INTEGRATION, PersistedTerminalDrawer, PersistedTerminalTab,
-    TERMINAL_COLOR_SCHEME_FOLLOW_APP, TerminalColorScheme, TerminalProfile, TerminalPromptPosition,
-    TerminalRendererPreference,
-};
+use crate::terminal::{TerminalPreferences, TerminalPreferencesPatch};
 use crate::theme::{DEFAULT_THEME_ID, DiffPalettePreference};
 
 pub const CHAT_FONT_SIZE_MIN: f32 = 10.0;
@@ -19,22 +21,11 @@ pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
 pub const CHAT_FONT_SIZE_DEFAULT: f32 = 14.0;
 pub const CHAT_FONT_SIZE_STEP: f32 = 0.5;
 
-pub const TERMINAL_FONT_SIZE_MIN: u8 = 10;
-pub const TERMINAL_FONT_SIZE_MAX: u8 = 24;
-pub const TERMINAL_FONT_SIZE_DEFAULT: u8 = 13;
-
-pub const TERMINAL_LINE_HEIGHT_MIN: f32 = 1.0;
-pub const TERMINAL_LINE_HEIGHT_MAX: f32 = 2.0;
-pub const TERMINAL_LINE_HEIGHT_DEFAULT: f32 = 1.0;
 pub const MAX_FONT_FAMILY_LENGTH: usize = 240;
 
 pub const DEFAULT_SIDEBAR_WIDTH: u32 = 268;
 pub const MIN_SIDEBAR_WIDTH: u32 = 160;
 pub const MAX_SIDEBAR_WIDTH: u32 = 640;
-
-pub const DEFAULT_TERMINAL_DRAWER_HEIGHT: u32 = 280;
-pub const MIN_TERMINAL_DRAWER_HEIGHT: u32 = 140;
-pub const MAX_TERMINAL_DRAWER_HEIGHT: u32 = 900;
 
 pub const CHAT_WIDTH_COMFORTABLE_PX: u32 = 768;
 pub const CHAT_WIDTH_WIDE_PX: u32 = 1024;
@@ -347,25 +338,6 @@ pub fn clamp_chat_font_size(value: f64) -> f32 {
     (snapped as f32).clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
 }
 
-pub fn clamp_terminal_font_size(value: f64) -> u8 {
-    if !value.is_finite() {
-        return TERMINAL_FONT_SIZE_DEFAULT;
-    }
-
-    (value.round() as i64).clamp(
-        i64::from(TERMINAL_FONT_SIZE_MIN),
-        i64::from(TERMINAL_FONT_SIZE_MAX),
-    ) as u8
-}
-
-pub fn clamp_terminal_line_height(value: f32) -> f32 {
-    if !value.is_finite() {
-        return TERMINAL_LINE_HEIGHT_DEFAULT;
-    }
-
-    ((value * 10.0).round() / 10.0).clamp(TERMINAL_LINE_HEIGHT_MIN, TERMINAL_LINE_HEIGHT_MAX)
-}
-
 fn sanitize_font_token(raw_token: &str) -> String {
     let mut stripped = String::with_capacity(raw_token.len());
 
@@ -498,18 +470,8 @@ pub struct AppPreferences {
     pub auto_check_updates: bool,
     pub update_channel: UpdateChannel,
     pub keybindings: BTreeMap<String, Option<String>>,
-    pub terminal_profiles: Vec<TerminalProfile>,
-    pub default_terminal_profile_id: Option<TerminalProfileId>,
-    pub terminal_renderer: Option<TerminalRendererPreference>,
-    pub terminal_font_family: Option<String>,
-    pub terminal_font_size: u8,
-    pub terminal_line_height: f32,
-    pub terminal_prompt_position: TerminalPromptPosition,
-    pub terminal_command_blocks: bool,
-    pub terminal_shell_integration: bool,
-    pub terminal_color_schemes: Vec<TerminalColorScheme>,
-    pub terminal_light_color_scheme_id: String,
-    pub terminal_dark_color_scheme_id: String,
+    #[serde(default)]
+    pub terminal: TerminalPreferences,
 }
 
 impl Default for AppPreferences {
@@ -554,18 +516,7 @@ pub fn create_default_preferences() -> AppPreferences {
         auto_check_updates: true,
         update_channel: UpdateChannel::Stable,
         keybindings: BTreeMap::new(),
-        terminal_profiles: Vec::new(),
-        default_terminal_profile_id: None,
-        terminal_renderer: None,
-        terminal_font_family: None,
-        terminal_font_size: TERMINAL_FONT_SIZE_DEFAULT,
-        terminal_line_height: TERMINAL_LINE_HEIGHT_DEFAULT,
-        terminal_prompt_position: DEFAULT_TERMINAL_PROMPT_POSITION,
-        terminal_command_blocks: DEFAULT_TERMINAL_COMMAND_BLOCKS,
-        terminal_shell_integration: DEFAULT_TERMINAL_SHELL_INTEGRATION,
-        terminal_color_schemes: Vec::new(),
-        terminal_light_color_scheme_id: TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string(),
-        terminal_dark_color_scheme_id: TERMINAL_COLOR_SCHEME_FOLLOW_APP.to_string(),
+        terminal: TerminalPreferences::default(),
     }
 }
 
@@ -669,41 +620,7 @@ pub struct AppPreferencesPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keybindings: Option<BTreeMap<String, Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_profiles: Option<Vec<TerminalProfile>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub default_terminal_profile_id: Option<Option<TerminalProfileId>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub terminal_renderer: Option<Option<TerminalRendererPreference>>,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub terminal_font_family: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_font_size: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_line_height: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_prompt_position: Option<TerminalPromptPosition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_command_blocks: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_shell_integration: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_color_schemes: Option<Vec<TerminalColorScheme>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_light_color_scheme_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_dark_color_scheme_id: Option<String>,
+    pub terminal: Option<TerminalPreferencesPatch>,
 }
 
 impl AppPreferences {
@@ -844,54 +761,8 @@ impl AppPreferences {
             self.keybindings = keybindings;
         }
 
-        if let Some(terminal_profiles) = patch.terminal_profiles {
-            self.terminal_profiles = terminal_profiles;
-        }
-
-        if let Some(default_terminal_profile_id) = patch.default_terminal_profile_id {
-            self.default_terminal_profile_id = default_terminal_profile_id;
-        }
-
-        if let Some(terminal_renderer) = patch.terminal_renderer {
-            self.terminal_renderer = terminal_renderer;
-        }
-
-        if let Some(terminal_font_family) = patch.terminal_font_family {
-            self.terminal_font_family =
-                normalize_font_family_preference(terminal_font_family.as_deref());
-        }
-
-        if let Some(terminal_font_size) = patch.terminal_font_size {
-            self.terminal_font_size =
-                terminal_font_size.clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
-        }
-
-        if let Some(terminal_line_height) = patch.terminal_line_height {
-            self.terminal_line_height = clamp_terminal_line_height(terminal_line_height);
-        }
-
-        if let Some(terminal_prompt_position) = patch.terminal_prompt_position {
-            self.terminal_prompt_position = terminal_prompt_position;
-        }
-
-        if let Some(terminal_command_blocks) = patch.terminal_command_blocks {
-            self.terminal_command_blocks = terminal_command_blocks;
-        }
-
-        if let Some(terminal_shell_integration) = patch.terminal_shell_integration {
-            self.terminal_shell_integration = terminal_shell_integration;
-        }
-
-        if let Some(terminal_color_schemes) = patch.terminal_color_schemes {
-            self.terminal_color_schemes = terminal_color_schemes;
-        }
-
-        if let Some(scheme_id) = patch.terminal_light_color_scheme_id {
-            self.terminal_light_color_scheme_id = scheme_id;
-        }
-
-        if let Some(scheme_id) = patch.terminal_dark_color_scheme_id {
-            self.terminal_dark_color_scheme_id = scheme_id;
+        if let Some(terminal) = patch.terminal {
+            self.terminal.apply_patch(terminal);
         }
     }
 }
@@ -920,10 +791,8 @@ pub struct DesktopUiState {
     #[serde(rename = "activeSessionId")]
     pub active_chat_id: Option<ChatId>,
     #[serde(default)]
-    pub terminal_tabs: Vec<PersistedTerminalTab>,
-    pub active_terminal_tab_id: Option<TerminalId>,
-    #[serde(rename = "terminalDrawersBySession", default)]
-    pub terminal_drawers_by_chat: BTreeMap<ChatId, PersistedTerminalDrawer>,
+    pub active_terminal_id: Option<TerminalId>,
+    #[serde(default = "default_terminal_drawer_height")]
     pub terminal_drawer_height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<PersistedWindowBounds>,
@@ -943,9 +812,7 @@ pub fn create_default_desktop_ui_state() -> DesktopUiState {
         workspace_tab_order: BTreeMap::new(),
         active_workspace_id: None,
         active_chat_id: None,
-        terminal_tabs: Vec::new(),
-        active_terminal_tab_id: None,
-        terminal_drawers_by_chat: BTreeMap::new(),
+        active_terminal_id: None,
         terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
         window_bounds: None,
     }
@@ -975,20 +842,12 @@ pub struct DesktopUiStatePatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub active_chat_id: Option<Option<ChatId>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub terminal_tabs: Option<Vec<PersistedTerminalTab>>,
     #[serde(
         default,
         deserialize_with = "deserialize_double_option",
         skip_serializing_if = "Option::is_none"
     )]
-    pub active_terminal_tab_id: Option<Option<TerminalId>>,
-    #[serde(
-        rename = "terminalDrawersBySession",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub terminal_drawers_by_chat: Option<BTreeMap<ChatId, PersistedTerminalDrawer>>,
+    pub active_terminal_id: Option<Option<TerminalId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_drawer_height: Option<u32>,
     #[serde(
@@ -1025,16 +884,8 @@ impl DesktopUiState {
             self.active_chat_id = active_chat_id;
         }
 
-        if let Some(terminal_tabs) = patch.terminal_tabs {
-            self.terminal_tabs = terminal_tabs;
-        }
-
-        if let Some(active_terminal_tab_id) = patch.active_terminal_tab_id {
-            self.active_terminal_tab_id = active_terminal_tab_id;
-        }
-
-        if let Some(terminal_drawers_by_chat) = patch.terminal_drawers_by_chat {
-            self.terminal_drawers_by_chat = terminal_drawers_by_chat;
+        if let Some(active_terminal_id) = patch.active_terminal_id {
+            self.active_terminal_id = active_terminal_id;
         }
 
         if let Some(terminal_drawer_height) = patch.terminal_drawer_height {
@@ -1046,6 +897,10 @@ impl DesktopUiState {
             self.window_bounds = window_bounds;
         }
     }
+}
+
+fn default_terminal_drawer_height() -> u32 {
+    DEFAULT_TERMINAL_DRAWER_HEIGHT
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

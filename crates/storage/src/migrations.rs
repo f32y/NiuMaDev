@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -21,6 +21,7 @@ const REQUIRED_CORE_TABLES: &[&str] = &[
     "chat_subagents",
     "subagent_transcript_items",
     "chat_background_tasks",
+    "terminals",
     "app_state",
     "external_chat_cache",
     "remote_host_config",
@@ -284,6 +285,28 @@ CREATE TABLE chat_background_tasks (
 CREATE INDEX idx_chat_bg_tasks_order
   ON chat_background_tasks(chat_id, started_at_ms ASC, task_id ASC);
 
+CREATE TABLE terminals (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  chat_id       TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
+  profile_id    TEXT,
+  cwd           TEXT NOT NULL,
+  shell         TEXT NOT NULL,
+  title         TEXT NOT NULL DEFAULT '',
+  custom_title  TEXT,
+  hibernated    INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
+  drawer_open   INTEGER NOT NULL DEFAULT 0 CHECK (drawer_open IN (0, 1)),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  CHECK (chat_id IS NOT NULL OR drawer_open = 0)
+);
+
+CREATE UNIQUE INDEX idx_terminals_chat_drawer
+  ON terminals(chat_id) WHERE chat_id IS NOT NULL;
+
+CREATE INDEX idx_terminals_workspace
+  ON terminals(workspace_id, created_at_ms ASC);
+
 CREATE TABLE app_state (
   key             TEXT PRIMARY KEY,
   value_json      TEXT NOT NULL,
@@ -347,6 +370,30 @@ CREATE INDEX idx_remote_devices_last_seen
   ON remote_paired_devices(last_seen_at_ms DESC, paired_at_ms DESC);
 "#;
 
+const V2_TO_V3_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS terminals (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  chat_id       TEXT REFERENCES chats(chat_id) ON DELETE CASCADE,
+  profile_id    TEXT,
+  cwd           TEXT NOT NULL,
+  shell         TEXT NOT NULL,
+  title         TEXT NOT NULL DEFAULT '',
+  custom_title  TEXT,
+  hibernated    INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
+  drawer_open   INTEGER NOT NULL DEFAULT 0 CHECK (drawer_open IN (0, 1)),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  CHECK (chat_id IS NOT NULL OR drawer_open = 0)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_terminals_chat_drawer
+  ON terminals(chat_id) WHERE chat_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_terminals_workspace
+  ON terminals(workspace_id, created_at_ms ASC);
+"#;
+
 pub fn get_schema_version(conn: &Connection) -> Result<u32, StorageError> {
     let raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
 
@@ -388,20 +435,15 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     }
 
     if current == 1 {
-        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        return run_transaction(conn, |conn| {
+            apply_v1_to_v2_migration(conn)?;
 
-        match apply_v1_to_v2_migration(conn) {
-            Ok(()) => {
-                conn.execute_batch("COMMIT;")?;
+            apply_v2_to_v3_migration(conn)
+        });
+    }
 
-                return Ok(());
-            }
-            Err(error) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-
-                return Err(error);
-            }
-        }
+    if current == 2 {
+        return run_transaction(conn, apply_v2_to_v3_migration);
     }
 
     if current != 0 {
@@ -419,9 +461,16 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         ));
     }
 
+    run_transaction(conn, apply_baseline_schema)
+}
+
+fn run_transaction(
+    conn: &Connection,
+    step: impl FnOnce(&Connection) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
     conn.execute_batch("BEGIN IMMEDIATE;")?;
 
-    match apply_baseline_schema(conn) {
+    match step(conn) {
         Ok(()) => {
             conn.execute_batch("COMMIT;")?;
 
@@ -486,6 +535,13 @@ fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
          PRAGMA foreign_keys = ON;",
     )?;
 
+    conn.pragma_update(None, "user_version", 2_i64)?;
+
+    Ok(())
+}
+
+fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
+    conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())

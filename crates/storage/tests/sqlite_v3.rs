@@ -11,7 +11,8 @@ use nmt_protocol::chat::{
 };
 use nmt_protocol::id::{
     BackgroundTaskId, BlobId, ChatId, DeviceId, ExternalChatId, HtmlRenderId, McpServerId,
-    ProviderId, SubagentId, ToolCallId, TranscriptItemId, WorkspaceId,
+    ProviderId, SubagentId, TerminalId, TerminalProfileId, ToolCallId, TranscriptItemId,
+    WorkspaceId,
 };
 use nmt_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmt_protocol::provider::{
@@ -21,6 +22,7 @@ use nmt_protocol::provider::{
 };
 use nmt_protocol::remote::{RemoteDevicePlatform, RemotePushEnvironment, RemotePushKind};
 use nmt_protocol::state::{LocalePreference, ThemePreference, create_default_preferences};
+use nmt_protocol::terminal::{TerminalPlacement, TerminalRecord};
 use nmt_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmt_protocol::workspace::{ChatKind, ChatLifecycle, ExternalChatSource, WorkspaceConfig};
 use nmt_storage::database::SqliteDatabase;
@@ -942,4 +944,148 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             .name,
         "iPhone Pro"
     );
+}
+
+#[test]
+fn terminals_crud_promote_rebind_and_foreign_key_cascades() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+    let workspace = make_workspace("ws-term", "/repo/term", None);
+    let chat_a = make_chat("chat-a", "ws-term", None);
+    let chat_b = make_chat("chat-b", "ws-term", None);
+
+    db.upsert_workspace(&workspace, None).unwrap();
+    db.upsert_chat(&chat_a).unwrap();
+    db.upsert_chat(&chat_b).unwrap();
+
+    let tab = TerminalRecord {
+        id: TerminalId::from("term-tab-1"),
+        workspace_id: workspace.id.clone(),
+        placement: TerminalPlacement::WorkspaceTab,
+        profile_id: Some(TerminalProfileId::from("detected:pwsh")),
+        cwd: "/repo/term".to_string(),
+        shell: "pwsh".to_string(),
+        title: "PowerShell 7".to_string(),
+        custom_title: None,
+        hibernated: false,
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    };
+
+    let drawer = TerminalRecord {
+        id: TerminalId::from("term-drawer-1"),
+        workspace_id: workspace.id.clone(),
+        placement: TerminalPlacement::ChatDrawer {
+            chat_id: chat_a.chat_id.clone(),
+            open: true,
+        },
+        profile_id: None,
+        cwd: "/repo/term".to_string(),
+        shell: "zsh".to_string(),
+        title: "zsh".to_string(),
+        custom_title: Some("  Dev Server  ".to_string()),
+        hibernated: false,
+        created_at_ms: 110,
+        updated_at_ms: 110,
+    };
+
+    db.upsert_terminal(&tab).unwrap();
+    db.upsert_terminal(&drawer).unwrap();
+
+    assert_eq!(db.list_terminals().unwrap().len(), 2);
+    assert_eq!(db.list_workspace_terminals(&workspace.id).unwrap().len(), 2);
+
+    let loaded_drawer = db.get_chat_drawer(&chat_a.chat_id).unwrap().unwrap();
+
+    assert_eq!(loaded_drawer.id, drawer.id);
+    assert_eq!(loaded_drawer.custom_title.as_deref(), Some("Dev Server"));
+    assert!(loaded_drawer.placement.is_drawer_open());
+
+    // Unique index prevents attaching a second drawer to the same chat.
+    let duplicate_drawer = TerminalRecord {
+        id: TerminalId::from("term-drawer-dup"),
+        ..drawer.clone()
+    };
+
+    assert!(db.upsert_terminal(&duplicate_drawer).is_err());
+
+    // Meta, rename, hibernation, and drawer-open updates.
+    assert!(
+        db.update_terminal_meta(&tab.id, "cargo test", "/repo/term/sub", "pwsh", 200)
+            .unwrap()
+    );
+    assert!(
+        db.rename_terminal(&tab.id, Some("Build Shell"), 210)
+            .unwrap()
+    );
+    assert!(db.set_terminal_hibernated(&tab.id, true, 220).unwrap());
+    assert!(!db.set_terminal_drawer_open(&tab.id, true, 230).unwrap());
+    assert!(db.set_terminal_drawer_open(&drawer.id, false, 240).unwrap());
+
+    let updated_tab = db.get_terminal(&tab.id).unwrap().unwrap();
+
+    assert_eq!(updated_tab.title, "cargo test");
+    assert_eq!(updated_tab.cwd, "/repo/term/sub");
+    assert_eq!(updated_tab.custom_title.as_deref(), Some("Build Shell"));
+    assert!(updated_tab.hibernated);
+
+    // Rebinding chat drawer migrates ownership seamlessly (e.g. /new or /clear).
+    assert!(
+        db.rebind_chat_drawer(&chat_a.chat_id, &chat_b.chat_id, 250)
+            .unwrap()
+    );
+    assert!(db.get_chat_drawer(&chat_a.chat_id).unwrap().is_none());
+    assert_eq!(
+        db.get_chat_drawer(&chat_b.chat_id).unwrap().unwrap().id,
+        drawer.id
+    );
+
+    // Deleting chat_b cascades its attached drawer while keeping standalone tabs intact.
+    db.delete_chat(&chat_b.chat_id, &ChatDeleteOptions::default())
+        .unwrap();
+
+    assert!(db.get_terminal(&drawer.id).unwrap().is_none());
+    assert!(db.get_terminal(&tab.id).unwrap().is_some());
+
+    // Promoting a drawer clears chat_id and drawer_open without losing the record.
+    let drawer_2 = TerminalRecord {
+        id: TerminalId::from("term-drawer-2"),
+        placement: TerminalPlacement::ChatDrawer {
+            chat_id: chat_a.chat_id.clone(),
+            open: true,
+        },
+        ..drawer
+    };
+
+    db.upsert_terminal(&drawer_2).unwrap();
+
+    assert!(db.promote_drawer_to_tab(&drawer_2.id, 300).unwrap());
+
+    let promoted = db.get_terminal(&drawer_2.id).unwrap().unwrap();
+
+    assert_eq!(promoted.placement, TerminalPlacement::WorkspaceTab);
+    assert_eq!(promoted.created_at_ms, 300);
+
+    // Deleting the workspace cascades all remaining workspace terminals.
+    db.delete_workspace(&workspace.id).unwrap();
+
+    assert!(db.list_terminals().unwrap().is_empty());
+}
+
+#[test]
+fn upgrades_v2_database_to_v3_with_terminals_table() {
+    let dir = tempdir().expect("temp dir");
+    let db_path = dir.path().join("upgrade-v2-v3.db");
+
+    {
+        let db = SqliteDatabase::open(&db_path).unwrap();
+
+        db.connection()
+            .execute_batch("DROP TABLE terminals; PRAGMA user_version = 2;")
+            .unwrap();
+    }
+
+    let upgraded = SqliteDatabase::open(&db_path).unwrap();
+
+    assert_eq!(upgraded.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(upgraded.list_terminals().unwrap().is_empty());
 }

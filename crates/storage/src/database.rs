@@ -6,6 +6,7 @@ pub mod mcp;
 pub mod providers;
 pub mod remote;
 pub mod subagents;
+pub mod terminals;
 pub mod transcripts;
 pub mod workspaces;
 
