@@ -20551,3 +20551,236 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
         "SidebarView must redraw when the relative-time bucket rollover timer fires"
     );
 }
+
+#[gpui::test]
+async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_caches(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let chat = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace("/tmp/click-repo".to_string(), Some("Click".to_string()), cx)
+            .expect("add workspace");
+
+        store
+            .create_chat(Some(ws.id), None, Some("Click Chat".to_string()), cx)
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let input_focus = composer.read_with(visual_cx, |c, cx| c.input_focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&input_focus, cx);
+
+        composer.update(cx, |composer, cx| {
+            composer.set_draft_text("Hello click", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let send_bounds = visual_cx
+        .debug_bounds("composer-send-btn")
+        .expect("composer-send-btn rendered");
+
+    visual_cx.simulate_mouse_move(send_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let is_input_focused =
+        |vcx: &mut VisualTestContext| vcx.update(|window, _| input_focus.is_focused(window));
+
+    let read_counts = |vcx: &mut VisualTestContext| {
+        view.read_with(vcx, |v, cx| {
+            let ws_view = v.workspace_view().read(cx);
+
+            let chat_view = ws_view
+                .active_chat_view()
+                .expect("active chat pane mounted");
+
+            (
+                v.topbar_render_count(cx),
+                v.sidebar_render_count(cx),
+                chat_view.read(cx).render_count(),
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+            )
+        })
+    };
+
+    assert!(is_input_focused(visual_cx));
+
+    let (topbar_0, sidebar_0, chat_0, composer_0, status_0) = read_counts(visual_cx);
+
+    visual_cx.simulate_mouse_down(send_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        is_input_focused(visual_cx),
+        "MouseDown on Send must not steal focus from the composer input"
+    );
+    assert_eq!(
+        composer.read_with(visual_cx, |c, cx| c.draft_text_for_test(cx)),
+        "Hello click",
+        "Send must trigger on MouseUp, not MouseDown"
+    );
+
+    let (topbar_1, sidebar_1, chat_1, composer_1, status_1) = read_counts(visual_cx);
+
+    assert_eq!(
+        topbar_1, topbar_0,
+        "MouseDown on Send must keep TopbarView cached"
+    );
+    assert_eq!(
+        sidebar_1, sidebar_0,
+        "MouseDown on Send must keep SidebarView cached"
+    );
+    assert_eq!(
+        chat_1, chat_0,
+        "MouseDown on Send must keep ChatView cached"
+    );
+    assert_eq!(
+        status_1, status_0,
+        "MouseDown on Send must keep StatusBar cached"
+    );
+    assert!(
+        composer_1 > composer_0,
+        "MouseDown on Send should redraw ComposerView for active feedback"
+    );
+
+    visual_cx.simulate_mouse_up(send_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        is_input_focused(visual_cx),
+        "MouseUp on Send must keep focus on the composer input"
+    );
+
+    let (topbar_2, _sidebar_2, _chat_2, composer_2, status_2) = read_counts(visual_cx);
+
+    assert_eq!(
+        topbar_2, topbar_0,
+        "MouseUp on Send must keep TopbarView cached"
+    );
+    assert_eq!(
+        status_2, status_0,
+        "MouseUp on Send must keep StatusBar cached"
+    );
+    assert!(
+        composer_2 > composer_1,
+        "MouseUp on Send should redraw ComposerView to clear active state"
+    );
+
+    visual_cx.update(|window, cx| {
+        composer.update(cx, |composer, cx| {
+            composer.clear_draft(window, cx);
+        });
+    });
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat pane mounted")
+    });
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 0,
+                to_revision: 1,
+                ops: vec![ViewOp::ReplaceSlot {
+                    slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let stop_bounds = visual_cx
+        .debug_bounds("composer-stop-btn")
+        .expect("composer-stop-btn rendered");
+
+    visual_cx.simulate_mouse_move(stop_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let (topbar_s0, sidebar_s0, chat_s0, composer_s0, status_s0) = read_counts(visual_cx);
+
+    visual_cx.simulate_mouse_down(stop_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        is_input_focused(visual_cx),
+        "MouseDown on Stop must not steal focus from the composer input"
+    );
+
+    let (topbar_s1, sidebar_s1, chat_s1, composer_s1, status_s1) = read_counts(visual_cx);
+
+    assert_eq!(
+        topbar_s1, topbar_s0,
+        "MouseDown on Stop must keep TopbarView cached"
+    );
+    assert_eq!(
+        sidebar_s1, sidebar_s0,
+        "MouseDown on Stop must keep SidebarView cached"
+    );
+    assert_eq!(
+        chat_s1, chat_s0,
+        "MouseDown on Stop must keep ChatView cached"
+    );
+    assert_eq!(
+        status_s1, status_s0,
+        "MouseDown on Stop must keep StatusBar cached"
+    );
+    assert!(
+        composer_s1 > composer_s0,
+        "MouseDown on Stop should redraw ComposerView for active feedback"
+    );
+
+    visual_cx.simulate_mouse_up(stop_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        is_input_focused(visual_cx),
+        "MouseUp on Stop must keep focus on the composer input"
+    );
+
+    let (topbar_s2, sidebar_s2, _chat_s2, composer_s2, status_s2) = read_counts(visual_cx);
+
+    assert_eq!(
+        topbar_s2, topbar_s0,
+        "MouseUp on Stop must keep TopbarView cached"
+    );
+    assert_eq!(
+        sidebar_s2, sidebar_s0,
+        "MouseUp on Stop must keep SidebarView cached"
+    );
+    assert_eq!(
+        status_s2, status_s0,
+        "MouseUp on Stop must keep StatusBar cached"
+    );
+    assert!(
+        composer_s2 > composer_s1,
+        "MouseUp on Stop should redraw ComposerView to clear active state"
+    );
+}

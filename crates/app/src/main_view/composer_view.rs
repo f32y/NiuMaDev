@@ -5066,6 +5066,9 @@ impl Render for ComposerView {
             .cursor_pointer()
             .hover(move |s| s.bg(attach_hover))
             .tooltip(tooltip_text(attach_tip))
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
             .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                 this.open_attachment_picker(cx);
             }))
@@ -5131,15 +5134,20 @@ impl Render for ComposerView {
 
         let action_btn = if (running || cancelling) && !has_content && !is_editing_queued {
             let stop_hover = theme.bg_control_active;
+            let stop_active = theme.bg_control;
 
             let mut stop_btn = div()
                 .id("composer-stop-btn")
+                .debug_selector(|| "composer-stop-btn".to_string())
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(px(32.0))
                 .rounded_full()
                 .bg(theme.bg_control_hover)
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .child(
                     Icon::new(IconName::Square)
                         .size(px(12.0))
@@ -5154,6 +5162,7 @@ impl Render for ComposerView {
                 stop_btn = stop_btn
                     .cursor_pointer()
                     .hover(move |s| s.bg(stop_hover))
+                    .active(move |s| s.bg(stop_active).opacity(0.85))
                     .tooltip(tooltip_text(tr!(cx, "composer.stop")))
                     .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
                         cx.emit(ComposerEvent::CancelTurn);
@@ -5163,6 +5172,7 @@ impl Render for ComposerView {
             stop_btn
         } else {
             let accent_hover = theme.accent_hover;
+            let accent_active = theme.accent;
 
             let is_client_command = parse_client_command(
                 self.input.read(cx).text(),
@@ -5188,6 +5198,7 @@ impl Render for ComposerView {
 
             let mut send_btn = div()
                 .id("composer-send-btn")
+                .debug_selector(|| "composer-send-btn".to_string())
                 .relative()
                 .flex()
                 .items_center()
@@ -5196,6 +5207,9 @@ impl Render for ComposerView {
                 .rounded_full()
                 .bg(theme.accent)
                 .tooltip(tooltip_text(tip))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .child(Icon::new(action_icon).size(px(15.0)).color(theme.accent_fg));
 
             if has_content {
@@ -5208,6 +5222,7 @@ impl Render for ComposerView {
                     ))
                     .cursor_pointer()
                     .hover(move |s| s.bg(accent_hover))
+                    .active(move |s| s.bg(accent_active).opacity(0.85))
                     .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
                         this.submit_current(window, cx);
                     }));
