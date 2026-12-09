@@ -1,7 +1,9 @@
+use std::time::{Duration, Instant};
+
 use gpui::{
-    App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Hsla, IntoElement, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderOnce, ScrollHandle,
-    Styled, Window, canvas, point, px, quad, size,
+    App, BorderStyle, Bounds, Context, Corners, DispatchPhase, Edges, EntityId, Hsla, IntoElement,
+    ListState, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    RenderOnce, ScrollEvent, ScrollHandle, Styled, Task, Window, canvas, point, px, quad, size,
 };
 
 use crate::theme::ActiveTheme;
@@ -11,10 +13,162 @@ const THUMB_WIDTH: f32 = 6.0;
 const THUMB_RIGHT_INSET: f32 = 3.0;
 const TRACK_VERTICAL_INSET: f32 = 4.0;
 const MIN_THUMB_HEIGHT: f32 = 28.0;
+const FADE_IN_SECS: f32 = 0.14;
+const FADE_OUT_SECS: f32 = 0.28;
+const MAX_FRAME_DT_SECS: f32 = 0.1;
+
+#[derive(Clone, Copy)]
+struct ScrollSample {
+    scroll_y: f32,
+    max_scroll_y: f32,
+    following_tail: bool,
+}
 
 struct ScrollbarState {
     hovered: bool,
     drag_grab_offset_y: Option<Pixels>,
+    revealed_until_timeout: bool,
+    fade_progress: f32,
+    last_frame_at: Option<Instant>,
+    last_sample: Option<ScrollSample>,
+    hide_deadline: Option<Instant>,
+    hide_task: Option<Task<()>>,
+}
+
+impl ScrollbarState {
+    fn new(auto_hide: bool) -> Self {
+        Self {
+            hovered: false,
+            drag_grab_offset_y: None,
+            revealed_until_timeout: false,
+            fade_progress: if auto_hide { 0.0 } else { 1.0 },
+            last_frame_at: None,
+            last_sample: None,
+            hide_deadline: None,
+            hide_task: None,
+        }
+    }
+
+    fn cancel_auto_hide(&mut self) {
+        self.hide_deadline = None;
+        self.hide_task = None;
+        self.revealed_until_timeout = false;
+    }
+
+    fn schedule_auto_hide(&mut self, delay: Duration, view_id: EntityId, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+
+        self.revealed_until_timeout = true;
+        self.hide_deadline = Some(now + delay);
+
+        if self.hide_task.is_some() {
+            return;
+        }
+
+        // Reuse one looping timer across rapid wheel bursts instead of spawning per frame.
+        self.hide_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let wait_duration = this
+                    .update(cx, |state, cx| {
+                        let now = cx.background_executor().now();
+
+                        match state.hide_deadline {
+                            Some(deadline) if deadline > now => Some(deadline - now),
+                            _ => {
+                                state.hide_deadline = None;
+                                state.hide_task = None;
+
+                                if !state.hovered && state.drag_grab_offset_y.is_none() {
+                                    state.revealed_until_timeout = false;
+
+                                    App::notify(cx, view_id);
+                                }
+
+                                None
+                            }
+                        }
+                    })
+                    .ok()
+                    .flatten();
+
+                match wait_duration {
+                    Some(duration) => cx.background_executor().timer(duration).await,
+                    None => break,
+                }
+            }
+        }));
+    }
+
+    fn reset_when_unscrollable(&mut self, auto_hide: bool) {
+        self.hovered = false;
+        self.drag_grab_offset_y = None;
+
+        self.cancel_auto_hide();
+
+        self.fade_progress = if auto_hide { 0.0 } else { 1.0 };
+        self.last_frame_at = None;
+        self.last_sample = None;
+    }
+
+    fn advance_fade(&mut self, target: f32, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        if reduce_motion {
+            self.fade_progress = target;
+            self.last_frame_at = None;
+
+            return (target, false);
+        }
+
+        if (self.fade_progress - target).abs() <= 0.001 {
+            self.fade_progress = target;
+            self.last_frame_at = None;
+
+            return (target, false);
+        }
+
+        let dt = match self.last_frame_at {
+            Some(prev) => now
+                .saturating_duration_since(prev)
+                .as_secs_f32()
+                .clamp(0.0, MAX_FRAME_DT_SECS),
+            None => 0.0,
+        };
+
+        self.last_frame_at = Some(now);
+
+        if target > self.fade_progress {
+            self.fade_progress = (self.fade_progress + dt / FADE_IN_SECS).min(target);
+        } else {
+            self.fade_progress = (self.fade_progress - dt / FADE_OUT_SECS).max(target);
+        }
+
+        let animating = (self.fade_progress - target).abs() > 0.001;
+
+        if !animating {
+            self.fade_progress = target;
+            self.last_frame_at = None;
+        }
+
+        let p = self.fade_progress.clamp(0.0, 1.0);
+        let eased = p * p * (3.0 - 2.0 * p);
+
+        (eased, animating)
+    }
+}
+
+fn is_user_scroll_delta(prev: ScrollSample, next: ScrollSample) -> bool {
+    let dy = next.scroll_y - prev.scroll_y;
+    let dmax = next.max_scroll_y - prev.max_scroll_y;
+
+    // Auto-following streaming tail growth shifts scroll_y by the exact content growth; do not
+    // flash the scrollbar when the user is not actively scrolling.
+    let is_tail_growth =
+        prev.following_tail && next.following_tail && dmax.abs() > 0.5 && (dy - dmax).abs() <= 1.5;
+
+    if is_tail_growth {
+        return false;
+    }
+
+    dy.abs() > 0.5 || prev.following_tail != next.following_tail
 }
 
 #[derive(Clone)]
@@ -31,6 +185,13 @@ impl ScrollTarget {
         }
     }
 
+    fn is_following_tail(&self) -> bool {
+        match self {
+            Self::Handle(_) => false,
+            Self::List(list) => list.is_following_tail(),
+        }
+    }
+
     fn current_scroll_y(&self, max_scroll_y: f32) -> f32 {
         match self {
             Self::Handle(handle) => (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y),
@@ -41,6 +202,19 @@ impl ScrollTarget {
 
                 (-f32::from(list.scroll_px_offset_for_scrollbar().y)).clamp(0.0, max_scroll_y)
             }
+        }
+    }
+
+    fn viewport_bounds(&self, fallback: Bounds<Pixels>) -> Bounds<Pixels> {
+        let measured = match self {
+            Self::Handle(handle) => handle.bounds(),
+            Self::List(list) => list.viewport_bounds(),
+        };
+
+        if measured.size.width > px(0.0) && measured.size.height > px(0.0) {
+            measured
+        } else {
+            fallback
         }
     }
 
@@ -80,18 +254,24 @@ impl ScrollTarget {
 }
 
 /// Sleek overlay vertical scrollbar bound to a GPUI `ScrollHandle` or `ListState`.
-/// Automatically hides when content fits within the viewport and supports track click and thumb drag.
+/// Automatically hides when content fits within the viewport and supports track click, thumb drag,
+/// and optional auto-hide fade transitions.
 #[derive(IntoElement)]
 pub struct Scrollbar {
     target: ScrollTarget,
     list_vertical_padding: f32,
+    auto_hide_delay: Option<Duration>,
 }
 
 impl Scrollbar {
+    /// Default inactivity timeout before an auto-hiding scrollbar fades back out.
+    pub const DEFAULT_AUTO_HIDE_DELAY: Duration = Duration::from_secs(2);
+
     pub fn vertical(handle: ScrollHandle) -> Self {
         Self {
             target: ScrollTarget::Handle(handle),
             list_vertical_padding: 0.0,
+            auto_hide_delay: None,
         }
     }
 
@@ -99,6 +279,7 @@ impl Scrollbar {
         Self {
             target: ScrollTarget::List(list_state),
             list_vertical_padding: 0.0,
+            auto_hide_delay: None,
         }
     }
 
@@ -110,6 +291,14 @@ impl Scrollbar {
 
         self
     }
+
+    /// Keeps the scrollbar hidden while idle, fading in on scroll or track hover and fading back
+    /// out after `delay` of inactivity.
+    pub fn auto_hide(mut self, delay: Duration) -> Self {
+        self.auto_hide_delay = Some(delay);
+
+        self
+    }
 }
 
 impl RenderOnce for Scrollbar {
@@ -118,11 +307,9 @@ impl RenderOnce for Scrollbar {
         let color_idle = theme.scrollbar_thumb;
         let color_hover = theme.scrollbar_thumb_hover;
         let color_active = theme.scrollbar_thumb_active;
+        let auto_hide_delay = self.auto_hide_delay;
 
-        let state = window.use_state(cx, |_, _| ScrollbarState {
-            hovered: false,
-            drag_grab_offset_y: None,
-        });
+        let state = window.use_state(cx, |_, _| ScrollbarState::new(auto_hide_delay.is_some()));
 
         let target = self.target;
         let list_vertical_padding = self.list_vertical_padding;
@@ -130,9 +317,14 @@ impl RenderOnce for Scrollbar {
         canvas(
             |_bounds, _window, _cx| {},
             move |bounds, _prepaint, window, cx| {
+                let current_view = window.current_view();
                 let base_max_scroll_y = target.max_scroll_y();
 
                 if base_max_scroll_y <= 0.5 {
+                    state.update(cx, |s, _| {
+                        s.reset_when_unscrollable(auto_hide_delay.is_some());
+                    });
+
                     return;
                 }
 
@@ -166,33 +358,76 @@ impl RenderOnce for Scrollbar {
                     size(px(THUMB_WIDTH), px(thumb_height_f32)),
                 );
 
-                let (is_dragging, is_hovered) = {
-                    let s = state.read(cx);
+                let now = cx.background_executor().now();
+                let reduce_motion = cx.reduce_motion();
 
-                    (s.drag_grab_offset_y.is_some(), s.hovered)
+                let sample = ScrollSample {
+                    scroll_y: current_scroll_y,
+                    max_scroll_y,
+                    following_tail: target.is_following_tail(),
                 };
 
-                let thumb_color = if is_dragging {
-                    color_active
-                } else if is_hovered {
-                    color_hover
-                } else {
-                    color_idle
-                };
+                let (is_dragging, is_hovered, opacity, animating) = state.update(cx, |s, cx| {
+                    if let Some(delay) = auto_hide_delay {
+                        if let Some(prev) = s.last_sample
+                            && is_user_scroll_delta(prev, sample)
+                            && !s.hovered
+                            && s.drag_grab_offset_y.is_none()
+                        {
+                            s.schedule_auto_hide(delay, current_view, cx);
+                        }
 
-                window.paint_quad(quad(
-                    thumb_bounds,
-                    Corners::all(px(THUMB_WIDTH * 0.5)),
-                    thumb_color,
-                    Edges::default(),
-                    Hsla::transparent_black(),
-                    BorderStyle::default(),
-                ));
+                        s.last_sample = Some(sample);
+
+                        let is_dragging = s.drag_grab_offset_y.is_some();
+                        let is_hovered = s.hovered;
+
+                        let target_opacity =
+                            if is_dragging || is_hovered || s.revealed_until_timeout {
+                                1.0
+                            } else {
+                                0.0
+                            };
+
+                        let (eased, animating) = s.advance_fade(target_opacity, now, reduce_motion);
+
+                        (is_dragging, is_hovered, eased, animating)
+                    } else {
+                        s.last_sample = Some(sample);
+
+                        (s.drag_grab_offset_y.is_some(), s.hovered, 1.0, false)
+                    }
+                });
+
+                if animating {
+                    window.request_animation_frame();
+                }
+
+                if opacity > 0.001 {
+                    let mut thumb_color = if is_dragging {
+                        color_active
+                    } else if is_hovered {
+                        color_hover
+                    } else {
+                        color_idle
+                    };
+
+                    thumb_color.a *= opacity;
+
+                    window.paint_quad(quad(
+                        thumb_bounds,
+                        Corners::all(px(THUMB_WIDTH * 0.5)),
+                        thumb_color,
+                        Edges::default(),
+                        Hsla::transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                }
 
                 let scroll_to_thumb_top = {
                     let target = target.clone();
 
-                    move |desired_thumb_top: f32, window: &mut Window| {
+                    move |desired_thumb_top: f32, cx: &mut App| {
                         let rel =
                             (desired_thumb_top - f32::from(track_top)).clamp(0.0, scrollable_track);
 
@@ -200,9 +435,38 @@ impl RenderOnce for Scrollbar {
 
                         target.set_scroll_y(ratio * max_scroll_y);
 
-                        window.refresh();
+                        cx.notify(current_view);
                     }
                 };
+
+                if let Some(delay) = auto_hide_delay {
+                    let state_scroll = state.clone();
+                    let viewport_bounds = target.viewport_bounds(bounds);
+
+                    window.on_mouse_event(move |event: &ScrollEvent, phase, _window, cx| {
+                        if phase != DispatchPhase::Capture
+                            || !viewport_bounds.contains(&event.position)
+                        {
+                            return;
+                        }
+
+                        let should_notify = state_scroll.update(cx, |s, cx| {
+                            if s.hovered || s.drag_grab_offset_y.is_some() {
+                                return false;
+                            }
+
+                            let needs_fade = s.fade_progress < 0.999 || !s.revealed_until_timeout;
+
+                            s.schedule_auto_hide(delay, current_view, cx);
+
+                            needs_fade
+                        });
+
+                        if should_notify {
+                            cx.notify(current_view);
+                        }
+                    });
+                }
 
                 let state_down = state.clone();
                 let target_down = target.clone();
@@ -216,6 +480,7 @@ impl RenderOnce for Scrollbar {
                         return;
                     }
 
+                    window.prevent_default();
                     cx.stop_propagation();
 
                     target_down.drag_started();
@@ -225,22 +490,34 @@ impl RenderOnce for Scrollbar {
                     {
                         let grab = event.position.y - thumb_bounds.top();
 
-                        state_down.update(cx, |s, _| s.drag_grab_offset_y = Some(grab));
+                        state_down.update(cx, |s, _| {
+                            s.hovered = true;
+
+                            s.cancel_auto_hide();
+
+                            s.drag_grab_offset_y = Some(grab);
+                        });
+
+                        cx.notify(current_view);
                     } else {
                         let centered_top = f32::from(event.position.y) - thumb_height_f32 * 0.5;
 
-                        scroll_down(centered_top, window);
-
                         state_down.update(cx, |s, _| {
+                            s.hovered = true;
+
+                            s.cancel_auto_hide();
+
                             s.drag_grab_offset_y = Some(px(thumb_height_f32 * 0.5));
                         });
+
+                        scroll_down(centered_top, cx);
                     }
                 });
 
                 let state_move = state.clone();
                 let scroll_move = scroll_to_thumb_top;
 
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
@@ -250,7 +527,7 @@ impl RenderOnce for Scrollbar {
                     if let Some(grab_offset) = grab {
                         let desired_top = f32::from(event.position.y - grab_offset);
 
-                        scroll_move(desired_top, window);
+                        scroll_move(desired_top, cx);
 
                         return;
                     }
@@ -258,25 +535,76 @@ impl RenderOnce for Scrollbar {
                     let over = bounds.contains(&event.position);
 
                     if state_move.read(cx).hovered != over {
-                        state_move.update(cx, |s, _| s.hovered = over);
+                        state_move.update(cx, |s, cx| {
+                            s.hovered = over;
 
-                        window.refresh();
+                            if let Some(delay) = auto_hide_delay {
+                                if over {
+                                    s.cancel_auto_hide();
+                                } else {
+                                    s.schedule_auto_hide(delay, current_view, cx);
+                                }
+                            }
+                        });
+
+                        cx.notify(current_view);
+                    }
+                });
+
+                let state_exit = state.clone();
+
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+
+                    let changed = state_exit.update(cx, |s, cx| {
+                        if !s.hovered {
+                            return false;
+                        }
+
+                        s.hovered = false;
+
+                        if let Some(delay) = auto_hide_delay
+                            && s.drag_grab_offset_y.is_none()
+                        {
+                            s.schedule_auto_hide(delay, current_view, cx);
+                        }
+
+                        true
+                    });
+
+                    if changed {
+                        cx.notify(current_view);
                     }
                 });
 
                 let state_up = state.clone();
                 let target_up = target.clone();
 
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
                         && state_up.read(cx).drag_grab_offset_y.is_some()
                     {
                         target_up.drag_ended();
 
-                        state_up.update(cx, |s, _| s.drag_grab_offset_y = None);
+                        let over = bounds.contains(&event.position);
 
-                        window.refresh();
+                        state_up.update(cx, |s, cx| {
+                            s.drag_grab_offset_y = None;
+                            s.hovered = over;
+
+                            if let Some(delay) = auto_hide_delay {
+                                if over {
+                                    s.cancel_auto_hide();
+                                } else {
+                                    s.schedule_auto_hide(delay, current_view, cx);
+                                }
+                            }
+                        });
+
+                        cx.notify(current_view);
                     }
                 });
             },
@@ -286,5 +614,52 @@ impl RenderOnce for Scrollbar {
         .bottom_0()
         .right_0()
         .w(px(TRACK_HIT_WIDTH))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScrollSample, is_user_scroll_delta};
+
+    #[test]
+    fn streaming_tail_growth_does_not_count_as_user_scroll() {
+        let prev = ScrollSample {
+            scroll_y: 400.0,
+            max_scroll_y: 400.0,
+            following_tail: true,
+        };
+
+        let next = ScrollSample {
+            scroll_y: 448.0,
+            max_scroll_y: 448.0,
+            following_tail: true,
+        };
+
+        assert!(!is_user_scroll_delta(prev, next));
+    }
+
+    #[test]
+    fn scrolling_away_from_tail_or_moving_offset_counts_as_user_scroll() {
+        let at_tail = ScrollSample {
+            scroll_y: 400.0,
+            max_scroll_y: 400.0,
+            following_tail: true,
+        };
+
+        let scrolled_up = ScrollSample {
+            scroll_y: 320.0,
+            max_scroll_y: 400.0,
+            following_tail: false,
+        };
+
+        assert!(is_user_scroll_delta(at_tail, scrolled_up));
+
+        let scrolled_more = ScrollSample {
+            scroll_y: 260.0,
+            max_scroll_y: 400.0,
+            following_tail: false,
+        };
+
+        assert!(is_user_scroll_delta(scrolled_up, scrolled_more));
     }
 }

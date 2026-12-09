@@ -4197,7 +4197,8 @@ impl Render for ChatView {
 
         container = container.child(
             Scrollbar::for_list(self.list_state.clone())
-                .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX)),
+                .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX))
+                .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
         );
 
         if self.loading_older_history {

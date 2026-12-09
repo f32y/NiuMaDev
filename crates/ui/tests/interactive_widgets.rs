@@ -4,15 +4,17 @@ use std::time::Duration;
 
 use gpui::{
     AppContext, Context, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
-    Modifiers, MouseButton, OperatingSystem, ParentElement, Render, SharedString, Styled,
-    TestAppContext, VisualTestContext, Window, WindowAppearance, div, point, px, size,
+    Modifiers, MouseButton, MouseExitEvent, OperatingSystem, ParentElement, Render, ScrollDelta,
+    ScrollEvent, ScrollHandle, ScrollSource, SharedString, StatefulInteractiveElement, Styled,
+    TestAppContext, TouchPhase, VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
 use nmd_protocol::state::ResolvedLocale;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
     ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    Radio, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView, TextInputEvent,
-    TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch, render_rotating_chevron,
+    Radio, Scrollbar, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView,
+    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
+    render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -1679,4 +1681,187 @@ fn confirm_dialog_supports_tone_checkbox_platform_order_and_safe_enter_default(
 
     assert_eq!(confirmed.get(), 1);
     assert_eq!(cancelled.get(), 1);
+}
+
+struct AutoHideScrollbarTestView {
+    scroll_handle: ScrollHandle,
+}
+
+impl Render for AutoHideScrollbarTestView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .id("auto-hide-scroll-area")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(div().w_full().h(px(1600.0))),
+            )
+            .child(
+                Scrollbar::vertical(self.scroll_handle.clone())
+                    .auto_hide(Scrollbar::DEFAULT_AUTO_HIDE_DELAY),
+            )
+    }
+}
+
+#[gpui::test]
+fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let (_view, visual_cx) = cx.add_window_view(|_window, _cx| AutoHideScrollbarTestView {
+        scroll_handle: ScrollHandle::new(),
+    });
+
+    visual_cx.run_until_parked();
+
+    let viewport = visual_cx.update(|window, _| window.viewport_size());
+
+    let thumb_alpha = |vcx: &mut VisualTestContext| -> Option<f32> {
+        vcx.update(|window, _| {
+            let scale = window.scale_factor();
+            let expected_width = 6.0 * scale;
+            let min_right = (f32::from(viewport.width) - 6.0) * scale;
+
+            window
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    (q.bounds.size.width.0 - expected_width).abs() < 1.0
+                        && q.bounds.right().0 >= min_right
+                })
+                .and_then(|q| q.background.as_solid().map(|color| color.a))
+        })
+    };
+
+    let advance_frames = |vcx: &mut VisualTestContext, count: usize, step_ms: u64| {
+        for _ in 0..count {
+            vcx.background_executor
+                .advance_clock(Duration::from_millis(step_ms));
+
+            let _ = vcx.update(|window, cx| window.simulate_next_frame(cx));
+
+            vcx.run_until_parked();
+        }
+    };
+
+    // Hidden by default with zero idle frames.
+    assert_eq!(thumb_alpha(visual_cx), None);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // Wheel scrolling fades the scrollbar in smoothly to full idle alpha.
+    visual_cx.simulate_event(ScrollEvent {
+        position: point(px(120.0), px(120.0)),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::default(),
+    });
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 1, 50);
+
+    let mid_fade_in = thumb_alpha(visual_cx).expect("scrollbar should fade in after scroll");
+
+    advance_frames(visual_cx, 4, 50);
+
+    let settled_scroll_alpha = thumb_alpha(visual_cx).expect("scrollbar settled visible");
+
+    assert!(
+        mid_fade_in > 0.0 && mid_fade_in < settled_scroll_alpha,
+        "scrollbar should ramp up smoothly during fade-in ({mid_fade_in} vs {settled_scroll_alpha})"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // Still visible before 2s timeout, then smoothly fades out once 2s elapses.
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(1500));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(thumb_alpha(visual_cx), Some(settled_scroll_alpha));
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(600));
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 2, 70);
+
+    let mid_fade_out = thumb_alpha(visual_cx).expect("scrollbar should still be fading out");
+
+    assert!(
+        mid_fade_out > 0.0 && mid_fade_out < settled_scroll_alpha,
+        "scrollbar should fade out smoothly ({mid_fade_out} vs {settled_scroll_alpha})"
+    );
+
+    advance_frames(visual_cx, 6, 70);
+
+    assert_eq!(
+        thumb_alpha(visual_cx),
+        None,
+        "scrollbar must hide completely after fade-out finishes"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
+
+    // Hovering the right-edge track reveals the scrollbar and keeps it visible beyond 2s.
+    let track_pos = point(viewport.width - px(5.0), px(120.0));
+
+    visual_cx.simulate_mouse_move(track_pos, None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 5, 45);
+
+    let hover_alpha = thumb_alpha(visual_cx).expect("scrollbar visible while hovered");
+
+    assert!(hover_alpha >= settled_scroll_alpha);
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_secs(3));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        thumb_alpha(visual_cx),
+        Some(hover_alpha),
+        "scrollbar must stay visible while hovered"
+    );
+
+    // Leaving the window starts the 2s auto-hide timeout and fades out cleanly.
+    visual_cx.simulate_event(MouseExitEvent {
+        position: point(viewport.width + px(10.0), px(120.0)),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(2100));
+
+    visual_cx.run_until_parked();
+
+    advance_frames(visual_cx, 8, 60);
+
+    assert_eq!(thumb_alpha(visual_cx), None);
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0
+    );
 }
