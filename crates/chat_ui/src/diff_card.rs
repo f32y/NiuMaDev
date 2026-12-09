@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
-    svg,
+    AnyElement, App, ClickEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
-use crate::diff_stats::{DiffLineKind, FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
+use crate::diff_body::DiffBodyElement;
+use crate::diff_stats::{FileDiffSummary, INITIAL_VISIBLE_DIFF_LINES};
 use crate::highlight::{HighlightRequest, peek_or_queue_diff_highlight};
 
 pub type DiffCardToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -36,7 +36,6 @@ pub fn render_diff_card(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let code_size = theme.typography.code_font_size.min(12.0);
     let hover_bg = theme.bg_control_hover;
 
     let mut root = div()
@@ -156,124 +155,12 @@ pub fn render_diff_card(
     let highlighted_lines =
         peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
 
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .py(px(4.0))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(code_size))
-        .line_height(px(18.0));
-
-    for (line_idx, line) in file.lines.iter().take(visible_limit).enumerate() {
-        match line.kind {
-            DiffLineKind::HunkSeparator { omitted } => {
-                let omitted_label = if omitted > 0 {
-                    tr!(cx, "chat.unchanged_lines", count = omitted)
-                } else {
-                    line.text.clone()
-                };
-
-                body = body.child(
-                    div()
-                        .debug_selector(|| "diff-hunk-separator".to_string())
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.0))
-                        .w_full()
-                        .px(px(10.0))
-                        .py(px(2.0))
-                        .my(px(2.0))
-                        .bg(theme.bg_control)
-                        .text_size(px(11.0))
-                        .text_color(theme.fg_muted)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child("⋯")
-                                .child(omitted_label),
-                        )
-                        .child(div().flex_shrink_0().opacity(0.75).child(line.text.clone())),
-                );
-            }
-            DiffLineKind::Context | DiffLineKind::Added | DiffLineKind::Removed => {
-                let (row_bg, marker, marker_fg, text_fg) = match line.kind {
-                    DiffLineKind::Added => {
-                        (theme.diff.add_bg, "+", theme.diff.add_fg, theme.fg_primary)
-                    }
-                    DiffLineKind::Removed => {
-                        (theme.diff.del_bg, "-", theme.diff.del_fg, theme.fg_primary)
-                    }
-                    DiffLineKind::Context => (
-                        Hsla::transparent_black(),
-                        " ",
-                        theme.fg_muted,
-                        theme.fg_secondary,
-                    ),
-                    DiffLineKind::HunkSeparator { .. } => unreachable!(),
-                };
-
-                let old_num = line.old_line.map_or_else(String::new, |n| n.to_string());
-                let new_num = line.new_line.map_or_else(String::new, |n| n.to_string());
-
-                let code_el: AnyElement = match highlighted_lines
-                    .as_ref()
-                    .and_then(|lines| lines.get(line_idx))
-                {
-                    Some(runs) if !runs.is_empty() => StyledText::new(line.text.clone())
-                        .with_highlights(runs.iter().cloned())
-                        .into_any_element(),
-                    _ => line.text.clone().into_any_element(),
-                };
-
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .w_full()
-                        .bg(row_bg)
-                        .px(px(8.0))
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .w(px(34.0))
-                                .flex_shrink_0()
-                                .text_right()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .opacity(0.75)
-                                .child(old_num),
-                        )
-                        .child(
-                            div()
-                                .w(px(34.0))
-                                .flex_shrink_0()
-                                .pr(px(4.0))
-                                .border_r_1()
-                                .border_color(theme.border_subtle)
-                                .text_right()
-                                .text_size(px(11.0))
-                                .text_color(theme.fg_muted)
-                                .opacity(0.75)
-                                .child(new_num),
-                        )
-                        .child(
-                            div()
-                                .w(px(12.0))
-                                .flex_shrink_0()
-                                .text_color(marker_fg)
-                                .child(marker),
-                        )
-                        .child(div().flex_1().min_w_0().text_color(text_fg).child(code_el)),
-                );
-            }
-        }
-    }
-
-    root = root.child(body);
+    root = root.child(DiffBodyElement::new(
+        file.clone(),
+        visible_limit,
+        highlighted_lines,
+        theme,
+    ));
 
     if total_lines > INITIAL_VISIBLE_DIFF_LINES {
         let remaining = total_lines - INITIAL_VISIBLE_DIFF_LINES;

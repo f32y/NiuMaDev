@@ -9,6 +9,11 @@ pub use crate::background_task_card::{
 pub use crate::chat_view::{
     ChatView, ChatViewEvent, HISTORY_PREFETCH_THRESHOLD_PX, MessageActionTarget, PatchApplySummary,
 };
+pub use crate::diff_body::{
+    DIFF_BODY_PADDING_Y_PX, DIFF_ROW_HEIGHT_PX, DIFF_SHAPED_LINE_CACHE_CAPACITY, DiffBodyElement,
+    clear_diff_shaped_line_cache, compute_diff_body_height, compute_gutter_width,
+    compute_visible_row_range, diff_shaped_line_cache_len,
+};
 pub use crate::diff_card::{
     DiffCardRenderContext, DiffCardTextHandler, DiffCardToggleHandler, render_diff_card,
 };
@@ -30,11 +35,11 @@ pub use crate::grouper::{
     WorkStep, format_elapsed_duration,
 };
 pub use crate::highlight::{
-    CURATED_CODE_THEMES, HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES,
-    MAX_HIGHLIGHT_CACHE_BYTES, MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES,
-    clear_highlight_cache, highlight_cache_stats, highlight_code_blocking,
-    is_highlight_engine_loaded, peek_or_queue_code_highlight, peek_or_queue_diff_highlight,
-    resolve_syntax_theme,
+    CURATED_CODE_THEMES, DIFF_HIGHLIGHT_CHUNK_LINES, HighlightCacheStats, HighlightRequest,
+    MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES, MAX_HIGHLIGHT_CACHE_ENTRIES,
+    MAX_HIGHLIGHT_LINE_BYTES, clear_highlight_cache, highlight_cache_stats,
+    highlight_code_blocking, is_highlight_engine_loaded, peek_or_queue_code_highlight,
+    peek_or_queue_diff_chunk_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
 };
 pub use crate::image_cache::{
     DecodedImageAsset, FULL_LIGHTBOX_MAX_EDGE_PX, INLINE_MAX_EDGE_PX, ImageByteLoader,
@@ -100,6 +105,7 @@ pub use crate::subagent_card::{
 pub mod artifact_card;
 pub mod background_task_card;
 pub mod chat_view;
+pub mod diff_body;
 pub mod diff_card;
 pub mod diff_stats;
 pub mod diff_summary;

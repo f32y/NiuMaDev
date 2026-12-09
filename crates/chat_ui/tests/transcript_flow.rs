@@ -9,10 +9,11 @@ use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
-    PreparedRow, TranscriptGrouper, WorkStep, clear_diff_cache, clear_highlight_cache,
-    compute_tool_diff_summary, diff_cache_stats, format_exact_timestamp, highlight_cache_stats,
-    highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
-    peek_or_queue_code_highlight, resolve_syntax_theme,
+    PreparedRow, TranscriptGrouper, WorkStep, clear_diff_cache, clear_diff_shaped_line_cache,
+    clear_highlight_cache, compute_tool_diff_summary, diff_cache_stats, diff_shaped_line_cache_len,
+    format_exact_timestamp, highlight_cache_stats, highlight_code_blocking,
+    is_highlight_engine_loaded, parse_markdown_blocks, peek_or_queue_code_highlight,
+    resolve_syntax_theme,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
@@ -1458,6 +1459,132 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
             .debug_bounds("diff-collapse:turn-footer-1-file-0")
             .is_some(),
         "clicking expand must reveal all diff lines and swap to collapse bar"
+    );
+}
+
+#[gpui::test]
+fn diff_body_culls_offscreen_lines_and_reuses_shaped_line_cache(cx: &mut TestAppContext) {
+    clear_diff_shaped_line_cache();
+
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Dark, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-diff-culling");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let lines: Vec<String> = (1..=600)
+        .map(|idx| format!("pub const ROW_{idx:04}: usize = {idx};"))
+        .collect();
+
+    let huge_diff = ToolDiff {
+        path: "src/culled_diff.rs".to_string(),
+        old_text: None,
+        new_text: lines.join("\n"),
+        change_kind: Some(ToolDiffChangeKind::Added),
+        truncated: None,
+        precomputed: None,
+    };
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 3,
+                    total_items: 3,
+                },
+                items: vec![
+                    user_item("u1", 1, "Add 600 constants", 1_750_000_000_000),
+                    tool_item(
+                        "t1",
+                        1,
+                        ToolCallKind::Edit,
+                        ToolCallStatus::Completed,
+                        "Write src/culled_diff.rs",
+                        Some(vec![huge_diff]),
+                        1_750_000_001_000,
+                    ),
+                    assistant_item("a1", 1, "Added 600 rows.", false, 1_750_000_002_000),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Culling".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let footer_key = pane.read_with(visual_cx, |pane, _| {
+        pane.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::TurnFooter(footer) => Some(footer.key.clone()),
+                _ => None,
+            })
+            .expect("footer key")
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.review_diff_footer(footer_key.clone(), cx);
+        pane.toggle_diff_body(SharedString::from(format!("{footer_key}-file-0")), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(45));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    // Clear the cache once settled so we measure a single steady-state paint of the 600-line diff.
+    visual_cx.update(|window, cx| {
+        clear_diff_shaped_line_cache();
+
+        window.refresh();
+        window.simulate_next_frame(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let painted_count = visual_cx.update(|_window, _cx| diff_shaped_line_cache_len());
+
+    assert!(
+        painted_count > 0 && painted_count <= 80,
+        "viewport culling must shape only visible rows of a 600-line diff, shaped {painted_count}"
+    );
+
+    visual_cx.update(|window, cx| {
+        window.refresh();
+        window.simulate_next_frame(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let after_repaint = visual_cx.update(|_window, _cx| diff_shaped_line_cache_len());
+
+    assert_eq!(
+        after_repaint, painted_count,
+        "subsequent repaint at same scroll offset must reuse cached ShapedLines"
     );
 }
 

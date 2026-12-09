@@ -12,7 +12,10 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, WeakEntity};
+use gpui::{
+    AnyWindowHandle, App, FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, SharedString, Task,
+    WeakEntity,
+};
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_ui::Theme;
 use parking_lot::Mutex;
@@ -26,6 +29,7 @@ use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
 
 pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
 pub const MAX_HIGHLIGHT_BLOCK_BYTES: usize = 128 * 1024;
+pub const DIFF_HIGHLIGHT_CHUNK_LINES: usize = 128;
 pub const MAX_HIGHLIGHT_CACHE_ENTRIES: usize = 200;
 pub const MAX_HIGHLIGHT_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -59,6 +63,7 @@ pub struct HighlightCacheKey {
 enum CacheKind {
     Code,
     Diff,
+    DiffChunk,
 }
 
 #[derive(Clone)]
@@ -98,12 +103,20 @@ pub enum HighlightRequest {
         line_limit: usize,
         theme: EmbeddedThemeName,
     },
+    DiffChunk {
+        key: HighlightCacheKey,
+        language: SharedString,
+        lines: Arc<Vec<DiffPreviewLine>>,
+        start_line: usize,
+        end_line: usize,
+        theme: EmbeddedThemeName,
+    },
 }
 
 impl HighlightRequest {
     fn key(&self) -> HighlightCacheKey {
         match self {
-            Self::Code { key, .. } | Self::Diff { key, .. } => *key,
+            Self::Code { key, .. } | Self::Diff { key, .. } | Self::DiffChunk { key, .. } => *key,
         }
     }
 }
@@ -201,11 +214,22 @@ impl HighlightEngine {
     ) -> HighlightedDiffLines {
         let count = lines.len().min(line_limit);
 
+        self.highlight_diff_slice(&lines[..count], language, theme_name)
+    }
+
+    fn highlight_diff_slice(
+        &self,
+        slice: &[DiffPreviewLine],
+        language: &str,
+        theme_name: EmbeddedThemeName,
+    ) -> HighlightedDiffLines {
+        let count = slice.len();
+
         if count == 0 {
             return Arc::new(Vec::new());
         }
 
-        let total_bytes: usize = lines.iter().take(count).map(|line| line.text.len()).sum();
+        let total_bytes: usize = slice.iter().map(|line| line.text.len()).sum();
 
         if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
             return Arc::new(vec![Vec::new(); count]);
@@ -222,7 +246,7 @@ impl HighlightEngine {
         let mut out = Vec::with_capacity(count);
         let mut scratch = String::new();
 
-        for line in lines.iter().take(count) {
+        for line in slice {
             match line.kind {
                 DiffLineKind::HunkSeparator { .. } => {
                     old_hl = HighlightLines::new(syntax, theme);
@@ -578,6 +602,54 @@ pub fn peek_or_queue_diff_highlight(
     None
 }
 
+/// Read-only cache lookup for a bounded viewport chunk (`start_line..end_line`) of an oversized
+/// diff card; appends a `DiffChunk` request on cache miss so large files stay highlighted on
+/// visible lines without highlighting the entire file upfront.
+pub fn peek_or_queue_diff_chunk_highlight(
+    file: &FileDiffSummary,
+    start_line: usize,
+    end_line: usize,
+    theme_name: EmbeddedThemeName,
+    pending: &mut Vec<HighlightRequest>,
+) -> Option<HighlightedDiffLines> {
+    let start = start_line.min(file.lines.len());
+    let end = end_line.min(file.lines.len());
+
+    if start >= end {
+        return None;
+    }
+
+    let lang = language_from_path(file.path.as_ref())?;
+
+    normalize_language_token(lang.as_ref())?;
+
+    let key = make_diff_chunk_key(lang.as_ref(), file.content_hash, start, end, theme_name);
+
+    if let Some(CachedHighlightValue::Diff(highlighted)) = HIGHLIGHT_CACHE.lock().peek(&key) {
+        return Some(highlighted);
+    }
+
+    let chunk_bytes: usize = file.lines[start..end]
+        .iter()
+        .map(|line| line.text.len())
+        .sum();
+
+    if chunk_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+        return None;
+    }
+
+    pending.push(HighlightRequest::DiffChunk {
+        key,
+        language: lang,
+        lines: Arc::clone(&file.lines),
+        start_line: start,
+        end_line: end,
+        theme: theme_name,
+    });
+
+    None
+}
+
 /// Synchronously highlights a code block (loads the lazy engine if needed and stores into cache).
 /// Intended for tests and background worker execution.
 pub fn highlight_code_blocking(
@@ -611,8 +683,44 @@ pub fn dispatch_highlight_requests<V: 'static>(
     target: WeakEntity<V>,
     cx: &mut App,
 ) {
-    if requests.is_empty() {
+    let Some(bg_task) = spawn_highlight_batch(requests, cx) else {
         return;
+    };
+
+    cx.spawn(async move |cx| {
+        bg_task.await;
+
+        let _ = target.update(cx, |_view, cx| {
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Dispatches deduplicated background highlight jobs and triggers a single window refresh once
+/// the batch finishes, used by viewport-culled `DiffBodyElement` chunks during paint.
+pub fn dispatch_highlight_requests_for_window(
+    requests: Vec<HighlightRequest>,
+    window: AnyWindowHandle,
+    cx: &mut App,
+) {
+    let Some(bg_task) = spawn_highlight_batch(requests, cx) else {
+        return;
+    };
+
+    cx.spawn(async move |cx| {
+        bg_task.await;
+
+        let _ = window.update(cx, |_root, window, _cx| {
+            window.refresh();
+        });
+    })
+    .detach();
+}
+
+fn spawn_highlight_batch(requests: Vec<HighlightRequest>, cx: &App) -> Option<Task<()>> {
+    if requests.is_empty() {
+        return None;
     }
 
     let mut queued = Vec::new();
@@ -628,10 +736,10 @@ pub fn dispatch_highlight_requests<V: 'static>(
     }
 
     if queued.is_empty() {
-        return;
+        return None;
     }
 
-    let bg_task = cx.background_executor().spawn(async move {
+    Some(cx.background_executor().spawn(async move {
         let engine = ensure_engine();
 
         let mut finished = Vec::with_capacity(queued.len());
@@ -660,6 +768,22 @@ pub fn dispatch_highlight_requests<V: 'static>(
 
                     finished.push((key, CachedHighlightValue::Diff(highlighted)));
                 }
+                HighlightRequest::DiffChunk {
+                    key,
+                    language,
+                    lines,
+                    start_line,
+                    end_line,
+                    theme,
+                } => {
+                    let start = start_line.min(lines.len());
+                    let end = end_line.min(lines.len());
+
+                    let highlighted =
+                        engine.highlight_diff_slice(&lines[start..end], language.as_ref(), theme);
+
+                    finished.push((key, CachedHighlightValue::Diff(highlighted)));
+                }
             }
         }
 
@@ -668,16 +792,7 @@ pub fn dispatch_highlight_requests<V: 'static>(
         for (key, value) in finished {
             cache.insert(key, value);
         }
-    });
-
-    cx.spawn(async move |cx| {
-        bg_task.await;
-
-        let _ = target.update(cx, |_view, cx| {
-            cx.notify();
-        });
-    })
-    .detach();
+    }))
 }
 
 fn make_code_key(language: &str, code: &str, theme: EmbeddedThemeName) -> HighlightCacheKey {
@@ -726,6 +841,33 @@ fn make_diff_key(
         sip_hash: sip.finish(),
         fnv_hash: content_hash,
         byte_len: count,
+        theme,
+    }
+}
+
+fn make_diff_chunk_key(
+    language: &str,
+    content_hash: u64,
+    start_line: usize,
+    end_line: usize,
+    theme: EmbeddedThemeName,
+) -> HighlightCacheKey {
+    let norm = normalize_language_token(language).unwrap_or(language);
+
+    let mut sip = DefaultHasher::new();
+
+    CacheKind::DiffChunk.hash(&mut sip);
+    norm.hash(&mut sip);
+    content_hash.hash(&mut sip);
+    start_line.hash(&mut sip);
+    end_line.hash(&mut sip);
+    theme.hash(&mut sip);
+
+    HighlightCacheKey {
+        kind: CacheKind::DiffChunk,
+        sip_hash: sip.finish(),
+        fnv_hash: content_hash ^ ((start_line as u64).rotate_left(17)),
+        byte_len: end_line.saturating_sub(start_line),
         theme,
     }
 }
@@ -814,8 +956,8 @@ mod tests {
     use two_face::theme::EmbeddedThemeName;
 
     use super::{
-        MAX_HIGHLIGHT_BLOCK_BYTES, make_diff_key, peek_or_queue_diff_highlight,
-        resolve_syntax_theme,
+        DIFF_HIGHLIGHT_CHUNK_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, make_diff_chunk_key, make_diff_key,
+        peek_or_queue_diff_chunk_highlight, peek_or_queue_diff_highlight, resolve_syntax_theme,
     };
     use crate::diff_stats::compute_tool_diff_summary;
 
@@ -893,5 +1035,37 @@ mod tests {
         // Bounded initial preview fits under the byte cap and queues background highlight work.
         assert!(peek_or_queue_diff_highlight(&summary, 160, &theme, &mut pending).is_none());
         assert_eq!(pending.len(), 1);
+
+        // Viewport chunk lookup queues only the requested 128-line slice of an oversized diff.
+        let mut chunk_pending = Vec::new();
+
+        let c1 = make_diff_chunk_key(
+            "rs",
+            summary.content_hash,
+            0,
+            128,
+            EmbeddedThemeName::Github,
+        );
+
+        let c2 = make_diff_chunk_key(
+            "rs",
+            summary.content_hash,
+            128,
+            256,
+            EmbeddedThemeName::Github,
+        );
+
+        assert_ne!(c1, c2);
+        assert!(
+            peek_or_queue_diff_chunk_highlight(
+                &summary,
+                0,
+                DIFF_HIGHLIGHT_CHUNK_LINES,
+                resolve_syntax_theme(&theme),
+                &mut chunk_pending,
+            )
+            .is_none()
+        );
+        assert_eq!(chunk_pending.len(), 1);
     }
 }
