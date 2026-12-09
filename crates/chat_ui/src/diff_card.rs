@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div, px,
+    svg,
 };
 use nmd_ui::{ActiveTheme, Icon, IconName, Theme, tooltip_text, tr};
 
@@ -47,9 +48,7 @@ pub fn render_diff_card(
         .flex()
         .flex_col()
         .w_full()
-        .bg(theme.bg_code)
-        .border_t_1()
-        .border_color(theme.border_subtle);
+        .bg(theme.bg_code);
 
     if ctx.show_header {
         let mut actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
@@ -340,7 +339,7 @@ pub fn render_diff_card(
     root.into_any_element()
 }
 
-fn render_diff_action_btn(
+pub(crate) fn render_diff_action_btn(
     id: SharedString,
     selector: impl Fn() -> String + 'static,
     icon: IconName,
@@ -349,23 +348,36 @@ fn render_diff_action_btn(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let hover_bg = theme.bg_control_hover;
+    let hover_fg = theme.fg_primary;
+    let btn_group = SharedString::from(format!("{id}-icon-group"));
 
     div()
         .id(id)
         .debug_selector(selector)
+        .group(btn_group.clone())
         .flex()
         .items_center()
         .justify_center()
         .size(px(22.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .tooltip(tooltip_text(tooltip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(move |event, window, cx| {
             cx.stop_propagation();
 
             on_click(event, window, cx);
         })
-        .child(Icon::new(icon).size(px(12.5)).color(theme.fg_muted))
+        .child(
+            svg()
+                .path(icon.path())
+                .size(px(12.5))
+                .flex_shrink_0()
+                .text_color(theme.fg_muted)
+                .group_hover(btn_group, move |s| s.text_color(hover_fg)),
+        )
         .into_any_element()
 }

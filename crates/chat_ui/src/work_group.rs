@@ -13,7 +13,7 @@ use nmd_ui::{
     ShimmerText, Theme, render_rotating_chevron, tr,
 };
 
-use crate::diff_card::{DiffCardRenderContext, render_diff_card};
+use crate::diff_card::{DiffCardRenderContext, render_diff_action_btn, render_diff_card};
 use crate::grouper::{SemanticWorkGroup, WorkGroupRow, WorkStep, format_elapsed_duration};
 use crate::highlight::HighlightRequest;
 use crate::image_cache::{
@@ -599,6 +599,8 @@ fn render_work_step(
             let is_mounted = ctx.expanded_steps.is_mounted(id);
             let initial_open = ctx.expanded_steps.initial_open(id);
             let step_key = id.clone();
+            let row_group = SharedString::from(format!("{id}-edit-hover-group"));
+            let can_open = summary.change_kind != ToolDiffChangeKind::Deleted;
 
             let verb = match summary.change_kind {
                 ToolDiffChangeKind::Added => tr!(cx, "chat.created_file"),
@@ -606,13 +608,12 @@ fn render_work_step(
                 ToolDiffChangeKind::Edited => tr!(cx, "chat.edited_file"),
             };
 
-            let mut row = div()
-                .id(SharedString::from(format!("{id}-edit-row")))
+            let mut left = div()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .min_h(px(24.0))
-                .cursor_pointer()
+                .min_w_0()
+                .flex_1()
                 .child(
                     div()
                         .flex_shrink_0()
@@ -659,19 +660,90 @@ fn render_work_step(
                 );
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(
+                left = left.child(
                     AgentDotSpinner::new(SharedString::from(format!("{id}-edit-dots")))
                         .size(px(12.0))
                         .color(theme.fg_muted),
                 );
             } else {
-                row = row.child(render_rotating_chevron(
+                left = left.child(render_rotating_chevron(
                     SharedString::from(format!("{id}-edit-chevron")),
                     is_open,
                     px(12.0),
                     theme.fg_muted,
                 ));
             }
+
+            let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+
+            if !is_open {
+                quick_actions = quick_actions
+                    .opacity(0.0)
+                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
+            }
+
+            if let Some(on_copy) = ctx.on_copy_output.as_ref().map(Rc::clone) {
+                let file_for_copy = summary.clone();
+                let copy_selector_key = id.clone();
+
+                quick_actions = quick_actions.child(render_diff_action_btn(
+                    SharedString::from(format!("{id}-copy-patch")),
+                    move || format!("diff-copy:{copy_selector_key}"),
+                    IconName::Copy,
+                    tr!(cx, "chat.copy_patch"),
+                    theme,
+                    move |_event, window, cx| {
+                        let patch = SharedString::from(file_for_copy.to_unified_patch());
+
+                        on_copy(patch, window, cx);
+                    },
+                ));
+            }
+
+            if can_open && let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
+                let path = summary.path.clone();
+                let open_selector_key = id.clone();
+
+                quick_actions = quick_actions.child(render_diff_action_btn(
+                    SharedString::from(format!("{id}-open-file")),
+                    move || format!("diff-open:{open_selector_key}"),
+                    IconName::ExternalLink,
+                    tr!(cx, "chat.open_file"),
+                    theme,
+                    move |_event, window, cx| {
+                        on_open(path.clone(), window, cx);
+                    },
+                ));
+            }
+
+            if let Some(on_reveal) = ctx.on_reveal_file.as_ref().map(Rc::clone) {
+                let path = summary.path.clone();
+                let reveal_selector_key = id.clone();
+
+                quick_actions = quick_actions.child(render_diff_action_btn(
+                    SharedString::from(format!("{id}-reveal-file")),
+                    move || format!("diff-reveal:{reveal_selector_key}"),
+                    IconName::Folder,
+                    tr!(cx, "chat.reveal_file"),
+                    theme,
+                    move |_event, window, cx| {
+                        on_reveal(path.clone(), window, cx);
+                    },
+                ));
+            }
+
+            let mut row = div()
+                .id(SharedString::from(format!("{id}-edit-row")))
+                .group(row_group)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .w_full()
+                .min_h(px(24.0))
+                .cursor_pointer()
+                .child(left)
+                .child(quick_actions);
 
             if let Some(on_toggle) = ctx.on_toggle_step.as_ref().map(Rc::clone) {
                 row = row.on_click(move |_event: &ClickEvent, window, cx| {
@@ -687,11 +759,11 @@ fn render_work_step(
                 let diff_ctx = DiffCardRenderContext {
                     card_key: id.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(id),
-                    show_header: true,
+                    show_header: false,
                     on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
-                    on_copy_patch: ctx.on_copy_output.as_ref().map(Rc::clone),
-                    on_open_file: ctx.on_open_file.as_ref().map(Rc::clone),
-                    on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
+                    on_copy_patch: None,
+                    on_open_file: None,
+                    on_reveal_file: None,
                 };
 
                 let body = div().w_full().pt(px(4.0)).child(

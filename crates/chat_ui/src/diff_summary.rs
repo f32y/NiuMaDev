@@ -6,7 +6,7 @@ use std::rc::Rc;
 use chrono::{DateTime, Datelike, Local};
 use gpui::{
     AnimationExt, AnimationPhase, AnyElement, App, ClickEvent, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, SharedString, SpringAnimation, SpringConfig,
+    IntoElement, ParentElement, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Window, div, px, svg,
 };
 use nmd_protocol::chat::ToolDiffChangeKind;
@@ -15,7 +15,7 @@ use nmd_ui::{
     render_rotating_chevron, tooltip_text, tr,
 };
 
-use crate::diff_card::{DiffCardRenderContext, render_diff_card};
+use crate::diff_card::{DiffCardRenderContext, render_diff_action_btn, render_diff_card};
 use crate::diff_stats::split_display_file_path;
 use crate::grouper::TurnFooterRow;
 use crate::highlight::HighlightRequest;
@@ -234,19 +234,37 @@ fn render_diff_summary_card(
             let (base_name, dir_name) =
                 split_display_file_path(file.path.as_ref(), ctx.workspace_root);
 
-            let mut quick_actions = div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .flex_shrink_0()
-                .opacity(0.0)
-                .group_hover(row_group.clone(), |s| s.opacity(1.0));
+            let mut quick_actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
+
+            if !file_open {
+                quick_actions = quick_actions
+                    .opacity(0.0)
+                    .group_hover(row_group.clone(), |s| s.opacity(1.0));
+            }
+
+            if let Some(on_copy) = ctx.on_copy.as_ref().map(Rc::clone) {
+                let file_for_copy = file.clone();
+                let copy_selector_key = file_key.clone();
+
+                quick_actions = quick_actions.child(render_diff_action_btn(
+                    SharedString::from(format!("{file_key}-copy-patch")),
+                    move || format!("diff-copy:{copy_selector_key}"),
+                    IconName::Copy,
+                    tr!(cx, "chat.copy_patch"),
+                    theme,
+                    move |_event, window, cx| {
+                        let patch = SharedString::from(file_for_copy.to_unified_patch());
+
+                        on_copy(patch, window, cx);
+                    },
+                ));
+            }
 
             if can_open && let Some(on_open) = ctx.on_open_file.as_ref().map(Rc::clone) {
                 let path = file.path.clone();
                 let open_selector_key = file_key.clone();
 
-                quick_actions = quick_actions.child(render_file_row_action_btn(
+                quick_actions = quick_actions.child(render_diff_action_btn(
                     SharedString::from(format!("{file_key}-row-open")),
                     move || format!("diff-row-open:{open_selector_key}"),
                     IconName::ExternalLink,
@@ -262,7 +280,7 @@ fn render_diff_summary_card(
                 let path = file.path.clone();
                 let reveal_selector_key = file_key.clone();
 
-                quick_actions = quick_actions.child(render_file_row_action_btn(
+                quick_actions = quick_actions.child(render_diff_action_btn(
                     SharedString::from(format!("{file_key}-row-reveal")),
                     move || format!("diff-row-reveal:{reveal_selector_key}"),
                     IconName::Folder,
@@ -391,11 +409,11 @@ fn render_diff_summary_card(
                 let diff_ctx = DiffCardRenderContext {
                     card_key: file_key.clone(),
                     expanded_all: ctx.expanded_diff_bodies.contains(&file_key),
-                    show_header: true,
+                    show_header: false,
                     on_toggle_expand_all: ctx.on_toggle_diff_body.as_ref().map(Rc::clone),
-                    on_copy_patch: ctx.on_copy.as_ref().map(Rc::clone),
-                    on_open_file: ctx.on_open_file.as_ref().map(Rc::clone),
-                    on_reveal_file: ctx.on_reveal_file.as_ref().map(Rc::clone),
+                    on_copy_patch: None,
+                    on_open_file: None,
+                    on_reveal_file: None,
                 };
 
                 let diff_selector = file_key.clone();
@@ -408,7 +426,16 @@ fn render_diff_summary_card(
                             CollapsibleReveal::new(
                                 SharedString::from(format!("{file_key}-reveal")),
                                 file_open,
-                                render_diff_card(file, &diff_ctx, pending_highlights, cx),
+                                div()
+                                    .w_full()
+                                    .border_t_1()
+                                    .border_color(theme.border_subtle)
+                                    .child(render_diff_card(
+                                        file,
+                                        &diff_ctx,
+                                        pending_highlights,
+                                        cx,
+                                    )),
                             )
                             .initial_open(file_initial_open),
                         ),
@@ -468,53 +495,6 @@ fn render_diff_summary_card(
     }
 
     card.into_any_element()
-}
-
-fn render_file_row_action_btn<S, F>(
-    id: SharedString,
-    debug_selector: S,
-    icon: IconName,
-    tooltip: SharedString,
-    theme: &Theme,
-    on_click: F,
-) -> AnyElement
-where
-    S: Fn() -> String + 'static,
-    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-{
-    let hover_bg = theme.bg_control_hover;
-    let hover_fg = theme.fg_primary;
-    let btn_group = SharedString::from(format!("{id}-icon-group"));
-
-    div()
-        .id(id)
-        .debug_selector(debug_selector)
-        .group(btn_group.clone())
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg))
-        .tooltip(tooltip_text(tooltip))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
-
-            on_click(event, window, cx);
-        })
-        .child(
-            svg()
-                .path(icon.path())
-                .size(px(12.5))
-                .flex_shrink_0()
-                .text_color(theme.fg_muted)
-                .group_hover(btn_group, move |s| s.text_color(hover_fg)),
-        )
-        .into_any_element()
 }
 
 fn render_micro_action_row(
