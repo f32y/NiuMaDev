@@ -19,7 +19,7 @@ use crate::agent_client::{
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
     PromptSubmission, QuestionDecision, RewindChatOutcome, RewindChatRequest, SubagentDelta,
     ToolCallUpdateData, TranscriptEvent, TurnCheckpointKind, UrlDecision, build_workspace_roots,
-    extract_inline_images_from_value,
+    extract_inline_images_from_value, normalize_chat_title,
 };
 use crate::codex::normalize::{
     CODEX_DEFAULT_MODE_ID, CODEX_FULL_ACCESS_UI_MODE, CodexConfigSnapshot,
@@ -34,6 +34,7 @@ use crate::codex::normalize::{
     normalize_codex_skills, normalize_codex_thread_read_history,
 };
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
+use crate::codex::title::CodexTitleGenerator;
 use crate::error::RuntimeError;
 use crate::json_rpc::{JsonRpcId, JsonRpcResponder};
 use crate::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
@@ -76,6 +77,7 @@ pub struct CodexClient {
     server: Arc<CodexSharedServer>,
     subscriber_id: u64,
     state: Arc<Mutex<CodexClientState>>,
+    title_gen: Arc<CodexTitleGenerator>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     config_mutation_lock: AsyncMutex<()>,
     pump_handle: Mutex<Option<JoinHandle<()>>>,
@@ -115,9 +117,13 @@ impl CodexClient {
             child_command_output_tails: HashMap::new(),
         }));
 
+        let title_gen =
+            CodexTitleGenerator::new(Arc::clone(&server), subscriber_id, events_tx.clone());
+
         let pump_handle = spawn_message_pump(
             Arc::clone(&server),
             Arc::clone(&state),
+            Arc::clone(&title_gen),
             server_rx,
             events_tx.clone(),
         );
@@ -126,6 +132,7 @@ impl CodexClient {
             server,
             subscriber_id,
             state,
+            title_gen,
             events_tx,
             config_mutation_lock: AsyncMutex::new(()),
             pump_handle: Mutex::new(Some(pump_handle)),
@@ -713,6 +720,19 @@ impl AgentClient for CodexClient {
                     .await;
             }
 
+            if let Some(name) = response
+                .get("thread")
+                .and_then(|thread| thread.get("name"))
+                .and_then(Value::as_str)
+                .map(normalize_chat_title)
+                .filter(|val| !val.is_empty())
+            {
+                let _ = self.events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(name),
+                    updated_at_ms: None,
+                });
+            }
+
             let commands = self.fetch_workspace_skills(&skills_cwd).await;
 
             Ok(ChatSessionStart {
@@ -836,6 +856,7 @@ impl AgentClient for CodexClient {
     ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
         Box::pin(async move {
             let thread_id = external_chat_id.as_str().to_string();
+            let title_prompt = submission.title_prompt.clone();
 
             let turn_params = {
                 let guard = self.state.lock();
@@ -1008,6 +1029,21 @@ impl AgentClient for CodexClient {
                                 json!({ "threadId": tid_thread, "turnId": tid_turn }),
                             )
                             .await;
+                    } else if let Some(prompt) = title_prompt {
+                        // Start ephemeral title generation only after the primary thread accepts
+                        // `turn/start` so the main turn owns initial thread setup ordering.
+                        let context = {
+                            let guard = self.state.lock();
+
+                            (!guard.closed
+                                && guard.initialized
+                                && guard.active_thread_id.as_deref() == Some(thread_id.as_str()))
+                            .then(|| (guard.active_cwd.clone(), guard.config.current_model.clone()))
+                        };
+
+                        if let Some((cwd, model)) = context {
+                            self.title_gen.spawn(thread_id.clone(), cwd, model, prompt);
+                        }
                     }
 
                     if let Some(turn_obj) = resp_turn
@@ -1290,6 +1326,49 @@ impl AgentClient for CodexClient {
         })
     }
 
+    fn rename_session(&self, external_chat_id: ExternalChatId, title: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let trimmed = normalize_chat_title(&title);
+
+            if trimmed.is_empty() {
+                return;
+            }
+
+            self.title_gen.cancel();
+
+            let thread_id = {
+                let guard = self.state.lock();
+
+                if guard.closed || !guard.initialized {
+                    return;
+                }
+
+                guard
+                    .active_thread_id
+                    .clone()
+                    .unwrap_or_else(|| external_chat_id.as_str().to_string())
+            };
+
+            if let Err(error) = self
+                .server
+                .request(
+                    "thread/name/set",
+                    json!({
+                        "threadId": thread_id,
+                        "name": trimmed,
+                    }),
+                )
+                .await
+            {
+                tracing::debug!(
+                    error = %error,
+                    thread_id = %thread_id,
+                    "Codex thread/name/set failed"
+                );
+            }
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             {
@@ -1319,6 +1398,8 @@ impl AgentClient for CodexClient {
                 }
             }
 
+            self.title_gen.close();
+
             if let Some(handle) = self.pump_handle.lock().take() {
                 handle.abort();
             }
@@ -1331,6 +1412,7 @@ impl AgentClient for CodexClient {
 fn spawn_message_pump(
     server: Arc<CodexSharedServer>,
     state: Arc<Mutex<CodexClientState>>,
+    title_gen: Arc<CodexTitleGenerator>,
     mut server_rx: mpsc::UnboundedReceiver<CodexServerMessage>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
 ) -> JoinHandle<()> {
@@ -1342,6 +1424,10 @@ fn spawn_message_pump(
                     params,
                     thread_id,
                 } => {
+                    if title_gen.route_notification(thread_id.as_deref(), &method, &params) {
+                        continue;
+                    }
+
                     handle_notification(
                         &server,
                         &state,
@@ -1358,6 +1444,13 @@ fn spawn_message_pump(
                     thread_id,
                     responder,
                 } => {
+                    if title_gen.is_ephemeral_thread(thread_id.as_deref()) {
+                        let _ = responder
+                            .respond_error(-32601, "not supported during title generation");
+
+                        continue;
+                    }
+
                     handle_server_request(
                         &state,
                         &events_tx,
@@ -1369,6 +1462,8 @@ fn spawn_message_pump(
                     );
                 }
                 CodexServerMessage::ServerClosed { reason } => {
+                    title_gen.close();
+
                     let should_emit = {
                         let mut guard = state.lock();
 
@@ -1714,6 +1809,20 @@ fn handle_notification(
 
             if let Some(sample) = token_usage.and_then(extract_codex_turn_usage_metrics) {
                 let _ = events_tx.send(ClientEvent::TurnUsageMetrics(sample));
+            }
+        }
+        "thread/name/updated" => {
+            if let Some(name) = params
+                .get("threadName")
+                .or_else(|| params.get("name"))
+                .and_then(Value::as_str)
+                .map(normalize_chat_title)
+                .filter(|val| !val.is_empty())
+            {
+                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(name),
+                    updated_at_ms: None,
+                });
             }
         }
         "serverRequest/resolved" => {

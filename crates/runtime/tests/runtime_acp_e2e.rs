@@ -677,6 +677,29 @@ async fn handle_fake_prompt(
         return responder.respond(cancelled_resp);
     }
 
+    if let Some(next_title) = scenario.strip_prefix("title_update:") {
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": format!("reply for {next_title}") }
+            }),
+        )?;
+
+        send_raw_update(
+            &connection,
+            &sid,
+            json!({
+                "sessionUpdate": "session_info_update",
+                "title": next_title,
+                "updatedAt": "2026-12-09T07:00:00Z"
+            }),
+        )?;
+
+        return responder.respond(acp::PromptResponse::new(acp::StopReason::EndTurn));
+    }
+
     send_raw_update(
         &connection,
         &sid,
@@ -2929,6 +2952,107 @@ async fn acp_forwards_workspace_additional_dirs_when_advertised_and_omits_otherw
             .cloned(),
         Some(Vec::new())
     );
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_session_info_update_updates_and_locks_title_across_manual_rename() {
+    let harness = setup_test_harness(0).await;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled ACP chat");
+
+    let chat_id = chat.chat_id();
+
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "title_update:Fix login timeout".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit turn 1");
+
+    wait_for_turn_count(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let (snap1, _) = chat.attach(None);
+
+    assert_eq!(snap1.slots.title, "Fix login timeout");
+
+    let stored1 = harness
+        .runtime
+        .get_chat(&chat_id)
+        .expect("read chat")
+        .expect("stored chat");
+
+    assert_eq!(stored1.title, "Fix login timeout");
+    assert_eq!(stored1.custom_title, None);
+    assert_eq!(stored1.effective_title(), "Fix login timeout");
+
+    // Manual user rename writes custom_title while preserving the harness title column.
+    let renamed = harness
+        .runtime
+        .rename_chat(&chat_id, Some("Pinned Manual Title"))
+        .expect("manual rename")
+        .expect("updated record");
+
+    assert_eq!(renamed.title, "Fix login timeout");
+    assert_eq!(renamed.custom_title.as_deref(), Some("Pinned Manual Title"));
+    assert_eq!(renamed.effective_title(), "Pinned Manual Title");
+    assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
+
+    // Subsequent ACP session_info_update updates `title` without overwriting `custom_title`.
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "title_update:Later Harness Title".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit turn 2");
+
+    wait_for_turn_count(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    assert_eq!(chat.attach(None).0.slots.title, "Pinned Manual Title");
+
+    let stored2 = harness
+        .runtime
+        .get_chat(&chat_id)
+        .expect("read chat after turn 2")
+        .expect("stored chat");
+
+    assert_eq!(stored2.title, "Later Harness Title");
+    assert_eq!(stored2.custom_title.as_deref(), Some("Pinned Manual Title"));
+    assert_eq!(stored2.effective_title(), "Pinned Manual Title");
+
+    // Clearing custom_title restores the latest harness title immediately.
+    let unlocked = harness
+        .runtime
+        .rename_chat(&chat_id, None)
+        .expect("clear custom title")
+        .expect("unlocked record");
+
+    assert_eq!(unlocked.title, "Later Harness Title");
+    assert_eq!(unlocked.custom_title, None);
+    assert_eq!(unlocked.effective_title(), "Later Harness Title");
+    assert_eq!(chat.attach(None).0.slots.title, "Later Harness Title");
 
     harness.runtime.shutdown().await;
 }

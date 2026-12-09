@@ -13,7 +13,7 @@ use crate::error::StorageError;
 use crate::records::{ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch};
 
 const CHAT_SELECT_COLUMNS: &str = "chat_id, workspace_id, provider_id, provider_kind,
-  external_chat_id, cwd, title, lifecycle, hibernated,
+  external_chat_id, cwd, title, custom_title, lifecycle, hibernated,
   chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
   tab_order, last_mode_id, last_model_id, last_thought_level,
   usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
@@ -34,24 +34,25 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
     let external_chat_id: String = row.get(4)?;
     let cwd: String = row.get(5)?;
     let title: String = row.get(6)?;
-    let lifecycle: String = row.get(7)?;
-    let hibernated: i64 = row.get(8)?;
-    let chat_kind: Option<String> = row.get(9)?;
-    let parent_chat_id: Option<String> = row.get(10)?;
-    let forked_from_turn: Option<i64> = row.get(11)?;
-    let forked_from_item_id: Option<String> = row.get(12)?;
-    let pending_handoff_text: Option<String> = row.get(13)?;
-    let tab_order: i64 = row.get(14)?;
-    let last_mode_id: Option<String> = row.get(15)?;
-    let last_model_id: Option<String> = row.get(16)?;
-    let last_thought_level: Option<String> = row.get(17)?;
-    let usage_used: Option<i64> = row.get(18)?;
-    let usage_window: Option<i64> = row.get(19)?;
-    let plan_json: Option<String> = row.get(20)?;
-    let backend_meta_json: String = row.get(21)?;
-    let created_at_ms: i64 = row.get(22)?;
-    let updated_at_ms: i64 = row.get(23)?;
-    let archived_at_ms: Option<i64> = row.get(24)?;
+    let custom_title: Option<String> = row.get(7)?;
+    let lifecycle: String = row.get(8)?;
+    let hibernated: i64 = row.get(9)?;
+    let chat_kind: Option<String> = row.get(10)?;
+    let parent_chat_id: Option<String> = row.get(11)?;
+    let forked_from_turn: Option<i64> = row.get(12)?;
+    let forked_from_item_id: Option<String> = row.get(13)?;
+    let pending_handoff_text: Option<String> = row.get(14)?;
+    let tab_order: i64 = row.get(15)?;
+    let last_mode_id: Option<String> = row.get(16)?;
+    let last_model_id: Option<String> = row.get(17)?;
+    let last_thought_level: Option<String> = row.get(18)?;
+    let usage_used: Option<i64> = row.get(19)?;
+    let usage_window: Option<i64> = row.get(20)?;
+    let plan_json: Option<String> = row.get(21)?;
+    let backend_meta_json: String = row.get(22)?;
+    let created_at_ms: i64 = row.get(23)?;
+    let updated_at_ms: i64 = row.get(24)?;
+    let archived_at_ms: Option<i64> = row.get(25)?;
 
     let usage = match (usage_used, usage_window) {
         (Some(used), Some(window)) if window > 0 => Some(ContextUsage {
@@ -80,6 +81,7 @@ fn map_chat_row(row: &Row<'_>) -> SqliteResult<ChatRecord> {
         external_chat_id: ExternalChatId::from(external_chat_id),
         cwd,
         title,
+        custom_title: custom_title.filter(|value| !value.trim().is_empty()),
         lifecycle: ChatLifecycle::parse(&lifecycle),
         hibernated: hibernated != 0,
         chat_kind: ChatKind::parse(chat_kind.as_deref()),
@@ -226,14 +228,14 @@ impl SqliteDatabase {
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO chats (
                chat_id, workspace_id, provider_id, provider_kind,
-               external_chat_id, cwd, title, lifecycle, hibernated,
+               external_chat_id, cwd, title, custom_title, lifecycle, hibernated,
                chat_kind, parent_chat_id, forked_from_turn, forked_from_item_id, pending_handoff_text,
                tab_order, last_mode_id, last_model_id, last_thought_level,
                usage_used_tokens, usage_window_tokens, plan_json, backend_meta_json,
                created_at_ms, updated_at_ms, archived_at_ms
              ) VALUES (
-               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-               ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+               ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+               ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
              )
              ON CONFLICT(chat_id) DO UPDATE SET
                workspace_id = excluded.workspace_id,
@@ -242,6 +244,7 @@ impl SqliteDatabase {
                external_chat_id = excluded.external_chat_id,
                cwd = excluded.cwd,
                title = excluded.title,
+               custom_title = excluded.custom_title,
                lifecycle = excluded.lifecycle,
                hibernated = excluded.hibernated,
                chat_kind = excluded.chat_kind,
@@ -269,6 +272,7 @@ impl SqliteDatabase {
             record.external_chat_id.as_str(),
             record.cwd,
             record.title,
+            record.custom_title.as_deref(),
             record.lifecycle.as_str(),
             i64::from(record.hibernated),
             record.chat_kind.as_str(),
@@ -327,6 +331,11 @@ impl SqliteDatabase {
         if let Some(title) = &patch.title {
             sets.push("title = ?");
             values.push(SqlValue::Text(title.clone()));
+        }
+
+        if let Some(custom_title) = &patch.custom_title {
+            sets.push("custom_title = ?");
+            values.push(opt_text_value(custom_title.as_deref()));
         }
 
         if let Some(lifecycle) = patch.lifecycle {
@@ -436,6 +445,54 @@ impl SqliteDatabase {
 
         statement
             .query_row(params_from_iter(values), map_chat_row)
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn update_chat_auto_title(
+        &self,
+        chat_id: &ChatId,
+        title: &str,
+        updated_at_ms: u64,
+    ) -> Result<Option<ChatRecord>, StorageError> {
+        let sql = format!(
+            "UPDATE chats
+             SET title = ?2, updated_at_ms = ?3
+             WHERE chat_id = ?1
+             RETURNING {CHAT_SELECT_COLUMNS}"
+        );
+
+        let mut statement = self.conn.prepare_cached(&sql)?;
+
+        statement
+            .query_row(
+                params![chat_id.as_str(), title, u64_to_i64(updated_at_ms)],
+                map_chat_row,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    pub fn rename_chat(
+        &self,
+        chat_id: &ChatId,
+        custom_title: Option<&str>,
+        updated_at_ms: u64,
+    ) -> Result<Option<ChatRecord>, StorageError> {
+        let sql = format!(
+            "UPDATE chats
+             SET custom_title = ?2, updated_at_ms = ?3
+             WHERE chat_id = ?1
+             RETURNING {CHAT_SELECT_COLUMNS}"
+        );
+
+        let mut statement = self.conn.prepare_cached(&sql)?;
+
+        statement
+            .query_row(
+                params![chat_id.as_str(), custom_title, u64_to_i64(updated_at_ms)],
+                map_chat_row,
+            )
             .optional()
             .map_err(StorageError::from)
     }

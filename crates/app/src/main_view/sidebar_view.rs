@@ -581,10 +581,13 @@ impl SidebarView {
                     });
                 }
             }
-            SidebarInlineEdit::Chat(chat_id) if !trimmed.is_empty() => {
+            SidebarInlineEdit::Chat(chat_id) => {
+                // Submitting an empty custom title restores automatic harness title updates.
+                let raw = (!trimmed.is_empty()).then_some(trimmed.as_str());
+
                 let result = self
                     .store
-                    .update(cx, |store, cx| store.rename_chat(&chat_id, trimmed, cx));
+                    .update(cx, |store, cx| store.rename_chat(&chat_id, raw, cx));
 
                 if let Err(err) = result {
                     self.overlays.update(cx, |overlays, cx| {
@@ -625,7 +628,7 @@ impl SidebarView {
                     }
                 }
             }
-            SidebarInlineEdit::Chat(_) | SidebarInlineEdit::Workspace(_) => {}
+            SidebarInlineEdit::Workspace(_) => {}
         }
 
         cx.notify();

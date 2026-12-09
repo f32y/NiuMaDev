@@ -112,6 +112,7 @@ fn make_chat(id: &str, ws_id: &str, provider_id: Option<&str>) -> ChatRecord {
         external_chat_id: ExternalChatId::from(format!("ext-{id}")),
         cwd: "/repo".to_string(),
         title: "Test chat".to_string(),
+        custom_title: None,
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         chat_kind: ChatKind::Main,
@@ -1088,4 +1089,96 @@ fn upgrades_v2_database_to_v3_with_terminals_table() {
 
     assert_eq!(upgraded.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     assert!(upgraded.list_terminals().unwrap().is_empty());
+}
+
+#[test]
+fn orthogonal_chat_titles_and_v3_to_v4_migration() {
+    let dir = tempdir().expect("temp dir");
+    let db_path = dir.path().join("chat-titles-v4.db");
+
+    {
+        let db = SqliteDatabase::open(&db_path).unwrap();
+
+        db.upsert_workspace(&make_workspace("ws-title", "/repo", None), None)
+            .unwrap();
+
+        let mut untitled = make_chat("chat-untitled", "ws-title", None);
+
+        untitled.title = "New Chat".to_string();
+
+        db.upsert_chat(&untitled).unwrap();
+
+        let mut named = make_chat("chat-named", "ws-title", None);
+
+        named.title = "Existing Auto Title".to_string();
+
+        db.upsert_chat(&named).unwrap();
+
+        // Simulate a v3 database without custom_title and with the legacy "New Chat" sentinel.
+        db.connection()
+            .execute_batch("ALTER TABLE chats DROP COLUMN custom_title; PRAGMA user_version = 3;")
+            .unwrap();
+    }
+
+    let db = SqliteDatabase::open(&db_path).unwrap();
+
+    assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+
+    let migrated_untitled = db
+        .get_chat(&ChatId::from("chat-untitled"))
+        .unwrap()
+        .expect("untitled chat exists");
+
+    assert_eq!(migrated_untitled.title, "");
+    assert_eq!(migrated_untitled.custom_title, None);
+    assert_eq!(migrated_untitled.effective_title(), "");
+
+    let migrated_named = db
+        .get_chat(&ChatId::from("chat-named"))
+        .unwrap()
+        .expect("named chat exists");
+
+    assert_eq!(migrated_named.title, "Existing Auto Title");
+    assert_eq!(migrated_named.custom_title, None);
+    assert_eq!(migrated_named.effective_title(), "Existing Auto Title");
+
+    // Auto title update sets title without creating a custom_title override.
+    let auto_1 = db
+        .update_chat_auto_title(&ChatId::from("chat-untitled"), "First Harness Title", 1000)
+        .unwrap()
+        .expect("updated chat");
+
+    assert_eq!(auto_1.title, "First Harness Title");
+    assert_eq!(auto_1.custom_title, None);
+    assert_eq!(auto_1.effective_title(), "First Harness Title");
+
+    // User rename writes custom_title while preserving the harness title column orthogonally.
+    let pinned = db
+        .rename_chat(&ChatId::from("chat-untitled"), Some("Pinned Tab"), 2000)
+        .unwrap()
+        .expect("renamed chat");
+
+    assert_eq!(pinned.title, "First Harness Title");
+    assert_eq!(pinned.custom_title.as_deref(), Some("Pinned Tab"));
+    assert_eq!(pinned.effective_title(), "Pinned Tab");
+
+    // Subsequent harness auto title updates title without overwriting custom_title.
+    let auto_2 = db
+        .update_chat_auto_title(&ChatId::from("chat-untitled"), "Later Harness Title", 3000)
+        .unwrap()
+        .expect("auto updated while locked");
+
+    assert_eq!(auto_2.title, "Later Harness Title");
+    assert_eq!(auto_2.custom_title.as_deref(), Some("Pinned Tab"));
+    assert_eq!(auto_2.effective_title(), "Pinned Tab");
+
+    // Clearing custom_title restores the latest harness auto title immediately.
+    let unlocked = db
+        .rename_chat(&ChatId::from("chat-untitled"), None, 4000)
+        .unwrap()
+        .expect("unlocked chat");
+
+    assert_eq!(unlocked.title, "Later Harness Title");
+    assert_eq!(unlocked.custom_title, None);
+    assert_eq!(unlocked.effective_title(), "Later Harness Title");
 }

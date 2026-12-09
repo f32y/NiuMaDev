@@ -53,6 +53,9 @@ struct FakeClaudeState {
     init_commands_override: Option<Value>,
     system_init_slash_commands: Option<Value>,
     system_init_skills: Option<Value>,
+    enable_title_generation: bool,
+    title_generation_requests: Vec<(String, bool)>,
+    rename_session_requests: Vec<String>,
 }
 
 impl FakeClaudeState {
@@ -73,6 +76,9 @@ impl FakeClaudeState {
             init_commands_override: None,
             system_init_slash_commands: None,
             system_init_skills: None,
+            enable_title_generation: false,
+            title_generation_requests: Vec::new(),
+            rename_session_requests: Vec::new(),
         }
     }
 }
@@ -359,6 +365,67 @@ fn spawn_fake_claude_cli<R, W>(
                         if let Some(tx) = tx {
                             let _ = tx.send(());
                         }
+
+                        let _ = out_tx.send(json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "success",
+                                "request_id": req_id,
+                                "response": {}
+                            }
+                        }));
+                    }
+                    "generate_session_title" => {
+                        let description = msg["request"]["description"]
+                            .as_str()
+                            .unwrap_or("")
+                            .to_string();
+
+                        let persist = msg["request"]["persist"].as_bool().unwrap_or(false);
+
+                        let enabled = {
+                            let mut guard = state.lock();
+
+                            guard
+                                .title_generation_requests
+                                .push((description.clone(), persist));
+
+                            guard.enable_title_generation
+                        };
+
+                        if !enabled {
+                            let _ = out_tx.send(json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "error",
+                                    "request_id": req_id,
+                                    "error": "Unknown subtype"
+                                }
+                            }));
+                        } else if description.chars().count() < 10 {
+                            let _ = out_tx.send(json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "success",
+                                    "request_id": req_id,
+                                    "response": { "title": Value::Null }
+                                }
+                            }));
+                        } else {
+                            let _ = out_tx.send(json!({
+                                "type": "control_response",
+                                "response": {
+                                    "subtype": "success",
+                                    "request_id": req_id,
+                                    "response": { "title": "Debug Rust borrow checker" }
+                                }
+                            }));
+                        }
+                    }
+                    "rename_session" => {
+                        let title = msg["request"]["title"].as_str().unwrap_or("").to_string();
+
+                        state.lock().rename_session_requests.push(title);
 
                         let _ = out_tx.send(json!({
                             "type": "control_response",
@@ -2026,6 +2093,144 @@ async fn claude_forwards_workspace_additional_dirs_across_lifecycle_and_rewind()
         expected,
         "resume_chat must forward --add-dir"
     );
+
+    harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rename() {
+    let harness = setup_claude_harness().await;
+
+    harness.state.lock().enable_title_generation = true;
+
+    let chat = harness
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness.workspace_id.clone(),
+            provider: harness.provider.clone(),
+            cwd: harness.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled Claude chat");
+
+    let chat_id = chat.chat_id();
+
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 1. Slash command must not trigger title generation.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "/compact".to_string(), Vec::new(), Vec::new())
+        .expect("submit slash command");
+
+    wait_for_turns(&chat, 1).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    assert!(harness.state.lock().title_generation_requests.is_empty());
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 2. Very short prompt receives null title without error and leaves chat eligible to retry.
+    harness
+        .runtime
+        .submit_prompt(&chat_id, "hi".to_string(), Vec::new(), Vec::new())
+        .expect("submit short prompt");
+
+    wait_for_turns(&chat, 2).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let short_deadline = Instant::now() + Duration::from_secs(3);
+
+    while Instant::now() < short_deadline {
+        if !harness.state.lock().title_generation_requests.is_empty() {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        harness.state.lock().title_generation_requests,
+        vec![("hi".to_string(), true)]
+    );
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 3. Normal prompt triggers generate_session_title(persist=true) and updates title + SQLite.
+    let prompt3 = "Help debug the Rust borrow checker error in active_chat.rs".to_string();
+
+    harness
+        .runtime
+        .submit_prompt(&chat_id, prompt3.clone(), Vec::new(), Vec::new())
+        .expect("submit naming prompt");
+
+    wait_for_turns(&chat, 3).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    let title_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < title_deadline {
+        if chat.attach(None).0.slots.title == "Debug Rust borrow checker" {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(chat.attach(None).0.slots.title, "Debug Rust borrow checker");
+
+    let stored = harness
+        .runtime
+        .get_chat(&chat_id)
+        .expect("read record")
+        .expect("stored");
+
+    assert_eq!(stored.title, "Debug Rust borrow checker");
+    assert_eq!(stored.custom_title, None);
+
+    // 4. Subsequent prompt must NOT call generate_session_title again once named.
+    let calls_after_named = harness.state.lock().title_generation_requests.len();
+
+    harness
+        .runtime
+        .submit_prompt(
+            &chat_id,
+            "Explain how the fix handles lifetime elision".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit follow-up prompt");
+
+    wait_for_turns(&chat, 4).await;
+    wait_until_phase(&chat, ChatPhase::Ready).await;
+
+    assert_eq!(
+        harness.state.lock().title_generation_requests.len(),
+        calls_after_named
+    );
+
+    // 5. Manual user rename sends rename_session control request and sets custom_title.
+    harness
+        .runtime
+        .rename_chat(&chat_id, Some("Pinned Claude Title"))
+        .expect("rename Claude chat");
+
+    let rename_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < rename_deadline {
+        if !harness.state.lock().rename_session_requests.is_empty() {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        harness.state.lock().rename_session_requests,
+        vec!["Pinned Claude Title".to_string()]
+    );
+    assert_eq!(chat.attach(None).0.slots.title, "Pinned Claude Title");
 
     harness.runtime.shutdown().await;
 }

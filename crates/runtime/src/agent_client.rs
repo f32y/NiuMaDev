@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::iter;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -316,11 +317,63 @@ fn parse_base64_data_image_url(raw: &str) -> Option<(String, String)> {
     Some((mime, payload.trim().to_string()))
 }
 
+pub const MAX_CHAT_TITLE_CHARS: usize = 200;
+const PROVISIONAL_TITLE_MAX_CHARS: usize = 60;
+
+/// Normalizes a raw conversation title into a trimmed single-line string bounded to
+/// `MAX_CHAT_TITLE_CHARS` so tab labels and sidebar rows stay compact.
+pub fn normalize_chat_title(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    collapsed.chars().take(MAX_CHAT_TITLE_CHARS).collect()
+}
+
+/// Returns whether a prompt contains non-command subject text suitable for generating a chat title.
+/// Leading slash commands invoke harness operations and are skipped for title generation.
+pub fn is_nameable_prompt_text(raw: &str) -> bool {
+    let trimmed = raw.trim();
+
+    !trimmed.is_empty() && !trimmed.starts_with('/')
+}
+
+/// Derives a compact fallback title from an opening user prompt when a harness title model
+/// call cannot complete.
+pub fn provisional_title_from_prompt(prompt: &str) -> Option<String> {
+    let mut words = prompt.split_whitespace();
+
+    let first = words.next()?;
+
+    if first.starts_with('/') {
+        return None;
+    }
+
+    let normalized = iter::once(first).chain(words).collect::<Vec<_>>().join(" ");
+
+    let mut chars = normalized.chars();
+
+    let prefix: String = chars.by_ref().take(PROVISIONAL_TITLE_MAX_CHARS).collect();
+
+    if chars.next().is_none() {
+        return Some(prefix);
+    }
+
+    let mut truncated: String = prefix
+        .chars()
+        .take(PROVISIONAL_TITLE_MAX_CHARS - 1)
+        .collect();
+
+    truncated.truncate(truncated.trim_end().len());
+    truncated.push('…');
+
+    Some(truncated)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptSubmission {
     pub text: String,
     pub images: Vec<PromptImagePayload>,
     pub references: Vec<FileReference>,
+    pub title_prompt: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,6 +557,10 @@ pub enum ClientEvent {
     ModeChanged {
         mode_id: String,
     },
+    SessionInfoUpdated {
+        title: Option<String>,
+        updated_at_ms: Option<u64>,
+    },
     UsageUpdated(ContextUsage),
     TurnUsageMetrics(TurnUsageMetricsSample),
     SubagentUpserted(SubagentDelta),
@@ -648,6 +705,15 @@ pub trait AgentClient: Send + Sync {
     /// Reconciles provider-managed background tasks and subagents (such as Antigravity brain files)
     /// before settling a turn or while waiting for background work to finish.
     fn poll_background_work(&self, _external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    /// Synchronizes a user-authored conversation rename to the provider harness when supported.
+    fn rename_session(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _title: String,
+    ) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
 

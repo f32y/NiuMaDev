@@ -1390,12 +1390,13 @@ impl WorkspaceView {
 
         let attached = bridge.attach_chat(&chat_id, DEFAULT_HISTORY_TAIL_SIZE);
 
-        let (attached_live, patch_task, needs_outline) = match attached {
+        let (attached_live, patch_task, needs_outline, snapshot_title) = match attached {
             Ok(AttachedChat::Live {
                 snapshot,
                 patches_rx,
             }) => {
                 let has_unloaded_history = snapshot.cursor.start_index > 0;
+                let title = snapshot.slots.title.clone();
 
                 pane.update(cx, |pane, cx| {
                     pane.apply_snapshot(snapshot, cx);
@@ -1403,16 +1404,17 @@ impl WorkspaceView {
 
                 let task = self.spawn_patch_pump(chat_id.clone(), pane.clone(), patches_rx, cx);
 
-                (true, Some(task), has_unloaded_history)
+                (true, Some(task), has_unloaded_history, Some(title))
             }
             Ok(AttachedChat::OfflineSnapshot(snapshot)) => {
                 let has_unloaded_history = snapshot.cursor.start_index > 0;
+                let title = snapshot.slots.title.clone();
 
                 pane.update(cx, |pane, cx| {
                     pane.apply_snapshot(snapshot, cx);
                 });
 
-                (false, None, has_unloaded_history)
+                (false, None, has_unloaded_history, Some(title))
             }
             Err(err) => {
                 self.overlays.update(cx, |overlays, cx| {
@@ -1424,7 +1426,7 @@ impl WorkspaceView {
                     );
                 });
 
-                (false, None, false)
+                (false, None, false, None)
             }
         };
 
@@ -1445,7 +1447,7 @@ impl WorkspaceView {
         }
 
         self.cached_views.insert(
-            chat_id,
+            chat_id.clone(),
             CachedChatEntry {
                 pane,
                 attached_live,
@@ -1453,6 +1455,14 @@ impl WorkspaceView {
                 _patch_task: patch_task,
             },
         );
+
+        if let Some(title) = snapshot_title
+            && !title.trim().is_empty()
+        {
+            self.store.update(cx, |store, cx| {
+                store.sync_chat_title(&chat_id, title, cx);
+            });
+        }
     }
 
     fn spawn_patch_pump(

@@ -20,6 +20,7 @@ pub struct ChatRecord {
     pub external_chat_id: ExternalChatId,
     pub cwd: String,
     pub title: String,
+    pub custom_title: Option<String>,
     pub lifecycle: ChatLifecycle,
     pub hibernated: bool,
     pub chat_kind: ChatKind,
@@ -39,10 +40,23 @@ pub struct ChatRecord {
     pub archived_at_ms: Option<u64>,
 }
 
+impl ChatRecord {
+    /// Returns the active title for display, preferring a user-authored `custom_title` over the
+    /// automatic harness `title`. Returns an empty string when the chat is still untitled.
+    pub fn effective_title(&self) -> &str {
+        self.custom_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| self.title.trim())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRecordPatch {
     pub provider_id: Option<Option<ProviderId>>,
     pub title: Option<String>,
+    pub custom_title: Option<Option<String>>,
     pub lifecycle: Option<ChatLifecycle>,
     pub hibernated: Option<bool>,
     pub chat_kind: Option<ChatKind>,

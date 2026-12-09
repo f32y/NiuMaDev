@@ -302,23 +302,23 @@ impl TopbarView {
             window.blur(cx);
         }
 
-        let trimmed = value.trim().to_string();
+        // Submitting an empty custom title clears the override and restores harness auto titles.
+        let trimmed = value.trim();
+        let custom = (!trimmed.is_empty()).then_some(trimmed);
 
-        if !trimmed.is_empty() {
-            let result = self
-                .store
-                .update(cx, |store, cx| store.rename_chat(&chat_id, trimmed, cx));
+        let result = self
+            .store
+            .update(cx, |store, cx| store.rename_chat(&chat_id, custom, cx));
 
-            if let Err(err) = result {
-                self.overlays.update(cx, |overlays, cx| {
-                    overlays.push_toast(
-                        ToastTone::Error,
-                        "Rename failed",
-                        Some(err.to_string().into()),
-                        cx,
-                    );
-                });
-            }
+        if let Err(err) = result {
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    "Rename failed",
+                    Some(err.to_string().into()),
+                    cx,
+                );
+            });
         }
 
         cx.notify();

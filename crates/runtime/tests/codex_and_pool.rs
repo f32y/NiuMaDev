@@ -68,6 +68,11 @@ struct FakeCodexState {
     thread_start_params: Mutex<Vec<Value>>,
     thread_resume_params: Mutex<Vec<Value>>,
     thread_fork_params: Mutex<Vec<Value>>,
+    thread_name_sets: Mutex<Vec<(String, String)>>,
+    unsubscribed_threads: Mutex<Vec<String>>,
+    resume_thread_names: Mutex<HashMap<String, String>>,
+    generated_title_output: Mutex<String>,
+    server_out_txs: Mutex<Vec<mpsc::UnboundedSender<String>>>,
 }
 
 impl FakeCodexState {
@@ -95,7 +100,20 @@ impl FakeCodexState {
             thread_start_params: Mutex::new(Vec::new()),
             thread_resume_params: Mutex::new(Vec::new()),
             thread_fork_params: Mutex::new(Vec::new()),
+            thread_name_sets: Mutex::new(Vec::new()),
+            unsubscribed_threads: Mutex::new(Vec::new()),
+            resume_thread_names: Mutex::new(HashMap::new()),
+            generated_title_output: Mutex::new(
+                json!({ "title": "Investigate auth crash" }).to_string(),
+            ),
+            server_out_txs: Mutex::new(Vec::new()),
         })
+    }
+
+    fn send_latest_notification(&self, method: &str, params: Value) {
+        if let Some(tx) = self.server_out_txs.lock().last().cloned() {
+            send_rpc_notification(&tx, method, params);
+        }
     }
 
     fn trigger_latest_crash(&self) {
@@ -160,6 +178,8 @@ fn spawn_fake_codex_server<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+
+    state.server_out_txs.lock().push(out_tx.clone());
 
     let writer_handle = tokio::spawn(async move {
         loop {
@@ -370,11 +390,19 @@ fn spawn_fake_codex_server<R, W>(
                             send_rpc_err(&out_tx, req_id, -32004, "Thread not found: no rollout");
                         }
                     } else if let Some(req_id) = id {
+                        let mut thread_obj = json!({ "id": thread_id });
+
+                        if let Some(name) =
+                            state.resume_thread_names.lock().get(&thread_id).cloned()
+                        {
+                            thread_obj["name"] = Value::String(name);
+                        }
+
                         send_rpc_ok(
                             &out_tx,
                             req_id,
                             json!({
-                                "thread": { "id": thread_id },
+                                "thread": thread_obj,
                                 "model": "gpt-5.4-codex",
                                 "reasoningEffort": "medium",
                                 "approvalPolicy": "on-request",
@@ -522,7 +550,44 @@ fn spawn_fake_codex_server<R, W>(
                         send_rpc_ok(&out_tx, req_id, json!({}));
                     }
                 }
+                "thread/name/set" => {
+                    let tid = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+
+                    let name = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+
+                    state.thread_name_sets.lock().push((tid, name));
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({}));
+                    }
+                }
+                "thread/unsubscribe" => {
+                    let tid = params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+
+                    state.unsubscribed_threads.lock().push(tid);
+
+                    if let Some(req_id) = id {
+                        send_rpc_ok(&out_tx, req_id, json!({}));
+                    }
+                }
                 "turn/start" => {
+                    let turn_trigger = params
+                        .get("turnTrigger")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+
                     state.turn_start_params.lock().push(params.clone());
 
                     if let Some(input) = params.get("input") {
@@ -572,17 +637,51 @@ fn spawn_fake_codex_server<R, W>(
                     let out_clone = out_tx.clone();
                     let state_clone = Arc::clone(&state);
 
-                    tokio::spawn(async move {
-                        run_fake_turn(
-                            &out_clone,
-                            &state_clone,
-                            &thread_id,
-                            &turn_id,
-                            &prompt_text,
-                            interrupt_rx,
-                        )
-                        .await;
-                    });
+                    if turn_trigger.as_deref() == Some("thread_title") {
+                        let generated = state.generated_title_output.lock().clone();
+
+                        tokio::spawn(async move {
+                            send_rpc_notification(
+                                &out_clone,
+                                "turn/started",
+                                json!({
+                                    "threadId": thread_id,
+                                    "turn": { "id": turn_id, "status": "inProgress" }
+                                }),
+                            );
+
+                            send_rpc_notification(
+                                &out_clone,
+                                "item/agentMessage/delta",
+                                json!({
+                                    "threadId": thread_id,
+                                    "itemId": "title-msg-1",
+                                    "delta": generated
+                                }),
+                            );
+
+                            send_rpc_notification(
+                                &out_clone,
+                                "turn/completed",
+                                json!({
+                                    "threadId": thread_id,
+                                    "turn": { "id": turn_id, "status": "completed" }
+                                }),
+                            );
+                        });
+                    } else {
+                        tokio::spawn(async move {
+                            run_fake_turn(
+                                &out_clone,
+                                &state_clone,
+                                &thread_id,
+                                &turn_id,
+                                &prompt_text,
+                                interrupt_rx,
+                            )
+                            .await;
+                        });
+                    }
                 }
                 _ => {
                     if let Some(req_id) = id {
@@ -2101,6 +2200,7 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         text: "z".repeat(4096),
         images: Vec::new(),
         references: Vec::new(),
+        title_prompt: None,
     };
 
     let err = client_a
@@ -2130,6 +2230,7 @@ async fn codex_oversized_prompt_and_missing_resume_isolate_shared_server() {
         text: "still_healthy".to_string(),
         images: Vec::new(),
         references: Vec::new(),
+        title_prompt: None,
     };
 
     let outcome = client_b
@@ -2616,6 +2717,7 @@ async fn codex_unauthenticated_fails_fast_recovers_after_login_and_settles_error
                 text: "Hello".to_string(),
                 images: Vec::new(),
                 references: Vec::new(),
+                title_prompt: None,
             },
         ),
     )
@@ -2699,6 +2801,7 @@ async fn codex_client_fetches_workspace_skills_and_attaches_skill_inputs() {
                 text: "Please run $review-pr on this diff".to_string(),
                 images: Vec::new(),
                 references: Vec::new(),
+                title_prompt: None,
             },
         )
         .await
@@ -3122,6 +3225,215 @@ async fn codex_sticky_thought_level_persists_across_switches_chats_and_invalidat
         "low",
         "provider default_thought_level change must clear session-local sticky entry too"
     );
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_generates_ephemeral_title_syncs_rename_and_handles_thread_name_updated() {
+    let state = FakeCodexState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, _pool, runtime) =
+        setup_codex_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_codex_provider("codex", "/tmp/codex-title", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: cwd.clone(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled Codex chat");
+
+    let chat_id = chat.chat_id();
+
+    let primary_tid = runtime
+        .get_chat(&chat_id)
+        .expect("read record")
+        .expect("record")
+        .external_chat_id
+        .as_str()
+        .to_string();
+
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 1. Slash prompt must not spawn an ephemeral title thread.
+    runtime
+        .submit_prompt(&chat_id, "/review".to_string(), Vec::new(), Vec::new())
+        .expect("submit slash prompt");
+
+    wait_for_turns(&chat, 1, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    assert!(state.thread_name_sets.lock().is_empty());
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 2. First plain prompt spawns ephemeral thread_title turn, sets thread name, and unsubscribes.
+    runtime
+        .submit_prompt(
+            &chat_id,
+            "Investigate why authentication crashes on cold startup".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit naming prompt");
+
+    wait_for_turns(&chat, 2, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    let title_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < title_deadline {
+        if chat.attach(None).0.slots.title == "Investigate auth crash"
+            && !state.unsubscribed_threads.lock().is_empty()
+        {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    let (snap, _) = chat.attach(None);
+
+    assert_eq!(snap.slots.title, "Investigate auth crash");
+    assert!(
+        snap.slots
+            .subagents
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty(),
+        "ephemeral title thread must not appear as a subagent"
+    );
+    assert!(
+        !snap.items.iter().any(|item| match item {
+            TranscriptItem::AssistantMessage(msg) => msg.text.contains("Investigate auth crash"),
+            _ => false,
+        }),
+        "ephemeral title JSON must not leak into main transcript"
+    );
+    assert_eq!(
+        state.thread_name_sets.lock().as_slice(),
+        &[(primary_tid.clone(), "Investigate auth crash".to_string())]
+    );
+    assert_eq!(state.unsubscribed_threads.lock().len(), 1);
+
+    // 3. Passive thread/name/updated notification on primary thread updates unlocked title.
+    state.send_latest_notification(
+        "thread/name/updated",
+        json!({
+            "threadId": primary_tid,
+            "threadName": "Remote Updated Title"
+        }),
+    );
+
+    let remote_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < remote_deadline {
+        if chat.attach(None).0.slots.title == "Remote Updated Title" {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(chat.attach(None).0.slots.title, "Remote Updated Title");
+
+    // 4. Manual rename syncs thread/name/set and locks against subsequent thread/name/updated.
+    runtime
+        .rename_chat(&chat_id, Some("Pinned Codex Title"))
+        .expect("manual Codex rename");
+
+    let rename_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < rename_deadline {
+        if state
+            .thread_name_sets
+            .lock()
+            .iter()
+            .any(|(tid, name)| tid == &primary_tid && name == "Pinned Codex Title")
+        {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        state
+            .thread_name_sets
+            .lock()
+            .iter()
+            .any(|(tid, name)| tid == &primary_tid && name == "Pinned Codex Title")
+    );
+
+    state.send_latest_notification(
+        "thread/name/updated",
+        json!({
+            "threadId": primary_tid,
+            "threadName": "Late Harness Rename"
+        }),
+    );
+
+    sleep(Duration::from_millis(80)).await;
+
+    assert_eq!(chat.attach(None).0.slots.title, "Pinned Codex Title");
+
+    // 5. Resuming a chat with thread.name in thread/resume response applies the restored name.
+    let chat2 = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: provider.clone(),
+            cwd,
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create second Codex chat");
+
+    let chat2_id = chat2.chat_id();
+
+    let chat2_tid = runtime
+        .get_chat(&chat2_id)
+        .expect("read chat2")
+        .expect("chat2 record")
+        .external_chat_id
+        .as_str()
+        .to_string();
+
+    runtime.hibernate_chat(&chat2_id).await;
+
+    state
+        .resume_thread_names
+        .lock()
+        .insert(chat2_tid, "Resumed Thread Name".to_string());
+
+    let resumed = runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: chat2_id,
+            provider,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume chat2");
+
+    let resume_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < resume_deadline {
+        if resumed.attach(None).0.slots.title == "Resumed Thread Name" {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(resumed.attach(None).0.slots.title, "Resumed Thread Name");
 
     runtime.shutdown().await;
 }

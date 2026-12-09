@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -130,7 +130,8 @@ CREATE TABLE chats (
   provider_kind        TEXT NOT NULL CHECK (provider_kind IN ('antigravity', 'claude', 'codex', 'dsh', 'acp')),
   external_chat_id     TEXT NOT NULL,
   cwd                  TEXT NOT NULL,
-  title                TEXT NOT NULL,
+  title                TEXT NOT NULL DEFAULT '',
+  custom_title         TEXT,
   lifecycle            TEXT NOT NULL DEFAULT 'open' CHECK (lifecycle IN ('open', 'closed', 'archived')),
   hibernated           INTEGER NOT NULL DEFAULT 0 CHECK (hibernated IN (0, 1)),
   chat_kind            TEXT NOT NULL DEFAULT 'main' CHECK (chat_kind IN ('main', 'side')),
@@ -419,6 +420,21 @@ fn has_table(conn: &Connection, name: &str) -> Result<bool, StorageError> {
     Ok(found > 0)
 }
 
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, StorageError> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = statement.query([])?;
+
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+
+        if name == column {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
 pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     let current = get_schema_version(conn)?;
 
@@ -437,13 +453,22 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
     if current == 1 {
         return run_transaction(conn, |conn| {
             apply_v1_to_v2_migration(conn)?;
+            apply_v2_to_v3_migration(conn)?;
 
-            apply_v2_to_v3_migration(conn)
+            apply_v3_to_v4_migration(conn)
         });
     }
 
     if current == 2 {
-        return run_transaction(conn, apply_v2_to_v3_migration);
+        return run_transaction(conn, |conn| {
+            apply_v2_to_v3_migration(conn)?;
+
+            apply_v3_to_v4_migration(conn)
+        });
+    }
+
+    if current == 3 {
+        return run_transaction(conn, apply_v3_to_v4_migration);
     }
 
     if current != 0 {
@@ -542,6 +567,19 @@ fn apply_v1_to_v2_migration(conn: &Connection) -> Result<(), StorageError> {
 
 fn apply_v2_to_v3_migration(conn: &Connection) -> Result<(), StorageError> {
     conn.execute_batch(V2_TO_V3_MIGRATION_SQL)?;
+    conn.pragma_update(None, "user_version", 3_i64)?;
+
+    Ok(())
+}
+
+fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "chats", "custom_title")? {
+        conn.execute_batch("ALTER TABLE chats ADD COLUMN custom_title TEXT;")?;
+    }
+
+    // Clear the old untitled English sentinel so untitled chats follow localized UI fallback
+    // and remain eligible for automatic harness title generation.
+    conn.execute("UPDATE chats SET title = '' WHERE title = 'New Chat'", [])?;
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())

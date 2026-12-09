@@ -21,7 +21,7 @@ use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     InlineImageSource, ListedExternalChat, LoadedSubagentHistory, PermissionDecision,
     PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, SubagentDelta,
-    ToolCallUpdateData, TranscriptEvent, extract_inline_image_from_block,
+    ToolCallUpdateData, TranscriptEvent, extract_inline_image_from_block, normalize_chat_title,
 };
 use crate::dsh::normalize::{
     DSH_BYPASS_MODE_ID, DSH_CUSTOM_MODE_ID, DSH_DEFAULT_MODE_ID, DSH_DEFAULT_PROVIDER_ID,
@@ -1270,6 +1270,49 @@ impl AgentClient for DshClient {
         })
     }
 
+    fn rename_session(&self, external_chat_id: ExternalChatId, title: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let trimmed = normalize_chat_title(&title);
+
+            if trimmed.is_empty() {
+                return;
+            }
+
+            let session_id = {
+                let guard = self.state.lock();
+
+                if guard.closed || !guard.initialized {
+                    return;
+                }
+
+                guard
+                    .active_session_id
+                    .clone()
+                    .unwrap_or_else(|| external_chat_id.as_str().to_string())
+            };
+
+            if let Err(error) = self
+                .server
+                .call(
+                    "session/rename",
+                    json!({
+                        "request": {
+                            "sessionId": session_id,
+                            "title": trimmed,
+                        }
+                    }),
+                )
+                .await
+            {
+                tracing::debug!(
+                    error = %error.message,
+                    session_id = %session_id,
+                    "DSH session/rename failed"
+                );
+            }
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let (child_entries, discovery_task) = {
@@ -1409,6 +1452,17 @@ fn spawn_server_message_pump(
                     } else if key == "todos" {
                         let steps = normalize_dsh_todos_to_plan(&value);
                         let _ = events_tx.send(ClientEvent::PlanUpdated(steps));
+                    } else if matches!(key.as_str(), "sessionTitle" | "title") {
+                        let mut map = Map::new();
+
+                        map.insert(key, value);
+
+                        if let Some(title) = extract_dsh_session_title(&Value::Object(map)) {
+                            let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                                title: Some(title),
+                                updated_at_ms: None,
+                            });
+                        }
                     }
                 }
                 DshServerMessage::SessionStatusUpdated { session_id, status } => {
@@ -1751,7 +1805,7 @@ fn apply_follow_snapshot(
         }
     }
 
-    let (usage, plan) = {
+    let (title, usage, plan) = {
         let mut guard = state.lock();
 
         for (key, value) in &merged {
@@ -1780,13 +1834,21 @@ fn apply_follow_snapshot(
             .and_then(normalize_dsh_context_pressure);
 
         let plan = merged.get("todos").map(normalize_dsh_todos_to_plan);
+        let title = extract_dsh_session_title(&Value::Object(merged));
 
         if let Some(u) = usage {
             guard.last_turn_usage = Some(u);
         }
 
-        (usage, plan)
+        (title, usage, plan)
     };
+
+    if let Some(title) = title {
+        let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+            title: Some(title),
+            updated_at_ms: None,
+        });
+    }
 
     if let Some(u) = usage {
         let _ = events_tx.send(ClientEvent::UsageUpdated(u));

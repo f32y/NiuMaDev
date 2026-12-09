@@ -8,3 +8,4 @@ pub use pool::{
 pub mod client;
 pub mod normalize;
 pub mod pool;
+pub mod title;

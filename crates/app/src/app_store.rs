@@ -262,6 +262,8 @@ pub struct ChatSummary {
 
 impl From<ChatRecord> for ChatSummary {
     fn from(record: ChatRecord) -> Self {
+        let title = record.effective_title().to_string();
+
         Self {
             chat_id: record.chat_id,
             workspace_id: record.workspace_id,
@@ -270,7 +272,7 @@ impl From<ChatRecord> for ChatSummary {
                 .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str())),
             provider_kind: record.provider_kind,
             cwd: record.cwd,
-            title: record.title,
+            title,
             phase: ChatPhase::Idle,
             hibernated: record.hibernated,
             has_external_update: false,
@@ -1875,17 +1877,17 @@ impl AppStore {
     pub fn rename_chat(
         &mut self,
         chat_id: &ChatId,
-        new_title: String,
+        raw_title: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let updated = self.bridge.update_chat_title(chat_id, new_title)?;
+        let updated = self.bridge.rename_chat(chat_id, raw_title)?;
 
         let Some(record) = updated else {
             bail!("conversation not found");
         };
 
         if let Some(slot) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) {
-            slot.title = record.title;
+            slot.title = record.effective_title().to_string();
             slot.updated_at_ms = record.updated_at_ms;
         }
 
@@ -3680,10 +3682,6 @@ impl AppStore {
 
     pub fn sync_chat_title(&mut self, chat_id: &ChatId, title: String, cx: &mut Context<Self>) {
         let trimmed = title.trim();
-
-        if trimmed.is_empty() {
-            return;
-        }
 
         let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
             return;

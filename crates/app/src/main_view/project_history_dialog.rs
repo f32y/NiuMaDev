@@ -224,7 +224,7 @@ impl ProjectHistoryDialog {
                     return true;
                 }
 
-                let title = display_chat_title(&record.title, cx).to_lowercase();
+                let title = display_chat_title(record.effective_title(), cx).to_lowercase();
 
                 if title.contains(&needle) {
                     return true;
@@ -377,7 +377,7 @@ impl Render for ProjectHistoryDialog {
 
                 let logo = ProviderLogo::resolve(Some(record.provider_kind), logo_hint);
 
-                let display_title = display_chat_title(&record.title, cx);
+                let display_title = display_chat_title(record.effective_title(), cx);
                 let title_for_delete = display_title.to_string();
                 let relative = format_relative_time(record.updated_at_ms, current_ms);
                 let lifecycle = record.lifecycle;

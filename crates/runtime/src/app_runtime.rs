@@ -48,7 +48,8 @@ use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
 use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome, now_ms};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
-    SharedAgentClient, UrlDecision, build_workspace_roots, sanitize_additional_dirs,
+    SharedAgentClient, UrlDecision, build_workspace_roots, normalize_chat_title,
+    sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
@@ -1202,10 +1203,8 @@ impl AppRuntime {
 
         let resolved_title = title
             .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("New Chat")
-            .to_string();
+            .map(normalize_chat_title)
+            .unwrap_or_default();
 
         let record = ChatRecord {
             chat_id: chat_id.clone(),
@@ -1215,6 +1214,7 @@ impl AppRuntime {
             external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
             cwd,
             title: resolved_title,
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -1268,31 +1268,21 @@ impl AppRuntime {
         )
     }
 
-    pub fn update_chat_title(
+    pub fn rename_chat(
         &self,
         chat_id: &ChatId,
-        title: String,
+        custom_title: Option<&str>,
     ) -> Result<Option<ChatRecord>, RuntimeError> {
-        let trimmed = title.trim().to_string();
+        let updated = {
+            let db = self.db.lock();
 
-        if trimmed.is_empty() {
-            return Err(RuntimeError::invalid_request(
-                "Chat title must not be empty",
-            ));
-        }
-
-        let patch = ChatRecordPatch {
-            title: Some(trimmed.clone()),
-            updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
+            rename_chat_in_db(&db, chat_id, custom_title)?
         };
 
-        let updated = self.db.lock().update_chat(chat_id, &patch)?;
-
-        if updated.is_some()
+        if let Some(ref record) = updated
             && let Some(active) = self.get_active_chat(chat_id)
         {
-            active.set_title(trimmed);
+            active.apply_custom_title(record.custom_title.as_deref());
         }
 
         Ok(updated)
@@ -1468,8 +1458,9 @@ impl AppRuntime {
 
         let title = request
             .title
-            .filter(|val| !val.trim().is_empty())
-            .unwrap_or_else(|| "New Chat".to_string());
+            .as_deref()
+            .map(normalize_chat_title)
+            .unwrap_or_default();
 
         let record = ChatRecord {
             chat_id: chat_id.clone(),
@@ -1479,6 +1470,7 @@ impl AppRuntime {
             external_chat_id: session_start.external_chat_id,
             cwd: request.cwd,
             title: title.clone(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -1776,7 +1768,7 @@ impl AppRuntime {
                         && !persisted_items.is_empty()
                     {
                         build_fork_handoff_digest(
-                            &record.title,
+                            record.effective_title(),
                             &persisted_items,
                             record.chat_kind,
                             DEFAULT_HANDOFF_CHAR_BUDGET,
@@ -1878,7 +1870,7 @@ impl AppRuntime {
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Ready,
-            title: updated_record.title.clone(),
+            title: updated_record.effective_title().to_string(),
             config_options: session_start.config_options,
             commands: session_start.commands,
             plan: updated_record.plan.clone(),
@@ -2112,6 +2104,14 @@ impl AppRuntime {
 
         let now = now_ms();
 
+        let source_effective = source_record.effective_title().to_string();
+
+        let fork_base = if source_effective.is_empty() {
+            "New Chat"
+        } else {
+            source_effective.as_str()
+        };
+
         let mut fork_record = ChatRecord {
             chat_id: new_chat_id.clone(),
             workspace_id: source_record.workspace_id,
@@ -2119,7 +2119,8 @@ impl AppRuntime {
             provider_kind: request.provider.kind(),
             external_chat_id: session_start.external_chat_id,
             cwd: source_record.cwd,
-            title: format!("{} (Fork)", source_record.title),
+            title: format!("{fork_base} (Fork)"),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -2178,7 +2179,7 @@ impl AppRuntime {
 
         if !used_native_fork {
             let handoff = build_fork_handoff_digest(
-                &source_record.title,
+                &source_effective,
                 &copied_items,
                 source_record.chat_kind,
                 DEFAULT_HANDOFF_CHAR_BUDGET,
@@ -2199,7 +2200,7 @@ impl AppRuntime {
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Ready,
-            title: fork_record.title.clone(),
+            title: fork_record.effective_title().to_string(),
             config_options: session_start.config_options,
             commands: session_start.commands,
             plan: fork_record.plan.clone(),
@@ -2257,7 +2258,7 @@ impl AppRuntime {
 
         let initial_slots = ViewSlots {
             phase: ChatPhase::Idle,
-            title: record.title.clone(),
+            title: record.effective_title().to_string(),
             plan: record.plan.clone(),
             usage: record.usage,
             ..ViewSlots::default()
@@ -3189,6 +3190,20 @@ fn resolve_pending_native_fork(
     }
 }
 
+/// Sets or clears a persisted chat's user-authored `custom_title`.
+/// Passing `None` or a blank string clears the override and restores the harness auto title.
+pub fn rename_chat_in_db(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    custom_title: Option<&str>,
+) -> Result<Option<ChatRecord>, RuntimeError> {
+    let normalized = custom_title
+        .map(normalize_chat_title)
+        .filter(|value| !value.is_empty());
+
+    Ok(db.rename_chat(chat_id, normalized.as_deref(), now_ms())?)
+}
+
 /// Duplicates a persisted chat record and its transcript prefix up to an optional `up_to_turn`
 /// boundary inside SQLite, attaching both native-fork metadata (when non-truncated) and a bounded
 /// context handoff digest fallback for the branched chat.
@@ -3236,8 +3251,10 @@ fn fork_local_chat_in_db_with_options(
     let forked_from_turn = up_to_turn.or_else(|| slice.items.last().map(TranscriptItem::turn));
     let forked_from_item_id = slice.items.last().map(|item| item.id().clone());
 
+    let source_effective = source.effective_title().to_string();
+
     let pending_handoff_text = build_fork_handoff_digest(
-        &source.title,
+        &source_effective,
         &slice.items,
         source.chat_kind,
         DEFAULT_HANDOFF_CHAR_BUDGET,
@@ -3257,10 +3274,10 @@ fn fork_local_chat_in_db_with_options(
     let now = now_ms();
     let chat_id = ChatId::from(Uuid::new_v4().to_string());
 
-    let base_title = if source.title.trim().is_empty() {
+    let base_title = if source_effective.is_empty() {
         "New Chat"
     } else {
-        source.title.trim()
+        source_effective.as_str()
     };
 
     let resolved_title = title
@@ -3281,6 +3298,7 @@ fn fork_local_chat_in_db_with_options(
         external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
         cwd: source.cwd,
         title: resolved_title,
+        custom_title: None,
         lifecycle: ChatLifecycle::Open,
         hibernated: false,
         chat_kind: source.chat_kind,

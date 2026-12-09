@@ -212,7 +212,7 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
             .expect("create chat 2");
 
         store
-            .rename_chat(&c1.chat_id, "Renamed Alpha Task".to_string(), cx)
+            .rename_chat(&c1.chat_id, Some("Renamed Alpha Task"), cx)
             .expect("rename chat 1");
 
         let fork = store.fork_chat(&c1.chat_id, cx).expect("fork chat 1");
@@ -301,12 +301,9 @@ async fn workspace_chat_lifecycle_persistence_and_nav_history(cx: &mut TestAppCo
     assert_eq!(hydrated.workspaces.len(), 2);
     assert_eq!(hydrated.workspaces[0].id, ws_alpha.id);
     assert_eq!(hydrated.chats.len(), 2);
-    assert!(
-        hydrated
-            .chats
-            .iter()
-            .any(|chat| chat.chat_id == chat_1.chat_id && chat.title == "Renamed Alpha Task")
-    );
+    assert!(hydrated.chats.iter().any(|chat| {
+        chat.chat_id == chat_1.chat_id && chat.effective_title() == "Renamed Alpha Task"
+    }));
     assert_eq!(hydrated.persisted_app_state.desktop_ui.sidebar_width, 312);
 }
 
@@ -10219,6 +10216,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             external_chat_id: ExternalChatId::from("ext-legacy-untitled"),
             cwd: ws_path,
             title: String::new(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -13544,7 +13542,7 @@ async fn composer_builtin_slash_commands_reset_fork_resume_and_tab_complete(
         store.save_provider(provider, cx).expect("update ttl");
 
         store
-            .rename_chat(&after_empty_reset_id, "Important History".to_string(), cx)
+            .rename_chat(&after_empty_reset_id, Some("Important History"), cx)
             .expect("rename chat");
     });
 
@@ -19786,5 +19784,331 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
         })
         .await,
         "reloading live Antigravity chat must keep external-sync-banner hidden after post-reload resume"
+    );
+}
+
+#[gpui::test]
+async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_locks_title(
+    cx: &mut TestAppContext,
+) {
+    struct AutoTitleClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        turn_count: AtomicUsize,
+        renamed_titles: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClient for AutoTitleClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("AutoTitleAgent".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                    capabilities: ClientCapabilities::default(),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-auto-title-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            _source_external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async { Err(RuntimeError::invalid_request("unused")) })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let events_tx = self.events_tx.clone();
+            let turn = self.turn_count.fetch_add(1, Ordering::SeqCst);
+
+            Box::pin(async move {
+                let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                    delta: format!("Reply {turn}"),
+                });
+
+                let next_title = if turn == 0 {
+                    "Refactor Auth Middleware"
+                } else {
+                    "Harness Late Override"
+                };
+
+                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(next_title.to_string()),
+                    updated_at_ms: None,
+                });
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn rename_session(
+            &self,
+            _external_chat_id: ExternalChatId,
+            title: String,
+        ) -> BoxFuture<'_, ()> {
+            let renamed = Arc::clone(&self.renamed_titles);
+
+            Box::pin(async move {
+                renamed.lock().push(title);
+            })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct AutoTitleFactory {
+        renamed_titles: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AgentClientFactory for AutoTitleFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            let renamed_titles = Arc::clone(&self.renamed_titles);
+
+            Box::pin(async move {
+                let (tx, rx) = mpsc::unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(AutoTitleClient {
+                    events_tx: tx,
+                    turn_count: AtomicUsize::new(0),
+                    renamed_titles,
+                });
+
+                Ok((client, rx))
+            })
+        }
+    }
+
+    let data_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = data_dir.path().join("title-sync-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let renamed_titles = Arc::new(Mutex::new(Vec::new()));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        data_dir.path(),
+        Some(Arc::new(AutoTitleFactory {
+            renamed_titles: Arc::clone(&renamed_titles),
+        })),
+    )
+    .expect("open bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                workspace_dir.to_string_lossy().to_string(),
+                Some("Title Sync Repo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, None, cx)
+            .expect("create new chat")
+    });
+
+    let chat_id = chat.chat_id.clone();
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.topbar_slice().chat_title),
+        Some(String::new())
+    );
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // Send first prompt; the harness emits SessionInfoUpdated and topbar + sidebar must update.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Refactor auth middleware", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            store.read_with(vcx, |s, _| {
+                s.topbar_slice().chat_title.as_deref() == Some("Refactor Auth Middleware")
+            })
+        })
+        .await,
+        "topbar chat title must update from empty untitled state after harness emits SessionInfoUpdated"
+    );
+
+    let sidebar_title = store.read_with(visual_cx, |s, _| {
+        s.chats()
+            .iter()
+            .find(|c| c.chat_id == chat_id)
+            .map(|c| c.title.clone())
+    });
+
+    assert_eq!(sidebar_title.as_deref(), Some("Refactor Auth Middleware"));
+
+    // Manual rename sets custom_title and syncs rename_session to the live client.
+    store.update(visual_cx, |store, cx| {
+        store
+            .rename_chat(&chat_id, Some("My Pinned Tab"), cx)
+            .expect("manual rename");
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            renamed_titles.lock().as_slice() == ["My Pinned Tab"]
+        })
+        .await,
+        "manual rename must forward rename_session to the live harness client"
+    );
+
+    // Second turn emits another SessionInfoUpdated, updating `title` without overwriting `custom_title`.
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("Follow-up question", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            bridge
+                .db_for_test()
+                .lock()
+                .get_chat(&chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|rec| {
+                    rec.title == "Harness Late Override"
+                        && rec.custom_title.as_deref() == Some("My Pinned Tab")
+                })
+        })
+        .await,
+        "locked chat must keep updating the orthogonal harness title column in SQLite"
+    );
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.topbar_slice().chat_title),
+        Some("My Pinned Tab".to_string())
+    );
+
+    // Clearing custom_title unlocks the chat, restores the latest harness title, and syncs it.
+    store.update(visual_cx, |store, cx| {
+        store
+            .rename_chat(&chat_id, None, cx)
+            .expect("clear custom title");
+    });
+
+    assert_eq!(
+        store.read_with(visual_cx, |s, _| s.topbar_slice().chat_title),
+        Some("Harness Late Override".to_string())
+    );
+
+    assert!(
+        pump_until(visual_cx, |_| {
+            renamed_titles.lock().as_slice() == ["My Pinned Tab", "Harness Late Override"]
+        })
+        .await,
+        "clearing custom_title must sync the restored auto title back to the live harness client"
     );
 }

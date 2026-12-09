@@ -185,7 +185,7 @@ impl ResumeSessionDialog {
                     .or_else(|| ProviderLogo::resolve(Some(record.provider_kind), None));
 
                 let is_active = active_chat_id.as_ref() == Some(&record.chat_id);
-                let title = display_chat_title(&record.title, cx).to_string();
+                let title = display_chat_title(record.effective_title(), cx).to_string();
 
                 ResumeSessionRow {
                     chat_id: record.chat_id,

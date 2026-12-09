@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::active_chat::now_ms;
 use crate::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
+    normalize_chat_title,
 };
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{
@@ -71,6 +72,64 @@ pub fn resolve_antigravity_roots(env_overrides: &BTreeMap<String, String>) -> Ve
     }
 
     roots
+}
+
+/// Reads an Antigravity session's generated title from `cache/conversation_metadata.json` or
+/// `conversations/<id>.meta` as a fallback when the CLI does not emit ACP `session_info_update`.
+pub fn read_antigravity_cached_session_title(
+    roots: &[PathBuf],
+    session_id: &str,
+) -> Option<String> {
+    if !is_valid_antigravity_id(session_id) {
+        return None;
+    }
+
+    for root in roots {
+        let cache_path = root.join("cache").join("conversation_metadata.json");
+
+        if let Ok(raw) = fs::read_to_string(&cache_path)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            && let Some(entry) = parsed
+                .get("conversations")
+                .and_then(Value::as_object)
+                .or_else(|| parsed.as_object())
+                .and_then(|map| map.get(session_id))
+        {
+            let summary = entry.get("summary").unwrap_or(entry);
+
+            if let Some(title) = extract_antigravity_non_placeholder_title(summary) {
+                return Some(title);
+            }
+        }
+
+        let meta_path = root
+            .join("conversations")
+            .join(format!("{session_id}.meta"));
+
+        if let Ok(raw) = fs::read_to_string(&meta_path)
+            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
+            && let Some(title) = extract_antigravity_non_placeholder_title(&parsed)
+        {
+            return Some(title);
+        }
+    }
+
+    None
+}
+
+fn extract_antigravity_non_placeholder_title(value: &Value) -> Option<String> {
+    let raw = value
+        .get("Title")
+        .or_else(|| value.get("title"))
+        .and_then(Value::as_str)?;
+
+    let clean = normalize_chat_title(raw);
+
+    if clean.is_empty() || clean == "New Chat" || clean == "Antigravity Session" {
+        return None;
+    }
+
+    Some(clean)
 }
 
 pub fn is_valid_antigravity_id(id: &str) -> bool {
@@ -1619,5 +1678,59 @@ mod tests {
                 if delta.subagent_id.as_str() == "sub-conv-1"
                     && delta.status == Some(SubagentStatus::Stopped)
         ));
+    }
+
+    #[test]
+    fn read_antigravity_cached_session_title_reads_metadata_and_skips_placeholders() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("antigravity-cli");
+
+        fs::create_dir_all(root.join("cache")).expect("create cache dir");
+        fs::create_dir_all(root.join("conversations")).expect("create conversations dir");
+
+        fs::write(
+            root.join("cache").join("conversation_metadata.json"),
+            serde_json::to_string(&json!({
+                "conversations": {
+                    "conv-named": {
+                        "summary": { "Title": "Fix WebSocket Reconnect\nLoop" }
+                    },
+                    "conv-placeholder": {
+                        "summary": { "Title": "Antigravity Session" }
+                    },
+                    "conv-default": {
+                        "summary": { "Title": "New Chat" }
+                    }
+                }
+            }))
+            .expect("serialize metadata"),
+        )
+        .expect("write metadata");
+
+        fs::write(
+            root.join("conversations").join("conv-meta-only.meta"),
+            serde_json::to_string(&json!({ "title": "Meta Fallback Title" }))
+                .expect("serialize meta"),
+        )
+        .expect("write meta");
+
+        let roots = vec![root];
+
+        assert_eq!(
+            read_antigravity_cached_session_title(&roots, "conv-named").as_deref(),
+            Some("Fix WebSocket Reconnect Loop")
+        );
+        assert_eq!(
+            read_antigravity_cached_session_title(&roots, "conv-placeholder"),
+            None
+        );
+        assert_eq!(
+            read_antigravity_cached_session_title(&roots, "conv-default"),
+            None
+        );
+        assert_eq!(
+            read_antigravity_cached_session_title(&roots, "conv-meta-only").as_deref(),
+            Some("Meta Fallback Title")
+        );
     }
 }

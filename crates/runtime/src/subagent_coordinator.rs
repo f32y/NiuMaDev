@@ -1424,6 +1424,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-sub-test"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Subagent Test".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,

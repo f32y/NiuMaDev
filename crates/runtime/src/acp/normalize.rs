@@ -21,8 +21,10 @@ use crate::agent_client::{
     ArtifactUpsertData, ClientEvent, InlineImageSource, PermissionDecision, QuestionDecision,
     ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
     UrlDecision, extract_inline_image_from_block, extract_inline_images_from_value,
+    normalize_chat_title,
 };
 use crate::diff_builder::build_precomputed_tool_diff;
+use crate::external_sessions::paths::parse_timestamp_ms;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
@@ -156,6 +158,7 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
 
             vec![ClientEvent::ConfigOptionsUpdated(options)]
         }
+        "session_info_update" => normalize_session_info_update(update).into_iter().collect(),
         "usage_update" => normalize_usage_update(update)
             .map(|usage| vec![ClientEvent::UsageUpdated(usage)])
             .unwrap_or_default(),
@@ -215,6 +218,25 @@ pub fn normalize_session_setup_config(
     }
 
     normalized
+}
+
+fn normalize_session_info_update(update: &Map<String, Value>) -> Option<ClientEvent> {
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .map(normalize_chat_title)
+        .filter(|val| !val.is_empty());
+
+    let updated_at_ms = update.get("updatedAt").and_then(parse_timestamp_ms);
+
+    if title.is_none() && updated_at_ms.is_none() {
+        return None;
+    }
+
+    Some(ClientEvent::SessionInfoUpdated {
+        title,
+        updated_at_ms,
+    })
 }
 
 pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> PermissionPrompt {

@@ -23,7 +23,7 @@ use crate::agent_client::{
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
     PromptSubmission, QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData,
     TranscriptEvent, TurnCheckpointKind, TurnUsageMetricsScope, UrlDecision,
-    extract_inline_image_from_block, sanitize_additional_dirs,
+    extract_inline_image_from_block, normalize_chat_title, sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -53,6 +53,7 @@ use crate::stdio_transport::{
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CLAUDE_FILE_CHECKPOINTING_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";
+const CLAUDE_TITLE_DESCRIPTION_CHARS: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub struct ClaudeLaunchConfig {
@@ -237,6 +238,8 @@ struct ClaudeClientCore {
     active_turn: Option<ActiveTurnState>,
     stream_tracker: StreamTrackerState,
     subagents: ClaudeSubagentTracker,
+    title_generation_in_flight: bool,
+    title_generation_epoch: u64,
     closed: bool,
 }
 
@@ -312,6 +315,8 @@ impl ClaudeClient {
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
+            title_generation_in_flight: false,
+            title_generation_epoch: 0,
             closed: false,
         }));
 
@@ -431,6 +436,9 @@ impl ClaudeClient {
             core.subagents.clear_all();
             core.known_commands.clear();
 
+            core.title_generation_in_flight = false;
+            core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
+
             (prev_t, prev_p)
         };
 
@@ -509,54 +517,83 @@ impl ClaudeClient {
     }
 
     async fn send_control_request(&self, request_body: Value) -> Result<Value, RuntimeError> {
-        let request_id = format!("ctrl_{}", Uuid::new_v4().simple());
-        let (tx, rx) = oneshot::channel();
+        send_claude_control_request(&self.core, request_body).await
+    }
 
-        let transport = {
+    fn spawn_generate_session_title(&self, raw_prompt: String) {
+        let description: String = raw_prompt
+            .trim()
+            .chars()
+            .take(CLAUDE_TITLE_DESCRIPTION_CHARS)
+            .collect();
+
+        if description.is_empty() {
+            return;
+        }
+
+        let epoch = {
             let mut core = self.core.lock();
 
-            let Some(transport) = core.transport.clone() else {
-                return Err(RuntimeError::not_ready("Claude process is not running"));
-            };
+            if core.closed || core.transport.is_none() || core.title_generation_in_flight {
+                return;
+            }
 
-            core.pending_control_requests.insert(request_id.clone(), tx);
+            core.title_generation_in_flight = true;
 
-            transport
+            core.title_generation_epoch
         };
 
-        let payload = json!({
-            "type": "control_request",
-            "request_id": request_id,
-            "request": request_body,
-        });
+        let core = Arc::clone(&self.core);
+        let events_tx = self.events_tx.clone();
 
-        let encoded = serde_json::to_string(&payload)?;
+        tokio::spawn(async move {
+            let result = send_claude_control_request(
+                &core,
+                json!({
+                    "subtype": "generate_session_title",
+                    "description": description,
+                    "persist": true,
+                }),
+            )
+            .await;
 
-        if let Err(error) = transport.write_line(&encoded).await {
-            self.core
-                .lock()
-                .pending_control_requests
-                .remove(&request_id);
+            let still_valid = {
+                let mut guard = core.lock();
 
-            return Err(error);
-        }
+                guard.title_generation_in_flight = false;
 
-        match timeout(CONTROL_REQUEST_TIMEOUT, rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(RuntimeError::not_ready(
-                "Claude process exited before answering control request",
-            )),
-            Err(_) => {
-                self.core
-                    .lock()
-                    .pending_control_requests
-                    .remove(&request_id);
+                !guard.closed && guard.title_generation_epoch == epoch
+            };
 
-                Err(RuntimeError::internal(
-                    "Timed out waiting for Claude control response",
-                ))
+            if !still_valid {
+                return;
             }
-        }
+
+            match result {
+                Ok(body) => {
+                    let title = body
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(normalize_chat_title)
+                        .filter(|val| !val.is_empty());
+
+                    if let Some(title) = title {
+                        let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                            title: Some(title),
+                            updated_at_ms: None,
+                        });
+                    } else {
+                        tracing::debug!("Claude generate_session_title returned no title");
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        error = %error,
+                        "Claude generate_session_title declined or unavailable"
+                    );
+                }
+            }
+        });
     }
 
     fn spawn_incoming_pump(&self, mut incoming_rx: mpsc::Receiver<StdioIncoming>) {
@@ -744,6 +781,7 @@ impl AgentClient for ClaudeClient {
                 (transport, sid)
             };
 
+            let title_prompt = submission.title_prompt.clone();
             let user_msg = build_claude_user_message(&session_id, &submission);
             let encoded = serde_json::to_string(&user_msg)?;
             let ticket = transport.enqueue_line(&encoded)?;
@@ -797,6 +835,12 @@ impl AgentClient for ClaudeClient {
                 if let Some(turn) = core.active_turn.as_mut() {
                     turn.write_cancel = None;
                 }
+            }
+
+            // Enqueue title generation only after the opening user message has reached Claude's
+            // stdin so `persist: true` attaches the generated name to the live session file.
+            if let Some(prompt) = title_prompt {
+                self.spawn_generate_session_title(prompt);
             }
 
             match turn_rx.await {
@@ -1140,12 +1184,51 @@ impl AgentClient for ClaudeClient {
         })
     }
 
+    fn rename_session(
+        &self,
+        _external_chat_id: ExternalChatId,
+        title: String,
+    ) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let trimmed = normalize_chat_title(&title);
+
+            if trimmed.is_empty() {
+                return;
+            }
+
+            {
+                let mut core = self.core.lock();
+
+                core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
+
+                if core.closed || core.transport.is_none() {
+                    return;
+                }
+            }
+
+            if let Err(error) = self
+                .send_control_request(json!({
+                    "subtype": "rename_session",
+                    "title": trimmed,
+                }))
+                .await
+            {
+                tracing::debug!(
+                    error = %error,
+                    "Claude rename_session declined or unavailable"
+                );
+            }
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let (transport, process) = {
                 let mut core = self.core.lock();
 
                 core.closed = true;
+                core.title_generation_in_flight = false;
+                core.title_generation_epoch = core.title_generation_epoch.wrapping_add(1);
 
                 (core.transport.take(), core.process.take())
             };
@@ -1227,7 +1310,85 @@ fn handle_incoming_message(
         "assistant" => handle_assistant_message(core, events_tx, &message),
         "user" => handle_user_message(core, events_tx, &message),
         "result" => handle_result_message(core, events_tx, &message),
+        "custom-title" => {
+            if let Some(title) = message
+                .get("customTitle")
+                .or_else(|| message.get("title"))
+                .and_then(Value::as_str)
+                .map(normalize_chat_title)
+                .filter(|val| !val.is_empty())
+            {
+                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(title),
+                    updated_at_ms: None,
+                });
+            }
+        }
+        "ai-title" => {
+            if let Some(title) = message
+                .get("aiTitle")
+                .or_else(|| message.get("title"))
+                .and_then(Value::as_str)
+                .map(normalize_chat_title)
+                .filter(|val| !val.is_empty())
+            {
+                let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                    title: Some(title),
+                    updated_at_ms: None,
+                });
+            }
+        }
         _ => {}
+    }
+}
+
+async fn send_claude_control_request(
+    core: &Arc<Mutex<ClaudeClientCore>>,
+    request_body: Value,
+) -> Result<Value, RuntimeError> {
+    let request_id = format!("ctrl_{}", Uuid::new_v4().simple());
+    let (tx, rx) = oneshot::channel();
+
+    let transport = {
+        let mut guard = core.lock();
+
+        let Some(transport) = guard.transport.clone() else {
+            return Err(RuntimeError::not_ready("Claude process is not running"));
+        };
+
+        guard
+            .pending_control_requests
+            .insert(request_id.clone(), tx);
+
+        transport
+    };
+
+    let payload = json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": request_body,
+    });
+
+    let encoded = serde_json::to_string(&payload)?;
+
+    if let Err(error) = transport.write_line(&encoded).await {
+        core.lock().pending_control_requests.remove(&request_id);
+
+        return Err(error);
+    }
+
+    match timeout(CONTROL_REQUEST_TIMEOUT, rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(RuntimeError::not_ready(
+            "Claude process exited before answering control request",
+        )),
+        Err(_) => {
+            core.lock().pending_control_requests.remove(&request_id);
+
+            Err(RuntimeError::internal(
+                "Timed out waiting for Claude control response",
+            ))
+        }
     }
 }
 
@@ -3118,6 +3279,8 @@ mod error_dedup_tests {
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
+            title_generation_in_flight: false,
+            title_generation_epoch: 0,
             closed: false,
         }))
     }

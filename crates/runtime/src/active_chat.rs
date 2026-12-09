@@ -42,7 +42,7 @@ use crate::agent_client::{
     ArtifactUpsertData, ClientCapabilities, ClientEvent, InlineImageSource, PermissionDecision,
     PromptImagePayload, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
     RewindChatRequest, SharedAgentClient, SubagentDelta, TranscriptEvent, TurnCheckpointKind,
-    UrlDecision,
+    UrlDecision, is_nameable_prompt_text, normalize_chat_title,
 };
 use crate::error::RuntimeError;
 use crate::external_sessions::jsonl::read_file_watermark;
@@ -132,6 +132,8 @@ struct ChatCore {
     thought_level_tracker: SessionThoughtLevelTracker,
     driver_has_native_full_access: bool,
     full_access_active: bool,
+    auto_title: String,
+    custom_title: Option<String>,
     flush_scheduled: bool,
     closed: bool,
 }
@@ -252,6 +254,13 @@ impl ChatCore {
 
         self.publisher
             .replace_slot(ViewSlotPatch::QueuePausedReason(self.queue.paused_reason()));
+    }
+
+    fn effective_title(&self) -> &str {
+        self.custom_title
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(self.auto_title.as_str())
     }
 
     fn is_ready_for_turn(&self) -> bool {
@@ -517,6 +526,7 @@ pub struct ActiveChat {
     core: Arc<Mutex<ChatCore>>,
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
+    tokio_handle: Mutex<Option<TokioHandle>>,
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
     reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
@@ -622,6 +632,15 @@ impl ActiveChat {
 
         let turn_checkpoints = record.backend_meta.turn_checkpoints.clone();
         let initial_metrics = parse_cached_turn_metrics(&record.backend_meta);
+        let auto_title = normalize_chat_title(&record.title);
+
+        let custom_title = record
+            .custom_title
+            .as_deref()
+            .map(normalize_chat_title)
+            .filter(|val| !val.is_empty());
+
+        initial_slots.title = custom_title.clone().unwrap_or_else(|| auto_title.clone());
 
         if initial_slots.turn_metrics.is_none() {
             initial_slots.turn_metrics = initial_metrics.clone();
@@ -679,6 +698,8 @@ impl ActiveChat {
             thought_level_tracker,
             driver_has_native_full_access,
             full_access_active,
+            auto_title,
+            custom_title,
             flush_scheduled: false,
             closed: false,
         }));
@@ -687,6 +708,7 @@ impl ActiveChat {
             core,
             db,
             blobs,
+            tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
             reactive_settle_task: Mutex::new(None),
@@ -2741,7 +2763,7 @@ impl ActiveChat {
 
         let started_at_ms = now_ms();
 
-        let (client, external_chat_id, images, submission_text) = {
+        let (client, external_chat_id, images, submission_text, title_prompt) = {
             let mut core = self.core.lock();
 
             let Some(client) = core.client.clone() else {
@@ -2767,6 +2789,11 @@ impl ActiveChat {
                 Some(prefix) => prefix.to_string(),
                 None => text.clone(),
             };
+
+            let title_prompt = (core.custom_title.is_none()
+                && core.auto_title.is_empty()
+                && is_nameable_prompt_text(&text))
+            .then(|| text.clone());
 
             let user_item = UserMessageItem {
                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -2807,6 +2834,7 @@ impl ActiveChat {
                 core.external_chat_id.clone(),
                 encoded_images,
                 submission_text,
+                title_prompt,
             )
         };
 
@@ -2816,6 +2844,7 @@ impl ActiveChat {
             text: submission_text,
             images,
             references,
+            title_prompt,
         };
 
         let active = Arc::clone(self);
@@ -3257,6 +3286,10 @@ impl ActiveChat {
     }
 
     fn attach_event_stream(self: &Arc<Self>, mut rx: mpsc::UnboundedReceiver<ClientEvent>) {
+        if let Ok(handle) = TokioHandle::try_current() {
+            *self.tokio_handle.lock() = Some(handle);
+        }
+
         let active = Arc::clone(self);
 
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
@@ -3319,6 +3352,7 @@ impl ActiveChat {
         let mut schedule_coalesced_flush = false;
         let mut schedule_metrics_delay_ms: Option<u64> = None;
         let mut checkpoint_needed = false;
+        let mut auto_title_persist: Option<(ChatId, String, Option<u64>)> = None;
         let mut reactive_settle_action = ReactiveSettleAction::None;
         let mut ensure_bg_poller = false;
         let mut cancel_bg_poller = false;
@@ -3552,6 +3586,30 @@ impl ActiveChat {
                         .replace_slot(ViewSlotPatch::ConfigOptions(options));
 
                     flush_immediately = true;
+                }
+                ClientEvent::SessionInfoUpdated {
+                    title,
+                    updated_at_ms,
+                } => {
+                    if let Some(raw_title) = title {
+                        let normalized = normalize_chat_title(&raw_title);
+
+                        if !normalized.is_empty() && core.auto_title != normalized {
+                            core.auto_title = normalized.clone();
+
+                            if core.custom_title.is_none()
+                                && core.publisher.slots().title != normalized
+                            {
+                                core.publisher
+                                    .replace_slot(ViewSlotPatch::Title(normalized.clone()));
+
+                                flush_immediately = true;
+                            }
+
+                            auto_title_persist =
+                                Some((core.chat_id.clone(), normalized, updated_at_ms));
+                        }
+                    }
                 }
                 ClientEvent::UsageUpdated(usage) => {
                     core.publisher
@@ -3901,53 +3959,97 @@ impl ActiveChat {
 
         if checkpoint_needed {
             self.checkpoint_to_storage();
-        } else if self.is_external_sync_monitoring_enabled()
-            && self
-                .allow_local_external_watermark_sync
-                .load(Ordering::Relaxed)
-        {
-            let idle_live_chat = {
-                let core = self.core.lock();
+        } else {
+            if let Some((chat_id, title, updated_at_ms)) = auto_title_persist {
+                let _ = self.db.lock().update_chat_auto_title(
+                    &chat_id,
+                    &title,
+                    updated_at_ms.unwrap_or_else(now_ms),
+                );
+            }
 
-                (!core.closed
-                    && core.client.is_some()
-                    && !is_chat_phase_working(core.publisher.slots().phase))
-                .then(|| core.chat_id.clone())
-            };
-
-            if let Some(chat_id) = idle_live_chat
+            if self.is_external_sync_monitoring_enabled()
                 && self
-                    .db
-                    .lock()
-                    .get_chat(&chat_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|record| record.backend_meta.external_import)
-                    .and_then(|meta| meta.file_path)
-                    .is_some()
+                    .allow_local_external_watermark_sync
+                    .load(Ordering::Relaxed)
             {
-                self.schedule_external_watermark_followup(chat_id);
+                let idle_live_chat = {
+                    let core = self.core.lock();
+
+                    (!core.closed
+                        && core.client.is_some()
+                        && !is_chat_phase_working(core.publisher.slots().phase))
+                    .then(|| core.chat_id.clone())
+                };
+
+                if let Some(chat_id) = idle_live_chat
+                    && self
+                        .db
+                        .lock()
+                        .get_chat(&chat_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|record| record.backend_meta.external_import)
+                        .and_then(|meta| meta.file_path)
+                        .is_some()
+                {
+                    self.schedule_external_watermark_followup(chat_id);
+                }
             }
         }
     }
 
-    pub fn set_title(&self, title: String) {
-        let mut core = self.core.lock();
+    /// Applies a user-authored custom title override (`Some`) or clears it (`None`) to restore
+    /// the latest harness auto title, syncing the resulting visible title to the live harness.
+    pub fn apply_custom_title(&self, custom_title: Option<&str>) {
+        let normalized_custom = custom_title
+            .map(normalize_chat_title)
+            .filter(|value| !value.is_empty());
 
-        if core.publisher.slots().title != title {
-            core.publisher.replace_slot(ViewSlotPatch::Title(title));
-            core.publisher.flush();
+        let rename_target = {
+            let mut core = self.core.lock();
+
+            core.custom_title = normalized_custom;
+
+            let effective = core.effective_title().to_string();
+
+            if core.publisher.slots().title != effective {
+                core.publisher
+                    .replace_slot(ViewSlotPatch::Title(effective.clone()));
+
+                core.publisher.flush();
+            }
+
+            (!core.closed && !effective.is_empty())
+                .then(|| {
+                    core.client
+                        .clone()
+                        .map(|client| (client, core.external_chat_id.clone(), effective))
+                })
+                .flatten()
+        };
+
+        if let Some((client, external_chat_id, target_title)) = rename_target
+            && let Some(handle) = self
+                .tokio_handle
+                .lock()
+                .clone()
+                .or_else(|| TokioHandle::try_current().ok())
+        {
+            handle.spawn(async move {
+                client.rename_session(external_chat_id, target_title).await;
+            });
         }
     }
 
     pub fn checkpoint_to_storage(&self) {
-        let (chat_id, items, title, usage, plan, turn_checkpoints, last_turn_metrics) = {
+        let (chat_id, items, auto_title, usage, plan, turn_checkpoints, last_turn_metrics) = {
             let core = self.core.lock();
 
             (
                 core.chat_id.clone(),
                 core.publisher.items().to_vec(),
-                core.publisher.slots().title.clone(),
+                core.auto_title.clone(),
                 core.publisher.slots().usage,
                 core.publisher.slots().plan.clone(),
                 core.turn_checkpoints.clone(),
@@ -4008,7 +4110,7 @@ impl ActiveChat {
         let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
         let patch = ChatRecordPatch {
-            title: (!title.is_empty()).then_some(title),
+            title: (!auto_title.is_empty()).then_some(auto_title),
             usage: Some(usage),
             plan: Some(plan),
             backend_meta,
@@ -4645,6 +4747,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-drain"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Drain test".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -5078,6 +5181,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-img"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Inline images".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -5349,6 +5453,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-activity"),
             cwd: dir.path().to_string_lossy().to_string(),
             title: "Activity test".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -5635,6 +5740,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-bg"),
             cwd: workspace.root_path.clone(),
             title: "Bg Hold".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -5789,6 +5895,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-bg-cancel"),
             cwd: workspace.root_path.clone(),
             title: "Bg Cancel".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -5857,6 +5964,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-bg-daemon"),
             cwd: workspace.root_path.clone(),
             title: "Bg Daemon".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -6110,6 +6218,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-multi-step"),
             cwd: workspace.root_path.clone(),
             title: "Multi-step metrics".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -6450,6 +6559,7 @@ mod tests {
             external_chat_id: ExternalChatId::from("ext-poll"),
             cwd: workspace.root_path.clone(),
             title: "Poll Settle".to_string(),
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,

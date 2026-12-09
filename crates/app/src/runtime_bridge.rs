@@ -47,10 +47,12 @@ use nmd_protocol::workspace::{
 };
 use nmd_runtime::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
 use nmd_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
-use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
+use nmd_runtime::agent_client::{
+    PermissionDecision, QuestionDecision, UrlDecision, normalize_chat_title,
+};
 use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
-    default_builtin_providers, fork_local_chat_in_db,
+    default_builtin_providers, fork_local_chat_in_db, rename_chat_in_db,
 };
 use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_runtime::error::RuntimeError;
@@ -1288,10 +1290,8 @@ impl RuntimeBridge {
 
         let resolved_title = title
             .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("New Chat")
-            .to_string();
+            .map(normalize_chat_title)
+            .unwrap_or_default();
 
         let record = ChatRecord {
             chat_id: chat_id.clone(),
@@ -1301,6 +1301,7 @@ impl RuntimeBridge {
             external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
             cwd,
             title: resolved_title,
+            custom_title: None,
             lifecycle: ChatLifecycle::Open,
             hibernated: false,
             chat_kind: ChatKind::Main,
@@ -1345,28 +1346,18 @@ impl RuntimeBridge {
         )?)
     }
 
-    pub fn update_chat_title(&self, chat_id: &ChatId, title: String) -> Result<Option<ChatRecord>> {
-        let trimmed = title.trim().to_string();
-
-        if trimmed.is_empty() {
-            bail!("chat title must not be empty");
+    pub fn rename_chat(
+        &self,
+        chat_id: &ChatId,
+        custom_title: Option<&str>,
+    ) -> Result<Option<ChatRecord>> {
+        if let Some(runtime) = self.runtime() {
+            return Ok(runtime.rename_chat(chat_id, custom_title)?);
         }
 
-        let patch = ChatRecordPatch {
-            title: Some(trimmed.clone()),
-            updated_at_ms: Some(now_ms()),
-            ..ChatRecordPatch::default()
-        };
+        let db = self.inner.db.lock();
 
-        let updated = self.inner.db.lock().update_chat(chat_id, &patch)?;
-
-        if let Some(record) = &updated
-            && let Some(active) = self.runtime().and_then(|rt| rt.get_active_chat(chat_id))
-        {
-            active.set_title(record.title.clone());
-        }
-
-        Ok(updated)
+        Ok(rename_chat_in_db(&db, chat_id, custom_title)?)
     }
 
     pub fn update_chat_provider(
@@ -1509,7 +1500,8 @@ impl RuntimeBridge {
                 provider_kind: provider.kind(),
                 external_chat_id: ExternalChatId::from(format!("local-{}", new_chat_id.as_str())),
                 cwd: old_record.cwd,
-                title: "New Chat".to_string(),
+                title: String::new(),
+                custom_title: None,
                 lifecycle: ChatLifecycle::Open,
                 hibernated: false,
                 chat_kind: ChatKind::Main,
@@ -1920,6 +1912,8 @@ impl RuntimeBridge {
             .map(|rows| rows.into_iter().map(|rec| rec.summary).collect::<Vec<_>>())
             .filter(|list| !list.is_empty());
 
+        let title = record.effective_title().to_string();
+
         let snapshot = ChatSnapshot {
             chat_id: record.chat_id,
             cursor: ViewCursor {
@@ -1931,7 +1925,7 @@ impl RuntimeBridge {
             items: page.items,
             slots: ViewSlots {
                 phase: ChatPhase::Idle,
-                title: record.title,
+                title,
                 plan: if has_active_plan(&record.plan) {
                     record.plan
                 } else {

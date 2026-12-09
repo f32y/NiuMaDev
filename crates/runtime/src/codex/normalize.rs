@@ -2351,6 +2351,7 @@ mod tests {
                 .to_string(),
             images: Vec::new(),
             references: Vec::new(),
+            title_prompt: None,
         };
 
         let inline_inputs = map_prompt_to_codex_inputs(&inline_submission, &skills);
@@ -2369,6 +2370,7 @@ mod tests {
             text: "  /review-pr focus on auth".to_string(),
             images: Vec::new(),
             references: Vec::new(),
+            title_prompt: None,
         };
 
         let slash_inputs = map_prompt_to_codex_inputs(&slash_submission, &skills);

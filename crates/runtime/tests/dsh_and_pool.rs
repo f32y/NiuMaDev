@@ -127,6 +127,8 @@ struct FakeDshState {
     cancelled_streams: Mutex<Vec<String>>,
     cancelled_sessions: Mutex<Vec<String>>,
     executed_commands: Mutex<Vec<String>>,
+    rename_requests: Mutex<Vec<(String, String)>>,
+    snapshot_titles: Mutex<HashMap<String, String>>,
     reject_next_model: Mutex<Option<String>>,
     waterfall_results: Mutex<HashMap<String, Value>>,
     waterfall_waiters: Mutex<HashMap<String, oneshot::Sender<Value>>>,
@@ -149,6 +151,8 @@ impl FakeDshState {
             cancelled_streams: Mutex::new(Vec::new()),
             cancelled_sessions: Mutex::new(Vec::new()),
             executed_commands: Mutex::new(Vec::new()),
+            rename_requests: Mutex::new(Vec::new()),
+            snapshot_titles: Mutex::new(HashMap::new()),
             reject_next_model: Mutex::new(None),
             waterfall_results: Mutex::new(HashMap::new()),
             waterfall_waiters: Mutex::new(HashMap::new()),
@@ -605,6 +609,28 @@ async fn handle_fake_unary_rpc(
                         "reasoningEffort": effort,
                     }
                 }
+            })
+        }
+        "session/rename" => {
+            let req = args.get("request").cloned().unwrap_or(Value::Null);
+
+            let sid = req
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            let title = req
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            state.rename_requests.lock().push((sid, title));
+
+            json!({
+                "ok": true,
+                "value": { "accepted": true }
             })
         }
         "session/cancel" => {
@@ -1327,6 +1353,18 @@ async fn handle_fake_ws_mux(
                                 .lock()
                                 .insert(sid.clone(), stream_id.clone());
 
+                            let mut proj_values = serde_json::Map::new();
+
+                            proj_values.insert(
+                                "permissions".to_string(),
+                                json!({ "currentValue": "workspace-write" }),
+                            );
+
+                            if let Some(title) = state.snapshot_titles.lock().get(&sid).cloned() {
+                                proj_values
+                                    .insert("sessionTitle".to_string(), Value::String(title));
+                            }
+
                             instance.send_mux_item(
                                 &stream_id,
                                 json!({
@@ -1342,11 +1380,7 @@ async fn handle_fake_ws_mux(
                                     "hasMore": false,
                                     "projections": {
                                         "asOfSeq": 0,
-                                        "values": {
-                                            "permissions": {
-                                                "currentValue": "workspace-write"
-                                            }
-                                        }
+                                        "values": Value::Object(proj_values)
                                     }
                                 }),
                             );
@@ -2524,6 +2558,192 @@ async fn dsh_forwards_mcp_servers_to_pool_and_isolates_by_fingerprint() {
     );
 
     assert!(chat_b.is_live());
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn dsh_session_title_projection_updates_and_syncs_manual_rename() {
+    let state = FakeDshState::new(Duration::ZERO);
+
+    let (_dir, workspace_id, cwd, _pool, runtime) =
+        setup_dsh_runtime(Arc::clone(&state), Duration::from_secs(30)).await;
+
+    let provider = make_dsh_provider("dsh", "/tmp/dsh-title", true, Vec::new());
+
+    let chat = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id,
+            provider: provider.clone(),
+            cwd,
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled DSH chat");
+
+    let chat_id = chat.chat_id();
+
+    let record = runtime
+        .get_chat(&chat_id)
+        .expect("get record")
+        .expect("chat record");
+
+    let external_sid = record.external_chat_id.as_str().to_string();
+
+    assert_eq!(chat.attach(None).0.slots.title, "");
+
+    // 1. Live projection update pushes DeepSeek Harness's generated title.
+    let instance = state
+        .instances
+        .lock()
+        .last()
+        .cloned()
+        .expect("fake DSH instance");
+
+    let ctrl_id = instance
+        .control_stream_id
+        .lock()
+        .clone()
+        .expect("control stream id");
+
+    instance.send_mux_item(
+        &ctrl_id,
+        json!({
+            "type": "projection",
+            "sessionId": external_sid,
+            "seq": 11,
+            "changes": [{
+                "key": "sessionTitle",
+                "val": { "title": "Refactor DSH Transport" }
+            }]
+        }),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        if chat.attach(None).0.slots.title == "Refactor DSH Transport" {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(chat.attach(None).0.slots.title, "Refactor DSH Transport");
+
+    let stored = runtime
+        .get_chat(&chat_id)
+        .expect("read record")
+        .expect("stored");
+
+    assert_eq!(stored.title, "Refactor DSH Transport");
+    assert_eq!(stored.custom_title, None);
+
+    // 2. Manual user rename forwards session/rename to DSH and locks via custom_title.
+    runtime
+        .rename_chat(&chat_id, Some("Pinned DSH Chat"))
+        .expect("rename DSH chat");
+
+    let rename_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < rename_deadline {
+        if !state.rename_requests.lock().is_empty() {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        state.rename_requests.lock().as_slice(),
+        &[(external_sid.clone(), "Pinned DSH Chat".to_string())]
+    );
+
+    instance.send_mux_item(
+        &ctrl_id,
+        json!({
+            "type": "projection",
+            "sessionId": external_sid,
+            "seq": 12,
+            "changes": [{
+                "key": "title",
+                "val": "Overwritten By Harness"
+            }]
+        }),
+    );
+
+    sleep(Duration::from_millis(80)).await;
+
+    assert_eq!(chat.attach(None).0.slots.title, "Pinned DSH Chat");
+
+    let locked_record = runtime
+        .get_chat(&chat_id)
+        .expect("read locked record")
+        .expect("record");
+
+    assert_eq!(locked_record.title, "Overwritten By Harness");
+    assert_eq!(
+        locked_record.custom_title.as_deref(),
+        Some("Pinned DSH Chat")
+    );
+    assert_eq!(locked_record.effective_title(), "Pinned DSH Chat");
+
+    // 3. Follow snapshot includes initial sessionTitle on resume for an unlocked chat.
+    let chat2 = runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: stored.workspace_id.clone(),
+            provider: provider.clone(),
+            cwd: stored.cwd.clone(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create second DSH chat");
+
+    let chat2_id = chat2.chat_id();
+
+    let chat2_sid = runtime
+        .get_chat(&chat2_id)
+        .expect("read chat2")
+        .expect("chat2 record")
+        .external_chat_id
+        .as_str()
+        .to_string();
+
+    runtime.hibernate_chat(&chat2_id).await;
+
+    state
+        .snapshot_titles
+        .lock()
+        .insert(chat2_sid, "Snapshot Restored Title".to_string());
+
+    let resumed = runtime
+        .resume_chat(ResumeChatRequest {
+            chat_id: chat2_id.clone(),
+            provider,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("resume chat2");
+
+    let snap_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < snap_deadline {
+        if resumed.attach(None).0.slots.title == "Snapshot Restored Title" {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        resumed.attach(None).0.slots.title,
+        "Snapshot Restored Title"
+    );
 
     runtime.shutdown().await;
 }

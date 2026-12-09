@@ -834,6 +834,7 @@ pub fn import_external_chat_into_db(
         external_chat_id: candidate.external_chat_id.clone(),
         cwd: workspace.root_path.clone(),
         title,
+        custom_title: None,
         lifecycle: ChatLifecycle::Closed,
         hibernated: false,
         chat_kind: ChatKind::Main,

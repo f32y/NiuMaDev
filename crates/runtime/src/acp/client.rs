@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, schema as acp};
@@ -18,6 +19,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::sleep;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::background_tasks::{
@@ -34,7 +36,7 @@ use crate::acp::subagent_dialects::normalize_opencode_child_update;
 use crate::acp::subagent_loader::{
     AntigravitySubagentObserver, discover_antigravity_brain_subagent_ids,
     discover_antigravity_brain_subagents, load_antigravity_subagent_history,
-    resolve_antigravity_roots,
+    read_antigravity_cached_session_title, resolve_antigravity_roots,
 };
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
@@ -49,6 +51,7 @@ use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLau
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 const CLIENT_NAME: &str = "NiuMaDev";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const ANTIGRAVITY_TITLE_POLL_DELAYS_MS: &[u64] = &[2_000, 3_000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcpDialect {
@@ -94,6 +97,8 @@ pub struct AcpClient {
     baseline_brain_subagents: Arc<Mutex<HashSet<String>>>,
     last_brain_subagent_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
     had_live_subagent_activity: Arc<AtomicBool>,
+    last_emitted_title: Arc<Mutex<Option<String>>>,
+    antigravity_title_task: Mutex<Option<JoinHandle<()>>>,
     process: Mutex<Option<ManagedProcess>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     driver_task: Mutex<Option<JoinHandle<()>>>,
@@ -203,6 +208,7 @@ impl AcpClient {
         >::new()));
 
         let had_live_subagent_activity = Arc::new(AtomicBool::new(false));
+        let last_emitted_title = Arc::new(Mutex::new(None::<String>));
         let notif_scan_guard = Arc::new(AtomicBool::new(false));
 
         let notif_replaying = Arc::clone(&replaying);
@@ -212,6 +218,7 @@ impl AcpClient {
         let notif_baseline_subagents = Arc::clone(&baseline_brain_subagents);
         let notif_brain_snapshots = Arc::clone(&last_brain_subagent_snapshots);
         let notif_live_activity = Arc::clone(&had_live_subagent_activity);
+        let notif_last_title = Arc::clone(&last_emitted_title);
         let notif_ag_roots = Arc::new(resolve_antigravity_roots(&env_overrides));
 
         let driver_task = tokio::spawn(async move {
@@ -310,6 +317,7 @@ impl AcpClient {
                             &notif_subagent_observer,
                             &notif_baseline_subagents,
                             &notif_live_activity,
+                            &notif_last_title,
                             &notif_tx,
                         );
 
@@ -376,6 +384,8 @@ impl AcpClient {
                 baseline_brain_subagents,
                 last_brain_subagent_snapshots,
                 had_live_subagent_activity,
+                last_emitted_title,
+                antigravity_title_task: Mutex::new(None),
                 process: Mutex::new(process),
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
                 driver_task: Mutex::new(Some(driver_task)),
@@ -392,6 +402,12 @@ impl AcpClient {
         *self.active_session_id.lock() = Some(session_id.to_string());
 
         self.last_brain_subagent_snapshots.lock().clear();
+
+        *self.last_emitted_title.lock() = None;
+
+        if let Some(task) = self.antigravity_title_task.lock().take() {
+            task.abort();
+        }
 
         self.had_live_subagent_activity
             .store(false, Ordering::Release);
@@ -476,6 +492,71 @@ impl AcpClient {
                     .events_tx
                     .send(ClientEvent::BackgroundTaskUpserted(task));
             }
+        }
+    }
+
+    async fn reconcile_antigravity_session_title(&self, external_chat_id: &ExternalChatId) {
+        if self.dialect != AcpDialect::Antigravity || self.last_emitted_title.lock().is_some() {
+            return;
+        }
+
+        let roots = resolve_antigravity_roots(&self.env_overrides);
+
+        let sid = self
+            .active_session_id
+            .lock()
+            .clone()
+            .unwrap_or_else(|| external_chat_id.as_str().to_string());
+
+        let immediate = {
+            let roots_clone = roots.clone();
+            let sid_clone = sid.clone();
+
+            spawn_blocking(move || read_antigravity_cached_session_title(&roots_clone, &sid_clone))
+                .await
+                .ok()
+                .flatten()
+        };
+
+        if let Some(title) = immediate {
+            emit_antigravity_fallback_title(&self.last_emitted_title, &self.events_tx, title);
+
+            return;
+        }
+
+        // Antigravity may persist generated titles to conversation_metadata.json slightly after
+        // prompt completion; schedule a short bounded follow-up that yields to live ACP updates.
+        let last_title = Arc::clone(&self.last_emitted_title);
+        let events_tx = self.events_tx.clone();
+
+        let task = tokio::spawn(async move {
+            for delay_ms in ANTIGRAVITY_TITLE_POLL_DELAYS_MS {
+                sleep(Duration::from_millis(*delay_ms)).await;
+
+                if last_title.lock().is_some() {
+                    return;
+                }
+
+                let roots_clone = roots.clone();
+                let sid_clone = sid.clone();
+
+                let found = spawn_blocking(move || {
+                    read_antigravity_cached_session_title(&roots_clone, &sid_clone)
+                })
+                .await
+                .ok()
+                .flatten();
+
+                if let Some(title) = found {
+                    emit_antigravity_fallback_title(&last_title, &events_tx, title);
+
+                    return;
+                }
+            }
+        });
+
+        if let Some(prev) = self.antigravity_title_task.lock().replace(task) {
+            prev.abort();
         }
     }
 
@@ -888,6 +969,9 @@ impl AgentClient for AcpClient {
             self.reconcile_antigravity_background_work(&external_chat_id)
                 .await;
 
+            self.reconcile_antigravity_session_title(&external_chat_id)
+                .await;
+
             // ACP `PromptResponse.usage` reports per-turn token totals without a context window
             // size; session context usage comes solely from `usage_update` notifications.
             Ok(PromptOutcome {
@@ -1012,6 +1096,12 @@ impl AgentClient for AcpClient {
             self.subagent_observer.lock().clear();
             self.last_brain_subagent_snapshots.lock().clear();
 
+            *self.last_emitted_title.lock() = None;
+
+            if let Some(task) = self.antigravity_title_task.lock().take() {
+                task.abort();
+            }
+
             if let Some(tx) = self.shutdown_tx.lock().take() {
                 let _ = tx.send(());
             }
@@ -1086,6 +1176,27 @@ fn trigger_antigravity_brain_scan(
     });
 }
 
+fn emit_antigravity_fallback_title(
+    last_emitted_title: &Mutex<Option<String>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    title: String,
+) {
+    let mut guard = last_emitted_title.lock();
+
+    if guard.is_some() {
+        return;
+    }
+
+    *guard = Some(title.clone());
+
+    drop(guard);
+
+    let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+        title: Some(title),
+        updated_at_ms: None,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_untyped_notification(
     method: &str,
@@ -1096,6 +1207,7 @@ fn handle_untyped_notification(
     subagent_observer: &Mutex<AntigravitySubagentObserver>,
     baseline_subagents: &Mutex<HashSet<String>>,
     had_live_subagent_activity: &AtomicBool,
+    last_emitted_title: &Mutex<Option<String>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
     match method {
@@ -1132,6 +1244,14 @@ fn handle_untyped_notification(
             }
 
             for event in normalized {
+                if let ClientEvent::SessionInfoUpdated {
+                    title: Some(ref title),
+                    ..
+                } = event
+                {
+                    *last_emitted_title.lock() = Some(title.clone());
+                }
+
                 let _ = events_tx.send(event);
             }
 
@@ -1226,6 +1346,7 @@ mod tests {
         let sub_observer = Mutex::new(AntigravitySubagentObserver::default());
         let baseline = Mutex::new(HashSet::new());
         let live_activity = AtomicBool::new(false);
+        let last_title = Mutex::new(None);
 
         handle_untyped_notification(
             "elicitation/complete",
@@ -1236,6 +1357,7 @@ mod tests {
             &sub_observer,
             &baseline,
             &live_activity,
+            &last_title,
             &tx,
         );
 
@@ -1255,6 +1377,7 @@ mod tests {
             &sub_observer,
             &baseline,
             &live_activity,
+            &last_title,
             &tx,
         );
 
@@ -1276,6 +1399,7 @@ mod tests {
             &sub_observer,
             &baseline,
             &live_activity,
+            &last_title,
             &tx,
         );
 
