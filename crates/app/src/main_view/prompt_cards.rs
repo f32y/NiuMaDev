@@ -12,8 +12,11 @@ use gpui::{
     Subscription, Task, Transformation, WeakEntity, Window, div, px, radians, svg,
 };
 use nmd_chat_ui::{
-    ChatView, MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext, parse_markdown_blocks,
-    render_markdown_blocks, render_plan_dots_indicator,
+    ChatView, MarkdownBlock, MarkdownPendingRequests, MarkdownRenderContext,
+    PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX,
+    PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
+    parse_markdown_blocks, render_markdown_blocks, render_plan_dots_indicator,
+    render_plan_step_row,
 };
 use nmd_protocol::chat::{
     BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
@@ -35,6 +38,13 @@ use serde_json::{Number, Value};
 const MAX_PREVIEW_CHARS: usize = 1200;
 const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
 const MAX_PROMPT_STACK_HEIGHT_PX: f32 = 360.0;
+const PLAN_BAR_HEADER_HEIGHT_PX: f32 = 40.0;
+const PLAN_BAR_MARGIN_BOTTOM_PX: f32 = 6.0;
+
+const PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX: f32 =
+    PLAN_BAR_HEADER_HEIGHT_PX + 2.0 + PLAN_BAR_MARGIN_BOTTOM_PX;
+
+const PLAN_BAR_STEPS_MAX_HEIGHT_PX: f32 = 220.0;
 
 pub(crate) type PermissionRespondFn = Rc<dyn Fn(String, PermissionDecision, &mut Window, &mut App)>;
 
@@ -2674,57 +2684,68 @@ pub(crate) fn render_plan_bar(
         .iter()
         .find(|step| step.status == PlanStepStatus::InProgress);
 
-    let hover_bg = theme.bg_control_hover;
+    let surface = card_surface(theme);
+    let hover_bg = theme.bg_control;
 
     let leading_indicator: AnyElement = if active_step.is_some() {
         render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary, cx)
     } else {
         Icon::new(IconName::Layers)
-            .size(px(13.0))
+            .size(px(PLAN_STEP_ICON_SIZE_PX))
             .color(theme.fg_muted)
             .into_any_element()
     };
 
-    let mut header_left = div()
+    let mut header_content = div()
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .flex_1()
         .min_w_0()
-        .child(leading_indicator)
         .child(
             div()
-                .text_size(px(12.0))
+                .flex_shrink_0()
+                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
+                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary)
+                .text_color(theme.fg_primary)
                 .child(tr!(cx, "prompt.plan_title")),
         )
         .child(Badge::new(format!("{completed}/{total}")).tone(UiTone::Neutral));
 
     if !open && let Some(step) = active_step {
-        header_left = header_left.child(
+        header_content = header_content.child(
             div()
                 .min_w_0()
                 .flex_1()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.0))
+                .text_size(px(PLAN_STEP_FONT_SIZE_PX))
+                .line_height(px(PLAN_STEP_LINE_HEIGHT_PX))
                 .text_color(theme.fg_muted)
                 .child(step.content.clone()),
         );
     }
 
-    let header = div()
+    let header_left = div()
+        .flex()
+        .items_center()
+        .gap(px(PLAN_STEP_ROW_GAP_PX))
+        .flex_1()
+        .min_w_0()
+        .child(div().flex_shrink_0().child(leading_indicator))
+        .child(header_content);
+
+    let mut header = div()
         .id("composer-plan-toggle")
         .debug_selector(|| "composer-plan-toggle".to_string())
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(10.0))
+        .h(px(PLAN_BAR_HEADER_HEIGHT_PX))
+        .px(px(PLAN_CARD_PADDING_X_PX))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .on_click(move |_event: &ClickEvent, window, cx| {
@@ -2734,20 +2755,26 @@ pub(crate) fn render_plan_bar(
         .child(render_rotating_chevron(
             "composer-plan-chevron",
             open,
-            px(12.5),
+            px(PLAN_STEP_ICON_SIZE_PX),
             theme.fg_muted,
         ));
+
+    header = if mounted {
+        header.rounded_t(px(PLAN_CARD_RADIUS_PX - 1.0))
+    } else {
+        header.rounded(px(PLAN_CARD_RADIUS_PX - 1.0))
+    };
 
     let mut bar = div()
         .debug_selector(|| "composer-plan-bar".to_string())
         .flex()
         .flex_col()
         .w_full()
-        .mb(px(6.0))
-        .rounded(px(12.0))
+        .mb(px(PLAN_BAR_MARGIN_BOTTOM_PX))
+        .rounded(px(PLAN_CARD_RADIUS_PX))
         .border_1()
         .border_color(theme.border_subtle)
-        .bg(theme.bg_control)
+        .bg(surface)
         .overflow_hidden()
         .child(header);
 
@@ -2757,62 +2784,22 @@ pub(crate) fn render_plan_bar(
             .debug_selector(|| "composer-plan-steps".to_string())
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .max_h(px(150.0))
+            .gap(px(PLAN_STEP_LIST_GAP_PX))
+            .max_h(px(PLAN_BAR_STEPS_MAX_HEIGHT_PX))
             .overflow_y_scroll()
-            .px(px(10.0))
-            .pb(px(8.0))
-            .pt(px(4.0))
+            .px(px(PLAN_CARD_PADDING_X_PX))
+            .py(px(PLAN_CARD_PADDING_Y_PX))
             .border_t_1()
             .border_color(theme.border_subtle);
 
         for (idx, step) in steps.iter().enumerate() {
-            let (icon_el, text_color): (AnyElement, _) = match step.status {
-                PlanStepStatus::Completed => (
-                    Icon::new(IconName::CircleCheck)
-                        .size(px(13.0))
-                        .color(theme.fg_muted)
-                        .into_any_element(),
-                    theme.fg_muted,
-                ),
-                PlanStepStatus::InProgress => (
-                    render_plan_dots_indicator(
-                        SharedString::from(format!("composer-plan-step-dots-{idx}")),
-                        active,
-                        theme.fg_secondary,
-                        cx,
-                    ),
-                    theme.fg_primary,
-                ),
-                PlanStepStatus::Pending => (
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(14.0))
-                        .child(
-                            div()
-                                .size(px(11.5))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(theme.fg_muted.opacity(0.6)),
-                        )
-                        .into_any_element(),
-                    theme.fg_secondary,
-                ),
-            };
-
-            list = list.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(6.0))
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(text_color)
-                    .child(div().pt(px(2.0)).flex_shrink_0().child(icon_el))
-                    .child(div().flex_1().min_w_0().child(step.content.clone())),
-            );
+            list = list.child(render_plan_step_row(
+                step,
+                SharedString::from(format!("composer-plan-step-dots-{idx}")),
+                active,
+                Some(format!("composer-plan-step:{idx}")),
+                cx,
+            ));
         }
 
         let height_cb = Rc::clone(&on_height_change);
@@ -3298,7 +3285,7 @@ pub(crate) fn estimate_prompt_stack_height(
     }
 
     if plan_docked && has_active_plan(plan) {
-        extra += 40.0 + plan_steps_height_px.max(0.0);
+        extra += PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX + plan_steps_height_px.max(0.0);
     }
 
     extra

@@ -80,7 +80,11 @@ pub use crate::minimap::{
     resolve_active_turn_index, resolve_expanded_bar_count, resolve_rail_heights,
     resolve_turn_from_pointer,
 };
-pub use crate::plan_card::{render_plan_card, render_plan_dots_indicator};
+pub use crate::plan_card::{
+    PLAN_CARD_PADDING_X_PX, PLAN_CARD_PADDING_Y_PX, PLAN_CARD_RADIUS_PX, PLAN_STEP_FONT_SIZE_PX,
+    PLAN_STEP_ICON_SIZE_PX, PLAN_STEP_LINE_HEIGHT_PX, PLAN_STEP_LIST_GAP_PX, PLAN_STEP_ROW_GAP_PX,
+    render_plan_card, render_plan_dots_indicator, render_plan_step_row,
+};
 pub use crate::selection::{
     DetectedTarget, RegisteredTextSegment, SelectableTextElement, SelectionPoint,
     SelectionRegistry, SelectionRenderContext, TextSegmentId, TranscriptSelection,

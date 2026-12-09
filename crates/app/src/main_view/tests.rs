@@ -2231,10 +2231,19 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         visual_cx.debug_bounds("permission-prompt-card").is_some(),
         "PermissionPromptCard must appear when AwaitingPermission"
     );
-    assert!(
-        visual_cx.debug_bounds("inline-plan-card").is_some(),
-        "inline PlanCard must appear directly in ChatView once PlanUpdated arrives"
-    );
+
+    let inline_card_bounds = visual_cx
+        .debug_bounds("inline-plan-card")
+        .expect("inline PlanCard must appear directly in ChatView once PlanUpdated arrives");
+
+    let inline_step0_bounds = visual_cx
+        .debug_bounds("inline-plan-step:0")
+        .expect("inline PlanCard step 0 bounds");
+
+    let inline_step1_bounds = visual_cx
+        .debug_bounds("inline-plan-step:1")
+        .expect("inline PlanCard step 1 bounds");
+
     assert!(
         visual_cx.debug_bounds("composer-plan-bar").is_none(),
         "sticky PlanBar must stay hidden while inline PlanCard is visible in viewport"
@@ -2401,6 +2410,40 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     }
 
     assert!(visual_cx.debug_bounds("composer-plan-steps").is_some());
+
+    let docked_bar_bounds = visual_cx
+        .debug_bounds("composer-plan-bar")
+        .expect("docked PlanBar bounds");
+
+    let docked_step0_bounds = visual_cx
+        .debug_bounds("composer-plan-step:0")
+        .expect("docked PlanBar step 0 bounds");
+
+    let docked_step1_bounds = visual_cx
+        .debug_bounds("composer-plan-step:1")
+        .expect("docked PlanBar step 1 bounds");
+
+    let inline_step_pitch = f32::from(inline_step1_bounds.origin.y - inline_step0_bounds.origin.y);
+    let docked_step_pitch = f32::from(docked_step1_bounds.origin.y - docked_step0_bounds.origin.y);
+    let inline_step_inset_x = f32::from(inline_step0_bounds.origin.x - inline_card_bounds.origin.x);
+    let docked_step_inset_x = f32::from(docked_step0_bounds.origin.x - docked_bar_bounds.origin.x);
+
+    assert!(
+        (f32::from(docked_step0_bounds.size.height) - f32::from(inline_step0_bounds.size.height))
+            .abs()
+            <= 0.5,
+        "docked PlanBar step height ({:?}) should match inline PlanCard step height ({:?})",
+        docked_step0_bounds.size.height,
+        inline_step0_bounds.size.height,
+    );
+    assert!(
+        (docked_step_pitch - inline_step_pitch).abs() <= 0.5,
+        "docked PlanBar step pitch ({docked_step_pitch}) should match inline PlanCard step pitch ({inline_step_pitch})",
+    );
+    assert!(
+        (docked_step_inset_x - inline_step_inset_x).abs() <= 0.5,
+        "docked PlanBar horizontal inset ({docked_step_inset_x}) should match inline PlanCard inset ({inline_step_inset_x})",
+    );
 
     let plan_toggle_open = visual_cx
         .debug_bounds("composer-plan-toggle")
