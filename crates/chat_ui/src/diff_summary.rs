@@ -145,7 +145,7 @@ fn render_diff_summary_card(
         });
     }
 
-    let review_hover_bg = theme.bg_control_hover;
+    let review_hover_bg = theme.bg_control;
     let review_hover_fg = theme.fg_primary;
     let footer_key_review = row.key.clone();
 
@@ -159,7 +159,6 @@ fn render_diff_summary_card(
         .rounded(px(8.0))
         .border_1()
         .border_color(theme.border_subtle)
-        .bg(theme.bg_control)
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.fg_secondary)
