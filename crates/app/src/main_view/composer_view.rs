@@ -5127,10 +5127,12 @@ impl Render for ComposerView {
             );
         }
 
-        let action_btn = if running && !has_content && !is_editing_queued {
+        let cancelling = self.session.phase == ChatPhase::Cancelling;
+
+        let action_btn = if (running || cancelling) && !has_content && !is_editing_queued {
             let stop_hover = theme.bg_control_active;
 
-            div()
+            let mut stop_btn = div()
                 .id("composer-stop-btn")
                 .flex()
                 .items_center()
@@ -5138,17 +5140,27 @@ impl Render for ComposerView {
                 .size(px(32.0))
                 .rounded_full()
                 .bg(theme.bg_control_hover)
-                .cursor_pointer()
-                .hover(move |s| s.bg(stop_hover))
-                .tooltip(tooltip_text(tr!(cx, "composer.stop")))
-                .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
-                    cx.emit(ComposerEvent::CancelTurn);
-                }))
                 .child(
                     Icon::new(IconName::Square)
                         .size(px(12.0))
                         .color(theme.fg_primary),
-                )
+                );
+
+            if cancelling {
+                stop_btn = stop_btn
+                    .opacity(0.55)
+                    .tooltip(tooltip_text(tr!(cx, "chat.stopping")));
+            } else {
+                stop_btn = stop_btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(stop_hover))
+                    .tooltip(tooltip_text(tr!(cx, "composer.stop")))
+                    .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
+                        cx.emit(ComposerEvent::CancelTurn);
+                    }));
+            }
+
+            stop_btn
         } else {
             let accent_hover = theme.accent_hover;
 
@@ -5168,6 +5180,8 @@ impl Render for ComposerView {
                 } else {
                     (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
                 }
+            } else if cancelling {
+                (tr!(cx, "composer.queue_send"), IconName::ArrowUp)
             } else {
                 (tr!(cx, "composer.send"), IconName::ArrowUp)
             };

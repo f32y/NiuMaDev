@@ -86,6 +86,8 @@ pub fn is_valid_antigravity_id(id: &str) -> bool {
 #[derive(Clone, Debug, Default)]
 struct TrackedSubagentTool {
     tool_name: String,
+    action: Option<String>,
+    kill_ids: Vec<String>,
     role: Option<String>,
     agent_type: Option<String>,
     model: Option<String>,
@@ -173,6 +175,29 @@ impl AntigravitySubagentObserver {
             });
 
         if let Some(input) = update.get("rawInput").and_then(Value::as_object) {
+            if let Some(action) = extract_str_any(input, &["Action", "action"]) {
+                tracked.action = Some(action.to_ascii_lowercase());
+            }
+
+            if let Some(ids) = input
+                .get("ConversationIds")
+                .or_else(|| input.get("conversationIds"))
+                .or_else(|| input.get("conversation_ids"))
+                .and_then(Value::as_array)
+            {
+                let parsed: Vec<String> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| is_valid_antigravity_id(id))
+                    .map(str::to_string)
+                    .collect();
+
+                if !parsed.is_empty() {
+                    tracked.kill_ids = parsed;
+                }
+            }
+
             if let Some(role) = extract_str_any(input, &["Role", "role", "name", "label"]) {
                 tracked.role = Some(role);
             }
@@ -205,10 +230,43 @@ impl AntigravitySubagentObserver {
 
         let mut events = Vec::new();
 
-        if let Some(conv_id) = extract_conversation_id_from_tool_payload(
-            update.get("rawOutput"),
-            update.get("content"),
-        ) && is_valid_antigravity_id(&conv_id)
+        let lower_tool = tool_name.trim().to_ascii_lowercase();
+        let bare_tool = lower_tool.rsplit(':').next().unwrap_or(&lower_tool);
+
+        if bare_tool == "manage_subagents"
+            && status_str == "completed"
+            && tracked_snapshot.action.as_deref() == Some("kill")
+            && !tracked_snapshot.kill_ids.is_empty()
+        {
+            let now = now_ms();
+
+            for id in &tracked_snapshot.kill_ids {
+                events.push(ClientEvent::SubagentUpserted(SubagentDelta {
+                    subagent_id: SubagentId::from(id.clone()),
+                    status: Some(SubagentStatus::Stopped),
+                    settled_at_ms: Some(now),
+                    current_operation: Some(None),
+                    can_stop: Some(false),
+                    ..SubagentDelta::default()
+                }));
+            }
+
+            return ObservedAntigravityUpdate {
+                events,
+                should_scan_brain: true,
+            };
+        }
+
+        let is_spawn_tool = bare_tool == "invoke_subagent"
+            || (bare_tool == "swarm"
+                && matches!(tracked_snapshot.action.as_deref(), None | Some("add")));
+
+        if is_spawn_tool
+            && let Some(conv_id) = extract_conversation_id_from_tool_payload(
+                update.get("rawOutput"),
+                update.get("content"),
+            )
+            && is_valid_antigravity_id(&conv_id)
         {
             let now = now_ms();
 
@@ -217,16 +275,10 @@ impl AntigravitySubagentObserver {
                 .clone()
                 .or_else(|| tracked_snapshot.agent_type.clone());
 
-            let status = if tool_name.eq_ignore_ascii_case("invoke_subagent")
-                || tool_name.eq_ignore_ascii_case("swarm")
-            {
-                if status_str == "failed" {
-                    Some(SubagentStatus::Failed)
-                } else {
-                    Some(SubagentStatus::Running)
-                }
-            } else {
-                None
+            let status = match status_str {
+                "failed" => Some(SubagentStatus::Failed),
+                "cancelled" => Some(SubagentStatus::Stopped),
+                _ => Some(SubagentStatus::Running),
             };
 
             events.push(ClientEvent::SubagentUpserted(SubagentDelta {
@@ -717,9 +769,15 @@ fn parse_antigravity_descriptor(
     let prompt = extract_str_any(obj, &["prompt", "Prompt", "brief"])
         .or_else(|| spec.and_then(|s| extract_str_any(s, &["prompt", "Prompt", "brief"])));
 
-    let running = obj.get("running").and_then(Value::as_bool);
+    let running = obj
+        .get("running")
+        .and_then(Value::as_bool)
+        .or_else(|| result.and_then(|r| r.get("running").and_then(Value::as_bool)))
+        .or_else(|| spec.and_then(|s| s.get("running").and_then(Value::as_bool)));
 
     let status = extract_str_any(obj, &["status", "state"])
+        .or_else(|| result.and_then(|r| extract_str_any(r, &["status", "state"])))
+        .or_else(|| spec.and_then(|s| extract_str_any(s, &["status", "state"])))
         .map(|raw| SubagentStatus::parse(&raw))
         .or_else(|| {
             running.map(|is_running| {
@@ -1507,6 +1565,59 @@ mod tests {
             &history.events[4],
             TranscriptEvent::AssistantTextDelta(text)
                 if text == "Audit complete and detailed report sent to the caller agent."
+        ));
+    }
+
+    #[test]
+    fn antigravity_subagent_observer_handles_manage_subagents_kill_and_ignores_swarm_status() {
+        let mut observer = AntigravitySubagentObserver::default();
+
+        // `swarm(action: "status")` mentioning a conversationId must not fabricate Running state.
+        let swarm_status = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-swarm-status",
+            "name": "swarm",
+            "status": "completed",
+            "rawInput": { "action": "status" },
+            "rawOutput": "{\"conversationId\": \"worker-1\", \"state\": \"waiting\"}"
+        });
+
+        let observed_swarm = observer.observe_session_update(swarm_status.as_object().unwrap());
+
+        assert!(observed_swarm.events.is_empty());
+        assert!(observed_swarm.should_scan_brain);
+
+        // Split ACP `manage_subagents(Action: "kill")` settles killed subagent IDs to Stopped.
+        let kill_start = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc-sub-kill",
+            "name": "manage_subagents",
+            "status": "in_progress",
+            "rawInput": {
+                "Action": "kill",
+                "ConversationIds": ["sub-conv-1"]
+            }
+        });
+
+        let kill_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc-sub-kill",
+            "status": "completed",
+            "rawOutput": "Subagent sub-conv-1 killed."
+        });
+
+        let start_out = observer.observe_session_update(kill_start.as_object().unwrap());
+
+        assert!(start_out.events.is_empty());
+
+        let done_out = observer.observe_session_update(kill_done.as_object().unwrap());
+
+        assert_eq!(done_out.events.len(), 1);
+        assert!(matches!(
+            &done_out.events[0],
+            ClientEvent::SubagentUpserted(delta)
+                if delta.subagent_id.as_str() == "sub-conv-1"
+                    && delta.status == Some(SubagentStatus::Stopped)
         ));
     }
 }

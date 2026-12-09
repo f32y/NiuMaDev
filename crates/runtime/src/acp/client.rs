@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,7 @@ use agent_client_protocol::{
     Agent, ByteStreams, Client, Error as AcpError, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use nmd_protocol::chat::{ChatConfigOption, SteeringMode};
+use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
 use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
 use parking_lot::Mutex;
@@ -21,6 +21,7 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 use crate::acp::background_tasks::{
     AntigravityBackgroundTaskObserver, normalize_summary_only_acp_background_task,
+    read_antigravity_session_notification_texts,
 };
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
@@ -37,7 +38,7 @@ use crate::acp::subagent_loader::{
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
-    PromptSubmission, QuestionDecision, UrlDecision, sanitize_additional_dirs,
+    PromptSubmission, QuestionDecision, SubagentDelta, UrlDecision, sanitize_additional_dirs,
 };
 use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
@@ -74,6 +75,8 @@ struct NegotiatedState {
     mcp_sse: bool,
 }
 
+type BrainSubagentFingerprint = (Option<SubagentStatus>, Option<u64>, Option<String>);
+
 /// ACP provider client powered by the official `agent-client-protocol` Rust SDK.
 /// Covers Antigravity and all generic ACP CLI presets over stdio or in-memory streams.
 pub struct AcpClient {
@@ -88,8 +91,8 @@ pub struct AcpClient {
     background_observer: Arc<Mutex<AntigravityBackgroundTaskObserver>>,
     subagent_observer: Arc<Mutex<AntigravitySubagentObserver>>,
     baseline_brain_subagents: Arc<Mutex<HashSet<String>>>,
+    last_brain_subagent_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
     had_live_subagent_activity: Arc<AtomicBool>,
-    brain_scan_in_flight: Arc<AtomicBool>,
     process: Mutex<Option<ManagedProcess>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     driver_task: Mutex<Option<JoinHandle<()>>>,
@@ -192,16 +195,22 @@ impl AcpClient {
 
         let subagent_observer = Arc::new(Mutex::new(AntigravitySubagentObserver::default()));
         let baseline_brain_subagents = Arc::new(Mutex::new(HashSet::<String>::new()));
+
+        let last_brain_subagent_snapshots = Arc::new(Mutex::new(HashMap::<
+            String,
+            BrainSubagentFingerprint,
+        >::new()));
+
         let had_live_subagent_activity = Arc::new(AtomicBool::new(false));
-        let brain_scan_in_flight = Arc::new(AtomicBool::new(false));
+        let notif_scan_guard = Arc::new(AtomicBool::new(false));
 
         let notif_replaying = Arc::clone(&replaying);
         let notif_session = Arc::clone(&active_session_id);
         let notif_observer = Arc::clone(&background_observer);
         let notif_subagent_observer = Arc::clone(&subagent_observer);
         let notif_baseline_subagents = Arc::clone(&baseline_brain_subagents);
+        let notif_brain_snapshots = Arc::clone(&last_brain_subagent_snapshots);
         let notif_live_activity = Arc::clone(&had_live_subagent_activity);
-        let notif_scan_guard = Arc::clone(&brain_scan_in_flight);
         let notif_ag_roots = Arc::new(resolve_antigravity_roots(&env_overrides));
 
         let driver_task = tokio::spawn(async move {
@@ -311,6 +320,7 @@ impl AcpClient {
                                     Arc::clone(&notif_ag_roots),
                                     sid,
                                     Arc::clone(&notif_baseline_subagents),
+                                    Arc::clone(&notif_brain_snapshots),
                                     Arc::clone(&notif_scan_guard),
                                     notif_tx.clone(),
                                 );
@@ -363,8 +373,8 @@ impl AcpClient {
                 background_observer,
                 subagent_observer,
                 baseline_brain_subagents,
+                last_brain_subagent_snapshots,
                 had_live_subagent_activity,
-                brain_scan_in_flight,
                 process: Mutex::new(process),
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
                 driver_task: Mutex::new(Some(driver_task)),
@@ -379,6 +389,8 @@ impl AcpClient {
 
     async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
         *self.active_session_id.lock() = Some(session_id.to_string());
+
+        self.last_brain_subagent_snapshots.lock().clear();
 
         self.had_live_subagent_activity
             .store(false, Ordering::Release);
@@ -398,6 +410,72 @@ impl AcpClient {
                 .unwrap_or_default();
 
         *self.baseline_brain_subagents.lock() = existing;
+    }
+
+    async fn reconcile_antigravity_background_work(&self, external_chat_id: &ExternalChatId) {
+        if self.dialect != AcpDialect::Antigravity {
+            return;
+        }
+
+        let check_subagents = self.had_live_subagent_activity.load(Ordering::Acquire);
+        let check_bg_tasks = self.background_observer.lock().has_active_awaited_tasks();
+
+        if !check_subagents && !check_bg_tasks {
+            return;
+        }
+
+        let roots = resolve_antigravity_roots(&self.env_overrides);
+
+        let sid = self
+            .active_session_id
+            .lock()
+            .clone()
+            .unwrap_or_else(|| external_chat_id.as_str().to_string());
+
+        let (discovered_subagents, session_notifications) = spawn_blocking(move || {
+            let subagents = if check_subagents {
+                discover_antigravity_brain_subagents(&roots, &sid)
+            } else {
+                Vec::new()
+            };
+
+            let notifications = if check_bg_tasks {
+                read_antigravity_session_notification_texts(&roots, &sid)
+            } else {
+                Vec::new()
+            };
+
+            (subagents, notifications)
+        })
+        .await
+        .unwrap_or_default();
+
+        if check_subagents {
+            emit_changed_brain_subagents(
+                discovered_subagents,
+                &self.baseline_brain_subagents,
+                &self.last_brain_subagent_snapshots,
+                &self.events_tx,
+            );
+        }
+
+        if check_bg_tasks && !session_notifications.is_empty() {
+            let mut settled_tasks = Vec::new();
+
+            {
+                let mut observer = self.background_observer.lock();
+
+                for text in &session_notifications {
+                    settled_tasks.extend(observer.observe_notification_text(text));
+                }
+            }
+
+            for task in settled_tasks {
+                let _ = self
+                    .events_tx
+                    .send(ClientEvent::BackgroundTaskUpserted(task));
+            }
+        }
     }
 
     fn map_additional_directories(&self, cwd: &str, additional_dirs: &[String]) -> Vec<PathBuf> {
@@ -806,25 +884,8 @@ impl AgentClient for AcpClient {
                 let _ = self.events_tx.send(ClientEvent::TurnUsageMetrics(sample));
             }
 
-            if self.dialect == AcpDialect::Antigravity
-                && self.had_live_subagent_activity.load(Ordering::Acquire)
-            {
-                let roots = Arc::new(resolve_antigravity_roots(&self.env_overrides));
-
-                let sid = self
-                    .active_session_id
-                    .lock()
-                    .clone()
-                    .unwrap_or_else(|| external_chat_id.as_str().to_string());
-
-                trigger_antigravity_brain_scan(
-                    roots,
-                    sid,
-                    Arc::clone(&self.baseline_brain_subagents),
-                    Arc::clone(&self.brain_scan_in_flight),
-                    self.events_tx.clone(),
-                );
-            }
+            self.reconcile_antigravity_background_work(&external_chat_id)
+                .await;
 
             // ACP `PromptResponse.usage` reports per-turn token totals without a context window
             // size; session context usage comes solely from `usage_update` notifications.
@@ -937,10 +998,18 @@ impl AgentClient for AcpClient {
         })
     }
 
+    fn poll_background_work(&self, external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.reconcile_antigravity_background_work(&external_chat_id)
+                .await;
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.background_observer.lock().clear();
             self.subagent_observer.lock().clear();
+            self.last_brain_subagent_snapshots.lock().clear();
 
             if let Some(tx) = self.shutdown_tx.lock().take() {
                 let _ = tx.send(());
@@ -959,10 +1028,40 @@ impl AgentClient for AcpClient {
     }
 }
 
+fn emit_changed_brain_subagents(
+    discovered: Vec<SubagentDelta>,
+    baseline_subagents: &Mutex<HashSet<String>>,
+    last_snapshots: &Mutex<HashMap<String, BrainSubagentFingerprint>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+) {
+    let skipped = baseline_subagents.lock().clone();
+
+    let mut snapshots = last_snapshots.lock();
+
+    for delta in discovered {
+        let id = delta.subagent_id.as_str();
+
+        if skipped.contains(id) {
+            continue;
+        }
+
+        let fingerprint = (delta.status, delta.tokens, delta.last_message.clone());
+
+        if snapshots.get(id) == Some(&fingerprint) {
+            continue;
+        }
+
+        snapshots.insert(id.to_string(), fingerprint);
+
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+    }
+}
+
 fn trigger_antigravity_brain_scan(
     roots: Arc<Vec<PathBuf>>,
     parent_session_id: String,
     baseline_subagents: Arc<Mutex<HashSet<String>>>,
+    last_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
     in_flight: Arc<AtomicBool>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
 ) {
@@ -982,15 +1081,7 @@ fn trigger_antigravity_brain_scan(
 
         in_flight.store(false, Ordering::Release);
 
-        let skipped = baseline_subagents.lock().clone();
-
-        for delta in discovered {
-            if skipped.contains(delta.subagent_id.as_str()) {
-                continue;
-            }
-
-            let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
-        }
+        emit_changed_brain_subagents(discovered, &baseline_subagents, &last_snapshots, &events_tx);
     });
 }
 

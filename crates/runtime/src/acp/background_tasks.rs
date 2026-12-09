@@ -1,4 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 
 use nmd_protocol::chat::{
     BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus, ToolCallKind, ToolCallStatus,
@@ -6,10 +9,14 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
+use crate::acp::subagent_loader::is_valid_antigravity_id;
 use crate::active_chat::now_ms;
 use crate::agent_client::ClientEvent;
+use crate::external_sessions::jsonl::parse_jsonl_bytes;
 
 const MAX_TRACKED_BG_TOOLS: usize = 128;
+const MAX_IGNORED_CALL_IDS: usize = 512;
+const SESSION_LOG_TAIL_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone, Debug)]
 struct TrackedAgyTool {
@@ -27,12 +34,20 @@ struct TrackedAgyTool {
     started_at_ms: u64,
 }
 
+#[derive(Clone, Debug)]
+struct TrackedManageTask {
+    action: Option<String>,
+    task_id: Option<String>,
+}
+
 /// Observes Antigravity ACP `session/update` notifications to detect backgrounded commands,
 /// workflows, scheduled timers, in-turn handoffs, `manage_task` settlements, and completion
-/// notification messages without polling the filesystem.
+/// notification messages.
 #[derive(Default)]
 pub struct AntigravityBackgroundTaskObserver {
     tools_by_call_id: HashMap<String, TrackedAgyTool>,
+    manage_tasks_by_call_id: HashMap<String, TrackedManageTask>,
+    ignored_call_ids: HashSet<String>,
     known_tasks: HashMap<String, BackgroundTask>,
     active_task_ids: HashSet<String>,
 }
@@ -40,8 +55,16 @@ pub struct AntigravityBackgroundTaskObserver {
 impl AntigravityBackgroundTaskObserver {
     pub fn clear(&mut self) {
         self.tools_by_call_id.clear();
+        self.manage_tasks_by_call_id.clear();
+        self.ignored_call_ids.clear();
         self.known_tasks.clear();
         self.active_task_ids.clear();
+    }
+
+    pub fn has_active_awaited_tasks(&self) -> bool {
+        self.known_tasks
+            .values()
+            .any(BackgroundTask::is_active_awaited)
     }
 
     /// Processes a raw ACP `session/update` payload alongside its normalized events.
@@ -87,9 +110,7 @@ impl AntigravityBackgroundTaskObserver {
                 }
             }
             "tool_call" | "tool_call_update" => {
-                if let Some(task) = self.observe_tool_update(update, normalized_events) {
-                    after.push(ClientEvent::BackgroundTaskUpserted(task));
-                }
+                after.extend(self.observe_tool_update(update, normalized_events));
             }
             _ => {}
         }
@@ -206,12 +227,15 @@ impl AntigravityBackgroundTaskObserver {
         &mut self,
         update: &Map<String, Value>,
         normalized_events: &[ClientEvent],
-    ) -> Option<BackgroundTask> {
-        let tool_call_id = update
+    ) -> Vec<ClientEvent> {
+        let Some(tool_call_id) = update
             .get("toolCallId")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())?
-            .to_string();
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return Vec::new();
+        };
 
         let NormalizedToolFields {
             name: norm_name,
@@ -220,6 +244,11 @@ impl AntigravityBackgroundTaskObserver {
             output: norm_output,
             exit_code: norm_exit,
         } = extract_normalized_tool_fields(normalized_events, &tool_call_id);
+
+        let is_terminal_tool = matches!(
+            norm_status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
+        );
 
         let existing_name = self
             .tools_by_call_id
@@ -236,8 +265,12 @@ impl AntigravityBackgroundTaskObserver {
 
         let lower_name = effective_name.trim().to_ascii_lowercase();
 
-        if lower_name == "manage_task" || is_manage_task_input(raw_input) {
+        if lower_name == "manage_task"
+            || is_manage_task_input(raw_input)
+            || self.manage_tasks_by_call_id.contains_key(&tool_call_id)
+        {
             return self.handle_manage_task(
+                &tool_call_id,
                 raw_input,
                 norm_status,
                 norm_output.as_deref(),
@@ -245,7 +278,16 @@ impl AntigravityBackgroundTaskObserver {
             );
         }
 
+        if self.ignored_call_ids.contains(&tool_call_id) {
+            if is_terminal_tool {
+                self.ignored_call_ids.remove(&tool_call_id);
+            }
+
+            return Vec::new();
+        }
+
         let combined_text = stringify_payload_text(norm_output.as_deref(), raw_output);
+        let announcement_text = announcement_prefix(&combined_text);
         let raw_out_obj = raw_output.and_then(Value::as_object);
 
         let structured_task_id = raw_out_obj.and_then(|obj| {
@@ -254,36 +296,55 @@ impl AntigravityBackgroundTaskObserver {
 
         let extracted_task_id = structured_task_id
             .clone()
-            .or_else(|| extract_task_id_from_text(&combined_text));
+            .or_else(|| extract_task_id_from_text(announcement_text));
 
         let extracted_log_name = raw_out_obj
             .and_then(extract_log_name_from_obj)
-            .or_else(|| extract_validated_log_name(&combined_text));
+            .or_else(|| extract_validated_log_name(announcement_text));
 
-        let has_explicit_bg_phrase = has_background_announcement_phrase(&combined_text);
+        let has_explicit_bg_phrase = has_background_announcement_phrase(announcement_text);
         let has_sync_exit = norm_exit.is_some() || parse_sync_exit_code(&combined_text).is_some();
 
-        let is_tracked_kind = is_antigravity_bg_tool_name(&lower_name)
-            || self.tools_by_call_id.contains_key(&tool_call_id)
-            || is_background_capable_input(raw_input)
-            || norm_kind == Some(ToolCallKind::Execute)
-            || (!has_sync_exit && (has_explicit_bg_phrase || extracted_task_id.is_some()));
+        let is_already_tracked = self.tools_by_call_id.contains_key(&tool_call_id);
 
-        if !is_tracked_kind {
-            return None;
+        if !is_already_tracked {
+            if is_non_background_tool_kind(norm_kind)
+                || is_known_non_background_tool_name(&lower_name)
+            {
+                if !is_terminal_tool {
+                    self.record_ignored_call(tool_call_id);
+                }
+
+                return Vec::new();
+            }
+
+            let is_bg_capable = is_antigravity_bg_tool_name(&lower_name)
+                || is_background_capable_input(raw_input)
+                || norm_kind == Some(ToolCallKind::Execute);
+
+            let is_strict_unnamed_bg = lower_name.is_empty()
+                && norm_kind.is_none()
+                && !has_sync_exit
+                && (structured_task_id.is_some()
+                    || (has_explicit_bg_phrase && extracted_task_id.is_some()));
+
+            if !is_bg_capable && !is_strict_unnamed_bg {
+                if !is_terminal_tool {
+                    self.record_ignored_call(tool_call_id);
+                }
+
+                return Vec::new();
+            }
         }
 
         self.ensure_tracked_tool(&tool_call_id, &lower_name, raw_input, norm_status);
 
-        let is_terminal_tool = matches!(
-            norm_status,
-            Some(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
-        );
+        let daemon_announced = contains_ascii_case_insensitive(announcement_text, "daemon started");
 
-        let daemon_announced = contains_ascii_case_insensitive(&combined_text, "daemon started");
-
-        let (tracked_is_daemon, tracked_promoted, tracked_task_id) = {
-            let tracked = self.tools_by_call_id.get_mut(&tool_call_id)?;
+        let (tracked_is_daemon, tracked_promoted, tracked_task_id, tracked_tool_name) = {
+            let Some(tracked) = self.tools_by_call_id.get_mut(&tool_call_id) else {
+                return Vec::new();
+            };
 
             if is_terminal_tool {
                 tracked.in_progress = false;
@@ -297,16 +358,23 @@ impl AntigravityBackgroundTaskObserver {
                 tracked.log_file_name = Some(log_name.clone());
             }
 
-            (tracked.is_daemon, tracked.promoted, tracked.task_id.clone())
+            (
+                tracked.is_daemon,
+                tracked.promoted,
+                tracked.task_id.clone(),
+                tracked.tool_name.clone(),
+            )
         };
 
-        let has_bg_announcement = !has_sync_exit
-            && (tracked_is_daemon
-                || lower_name == "schedule"
-                || structured_task_id.is_some()
+        let is_schedule_tool = lower_name == "schedule" || tracked_tool_name == "schedule";
+
+        let has_explicit_announcement = !has_sync_exit
+            && (structured_task_id.is_some()
                 || has_explicit_bg_phrase
-                || extracted_task_id.is_some()
-                || extracted_log_name.is_some());
+                || (extracted_task_id.is_some() && extracted_log_name.is_some()));
+
+        let has_bg_announcement = has_explicit_announcement
+            || (!has_sync_exit && is_terminal_tool && (tracked_is_daemon || is_schedule_tool));
 
         if has_bg_announcement {
             return self.promote_explicit_background_task(
@@ -325,10 +393,24 @@ impl AntigravityBackgroundTaskObserver {
             let settled_status = map_tool_status_to_task_status(norm_status, norm_exit)
                 .unwrap_or(BackgroundTaskStatus::Completed);
 
-            return self.settle_known_task(&task_id, settled_status, norm_exit, now_ms());
+            return self
+                .settle_known_task(&task_id, settled_status, norm_exit, now_ms())
+                .into_iter()
+                .map(ClientEvent::BackgroundTaskUpserted)
+                .collect();
         }
 
-        None
+        Vec::new()
+    }
+
+    fn record_ignored_call(&mut self, tool_call_id: String) {
+        if self.ignored_call_ids.len() >= MAX_IGNORED_CALL_IDS
+            && let Some(oldest) = self.ignored_call_ids.iter().next().cloned()
+        {
+            self.ignored_call_ids.remove(&oldest);
+        }
+
+        self.ignored_call_ids.insert(tool_call_id);
     }
 
     fn ensure_tracked_tool(
@@ -420,8 +502,12 @@ impl AntigravityBackgroundTaskObserver {
         status: Option<ToolCallStatus>,
         exit_code: Option<i32>,
         output_text: Option<String>,
-    ) -> Option<BackgroundTask> {
-        let tracked = self.tools_by_call_id.get_mut(tool_call_id)?;
+    ) -> Vec<ClientEvent> {
+        let Some(tracked) = self.tools_by_call_id.get_mut(tool_call_id) else {
+            return Vec::new();
+        };
+
+        let prev_task_id = tracked.promoted.then(|| tracked.task_id.clone()).flatten();
 
         let task_id = extracted_task_id
             .or_else(|| tracked.task_id.clone())
@@ -439,7 +525,7 @@ impl AntigravityBackgroundTaskObserver {
         let settled_at_ms = (!is_active_status(next_status)).then_some(now_ms());
 
         let task = BackgroundTask {
-            task_id: BackgroundTaskId::from(task_id),
+            task_id: BackgroundTaskId::from(task_id.clone()),
             group_id: "default".to_string(),
             turn: 0,
             task_kind: tracked.task_kind,
@@ -468,41 +554,154 @@ impl AntigravityBackgroundTaskObserver {
             is_daemon: Some(tracked.is_daemon),
         };
 
-        self.record_task(task.clone());
+        let mut events = Vec::new();
 
-        Some(task)
+        if let Some(old_id) = prev_task_id
+            && old_id != task_id
+        {
+            self.known_tasks.remove(&old_id);
+            self.active_task_ids.remove(&old_id);
+
+            events.push(ClientEvent::BackgroundTaskRebound {
+                from_task_id: BackgroundTaskId::from(old_id),
+                to_task_id: BackgroundTaskId::from(task_id),
+            });
+        }
+
+        self.record_task(task.clone());
+        events.push(ClientEvent::BackgroundTaskUpserted(task));
+
+        events
     }
 
     fn handle_manage_task(
         &mut self,
+        tool_call_id: &str,
         raw_input: Option<&Value>,
         status: Option<ToolCallStatus>,
         output_text: Option<&str>,
         raw_output: Option<&Value>,
-    ) -> Option<BackgroundTask> {
+    ) -> Vec<ClientEvent> {
+        let input_obj = raw_input.and_then(Value::as_object);
+
+        let parsed_action = input_obj
+            .and_then(|obj| non_empty_str(obj.get("Action").or_else(|| obj.get("action"))))
+            .map(|val| val.to_ascii_lowercase());
+
+        let parsed_task_id = input_obj.and_then(|obj| {
+            non_empty_str(
+                obj.get("TaskId")
+                    .or_else(|| obj.get("taskId"))
+                    .or_else(|| obj.get("task_id")),
+            )
+        });
+
+        let entry = self
+            .manage_tasks_by_call_id
+            .entry(tool_call_id.to_string())
+            .or_insert_with(|| TrackedManageTask {
+                action: None,
+                task_id: None,
+            });
+
+        if parsed_action.is_some() {
+            entry.action = parsed_action;
+        }
+
+        if parsed_task_id.is_some() {
+            entry.task_id = parsed_task_id;
+        }
+
+        let tracked = entry.clone();
+
+        let is_terminal = matches!(
+            status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed | ToolCallStatus::Cancelled)
+        );
+
+        if is_terminal {
+            self.manage_tasks_by_call_id.remove(tool_call_id);
+        }
+
         if status != Some(ToolCallStatus::Completed) {
-            return None;
+            return Vec::new();
         }
 
-        let input_obj = raw_input.and_then(Value::as_object)?;
-        let action = non_empty_str(input_obj.get("Action"))?.to_ascii_lowercase();
-        let task_id = non_empty_str(input_obj.get("TaskId"))?;
+        let combined = stringify_payload_text(output_text, raw_output);
+        let now = now_ms();
 
-        if action == "kill" {
-            return self.settle_known_task(&task_id, BackgroundTaskStatus::Stopped, None, now_ms());
-        }
+        match tracked.action.as_deref() {
+            Some("kill") => {
+                if let Some(task_id) = tracked.task_id.as_deref() {
+                    return self
+                        .settle_known_task(task_id, BackgroundTaskStatus::Stopped, None, now)
+                        .into_iter()
+                        .map(ClientEvent::BackgroundTaskUpserted)
+                        .collect();
+                }
 
-        if action == "status" && self.known_tasks.contains_key(&task_id) {
-            let combined = stringify_payload_text(output_text, raw_output);
+                return self
+                    .observe_notification_text(&combined)
+                    .into_iter()
+                    .map(ClientEvent::BackgroundTaskUpserted)
+                    .collect();
+            }
+            Some("status") => {
+                if let Some(task_id) = tracked.task_id.as_deref()
+                    && self.known_tasks.contains_key(task_id)
+                    && (parse_sync_exit_code(&combined).is_some()
+                        || has_terminal_status_word(&combined))
+                {
+                    let (parsed_status, exit_code) = parse_completion_from_snippet(&combined);
 
-            if parse_sync_exit_code(&combined).is_some() || has_terminal_status_word(&combined) {
-                let (parsed_status, exit_code) = parse_completion_from_snippet(&combined);
+                    return self
+                        .settle_known_task(task_id, parsed_status, exit_code, now)
+                        .into_iter()
+                        .map(ClientEvent::BackgroundTaskUpserted)
+                        .collect();
+                }
+            }
+            Some("list") => {
+                if let Some(running_ids) = parse_running_task_ids_from_list(&combined) {
+                    let to_settle: Vec<String> = self
+                        .active_task_ids
+                        .iter()
+                        .filter(|id| {
+                            !running_ids.contains(*id)
+                                && self
+                                    .known_tasks
+                                    .get(*id)
+                                    .is_some_and(BackgroundTask::is_active_awaited)
+                        })
+                        .cloned()
+                        .collect();
 
-                return self.settle_known_task(&task_id, parsed_status, exit_code, now_ms());
+                    let mut out = Vec::new();
+
+                    for task_id in to_settle {
+                        if let Some(settled) = self.settle_known_task(
+                            &task_id,
+                            BackgroundTaskStatus::Completed,
+                            None,
+                            now,
+                        ) {
+                            out.push(ClientEvent::BackgroundTaskUpserted(settled));
+                        }
+                    }
+
+                    return out;
+                }
+            }
+            _ => {
+                return self
+                    .observe_notification_text(&combined)
+                    .into_iter()
+                    .map(ClientEvent::BackgroundTaskUpserted)
+                    .collect();
             }
         }
 
-        None
+        Vec::new()
     }
 
     fn record_task(&mut self, task: BackgroundTask) {
@@ -540,6 +739,10 @@ impl AntigravityBackgroundTaskObserver {
         self.active_task_ids.remove(task_id);
 
         let existing = self.known_tasks.get_mut(task_id)?;
+
+        if !is_active_status(existing.status) {
+            return None;
+        }
 
         existing.status = status;
         existing.settled_at_ms = Some(now);
@@ -653,12 +856,59 @@ fn is_antigravity_bg_tool_name(lower_name: &str) -> bool {
     )
 }
 
+fn is_non_background_tool_kind(kind: Option<ToolCallKind>) -> bool {
+    matches!(
+        kind,
+        Some(
+            ToolCallKind::Read
+                | ToolCallKind::Edit
+                | ToolCallKind::Delete
+                | ToolCallKind::Move
+                | ToolCallKind::Search
+                | ToolCallKind::Think
+                | ToolCallKind::Fetch
+                | ToolCallKind::SwitchMode
+        )
+    )
+}
+
+fn is_known_non_background_tool_name(lower_name: &str) -> bool {
+    let bare = lower_name.rsplit(':').next().unwrap_or(lower_name);
+
+    matches!(
+        bare,
+        "read_file"
+            | "view_file"
+            | "write_file"
+            | "edit_file"
+            | "grep_search"
+            | "find_by_name"
+            | "list_dir"
+            | "search_web"
+            | "invoke_subagent"
+            | "define_subagent"
+            | "manage_subagents"
+            | "send_message"
+            | "swarm"
+            | "ask_question"
+            | "update_steps"
+            | "list_resources"
+            | "read_resource"
+    )
+}
+
 fn is_manage_task_input(raw_input: Option<&Value>) -> bool {
     let Some(obj) = raw_input.and_then(Value::as_object) else {
         return false;
     };
 
-    non_empty_str(obj.get("Action")).is_some() && non_empty_str(obj.get("TaskId")).is_some()
+    non_empty_str(obj.get("Action").or_else(|| obj.get("action"))).is_some()
+        && non_empty_str(
+            obj.get("TaskId")
+                .or_else(|| obj.get("taskId"))
+                .or_else(|| obj.get("task_id")),
+        )
+        .is_some()
 }
 
 fn is_background_capable_input(raw_input: Option<&Value>) -> bool {
@@ -825,6 +1075,20 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
         .contains(&needle.to_ascii_lowercase())
 }
 
+fn announcement_prefix(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+
+    if lower.starts_with("command output:") {
+        return "";
+    }
+
+    if let Some(idx) = lower.find("\ncommand output:") {
+        return &text[..idx];
+    }
+
+    text
+}
+
 fn has_background_announcement_phrase(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
 
@@ -854,9 +1118,18 @@ fn extract_task_id_from_text(text: &str) -> Option<String> {
 
         if prev_ok {
             let after_task = &text[abs + 4..];
-            let trimmed = after_task.trim_start();
 
-            if trimmed.len() >= 2 && trimmed[..2].eq_ignore_ascii_case("id") {
+            // CamelCase identifiers such as `taskId:e` in source code must not match.
+            let separated = after_task.strip_prefix('_').or_else(|| {
+                let trimmed = after_task.trim_start();
+
+                (trimmed.len() < after_task.len()).then_some(trimmed)
+            });
+
+            if let Some(trimmed) = separated
+                && trimmed.len() >= 2
+                && trimmed[..2].eq_ignore_ascii_case("id")
+            {
                 let after_id = trimmed[2..].trim_start();
 
                 if let Some(rest) = after_id
@@ -927,19 +1200,32 @@ fn extract_validated_log_name(text: &str) -> Option<String> {
 }
 
 fn parse_sync_exit_code(text: &str) -> Option<i32> {
-    let lower = text.to_ascii_lowercase();
-    let marker = "command exited with code ";
-    let idx = lower.find(marker)?;
-    let rest = text[idx + marker.len()..].trim_start();
+    let prefix = announcement_prefix(text);
+    let lower = prefix.to_ascii_lowercase();
 
-    let digits: String = rest
-        .chars()
-        .enumerate()
-        .take_while(|(i, ch)| ch.is_ascii_digit() || (*i == 0 && *ch == '-'))
-        .map(|(_, ch)| ch)
-        .collect();
+    for marker in [
+        "command exited with code ",
+        "command exited with status ",
+        "process exited with code ",
+        "exit code: ",
+    ] {
+        if let Some(idx) = lower.find(marker) {
+            let rest = prefix[idx + marker.len()..].trim_start();
 
-    digits.parse::<i32>().ok()
+            let digits: String = rest
+                .chars()
+                .enumerate()
+                .take_while(|(i, ch)| ch.is_ascii_digit() || (*i == 0 && *ch == '-'))
+                .map(|(_, ch)| ch)
+                .collect();
+
+            if let Ok(code) = digits.parse::<i32>() {
+                return Some(code);
+            }
+        }
+    }
+
+    None
 }
 
 fn map_tool_status_to_task_status(
@@ -963,9 +1249,62 @@ fn map_tool_status_to_task_status(
 fn has_terminal_status_word(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
 
-    ["finished", "completed", "stopped", "killed", "exited"]
-        .iter()
-        .any(|word| contains_word(&lower, word))
+    [
+        "finished",
+        "completed",
+        "stopped",
+        "killed",
+        "exited",
+        "failed",
+        "canceled",
+        "cancelled",
+        "terminated",
+        "done",
+    ]
+    .iter()
+    .any(|word| contains_word(&lower, word))
+}
+
+fn parse_running_task_ids_from_list(text: &str) -> Option<HashSet<String>> {
+    let lower = text.to_ascii_lowercase();
+
+    if lower.contains("0 background task")
+        || lower.contains("no running")
+        || lower.contains("no active background")
+        || lower.contains("no background task")
+    {
+        return Some(HashSet::new());
+    }
+
+    let start = text.find('[')?;
+    let end = text.rfind(']')?;
+
+    if end < start {
+        return None;
+    }
+
+    let parsed: Value = serde_json::from_str(&text[start..=end]).ok()?;
+    let items = parsed.as_array()?;
+
+    if items.is_empty() {
+        return Some(HashSet::new());
+    }
+
+    let mut running_ids = HashSet::new();
+
+    for item in items {
+        let obj = item.as_object()?;
+
+        let id = non_empty_str(
+            obj.get("taskId")
+                .or_else(|| obj.get("task_id"))
+                .or_else(|| obj.get("id")),
+        )?;
+
+        running_ids.insert(id);
+    }
+
+    Some(running_ids)
 }
 
 fn contains_word(lower_text: &str, word: &str) -> bool {
@@ -1017,6 +1356,36 @@ fn parse_completion_from_snippet(snippet: &str) -> (BackgroundTaskStatus, Option
     (BackgroundTaskStatus::Completed, None)
 }
 
+fn match_settlement_verb(after_ws_lower: &str) -> Option<(usize, Option<BackgroundTaskStatus>)> {
+    for (verb, forced) in [
+        ("finished", None),
+        ("completed", None),
+        ("exited", None),
+        ("succeeded", Some(BackgroundTaskStatus::Completed)),
+        ("ended", None),
+        ("was canceled", Some(BackgroundTaskStatus::Stopped)),
+        ("was cancelled", Some(BackgroundTaskStatus::Stopped)),
+        ("was killed", Some(BackgroundTaskStatus::Stopped)),
+        ("was stopped", Some(BackgroundTaskStatus::Stopped)),
+        ("was terminated", Some(BackgroundTaskStatus::Stopped)),
+        ("canceled", Some(BackgroundTaskStatus::Stopped)),
+        ("cancelled", Some(BackgroundTaskStatus::Stopped)),
+        ("killed", Some(BackgroundTaskStatus::Stopped)),
+        ("stopped", Some(BackgroundTaskStatus::Stopped)),
+        ("terminated", Some(BackgroundTaskStatus::Stopped)),
+        ("failed", Some(BackgroundTaskStatus::Failed)),
+        ("timed out", Some(BackgroundTaskStatus::Failed)),
+    ] {
+        if let Some(rest) = after_ws_lower.strip_prefix(verb)
+            && (rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric())
+        {
+            return Some((verb.len(), forced));
+        }
+    }
+
+    None
+}
+
 fn parse_task_settlement_notifications(
     text: &str,
 ) -> Vec<(String, BackgroundTaskStatus, Option<i32>)> {
@@ -1024,71 +1393,202 @@ fn parse_task_settlement_notifications(
     let bytes = lower.as_bytes();
 
     let mut results = Vec::new();
-    let mut offset = 0;
 
-    while let Some(pos) = lower[offset..].find("task id ") {
-        let abs = offset + pos;
-        let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+    for (marker, require_quote) in [("task id ", false), ("task \"", true)] {
+        let mut offset = 0;
 
-        offset = abs + 8;
+        while let Some(pos) = lower[offset..].find(marker) {
+            let abs = offset + pos;
+            let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
 
-        if !prev_ok {
-            continue;
+            offset = abs + marker.len();
+
+            if !prev_ok {
+                continue;
+            }
+
+            let after_prefix = &text[offset..];
+
+            let unquoted = if require_quote {
+                after_prefix
+            } else {
+                let trimmed = after_prefix.trim_start();
+
+                trimmed.strip_prefix('"').unwrap_or(trimmed)
+            };
+
+            let task_id: String = unquoted
+                .chars()
+                .take_while(|ch| is_valid_task_id_char(*ch))
+                .take(160)
+                .collect();
+
+            if task_id.is_empty() {
+                continue;
+            }
+
+            let after_id = &unquoted[task_id.len()..];
+
+            let after_quote = if require_quote {
+                let Some(rest) = after_id.strip_prefix('"') else {
+                    continue;
+                };
+
+                rest
+            } else {
+                after_id.strip_prefix('"').unwrap_or(after_id)
+            };
+
+            let after_ws = after_quote.trim_start();
+            let after_ws_lower = after_ws.to_ascii_lowercase();
+
+            let Some((matched_len, forced_status)) = match_settlement_verb(&after_ws_lower) else {
+                continue;
+            };
+
+            let snippet_start = &after_ws[matched_len..];
+            let snippet: String = snippet_start.chars().take(600).collect();
+
+            let (status, exit_code) = match forced_status {
+                Some(status) => (status, parse_sync_exit_code(&snippet)),
+                None => parse_completion_from_snippet(&snippet),
+            };
+
+            results.push((task_id, status, exit_code));
         }
-
-        let after_prefix = &text[offset..];
-        let trimmed = after_prefix.trim_start();
-        let unquoted = trimmed.strip_prefix('"').unwrap_or(trimmed);
-
-        let task_id: String = unquoted
-            .chars()
-            .take_while(|ch| is_valid_task_id_char(*ch))
-            .take(160)
-            .collect();
-
-        if task_id.is_empty() {
-            continue;
-        }
-
-        let consumed_in_unquoted = task_id.len();
-        let after_id = &unquoted[consumed_in_unquoted..];
-        let after_quote = after_id.strip_prefix('"').unwrap_or(after_id);
-        let after_ws = after_quote.trim_start();
-        let after_ws_lower = after_ws.to_ascii_lowercase();
-
-        let (matched_len, forced_status) = if after_ws_lower.starts_with("finished") {
-            ("finished".len(), None)
-        } else if after_ws_lower.starts_with("was canceled") {
-            ("was canceled".len(), Some(BackgroundTaskStatus::Stopped))
-        } else if after_ws_lower.starts_with("was cancelled") {
-            ("was cancelled".len(), Some(BackgroundTaskStatus::Stopped))
-        } else if after_ws_lower.starts_with("was killed") {
-            ("was killed".len(), Some(BackgroundTaskStatus::Stopped))
-        } else if after_ws_lower.starts_with("was stopped") {
-            ("was stopped".len(), Some(BackgroundTaskStatus::Stopped))
-        } else if after_ws_lower.starts_with("failed") {
-            ("failed".len(), Some(BackgroundTaskStatus::Failed))
-        } else {
-            continue;
-        };
-
-        let snippet_start = &after_ws[matched_len..];
-        let snippet: String = snippet_start.chars().take(600).collect();
-
-        let (status, exit_code) = match forced_status {
-            Some(status) => (status, parse_sync_exit_code(&snippet)),
-            None => parse_completion_from_snippet(&snippet),
-        };
-
-        results.push((task_id, status, exit_code));
     }
 
     results
 }
 
+/// Reads recent `SYSTEM_MESSAGE` and task-control settlement entries from the tail of an
+/// Antigravity session's `transcript.jsonl` (falling back to `transcript_full.jsonl`) so tasks
+/// that settled without an ACP `user_message_chunk` notification are still reconciled.
+pub fn read_antigravity_session_notification_texts(
+    roots: &[PathBuf],
+    session_id: &str,
+) -> Vec<String> {
+    let sid = session_id.trim();
+
+    if !is_valid_antigravity_id(sid) {
+        return Vec::new();
+    }
+
+    let Some(log_path) = find_antigravity_session_log(roots, sid) else {
+        return Vec::new();
+    };
+
+    let Ok(mut file) = File::open(&log_path) else {
+        return Vec::new();
+    };
+
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+
+    let file_len = meta.len();
+
+    if file_len == 0 {
+        return Vec::new();
+    }
+
+    let seek_pos = file_len.saturating_sub(SESSION_LOG_TAIL_BYTES);
+
+    if file.seek(SeekFrom::Start(seek_pos)).is_err() {
+        return Vec::new();
+    }
+
+    let mut tail_buf = Vec::new();
+
+    if file.read_to_end(&mut tail_buf).is_err() {
+        return Vec::new();
+    }
+
+    let tail_slice = if seek_pos > 0 {
+        match tail_buf.iter().position(|&b| b == b'\n') {
+            Some(nl) => &tail_buf[nl + 1..],
+            None => &tail_buf[..],
+        }
+    } else {
+        &tail_buf[..]
+    };
+
+    let mut notifications = Vec::new();
+
+    for raw_line in tail_slice.split(|&b| b == b'\n') {
+        if raw_line.is_empty() {
+            continue;
+        }
+
+        let Some(rec) = parse_jsonl_bytes(raw_line) else {
+            continue;
+        };
+
+        let record_type = rec.get("type").and_then(Value::as_str).unwrap_or("");
+        let source = rec.get("source").and_then(Value::as_str).unwrap_or("");
+
+        let is_system = record_type == "SYSTEM_MESSAGE" || source == "SYSTEM";
+        let is_generic = record_type == "GENERIC" || record_type == "TOOL_RESULT";
+
+        if !is_system && !is_generic {
+            continue;
+        }
+
+        let Some(content) = rec
+            .get("content")
+            .or_else(|| rec.get("text"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        if is_system {
+            notifications.push(content.to_string());
+        } else {
+            let lower = content.to_ascii_lowercase();
+
+            if (lower.contains("task \"") || lower.contains("task id "))
+                && !lower.contains("showing lines ")
+            {
+                notifications.push(content.to_string());
+            }
+        }
+    }
+
+    notifications
+}
+
+fn find_antigravity_session_log(roots: &[PathBuf], session_id: &str) -> Option<PathBuf> {
+    for root in roots {
+        let logs_dir = root
+            .join("brain")
+            .join(session_id)
+            .join(".system_generated")
+            .join("logs");
+
+        let compact = logs_dir.join("transcript.jsonl");
+
+        if compact.is_file() {
+            return Some(compact);
+        }
+
+        let full = logs_dir.join("transcript_full.jsonl");
+
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
+    use tempfile::tempdir;
 
     use super::*;
     use crate::acp::normalize::normalize_session_update_params;
@@ -1429,5 +1929,406 @@ mod tests {
             }
             _ => panic!("expected stopped BackgroundTaskUpserted"),
         }
+    }
+
+    #[test]
+    fn antigravity_observer_ignores_non_background_tools_with_code_and_bg_phrases() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        // 1. Reading a source file (e.g. main.js or background_tasks.rs) that mentions
+        // `taskId:e`, "running in the background", and even a literal Antigravity announcement
+        // must never fabricate a running background task.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-read-mainjs",
+                    "title": "Read main.js",
+                    "kind": "read",
+                    "status": "in_progress",
+                    "rawInput": { "Path": "C:/project/main.js" }
+                }
+            }),
+            false,
+        );
+
+        let (_, read_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-read-mainjs",
+                    "status": "completed",
+                    "rawOutput": "const x={taskId:e,label:\"running in the background\"};\nTool is running as a background task with task id: conv-1/task-854\nTask logs are available at: C:/brain/conv-1/.system_generated/tasks/task-854.log"
+                }
+            }),
+            false,
+        );
+
+        assert!(
+            read_after.is_empty(),
+            "read_file output must never be promoted into a background task"
+        );
+        assert!(!observer.has_active_awaited_tasks());
+
+        // 2. Search/grep tools mentioning camelCase `taskId:t` or background text must be ignored.
+        let (_, search_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-grep-1",
+                    "name": "grep_search",
+                    "kind": "search",
+                    "status": "completed",
+                    "rawOutput": "main.js:20935: backgroundTaskView({taskId:t, msg:\"running in background\"})"
+                }
+            }),
+            false,
+        );
+
+        assert!(search_after.is_empty());
+        assert!(!observer.has_active_awaited_tasks());
+
+        // 3. Even an execute tool whose output contains camelCase `taskId:e` without a real
+        // background announcement must not be promoted.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-exec-code",
+                    "name": "run_command",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": { "CommandLine": "node -e console.log('taskId:e')" }
+                }
+            }),
+            false,
+        );
+
+        let (_, exec_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-exec-code",
+                    "status": "completed",
+                    "rawOutput": "Command output:\nconst row = { taskId:e };"
+                }
+            }),
+            false,
+        );
+
+        assert!(exec_after.is_empty());
+        assert!(!observer.has_active_awaited_tasks());
+    }
+
+    #[test]
+    fn antigravity_observer_rebinds_in_turn_handoff_to_canonical_task_id() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-handoff-rebind",
+                    "name": "run_command",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": { "CommandLine": "cargo test --workspace" }
+                }
+            }),
+            false,
+        );
+
+        let (before, _) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Running tests..." }
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(before.len(), 1);
+        assert!(observer.has_active_awaited_tasks());
+
+        let (_, rebound_events) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-handoff-rebind",
+                    "status": "completed",
+                    "rawOutput": "Tool is running as a background task with task id: conv-1/task-77"
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(rebound_events.len(), 2);
+        assert!(matches!(
+            &rebound_events[0],
+            ClientEvent::BackgroundTaskRebound { from_task_id, to_task_id }
+                if from_task_id.as_str() == "tc-handoff-rebind"
+                    && to_task_id.as_str() == "conv-1/task-77"
+        ));
+        assert!(matches!(
+            &rebound_events[1],
+            ClientEvent::BackgroundTaskUpserted(task)
+                if task.task_id.as_str() == "conv-1/task-77"
+                    && task.status == BackgroundTaskStatus::Running
+        ));
+
+        let (_, settled) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": "<SYSTEM_MESSAGE>\nTask id \"conv-1/task-77\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"
+                    }
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(settled.len(), 1);
+        assert!(
+            !observer.has_active_awaited_tasks(),
+            "old provisional tool_call_id must not remain orphaned as an active background task"
+        );
+    }
+
+    #[test]
+    fn antigravity_observer_tracks_split_manage_task_kill_and_list() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        // Start two real background tasks.
+        for (call_id, task_id) in [("tc-a", "conv-1/task-10"), ("tc-b", "conv-1/task-11")] {
+            run_update(
+                &mut observer,
+                json!({
+                    "sessionId": "agy-1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "name": "run_command",
+                        "status": "in_progress",
+                        "rawInput": { "CommandLine": "cargo test" }
+                    }
+                }),
+                false,
+            );
+
+            run_update(
+                &mut observer,
+                json!({
+                    "sessionId": "agy-1",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "completed",
+                        "rawOutput": format!("Tool is running as a background task with task id: {task_id}")
+                    }
+                }),
+                false,
+            );
+        }
+
+        assert!(observer.has_active_awaited_tasks());
+
+        // Split ACP manage_task(kill): rawInput only on `tool_call`, completion on `tool_call_update`
+        // without repeating `name` or `rawInput`.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-kill-split",
+                    "name": "manage_task",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "Action": "kill",
+                        "TaskId": "conv-1/task-10"
+                    }
+                }
+            }),
+            false,
+        );
+
+        let (_, kill_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-kill-split",
+                    "status": "completed",
+                    "rawOutput": "Task \"conv-1/task-10\" cancelled."
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(kill_after.len(), 1);
+        assert!(matches!(
+            &kill_after[0],
+            ClientEvent::BackgroundTaskUpserted(task)
+                if task.task_id.as_str() == "conv-1/task-10"
+                    && task.status == BackgroundTaskStatus::Stopped
+        ));
+        assert!(observer.has_active_awaited_tasks());
+
+        // An empty manage_task(list) response settles the remaining active background job.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-list-split",
+                    "name": "manage_task",
+                    "status": "in_progress",
+                    "rawInput": { "Action": "list" }
+                }
+            }),
+            false,
+        );
+
+        let (_, list_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-list-split",
+                    "status": "completed",
+                    "rawOutput": "You have 0 background task(s) currently running:\n[]"
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(list_after.len(), 1);
+        assert!(matches!(
+            &list_after[0],
+            ClientEvent::BackgroundTaskUpserted(task)
+                if task.task_id.as_str() == "conv-1/task-11"
+                    && task.status == BackgroundTaskStatus::Completed
+        ));
+        assert!(!observer.has_active_awaited_tasks());
+    }
+
+    #[test]
+    fn antigravity_transcript_reconciliation_settles_tasks_idempotently() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let logs_dir = root
+            .join("brain")
+            .join("parent-conv-99")
+            .join(".system_generated")
+            .join("logs");
+
+        fs::create_dir_all(&logs_dir).expect("create logs dir");
+
+        let jsonl = [
+            json!({
+                "step_index": 11,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Created At: 2026-12-09T10:07:40+08:00\nCompleted At: 2026-12-09T10:07:41+08:00\nTask \"parent-conv-99/task-3\" cancelled."
+            })
+            .to_string(),
+            json!({
+                "step_index": 14,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\n[Message] sender=parent-conv-99/task-2 content=Task id \"parent-conv-99/task-2\" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>"
+            })
+            .to_string(),
+        ]
+        .join("\n");
+
+        fs::write(logs_dir.join("transcript.jsonl"), jsonl).expect("write transcript");
+
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        for (call_id, task_id) in [
+            ("tc-2", "parent-conv-99/task-2"),
+            ("tc-3", "parent-conv-99/task-3"),
+        ] {
+            run_update(
+                &mut observer,
+                json!({
+                    "sessionId": "parent-conv-99",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": call_id,
+                        "name": "run_command",
+                        "status": "in_progress",
+                        "rawInput": { "CommandLine": "rg foo" }
+                    }
+                }),
+                false,
+            );
+
+            run_update(
+                &mut observer,
+                json!({
+                    "sessionId": "parent-conv-99",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "status": "completed",
+                        "rawOutput": format!("Tool is running as a background task with task id: {task_id}")
+                    }
+                }),
+                false,
+            );
+        }
+
+        assert!(observer.has_active_awaited_tasks());
+
+        let texts = read_antigravity_session_notification_texts(&[root], "parent-conv-99");
+
+        assert_eq!(texts.len(), 2);
+
+        let mut settled = Vec::new();
+
+        for text in &texts {
+            settled.extend(observer.observe_notification_text(text));
+        }
+
+        assert_eq!(settled.len(), 2);
+        assert!(!observer.has_active_awaited_tasks());
+
+        // Re-feeding the same transcript tail must be idempotent and emit no duplicate updates.
+        let mut second_pass = Vec::new();
+
+        for text in &texts {
+            second_pass.extend(observer.observe_notification_text(text));
+        }
+
+        assert!(second_pass.is_empty());
     }
 }

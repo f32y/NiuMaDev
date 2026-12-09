@@ -81,6 +81,7 @@ pub struct RewindRuntimeOutcome {
 
 const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
+const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
 
 struct PendingPermission {
     prompt: PermissionPrompt,
@@ -515,6 +516,7 @@ pub struct ActiveChat {
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
     reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
+    background_poll_task: Mutex<Option<JoinHandle<()>>>,
     external_watermark_task: Mutex<Option<JoinHandle<()>>>,
     last_local_external_activity_ms: Arc<AtomicU64>,
     allow_local_external_watermark_sync: Arc<AtomicBool>,
@@ -661,6 +663,7 @@ impl ActiveChat {
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
             reactive_settle_task: Mutex::new(None),
+            background_poll_task: Mutex::new(None),
             external_watermark_task: Mutex::new(None),
             last_local_external_activity_ms: Arc::new(AtomicU64::new(0)),
             allow_local_external_watermark_sync: Arc::new(AtomicBool::new(true)),
@@ -1253,6 +1256,7 @@ impl ActiveChat {
 
     pub async fn cancel_turn(&self) -> Result<(), RuntimeError> {
         self.cancel_reactive_settle();
+        self.cancel_background_work_poller();
 
         let (client, external_chat_id, settled_background_wait) = {
             let mut core = self.core.lock();
@@ -2441,6 +2445,7 @@ impl ActiveChat {
                     drop(core);
 
                     self.cancel_reactive_settle();
+                    self.cancel_background_work_poller();
 
                     return self.start_turn(text, attachments, references);
                 }
@@ -2561,6 +2566,7 @@ impl ActiveChat {
         persist_checkpoint: bool,
     ) {
         self.cancel_reactive_settle();
+        self.cancel_background_work_poller();
         self.cancel_external_watermark_followup();
 
         if let Some(handle) = self.turn_task.lock().take() {
@@ -2639,6 +2645,7 @@ impl ActiveChat {
         references: Vec<FileReference>,
     ) -> Result<(), RuntimeError> {
         self.cancel_reactive_settle();
+        self.cancel_background_work_poller();
 
         self.allow_local_external_watermark_sync
             .store(true, Ordering::Relaxed);
@@ -2746,6 +2753,60 @@ impl ActiveChat {
         }
     }
 
+    fn cancel_background_work_poller(&self) {
+        if let Some(handle) = self.background_poll_task.lock().take() {
+            handle.abort();
+        }
+    }
+
+    fn start_background_work_poller(self: &Arc<Self>) {
+        self.cancel_background_work_poller();
+
+        let active = Arc::clone(self);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                sleep(Duration::from_millis(BACKGROUND_WORK_POLL_INTERVAL_MS)).await;
+
+                let target = {
+                    let core = active.core.lock();
+
+                    if core.closed
+                        || core.turn_in_flight
+                        || !core.waiting_for_background_work
+                        || !core.has_awaited_background_work()
+                    {
+                        None
+                    } else {
+                        core.client
+                            .clone()
+                            .map(|client| (client, core.external_chat_id.clone()))
+                    }
+                };
+
+                let Some((client, external_chat_id)) = target else {
+                    break;
+                };
+
+                client.poll_background_work(external_chat_id).await;
+            }
+        });
+
+        *self.background_poll_task.lock() = Some(handle);
+    }
+
+    fn ensure_background_work_poller(self: &Arc<Self>) {
+        let already_running = self
+            .background_poll_task
+            .lock()
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished());
+
+        if !already_running {
+            self.start_background_work_poller();
+        }
+    }
+
     fn schedule_reactive_settle(self: &Arc<Self>, expected_epoch: u64, delay_ms: u64) {
         self.cancel_reactive_settle();
 
@@ -2831,6 +2892,7 @@ impl ActiveChat {
             return;
         }
 
+        self.cancel_background_work_poller();
         self.checkpoint_to_storage();
 
         if let Some(chat_id) = clear_persisted_handoff_chat {
@@ -3066,6 +3128,8 @@ impl ActiveChat {
         self.checkpoint_to_storage();
 
         if held_for_background {
+            self.start_background_work_poller();
+
             return;
         }
 
@@ -3169,6 +3233,8 @@ impl ActiveChat {
         let mut schedule_metrics_delay_ms: Option<u64> = None;
         let mut checkpoint_needed = false;
         let mut reactive_settle_action = ReactiveSettleAction::None;
+        let mut ensure_bg_poller = false;
+        let mut cancel_bg_poller = false;
 
         let persisted_images = match &mut event {
             ClientEvent::AssistantImage(source) => {
@@ -3425,6 +3491,14 @@ impl ActiveChat {
                     core.sync_metrics_external_wait(now);
 
                     reactive_settle_action = core.note_background_work_updated();
+
+                    if core.waiting_for_background_work
+                        && !core.turn_in_flight
+                        && core.has_awaited_background_work()
+                    {
+                        ensure_bg_poller = true;
+                    }
+
                     flush_immediately = true;
 
                     if is_terminal {
@@ -3488,6 +3562,25 @@ impl ActiveChat {
                 }
                 ClientEvent::BackgroundTaskUpserted(task) => {
                     upsert_background_task(&mut core, task, now);
+
+                    core.sync_metrics_external_wait(now);
+
+                    reactive_settle_action = core.note_background_work_updated();
+
+                    if core.waiting_for_background_work
+                        && !core.turn_in_flight
+                        && core.has_awaited_background_work()
+                    {
+                        ensure_bg_poller = true;
+                    }
+
+                    flush_immediately = true;
+                }
+                ClientEvent::BackgroundTaskRebound {
+                    from_task_id,
+                    to_task_id,
+                } => {
+                    rebind_background_task(&mut core, &from_task_id, &to_task_id);
 
                     core.sync_metrics_external_wait(now);
 
@@ -3625,6 +3718,7 @@ impl ActiveChat {
                     );
 
                     reactive_settle_action = ReactiveSettleAction::Cancel;
+                    cancel_bg_poller = true;
 
                     if let MetricsUpdate::EmitNow(metrics) =
                         core.metrics_tracker.settle_turn(TurnOutcome::Error, now)
@@ -3696,6 +3790,12 @@ impl ActiveChat {
                     });
                 }
             }
+        }
+
+        if cancel_bg_poller {
+            self.cancel_background_work_poller();
+        } else if ensure_bg_poller {
+            self.ensure_background_work_poller();
         }
 
         match reactive_settle_action {
@@ -3866,6 +3966,48 @@ impl ChatCore {
             }
         }
     }
+}
+
+fn rebind_background_task(
+    core: &mut ChatCore,
+    from_task_id: &BackgroundTaskId,
+    to_task_id: &BackgroundTaskId,
+) {
+    if from_task_id == to_task_id {
+        return;
+    }
+
+    if let Some(mut task) = core.background_tasks.remove(from_task_id)
+        && !core.background_tasks.contains_key(to_task_id)
+    {
+        task.task_id = to_task_id.clone();
+
+        core.background_tasks.insert(to_task_id.clone(), task);
+    }
+
+    if let Some(index) = core.background_task_indices.remove(from_task_id)
+        && !core.background_task_indices.contains_key(to_task_id)
+    {
+        if let Some(TranscriptItem::BackgroundTask(existing)) =
+            core.publisher.items().get(index).cloned()
+        {
+            let mut rebound = *existing;
+
+            rebound.id = TranscriptItemId::from(format!("bgtask-{}", to_task_id.as_str()));
+            rebound.task_id = to_task_id.clone();
+
+            core.publisher
+                .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+        }
+
+        core.background_task_indices
+            .insert(to_task_id.clone(), index);
+    }
+
+    let list: Vec<BackgroundTask> = core.background_tasks.values().cloned().collect();
+
+    core.publisher
+        .replace_slot(ViewSlotPatch::BackgroundTasks(list));
 }
 
 fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
@@ -5817,6 +5959,345 @@ mod tests {
             settled.generation_ms.unwrap_or(0) >= 200,
             "expected multi-step active generation_ms >= 200ms, got {:?}",
             settled.generation_ms
+        );
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn background_poller_and_task_rebind_settle_antigravity_turn_to_ready() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct PollingSubagentClient {
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+            poll_count: Arc<AtomicUsize>,
+        }
+
+        impl AgentClient for PollingSubagentClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: Some("MockAntigravity".to_string()),
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-poll"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                _source_external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::unsupported("not used")) })
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let events_tx = self.events_tx.clone();
+
+                Box::pin(async move {
+                    // Emit a provisional background task, rebind it to its canonical ID, and also
+                    // spawn a running subagent before EndTurn.
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+                        task_id: BackgroundTaskId::from("tc-prov-1"),
+                        group_id: "default".to_string(),
+                        turn: 1,
+                        task_kind: BackgroundTaskKind::Command,
+                        label: "Run analysis".to_string(),
+                        command: Some("rg foo".to_string()),
+                        cwd: None,
+                        status: BackgroundTaskStatus::Running,
+                        started_at_ms: now_ms(),
+                        settled_at_ms: None,
+                        duration_ms: None,
+                        exit_code: None,
+                        progress: None,
+                        summary: None,
+                        error: None,
+                        output_preview: None,
+                        output_file: None,
+                        resource_links: None,
+                        parent_tool_call_id: None,
+                        parent_subagent_id: None,
+                        can_stop: Some(false),
+                        has_output: Some(false),
+                        is_daemon: Some(false),
+                    }));
+
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskRebound {
+                        from_task_id: BackgroundTaskId::from("tc-prov-1"),
+                        to_task_id: BackgroundTaskId::from("conv-poll/task-5"),
+                    });
+
+                    let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+                        task_id: BackgroundTaskId::from("conv-poll/task-5"),
+                        group_id: "default".to_string(),
+                        turn: 1,
+                        task_kind: BackgroundTaskKind::Command,
+                        label: "Run analysis".to_string(),
+                        command: Some("rg foo".to_string()),
+                        cwd: None,
+                        status: BackgroundTaskStatus::Running,
+                        started_at_ms: now_ms(),
+                        settled_at_ms: None,
+                        duration_ms: None,
+                        exit_code: None,
+                        progress: None,
+                        summary: None,
+                        error: None,
+                        output_preview: None,
+                        output_file: None,
+                        resource_links: None,
+                        parent_tool_call_id: None,
+                        parent_subagent_id: None,
+                        can_stop: Some(false),
+                        has_output: Some(false),
+                        is_daemon: Some(false),
+                    }));
+
+                    let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                        subagent_id: SubagentId::from("sub-poll-1"),
+                        status: Some(SubagentStatus::Running),
+                        started_at_ms: Some(now_ms()),
+                        ..SubagentDelta::default()
+                    }));
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn poll_background_work(&self, _external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
+                let events_tx = self.events_tx.clone();
+                let count = self.poll_count.fetch_add(1, Ordering::AcqRel);
+
+                Box::pin(async move {
+                    if count == 0 {
+                        let _ =
+                            events_tx.send(ClientEvent::BackgroundTaskUpserted(BackgroundTask {
+                                task_id: BackgroundTaskId::from("conv-poll/task-5"),
+                                group_id: "default".to_string(),
+                                turn: 1,
+                                task_kind: BackgroundTaskKind::Command,
+                                label: "Run analysis".to_string(),
+                                command: Some("rg foo".to_string()),
+                                cwd: None,
+                                status: BackgroundTaskStatus::Completed,
+                                started_at_ms: now_ms(),
+                                settled_at_ms: Some(now_ms()),
+                                duration_ms: Some(100),
+                                exit_code: Some(0),
+                                progress: None,
+                                summary: None,
+                                error: None,
+                                output_preview: None,
+                                output_file: None,
+                                resource_links: None,
+                                parent_tool_call_id: None,
+                                parent_subagent_id: None,
+                                can_stop: Some(false),
+                                has_output: Some(false),
+                                is_daemon: Some(false),
+                            }));
+
+                        let _ = events_tx.send(ClientEvent::SubagentUpserted(SubagentDelta {
+                            subagent_id: SubagentId::from("sub-poll-1"),
+                            status: Some(SubagentStatus::Completed),
+                            settled_at_ms: Some(now_ms()),
+                            ..SubagentDelta::default()
+                        }));
+                    }
+                })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let poll_count = Arc::new(AtomicUsize::new(0));
+
+        let client: SharedAgentClient = Arc::new(PollingSubagentClient {
+            events_tx,
+            poll_count: Arc::clone(&poll_count),
+        });
+
+        let workspace = WorkspaceConfig {
+            id: WorkspaceId::from("ws-poll"),
+            name: "Poll".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        };
+
+        db.lock().upsert_workspace(&workspace, None).expect("ws");
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-poll-settle"),
+            workspace_id: workspace.id.clone(),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-poll"),
+            cwd: workspace.root_path.clone(),
+            title: "Poll Settle".to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            archived_at_ms: None,
+        };
+
+        db.lock().upsert_chat(&record).expect("chat");
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+        });
+
+        active
+            .submit_prompt("Analyze files".to_string(), Vec::new(), Vec::new())
+            .expect("submit");
+
+        sleep(Duration::from_millis(80)).await;
+
+        let (waiting_snap, _) = active.attach(None);
+
+        assert_eq!(waiting_snap.slots.phase, ChatPhase::Prompting);
+        assert_eq!(
+            waiting_snap.slots.background_tasks.as_ref().map(Vec::len),
+            Some(1),
+            "rebound task must replace provisional task instead of duplicating"
+        );
+
+        let mut settled = false;
+
+        for _ in 0..80 {
+            if active.attach(None).0.slots.phase == ChatPhase::Ready {
+                settled = true;
+
+                break;
+            }
+
+            sleep(Duration::from_millis(100)).await;
+        }
+
+        assert!(
+            poll_count.load(Ordering::Acquire) >= 1,
+            "background work poller must poll while waiting_for_background_work is true"
+        );
+        assert!(
+            settled,
+            "chat must settle to Ready once poller reconciles background task and subagent"
         );
 
         active.close().await;

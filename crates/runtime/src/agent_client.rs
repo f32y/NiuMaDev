@@ -9,7 +9,7 @@ use nmd_protocol::chat::{
     SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff,
     ToolLocation, UrlPrompt,
 };
-use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::McpServerConfig;
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
@@ -504,6 +504,10 @@ pub enum ClientEvent {
         to_subagent_id: SubagentId,
     },
     BackgroundTaskUpserted(BackgroundTask),
+    BackgroundTaskRebound {
+        from_task_id: BackgroundTaskId,
+        to_task_id: BackgroundTaskId,
+    },
     PermissionRequested {
         prompt: PermissionPrompt,
         responder: oneshot::Sender<PermissionDecision>,
@@ -618,6 +622,12 @@ pub trait AgentClient: Send + Sync {
         _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         Box::pin(async move { Ok(None) })
+    }
+
+    /// Reconciles provider-managed background tasks and subagents (such as Antigravity brain files)
+    /// before settling a turn or while waiting for background work to finish.
+    fn poll_background_work(&self, _external_chat_id: ExternalChatId) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
     }
 
     fn close(&self) -> BoxFuture<'_, ()>;
