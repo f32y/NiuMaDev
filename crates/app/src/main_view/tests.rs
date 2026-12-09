@@ -447,7 +447,7 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         })));
 
         store.set_window_visible(true, cx);
-        store.set_window_active(true);
+        store.set_window_active(true, cx);
         store.set_notify_on_approval(true, cx);
         store.set_notify_on_turn_complete(true, cx);
 
@@ -499,20 +499,95 @@ async fn desktop_notifications_fire_for_background_approval_and_unfocused_turn_c
         assert!(notes[0].body.contains("Background Job"));
     }
 
-    // Active chat finishing while the window is unfocused must emit TurnComplete.
+    // Active chat finishing while the window is unfocused must emit TurnComplete and mark unread.
     store.update(visual_cx, |store, cx| {
-        store.set_window_active(false);
+        store.set_window_active(false, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
         store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&bg_chat.chat_id, ChatPhase::Ready, cx);
     });
 
     {
         let notes = captured.lock();
 
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 3);
         assert_eq!(notes[1].kind, DesktopNotificationKind::TurnComplete);
         assert!(notes[1].body.contains("Foreground Chat"));
+        assert_eq!(notes[2].kind, DesktopNotificationKind::TurnComplete);
+        assert!(notes[2].body.contains("Background Job"));
     }
+
+    let unread_of = |chat_id: &ChatId, cx: &VisualTestContext| {
+        store
+            .read_with(cx, |store, _| {
+                store
+                    .chats()
+                    .iter()
+                    .find(|chat| &chat.chat_id == chat_id)
+                    .map(|chat| chat.activity.has_unread)
+            })
+            .expect("chat exists")
+    };
+
+    assert!(unread_of(&active_chat.chat_id, visual_cx));
+    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+
+    // Regaining window focus must immediately clear unread on the active foreground tab and
+    // notify subscribers, while leaving background tabs unread until selected.
+    let notify_count = Arc::new(AtomicUsize::new(0));
+    let notify_counter = Arc::clone(&notify_count);
+
+    let _sub = visual_cx.update(|_, cx| {
+        cx.observe(&store, move |_, _| {
+            notify_counter.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store.set_window_active(true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+    assert!(unread_of(&bg_chat.chat_id, visual_cx));
+    assert!(notify_count.load(Ordering::SeqCst) >= 1);
+
+    // If the window regains focus while on Feed, the workspace tab stays unread until returning to
+    // the Workspace surface.
+    store.update(visual_cx, |store, cx| {
+        store.set_surface(ActiveSurface::Feed, cx);
+        store.set_window_active(false, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.set_window_active(true, cx);
+    });
+
+    assert!(unread_of(&active_chat.chat_id, visual_cx));
+
+    store.update(visual_cx, |store, cx| {
+        store.set_surface(ActiveSurface::Workspace, cx);
+    });
+
+    assert!(!unread_of(&active_chat.chat_id, visual_cx));
+
+    // Restoring from minimized must clear unread even if activation precedes visibility.
+    store.update(visual_cx, |store, cx| {
+        store.set_window_visible(false, cx);
+        store.set_window_active(false, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Prompting, cx);
+        store.update_chat_phase(&active_chat.chat_id, ChatPhase::Ready, cx);
+        store.set_window_active(true, cx);
+    });
+
+    assert!(unread_of(&active_chat.chat_id, visual_cx));
+
+    store.update(visual_cx, |store, cx| {
+        store.set_window_visible(true, cx);
+    });
+
+    assert!(!unread_of(&active_chat.chat_id, visual_cx));
 }
 
 #[test]

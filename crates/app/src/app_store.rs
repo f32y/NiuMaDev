@@ -1303,12 +1303,48 @@ impl AppStore {
         self.sync_stream_coalesce();
 
         if visible {
+            self.clear_foreground_chat_unread();
+
             cx.notify();
         }
     }
 
-    pub fn set_window_active(&mut self, active: bool) {
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.window_active = active;
+
+        if active && self.clear_foreground_chat_unread() {
+            self.notify_if_visible(cx);
+        }
+    }
+
+    fn clear_foreground_chat_unread(&mut self) -> bool {
+        if !self.window_visible
+            || !self.window_active
+            || self.active_surface != ActiveSurface::Workspace
+            || self.active_terminal_id.is_some()
+        {
+            return false;
+        }
+
+        let Some(active_chat_id) = self.active_chat_id.as_ref() else {
+            return false;
+        };
+
+        let Some(chat) = self
+            .chats
+            .iter_mut()
+            .find(|chat| &chat.chat_id == active_chat_id)
+        else {
+            return false;
+        };
+
+        if !chat.activity.has_unread {
+            return false;
+        }
+
+        chat.activity.has_unread = false;
+
+        true
     }
 
     #[cfg(test)]
@@ -1538,6 +1574,10 @@ impl AppStore {
 
         self.active_surface = surface;
 
+        if surface == ActiveSurface::Workspace {
+            self.clear_foreground_chat_unread();
+        }
+
         self.nav_history.push(self.current_nav_target());
         self.notify_if_visible(cx);
     }
@@ -1754,6 +1794,8 @@ impl AppStore {
                 self.active_chat_id = Some(chat_id.clone());
                 self.active_terminal_id = None;
                 self.last_evicted_chat_id = self.background_views.touch(chat_id);
+
+                self.clear_foreground_chat_unread();
             }
             Some(WorkspaceTabRef::Terminal(term_id)) => {
                 self.active_chat_id = None;
@@ -1792,6 +1834,8 @@ impl AppStore {
             && self.active_terminal_id.is_none();
 
         if same_target {
+            self.mark_chat_read(chat_id, cx);
+
             return;
         }
 
@@ -2655,6 +2699,8 @@ impl AppStore {
                 self.active_chat_id = Some(chat_id.clone());
                 self.active_terminal_id = None;
                 self.last_evicted_chat_id = self.background_views.touch(chat_id);
+
+                self.clear_foreground_chat_unread();
             }
             Some((ws_id, WorkspaceTabRef::Terminal(term_id))) => {
                 self.active_workspace_id = Some(ws_id);
@@ -3572,6 +3618,7 @@ impl AppStore {
         let is_foreground_chat = self.window_visible
             && self.window_active
             && self.active_surface == ActiveSurface::Workspace
+            && self.active_terminal_id.is_none()
             && self.active_chat_id.as_ref() == Some(chat_id);
 
         if !is_foreground_chat
@@ -4818,6 +4865,8 @@ impl AppStore {
 
         if let Some(chat_id) = &self.active_chat_id {
             self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+            self.clear_foreground_chat_unread();
         }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
