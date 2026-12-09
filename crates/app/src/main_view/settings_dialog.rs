@@ -481,6 +481,16 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_offset_y_for_test(&self) -> f32 {
+        f32::from(self.scroll_handle.offset().y)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_max_y_for_test(&self) -> f32 {
+        f32::from(self.scroll_handle.max_offset().y)
+    }
+
     fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.memory_snapshot = read_process_memory();
 

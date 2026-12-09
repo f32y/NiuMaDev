@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     AppContext, Bounds, ClipboardEntry, ClipboardItem, ClipboardString, DisplayId,
     EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, TestAppContext, TextRenderingMode,
-    VisualTestContext, WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
+    MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, ScrollDelta, ScrollEvent,
+    ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext,
+    WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
 };
 use gpui_tokio::Tokio;
 use image::{ImageBuffer, ImageFormat as RasterImageFormat, Rgba};
@@ -28,8 +29,8 @@ use nmd_protocol::chat::{
     ViewSlots,
 };
 use nmd_protocol::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, ToolCallId,
-    TranscriptItemId, WorkspaceId,
+    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalProfileId, ThemeId,
+    ToolCallId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -42,6 +43,7 @@ use nmd_protocol::state::{
     HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
     StatusBarItemConfig, StatusBarItemId, ThemePreference, UpdateChannel,
 };
+use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
 use nmd_protocol::theme::DiffPalettePreference;
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
@@ -21019,5 +21021,119 @@ async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes
     assert!(
         visual_cx.debug_bounds(reveal_sel).is_none(),
         "reduce_motion collapse must unmount immediately"
+    );
+}
+
+#[gpui::test]
+async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.store().clone(),
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    let profiles: Vec<TerminalProfile> = (0..16)
+        .map(|idx| TerminalProfile {
+            id: TerminalProfileId::from(format!("profile-{idx}")),
+            name: format!("Shell Profile {idx}"),
+            command: "/bin/sh".to_string(),
+            args: Vec::new(),
+            starting_directory: None,
+            env: BTreeMap::new(),
+            icon: TerminalProfileIcon::Terminal,
+            hidden: false,
+            source: TerminalProfileSource::Detected,
+            color_scheme_id: None,
+        })
+        .collect();
+
+    store.update(visual_cx, |store, cx| {
+        store.set_detected_terminal_profiles(profiles, cx);
+    });
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    settings_dialog.update(visual_cx, |dialog, cx| {
+        dialog.set_section_for_test(SettingsSection::Terminal, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let terminal_panel =
+        settings_dialog.read_with(visual_cx, |d, _| d.terminal_panel_for_test().clone());
+
+    let rail_bounds = visual_cx
+        .debug_bounds("terminal-profiles-rail-scroll")
+        .expect("terminal-profiles-rail-scroll rendered");
+
+    let outer_max = settings_dialog.read_with(visual_cx, |d, _| d.scroll_max_y_for_test());
+    let rail_max = terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_max_y_for_test());
+
+    assert!(outer_max > 0.0, "outer settings scroll must overflow");
+    assert!(rail_max > 0.0, "profiles rail must overflow");
+
+    let scroll_point = point(rail_bounds.center().x, rail_bounds.top() + px(24.0));
+
+    let wheel_down = |vcx: &mut VisualTestContext, dy: f32| {
+        vcx.simulate_event(ScrollEvent {
+            position: scroll_point,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::default(),
+        });
+
+        vcx.run_until_parked();
+    };
+
+    // Scrolling inside the Profiles rail must scroll only the inner rail, not the outer dialog.
+    wheel_down(visual_cx, -40.0);
+
+    let rail_offset_1 =
+        terminal_panel.read_with(visual_cx, |p, _| p.rail_scroll_offset_y_for_test());
+
+    let outer_offset_1 = settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+
+    assert!(
+        rail_offset_1 < -1.0,
+        "profiles rail should scroll down, got {rail_offset_1}"
+    );
+    assert!(
+        outer_offset_1.abs() < 0.5,
+        "outer settings dialog must not scroll while profiles rail consumes wheel, got {outer_offset_1}"
+    );
+
+    // Reaching the bottom of the Profiles rail still consumes that delta; the next scroll chains.
+    wheel_down(visual_cx, -(rail_max + 200.0));
+
+    let outer_offset_at_edge =
+        settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+
+    assert!(
+        outer_offset_at_edge.abs() < 0.5,
+        "outer dialog must remain still on the wheel event that reaches the rail boundary"
+    );
+
+    wheel_down(visual_cx, -40.0);
+
+    let outer_offset_after_chain =
+        settings_dialog.read_with(visual_cx, |d, _| d.scroll_offset_y_for_test());
+
+    assert!(
+        outer_offset_after_chain < -1.0,
+        "outer settings dialog should scroll once profiles rail is already at bottom, got {outer_offset_after_chain}"
     );
 }

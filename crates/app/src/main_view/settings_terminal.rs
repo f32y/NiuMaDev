@@ -255,6 +255,16 @@ impl TerminalSettingsPanel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_offset_y_for_test(&self) -> f32 {
+        f32::from(self.rail_scroll.offset().y)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rail_scroll_max_y_for_test(&self) -> f32 {
+        f32::from(self.rail_scroll.max_offset().y)
+    }
+
     fn reconcile_selection(&mut self, store: &Entity<AppStore>, cx: &mut Context<Self>) {
         let merged = store.read(cx).merged_terminal_profiles();
 
@@ -1002,6 +1012,7 @@ impl TerminalSettingsPanel {
             .child(
                 div()
                     .id("terminal-profiles-rail-scroll")
+                    .debug_selector(|| "terminal-profiles-rail-scroll".to_string())
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.rail_scroll)
