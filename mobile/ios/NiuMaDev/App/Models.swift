@@ -1,0 +1,138 @@
+import Foundation
+import SwiftUI
+
+import NiuMaDevCore
+
+enum AppTab: String, Hashable {
+    case feed
+    case hosts
+}
+
+struct ChatRoute: Hashable, Identifiable {
+    let hostId: String
+    let chatId: String
+
+    var id: String { "\(hostId)/\(chatId)" }
+}
+
+enum HostFoldState: Int {
+    case all = 0
+    case collapsed = 1
+    case awakeOnly = 2
+
+    func next() -> HostFoldState {
+        HostFoldState(rawValue: (rawValue + 1) % 3) ?? .all
+    }
+}
+
+extension PairedHostRecordView: @retroactive Identifiable {
+    public var id: String { hostId }
+}
+
+extension WorkspaceRecord: @retroactive Identifiable {}
+
+extension ProviderRecord: @retroactive Identifiable {}
+
+extension ChatSummaryRecord: @retroactive Identifiable {
+    public var id: String { "\(hostId)/\(chatId)" }
+}
+
+extension FeedEntryRecord: @retroactive Identifiable {
+    public var id: String { "\(hostId)/\(chat.chatId)" }
+}
+
+extension HostStatusKind {
+    var isOnline: Bool {
+        switch self {
+        case .onlineLan, .onlineRelay:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .onlineLan: tr("LAN")
+        case .onlineRelay: tr("Relay")
+        case .connecting: tr("Connecting")
+        case .reconnecting: tr("Reconnecting")
+        case .offline: tr("Offline")
+        case .disconnected: tr("Disconnected")
+        case .refused: tr("Revoked")
+        case .versionMismatch(let major): tr("Incompatible (v%d)", Int(major))
+        case .unreachable: tr("Unreachable")
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .onlineLan, .onlineRelay: Theme.online
+        case .connecting, .reconnecting: Theme.attention
+        case .refused, .versionMismatch, .unreachable: Theme.danger
+        case .offline, .disconnected: Theme.offline
+        }
+    }
+
+    var needsRetry: Bool {
+        switch self {
+        case .offline, .disconnected, .unreachable, .reconnecting:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+extension MobileError {
+    var friendlyMessage: String {
+        switch self {
+        case .InvalidInput(let message): message
+        case .NotConnected(let message): message
+        case .PairingFailed(let message): message
+        case .RpcFailed(let message): message
+        case .Storage(let message): message
+        case .Internal(let message): message
+        }
+    }
+}
+
+enum RelativeTime {
+    static func format(ms: UInt64) -> String {
+        guard ms > 0 else { return "" }
+
+        let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
+        let diff = max(0, Date().timeIntervalSince(date))
+
+        if diff < 60 {
+            return tr("just now")
+        }
+
+        if diff < 3600 {
+            return tr("%dm ago", Int(diff / 60))
+        }
+
+        if diff < 86400 {
+            return tr("%dh ago", Int(diff / 3600))
+        }
+
+        return tr("%dd ago", Int(diff / 86400))
+    }
+
+    static func duration(ms: UInt64) -> String {
+        if ms < 1000 {
+            return "\(ms)ms"
+        }
+
+        let secs = Double(ms) / 1000.0
+
+        if secs < 60 {
+            return String(format: "%.1fs", secs)
+        }
+
+        let mins = Int(secs / 60)
+        let rem = Int(secs) % 60
+
+        return "\(mins)m \(rem)s"
+    }
+}

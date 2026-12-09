@@ -1,0 +1,657 @@
+import Foundation
+import Network
+import Observation
+import SwiftUI
+import UIKit
+import UserNotifications
+
+import NiuMaDevCore
+
+/// Root application state coordinating the Rust `MobileCore`, paired hosts, Task Feed,
+/// APNs push registration, scene lifecycle, and user preferences.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    let lockManager = AppLockManager()
+
+    private(set) var core: MobileCore?
+    private(set) var bootError: String?
+
+    private(set) var hosts: [PairedHostRecordView] = []
+    private(set) var workspacesByHost: [String: [WorkspaceRecord]] = [:]
+    private(set) var providersByHost: [String: [ProviderRecord]] = [:]
+    private(set) var chatsByHost: [String: [ChatSummaryRecord]] = [:]
+    private(set) var feedEntries: [FeedEntryRecord] = []
+
+    var selectedTab: AppTab = .feed
+    var selectedRoute: ChatRoute?
+    var activeChatRoute: ChatRoute?
+
+    var showingPairing = false
+    var pendingPairingUri: String?
+    var showingSettings = false
+    var newSessionHostId: String?
+
+    var pushAuthorizationStatus: UNAuthorizationStatus = .notDetermined
+    private(set) var apnsTokenHex: String?
+    private var syncedPushHosts: [String: String] = [:]
+
+    var appearance: AppAppearance {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
+            appearance.apply()
+        }
+    }
+
+    var language: AppLanguage {
+        didSet {
+            LocalizationStore.shared.language = language
+            languageVersion += 1
+        }
+    }
+
+    var languageVersion: Int = 0
+
+    var networkMode: NetworkMode {
+        didSet {
+            UserDefaults.standard.set(networkModeRaw(networkMode), forKey: Keys.networkMode)
+            core?.setNetworkMode(mode: networkMode)
+        }
+    }
+
+    var monospacedTranscript: Bool {
+        didSet {
+            UserDefaults.standard.set(monospacedTranscript, forKey: Keys.monospacedTranscript)
+        }
+    }
+
+    var codexMergeSkills: Bool {
+        didSet {
+            UserDefaults.standard.set(codexMergeSkills, forKey: Keys.codexMergeSkills)
+        }
+    }
+
+    var stepByStepQuestions: Bool {
+        didSet {
+            UserDefaults.standard.set(stepByStepQuestions, forKey: Keys.stepByStepQuestions)
+        }
+    }
+
+    var pushTurnFinished: Bool {
+        didSet {
+            UserDefaults.standard.set(pushTurnFinished, forKey: Keys.pushTurnFinished)
+
+            syncPushRegistrations()
+        }
+    }
+
+    var pushTurnFailed: Bool {
+        didSet {
+            UserDefaults.standard.set(pushTurnFailed, forKey: Keys.pushTurnFailed)
+
+            syncPushRegistrations()
+        }
+    }
+
+    var pushApprovalNeeded: Bool {
+        didSet {
+            UserDefaults.standard.set(pushApprovalNeeded, forKey: Keys.pushApprovalNeeded)
+
+            syncPushRegistrations()
+        }
+    }
+
+    var pushQuestionAsked: Bool {
+        didSet {
+            UserDefaults.standard.set(pushQuestionAsked, forKey: Keys.pushQuestionAsked)
+
+            syncPushRegistrations()
+        }
+    }
+
+    var pushArtifactReviewNeeded: Bool {
+        didSet {
+            UserDefaults.standard.set(pushArtifactReviewNeeded, forKey: Keys.pushArtifactReviewNeeded)
+
+            syncPushRegistrations()
+        }
+    }
+
+    var foldStates: [String: HostFoldState] = [:]
+
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "io.f32.niumadev.network-path")
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var observerBridge: CoreObserverBridge?
+
+    private enum Keys {
+        static let appearance = "nmd.appearance"
+        static let networkMode = "nmd.networkMode"
+        static let monospacedTranscript = "nmd.agent.monospacedTranscript"
+        static let codexMergeSkills = "nmd.agent.codexMergeSkills"
+        static let stepByStepQuestions = "nmd.agent.stepByStepQuestions"
+        static let pushTurnFinished = "nmd.push.turnFinished"
+        static let pushTurnFailed = "nmd.push.turnFailed"
+        static let pushApprovalNeeded = "nmd.push.approvalNeeded"
+        static let pushQuestionAsked = "nmd.push.questionAsked"
+        static let pushArtifactReviewNeeded = "nmd.push.artifactReviewNeeded"
+    }
+
+    private init() {
+        let defaults = UserDefaults.standard
+
+        defaults.register(defaults: [
+            Keys.codexMergeSkills: true,
+            Keys.pushTurnFinished: true,
+            Keys.pushTurnFailed: true,
+            Keys.pushApprovalNeeded: true,
+            Keys.pushQuestionAsked: true,
+            Keys.pushArtifactReviewNeeded: true,
+        ])
+
+        self.appearance = AppAppearance(rawValue: defaults.string(forKey: Keys.appearance) ?? "") ?? .system
+        self.language = LocalizationStore.shared.language
+        self.networkMode = Self.parseNetworkMode(defaults.string(forKey: Keys.networkMode))
+        self.monospacedTranscript = defaults.bool(forKey: Keys.monospacedTranscript)
+        self.codexMergeSkills = defaults.bool(forKey: Keys.codexMergeSkills)
+        self.stepByStepQuestions = defaults.bool(forKey: Keys.stepByStepQuestions)
+        self.pushTurnFinished = defaults.bool(forKey: Keys.pushTurnFinished)
+        self.pushTurnFailed = defaults.bool(forKey: Keys.pushTurnFailed)
+        self.pushApprovalNeeded = defaults.bool(forKey: Keys.pushApprovalNeeded)
+        self.pushQuestionAsked = defaults.bool(forKey: Keys.pushQuestionAsked)
+        self.pushArtifactReviewNeeded = defaults.bool(forKey: Keys.pushArtifactReviewNeeded)
+
+        startCore()
+        startNetworkMonitor()
+        refreshNotificationAuthorization()
+    }
+
+    var deviceId: String {
+        core?.deviceId() ?? ""
+    }
+
+    var formattedDeviceId: String {
+        core?.formattedDeviceId() ?? "----"
+    }
+
+    var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+
+        return "\(short) (\(build))"
+    }
+
+    var attentionCount: Int {
+        feedEntries.filter { $0.bucket == "needs_you" }.count
+    }
+
+    func host(for hostId: String) -> PairedHostRecordView? {
+        hosts.first { $0.hostId == hostId }
+    }
+
+    func workspace(hostId: String, workspaceId: String) -> WorkspaceRecord? {
+        workspacesByHost[hostId]?.first { $0.id == workspaceId }
+    }
+
+    func provider(hostId: String, providerId: String) -> ProviderRecord? {
+        providersByHost[hostId]?.first { $0.id == providerId }
+    }
+
+    func chatSummary(hostId: String, chatId: String) -> ChatSummaryRecord? {
+        chatsByHost[hostId]?.first { $0.chatId == chatId }
+    }
+
+    func foldState(for key: String) -> HostFoldState {
+        foldStates[key] ?? .all
+    }
+
+    func cycleFoldState(for key: String) {
+        foldStates[key] = foldState(for: key).next()
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            endBackgroundTaskIfNeeded()
+
+            appearance.apply()
+            core?.setAppPhase(phase: .active)
+
+            refreshNotificationAuthorization()
+        case .inactive:
+            core?.setAppPhase(phase: .inactive)
+        case .background:
+            lockManager.lockIfEnabled()
+
+            beginBriefBackgroundTask()
+
+            core?.setAppPhase(phase: .background)
+        @unknown default:
+            break
+        }
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "nmd" else { return }
+
+        pendingPairingUri = url.absoluteString
+        showingPairing = true
+    }
+
+    func openChat(hostId: String, chatId: String) {
+        let route = ChatRoute(hostId: hostId, chatId: chatId)
+
+        selectedRoute = route
+
+        if let core {
+            Task.detached {
+                try? core.markChatRead(hostId: hostId, chatId: chatId)
+            }
+        }
+    }
+
+    func reloadAllSnapshots() {
+        guard let core else { return }
+
+        let latestHosts = core.hosts()
+
+        hosts = latestHosts
+
+        for host in latestHosts {
+            workspacesByHost[host.hostId] = core.workspaces(hostId: host.hostId)
+            providersByHost[host.hostId] = core.providers(hostId: host.hostId)
+            chatsByHost[host.hostId] = core.chats(hostId: host.hostId)
+        }
+
+        feedEntries = core.feedEntries()
+
+        syncPushRegistrations()
+    }
+
+    func reloadHostData(hostId: String) {
+        guard let core else { return }
+
+        workspacesByHost[hostId] = core.workspaces(hostId: hostId)
+        providersByHost[hostId] = core.providers(hostId: hostId)
+        chatsByHost[hostId] = core.chats(hostId: hostId)
+        feedEntries = core.feedEntries()
+    }
+
+    func reloadFeed() {
+        guard let core else { return }
+
+        feedEntries = core.feedEntries()
+    }
+
+    func refreshAll() {
+        core?.refreshAll()
+    }
+
+    func retryHost(_ hostId: String) {
+        core?.retryHost(hostId: hostId)
+    }
+
+    func pair(uri: String) async throws -> PairedHostRecordView {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let record = try await Task.detached(priority: .userInitiated) {
+            try core.pair(uri: uri)
+        }.value
+
+        reloadAllSnapshots()
+
+        return record
+    }
+
+    func forgetHost(_ hostId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.forgetHost(hostId: hostId)
+        }.value
+
+        PushKeys.remove(for: hostId)
+        syncedPushHosts.removeValue(forKey: hostId)
+
+        if selectedRoute?.hostId == hostId {
+            selectedRoute = nil
+        }
+
+        reloadAllSnapshots()
+    }
+
+    func renameHost(_ hostId: String, name: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.renameHost(hostId: hostId, name: name)
+        }.value
+
+        reloadAllSnapshots()
+    }
+
+    func createChat(
+        hostId: String,
+        workspaceId: String,
+        providerId: String,
+        title: String? = nil
+    ) async throws -> ChatSummaryRecord {
+        guard let core else {
+            throw MobileError.Internal(message: tr("Core is not initialized."))
+        }
+
+        let summary = try await Task.detached(priority: .userInitiated) {
+            try core.createChat(
+                hostId: hostId,
+                workspaceId: workspaceId,
+                providerId: providerId,
+                title: title
+            )
+        }.value
+
+        reloadHostData(hostId: hostId)
+
+        return summary
+    }
+
+    func renameChat(hostId: String, chatId: String, title: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.renameChat(hostId: hostId, chatId: chatId, title: title)
+        }.value
+    }
+
+    func hibernateChat(hostId: String, chatId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.hibernateChat(hostId: hostId, chatId: chatId)
+        }.value
+    }
+
+    func closeChat(hostId: String, chatId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.closeChat(hostId: hostId, chatId: chatId)
+        }.value
+
+        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+            selectedRoute = nil
+        }
+    }
+
+    func quickRespondPermission(
+        hostId: String,
+        chatId: String,
+        requestId: String,
+        optionId: String?
+    ) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.quickRespondPermission(
+                hostId: hostId,
+                chatId: chatId,
+                requestId: requestId,
+                optionId: optionId
+            )
+        }.value
+    }
+
+    func quickReviewArtifact(
+        hostId: String,
+        chatId: String,
+        artifactId: String,
+        action: ArtifactAction
+    ) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.quickReviewArtifact(
+                hostId: hostId,
+                chatId: chatId,
+                artifactId: artifactId,
+                action: action
+            )
+        }.value
+    }
+
+    func requestNotificationPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            Task { @MainActor in
+                self.refreshNotificationAuthorization()
+
+                if granted {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
+        }
+    }
+
+    func refreshNotificationAuthorization() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            Task { @MainActor in
+                self.pushAuthorizationStatus = settings.authorizationStatus
+
+                if settings.authorizationStatus == .authorized
+                    || settings.authorizationStatus == .provisional {
+                    UIApplication.shared.registerForRemoteNotifications()
+                }
+            }
+        }
+    }
+
+    func didReceiveAPNsToken(_ tokenData: Data) {
+        apnsTokenHex = tokenData.map { String(format: "%02x", $0) }.joined()
+
+        syncedPushHosts.removeAll()
+
+        syncPushRegistrations()
+    }
+
+    func enabledPushKinds() -> [PushKind] {
+        var kinds: [PushKind] = []
+
+        if pushTurnFinished { kinds.append(.turnFinished) }
+
+        if pushTurnFailed { kinds.append(.turnFailed) }
+
+        if pushApprovalNeeded { kinds.append(.approvalNeeded) }
+
+        if pushQuestionAsked { kinds.append(.questionAsked) }
+
+        if pushArtifactReviewNeeded { kinds.append(.artifactReviewNeeded) }
+
+        return kinds
+    }
+
+    func syncPushRegistrations() {
+        guard let core, let token = apnsTokenHex, !token.isEmpty else { return }
+
+        let kinds = enabledPushKinds()
+
+        #if DEBUG
+        let environment: PushEnvironment = .sandbox
+        #else
+        let environment: PushEnvironment = .production
+        #endif
+
+        for host in hosts where host.status.isOnline {
+            guard let endpoint = resolvePushEndpoint(for: host) else { continue }
+
+            let fingerprint = "\(endpoint)|\(token)|\(kinds.count)|\(pushTurnFinished)\(pushTurnFailed)\(pushApprovalNeeded)\(pushQuestionAsked)\(pushArtifactReviewNeeded)"
+
+            if syncedPushHosts[host.hostId] == fingerprint {
+                continue
+            }
+
+            if kinds.isEmpty {
+                syncedPushHosts[host.hostId] = fingerprint
+
+                Task.detached {
+                    try? core.unregisterPush(hostId: host.hostId)
+                }
+
+                continue
+            }
+
+            guard let keyBase64 = PushKeys.key(for: host.hostId) else { continue }
+
+            let registration = PushRegistrationRecord(
+                endpoint: endpoint,
+                token: token,
+                environment: environment,
+                keyBase64: keyBase64,
+                kinds: kinds
+            )
+
+            syncedPushHosts[host.hostId] = fingerprint
+
+            Task.detached {
+                try? core.registerPush(hostId: host.hostId, registration: registration)
+            }
+        }
+    }
+
+    private func resolvePushEndpoint(for host: PairedHostRecordView) -> String? {
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "NMDPushEndpoint") as? String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !trimmed.isEmpty, trimmed.hasPrefix("https://") {
+                return trimmed
+            }
+        }
+
+        guard let relayUrl = host.relayUrl, let components = URLComponents(string: relayUrl) else {
+            return nil
+        }
+
+        var pushComponents = URLComponents()
+
+        pushComponents.scheme = components.scheme == "ws" ? "http" : "https"
+        pushComponents.host = components.host
+        pushComponents.port = components.port
+        pushComponents.path = "/v3/push"
+
+        return pushComponents.url?.absoluteString
+    }
+
+    private func startCore() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+
+        let stateDir = appSupport.appendingPathComponent("NiuMaDev", isDirectory: true)
+
+        try? FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+
+        let bridge = CoreObserverBridge(model: self)
+
+        self.observerBridge = bridge
+
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios"
+        let deviceName = UIDevice.current.name
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
+
+        do {
+            let core = try MobileCore(
+                stateDir: stateDir.path,
+                deviceName: deviceName,
+                platform: platform,
+                appVersion: version,
+                observer: bridge
+            )
+
+            core.setNetworkMode(mode: networkMode)
+
+            self.core = core
+
+            reloadAllSnapshots()
+        } catch let error as MobileError {
+            bootError = error.friendlyMessage
+        } catch {
+            bootError = error.localizedDescription
+        }
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in
+                self?.core?.networkChanged()
+            }
+        }
+
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    private func beginBriefBackgroundTask() {
+        endBackgroundTaskIfNeeded()
+
+        backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "NiuMaDevGracefulFlush") { [weak self] in
+            Task { @MainActor in
+                self?.endBackgroundTaskIfNeeded()
+            }
+        }
+
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+
+            endBackgroundTaskIfNeeded()
+        }
+    }
+
+    private func endBackgroundTaskIfNeeded() {
+        guard backgroundTaskId != .invalid else { return }
+
+        UIApplication.shared.endBackgroundTask(backgroundTaskId)
+
+        backgroundTaskId = .invalid
+    }
+
+    private func networkModeRaw(_ mode: NetworkMode) -> String {
+        switch mode {
+        case .auto: "auto"
+        case .relayOnly: "relay_only"
+        case .lanOnly: "lan_only"
+        }
+    }
+
+    private static func parseNetworkMode(_ raw: String?) -> NetworkMode {
+        switch raw {
+        case "relay_only": .relayOnly
+        case "lan_only": .lanOnly
+        default: .auto
+        }
+    }
+}
+
+private final class CoreObserverBridge: CoreObserver, @unchecked Sendable {
+    private weak var model: AppModel?
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    func hostsChanged() {
+        Task { @MainActor [weak self] in
+            self?.model?.reloadAllSnapshots()
+        }
+    }
+
+    func hostDataChanged(hostId: String) {
+        Task { @MainActor [weak self] in
+            self?.model?.reloadHostData(hostId: hostId)
+        }
+    }
+
+    func feedChanged() {
+        Task { @MainActor [weak self] in
+            self?.model?.reloadFeed()
+        }
+    }
+}

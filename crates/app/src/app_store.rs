@@ -4014,6 +4014,21 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn set_notify_mobile_push(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.notify_mobile_push == enabled {
+            return;
+        }
+
+        self.preferences.notify_mobile_push = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            notify_mobile_push: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
     pub fn set_auto_pre_trust_workspaces(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.preferences.auto_pre_trust_workspaces == enabled {
             return;

@@ -26,6 +26,7 @@ use super::settings_about::AboutSettingsPanel;
 use super::settings_appearance::AppearanceSettingsPanel;
 use super::settings_mcp::McpSettingsPanel;
 use super::settings_providers::ProvidersSettingsPanel;
+use super::settings_remote::RemoteSettingsPanel;
 use super::settings_sessions::ExternalSessionsSettingsPanel;
 use super::settings_shortcuts::ShortcutsSettingsPanel;
 use super::settings_terminal::TerminalSettingsPanel;
@@ -45,6 +46,7 @@ pub(crate) enum SettingsSection {
     Shortcuts,
     Workspaces,
     Terminal,
+    Remote,
     Providers,
     Sessions,
     Mcp,
@@ -60,6 +62,7 @@ impl SettingsSection {
         Self::Shortcuts,
         Self::Workspaces,
         Self::Terminal,
+        Self::Remote,
     ];
 
     const AGENT_SECTIONS: &[Self] = &[Self::Providers, Self::Sessions, Self::Mcp];
@@ -82,6 +85,7 @@ impl SettingsSection {
             Self::Shortcuts => IconName::Keyboard,
             Self::Workspaces => IconName::Folder,
             Self::Terminal => IconName::Terminal,
+            Self::Remote => IconName::Globe,
             Self::Providers => IconName::Layers,
             Self::Sessions => IconName::History,
             Self::Mcp => IconName::Wrench,
@@ -98,6 +102,7 @@ impl SettingsSection {
             Self::Shortcuts => tr!(cx, "settings.shortcuts"),
             Self::Workspaces => tr!(cx, "settings.workspaces"),
             Self::Terminal => tr!(cx, "settings.terminal"),
+            Self::Remote => tr!(cx, "settings.remote"),
             Self::Providers => tr!(cx, "settings.providers"),
             Self::Sessions => tr!(cx, "settings.sessions"),
             Self::Mcp => tr!(cx, "settings.mcp"),
@@ -114,6 +119,7 @@ pub(crate) struct SettingsDialog {
     shortcuts_panel: Entity<ShortcutsSettingsPanel>,
     workspaces_panel: Entity<WorkspacesSettingsPanel>,
     terminal_panel: Entity<TerminalSettingsPanel>,
+    remote_panel: Entity<RemoteSettingsPanel>,
     providers_panel: Entity<ProvidersSettingsPanel>,
     sessions_panel: Entity<ExternalSessionsSettingsPanel>,
     mcp_panel: Entity<McpSettingsPanel>,
@@ -162,6 +168,9 @@ impl SettingsDialog {
 
         let terminal_panel =
             cx.new(|cx| TerminalSettingsPanel::new(store.clone(), overlays.clone(), cx));
+
+        let remote_panel =
+            cx.new(|cx| RemoteSettingsPanel::new(store.clone(), overlays.clone(), cx));
 
         let providers_panel =
             cx.new(|cx| ProvidersSettingsPanel::new(store.clone(), overlays.clone(), cx));
@@ -273,6 +282,9 @@ impl SettingsDialog {
 
                         this.providers_panel
                             .update(cx, |panel, cx| panel.flush_pending_saves(cx));
+
+                        this.remote_panel
+                            .update(cx, |panel, _cx| panel.on_deactivated());
                     }
 
                     cx.notify();
@@ -291,6 +303,7 @@ impl SettingsDialog {
             shortcuts_panel,
             workspaces_panel,
             terminal_panel,
+            remote_panel,
             providers_panel,
             sessions_panel,
             mcp_panel,
@@ -337,6 +350,10 @@ impl SettingsDialog {
                 self.terminal_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
+            SettingsSection::Remote => {
+                self.remote_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
             SettingsSection::Mcp => {
                 self.mcp_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
@@ -381,6 +398,11 @@ impl SettingsDialog {
                 .update(cx, |panel, cx| panel.flush_pending_saves(cx));
         }
 
+        if self.section == SettingsSection::Remote {
+            self.remote_panel
+                .update(cx, |panel, _cx| panel.on_deactivated());
+        }
+
         self.close_all_transient_popovers(cx);
 
         self.section = section;
@@ -404,6 +426,10 @@ impl SettingsDialog {
             }
             SettingsSection::Terminal => {
                 self.terminal_panel
+                    .update(cx, |panel, cx| panel.on_activated(cx));
+            }
+            SettingsSection::Remote => {
+                self.remote_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
             }
             SettingsSection::Mcp => {
@@ -839,12 +865,37 @@ impl SettingsDialog {
     }
 
     fn render_notifications(&self, cx: &Context<Self>) -> AnyElement {
-        let prefs = self.store.read(cx).preferences();
+        let store_ref = self.store.read(cx);
+        let prefs = store_ref.preferences();
         let notify_turn = prefs.notify_on_turn_complete;
         let notify_approval = prefs.notify_on_approval;
+        let notify_mobile_push = prefs.notify_mobile_push;
+        let remote_status = store_ref.bridge().remote_host_status();
+
+        let mobile_hint = match remote_status {
+            Some(status) if status.enabled => {
+                let push_count = status
+                    .paired_devices
+                    .iter()
+                    .filter(|d| d.push_enabled)
+                    .count();
+
+                if push_count == 0 {
+                    tr!(cx, "settings.notify_mobile_push_status_none")
+                } else {
+                    tr!(
+                        cx,
+                        "settings.notify_mobile_push_status_active",
+                        count = push_count
+                    )
+                }
+            }
+            _ => tr!(cx, "settings.notify_mobile_push_status_disabled"),
+        };
 
         let store_turn = self.store.clone();
         let store_approval = self.store.clone();
+        let store_mobile = self.store.clone();
 
         SettingGroup::new()
             .row(
@@ -871,6 +922,46 @@ impl SettingsDialog {
                                 });
                             },
                         ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.notify_mobile_push"))
+                    .description(format!(
+                        "{} {}",
+                        tr!(cx, "settings.notify_mobile_push_desc"),
+                        mobile_hint
+                    ))
+                    .control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                Button::new(
+                                    "settings-notify-open-remote",
+                                    tr!(cx, "settings.notify_mobile_push_configure"),
+                                )
+                                .size(UiSize::Xs)
+                                .secondary()
+                                .on_click(cx.listener(
+                                    |this, _event, _window, cx| {
+                                        this.select_section(SettingsSection::Remote, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                ToggleSwitch::new(
+                                    "settings-notify-mobile-push",
+                                    notify_mobile_push,
+                                )
+                                .on_toggle(
+                                    move |&checked, _window, cx| {
+                                        store_mobile.update(cx, |store, cx| {
+                                            store.set_notify_mobile_push(checked, cx);
+                                        });
+                                    },
+                                ),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1227,6 +1318,7 @@ impl Render for SettingsDialog {
                 SettingsSection::Notifications => self.render_notifications(cx),
                 SettingsSection::Shortcuts => self.shortcuts_panel.clone().into_any_element(),
                 SettingsSection::Terminal => self.terminal_panel.clone().into_any_element(),
+                SettingsSection::Remote => self.remote_panel.clone().into_any_element(),
                 SettingsSection::Mcp => self.mcp_panel.clone().into_any_element(),
                 SettingsSection::Diagnostics => self.render_diagnostics(cx),
                 SettingsSection::About => self.about_panel.clone().into_any_element(),

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).pair</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nmd</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_niumadev._tcp</string>
+	</array>
+	<key>NMDPushEndpoint</key>
+	<string>$(NMD_PUSH_ENDPOINT)</string>
+	<key>NMDPushKeyGroup</key>
+	<string>$(AppIdentifierPrefix)$(NMD_APP_BUNDLE_ID).shared</string>
+</dict>
+</plist>

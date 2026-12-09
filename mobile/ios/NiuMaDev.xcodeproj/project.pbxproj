@@ -1,0 +1,668 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		04DBD91D66DF0695CB49CEEB /* libnmd_mobile.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 18741452C805A719831056BF /* libnmd_mobile.a */; };
+		18A3E73573E444175E5F3999 /* libNiuMaDevCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */; };
+		AF7FE8E5E49E895EFCD1D49C /* NiuMaDevCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB800D438809E58D46EFC2B1 /* NiuMaDevCore.swift */; };
+		F48AC2C560558F5FA84B0F3F /* NiuMaDevNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1B8BFCCAE7102F47E3404F60 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B21F743B7B621C685B1EAA04 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6465CB49FBFD528E98DB5977;
+			remoteInfo = NiuMaDevCore;
+		};
+		2456EC72708E7EBEB06E9B69 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B21F743B7B621C685B1EAA04 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4BD5F1AF76B58090ACC1679F;
+			remoteInfo = NiuMaDevNotifications;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		2846E4C69BF482E5AEB2E9BA /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F48AC2C560558F5FA84B0F3F /* NiuMaDevNotifications.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NiuMaDevNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		18741452C805A719831056BF /* libnmd_mobile.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libnmd_mobile.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libNiuMaDevCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		E94EACE95E15610F318488C3 /* NiuMaDev.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NiuMaDev.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FB800D438809E58D46EFC2B1 /* NiuMaDevCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiuMaDevCore.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		6EC3FBB5A3C32DEB22744A20 /* NiuMaDev */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = NiuMaDev;
+			sourceTree = "<group>";
+		};
+		F987A39AB1D8F797507A22C9 /* NotificationService */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = NotificationService;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2B15D4FDD9F7590691C90BB3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				18A3E73573E444175E5F3999 /* libNiuMaDevCore.a in Frameworks */,
+				04DBD91D66DF0695CB49CEEB /* libnmd_mobile.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		4D90F76F6EE2A614B9FBDCA8 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				18741452C805A719831056BF /* libnmd_mobile.a */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		6ADBBBB320CCB26DBED760C4 /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				FB800D438809E58D46EFC2B1 /* NiuMaDevCore.swift */,
+			);
+			name = Generated;
+			path = NiuMaDevCore/Generated;
+			sourceTree = "<group>";
+		};
+		7619BCDB039A714232AA35F3 = {
+			isa = PBXGroup;
+			children = (
+				F423449FA7DABC54AEC8B31E /* Config */,
+				6ADBBBB320CCB26DBED760C4 /* Generated */,
+				6EC3FBB5A3C32DEB22744A20 /* NiuMaDev */,
+				F987A39AB1D8F797507A22C9 /* NotificationService */,
+				4D90F76F6EE2A614B9FBDCA8 /* Frameworks */,
+				88B49F4DA11723F22B2855AE /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		88B49F4DA11723F22B2855AE /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */,
+				E94EACE95E15610F318488C3 /* NiuMaDev.app */,
+				108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F423449FA7DABC54AEC8B31E /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4BD5F1AF76B58090ACC1679F /* NiuMaDevNotifications */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 35E676C82A9755C272F8D50A /* Build configuration list for PBXNativeTarget "NiuMaDevNotifications" */;
+			buildPhases = (
+				65F6821AE1C60A62ECE8E93D /* Sources */,
+				C09FD8054971F55BBA4645D6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F987A39AB1D8F797507A22C9 /* NotificationService */,
+			);
+			name = NiuMaDevNotifications;
+			packageProductDependencies = (
+			);
+			productName = NiuMaDevNotifications;
+			productReference = 108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		6465CB49FBFD528E98DB5977 /* NiuMaDevCore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C71D0896CCDA2C3AE2BD4AF8 /* Build configuration list for PBXNativeTarget "NiuMaDevCore" */;
+			buildPhases = (
+				4C593870CBC1442A6E7F0D4B /* Build Rust core */,
+				C039815C090AF592CAFBDC4D /* Sources */,
+				28848F79296DF042B73324F2 /* Copy Swift Objective-C Interface Header */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NiuMaDevCore;
+			packageProductDependencies = (
+			);
+			productName = NiuMaDevCore;
+			productReference = AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */;
+			productType = "com.apple.product-type.library.static";
+		};
+		74B589D46736691F77ABF6A6 /* NiuMaDev */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 45B964A88460EB2DCA617F8E /* Build configuration list for PBXNativeTarget "NiuMaDev" */;
+			buildPhases = (
+				2D2F9B09B8EE4402DF218B72 /* Sources */,
+				9C098A23BB243D00DD8B872D /* Resources */,
+				2B15D4FDD9F7590691C90BB3 /* Frameworks */,
+				2846E4C69BF482E5AEB2E9BA /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4D754D3C01F6D7BBC49B4DA7 /* PBXTargetDependency */,
+				FA26ACE7E57EA92CF0705123 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				6EC3FBB5A3C32DEB22744A20 /* NiuMaDev */,
+			);
+			name = NiuMaDev;
+			packageProductDependencies = (
+			);
+			productName = NiuMaDev;
+			productReference = E94EACE95E15610F318488C3 /* NiuMaDev.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B21F743B7B621C685B1EAA04 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					4BD5F1AF76B58090ACC1679F = {
+						DevelopmentTeam = "$(NMD_DEVELOPMENT_TEAM)";
+						ProvisioningStyle = Automatic;
+					};
+					74B589D46736691F77ABF6A6 = {
+						DevelopmentTeam = "$(NMD_DEVELOPMENT_TEAM)";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = F10CA6ABF06AA2B1CEADA4A5 /* Build configuration list for PBXProject "NiuMaDev" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7619BCDB039A714232AA35F3;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 88B49F4DA11723F22B2855AE /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				74B589D46736691F77ABF6A6 /* NiuMaDev */,
+				6465CB49FBFD528E98DB5977 /* NiuMaDevCore */,
+				4BD5F1AF76B58090ACC1679F /* NiuMaDevNotifications */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		9C098A23BB243D00DD8B872D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C09FD8054971F55BBA4645D6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		28848F79296DF042B73324F2 /* Copy Swift Objective-C Interface Header */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(DERIVED_SOURCES_DIR)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			name = "Copy Swift Objective-C Interface Header";
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/include/$(PRODUCT_MODULE_NAME)/$(SWIFT_OBJC_INTERFACE_HEADER_NAME)",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "ditto \"${SCRIPT_INPUT_FILE_0}\" \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+		};
+		4C593870CBC1442A6E7F0D4B /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/NiuMaDevCore/Generated/NiuMaDevCore.swift",
+				"$(SRCROOT)/NiuMaDevCore/Generated/NiuMaDevCoreFFI.h",
+				"$(SRCROOT)/NiuMaDevCore/Generated/module.modulemap",
+				"$(BUILT_PRODUCTS_DIR)/libnmd_mobile.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../../scripts/build-ios-core.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2D2F9B09B8EE4402DF218B72 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		65F6821AE1C60A62ECE8E93D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C039815C090AF592CAFBDC4D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AF7FE8E5E49E895EFCD1D49C /* NiuMaDevCore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4D754D3C01F6D7BBC49B4DA7 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6465CB49FBFD528E98DB5977 /* NiuMaDevCore */;
+			targetProxy = 1B8BFCCAE7102F47E3404F60 /* PBXContainerItemProxy */;
+		};
+		FA26ACE7E57EA92CF0705123 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4BD5F1AF76B58090ACC1679F /* NiuMaDevNotifications */;
+			targetProxy = 2456EC72708E7EBEB06E9B69 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		2D3796200C51007FF8F784B0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NiuMaDevNotifications.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "NotificationService-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "NiuMaDev Notifications";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NMD_APP_BUNDLE_ID).notifications";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		494265201DE40DE45E8057C5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 3.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/NiuMaDevCore/Generated";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		59E4EB8FAB38BD3E7499BD8D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/NiuMaDev.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "NiuMaDev-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = NiuMaDev;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code shown by NiuMaDev on your computer.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlock NiuMaDev when returning to the app.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Discover and connect to NiuMaDev on a computer in this local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-liconv",
+					"-ObjC",
+				);
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		836ECDC4E67EB86C9AFB3070 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		AA47F3F99AF22A7A3F7892BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 3.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_INCLUDE_PATHS = "$(inherited) $(SRCROOT)/NiuMaDevCore/Generated";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		BFF4F1163B9EC4E3DA6E024B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NiuMaDevNotifications.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "NotificationService-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "NiuMaDev Notifications";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NMD_APP_BUNDLE_ID).notifications";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C3B95586C8EF5BD16E26FBD5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/NiuMaDev.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "NiuMaDev-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = NiuMaDev;
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "Scan the pairing QR code shown by NiuMaDev on your computer.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Unlock NiuMaDev when returning to the app.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Discover and connect to NiuMaDev on a computer in this local network.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+					"-liconv",
+					"-ObjC",
+				);
+				SDKROOT = iphoneos;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F0BDAA19F7A76ADB4C74059B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		35E676C82A9755C272F8D50A /* Build configuration list for PBXNativeTarget "NiuMaDevNotifications" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BFF4F1163B9EC4E3DA6E024B /* Debug */,
+				2D3796200C51007FF8F784B0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		45B964A88460EB2DCA617F8E /* Build configuration list for PBXNativeTarget "NiuMaDev" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				59E4EB8FAB38BD3E7499BD8D /* Debug */,
+				C3B95586C8EF5BD16E26FBD5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C71D0896CCDA2C3AE2BD4AF8 /* Build configuration list for PBXNativeTarget "NiuMaDevCore" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F0BDAA19F7A76ADB4C74059B /* Debug */,
+				836ECDC4E67EB86C9AFB3070 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F10CA6ABF06AA2B1CEADA4A5 /* Build configuration list for PBXProject "NiuMaDev" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				494265201DE40DE45E8057C5 /* Debug */,
+				AA47F3F99AF22A7A3F7892BA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B21F743B7B621C685B1EAA04 /* Project object */;
+}

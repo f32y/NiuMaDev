@@ -11,10 +11,6 @@ use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpServerTransport, Mcp
 use nmd_protocol::provider::{
     ClaudeProviderOptions, PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
 };
-use nmd_protocol::remote::{
-    REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteDevicePlatform, RemoteHostHello,
-    RemotePushKind, RemotePushPayload,
-};
 use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, FontAntialiasing,
     ThemePreference, create_default_desktop_ui_state, create_default_preferences,
@@ -328,7 +324,7 @@ fn provider_and_mcp_json_match_v2_schema() {
 }
 
 #[test]
-fn preferences_desktop_ui_and_remote_json_round_trip() {
+fn preferences_and_desktop_ui_json_round_trip() {
     let mut prefs: AppPreferences = create_default_preferences();
 
     let patch: AppPreferencesPatch = serde_json::from_value(json!({
@@ -380,40 +376,6 @@ fn preferences_desktop_ui_and_remote_json_round_trip() {
         serde_json::to_value(&ui).unwrap()["activeSessionId"],
         "chat-42"
     );
-
-    let hello = RemoteClientHello {
-        device_name: "iPhone".to_string(),
-        platform: RemoteDevicePlatform::Ios,
-        app_version: "1.0.0".to_string(),
-        protocol_version: REMOTE_PROTOCOL_MAJOR,
-        hello_ms: 1700000000000,
-    };
-
-    let host_hello: RemoteHostHello = serde_json::from_value(json!({
-        "hostId": "0123456789abcdef",
-        "hostName": "MacBook",
-        "platform": "macos",
-        "appVersion": "3.0.0",
-        "protocolVersion": 2,
-        "lanAddresses": ["192.168.1.10"]
-    }))
-    .unwrap();
-
-    let push: RemotePushPayload = serde_json::from_value(json!({
-        "v": 1,
-        "host": "0123456789abcdef",
-        "session": "chat-42",
-        "kind": "approval_needed",
-        "title": "Approval",
-        "body": "Run tests",
-        "at": 1700000001000u64
-    }))
-    .unwrap();
-
-    assert_eq!(hello.protocol_version, 2);
-    assert_eq!(host_hello.host_id.as_str(), "0123456789abcdef");
-    assert_eq!(push.chat_id, ChatId::from("chat-42"));
-    assert_eq!(push.kind, RemotePushKind::ApprovalNeeded);
 }
 
 #[test]

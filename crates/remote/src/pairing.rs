@@ -1,0 +1,129 @@
+//! Single-use 5-minute pairing session manager for `nmd://pair?v=3&...` QR pairing.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nmd_protocol::id::DeviceId;
+use nmd_protocol::remote::{RemoteActivePairing, RemoteRelayHint};
+use nmd_remote_core::{PAIRING_PSK_LEN, PairingUri};
+use zeroize::Zeroize;
+
+use crate::error::RemoteTransportError;
+
+const PAIRING_TTL_MS: u64 = 5 * 60 * 1000;
+const PAIRING_MAX_ATTEMPTS: u32 = 3;
+
+struct ActivePairingState {
+    psk: [u8; PAIRING_PSK_LEN],
+    pairing_uri: String,
+    expires_at_ms: u64,
+    remaining_attempts: u32,
+}
+
+impl Drop for ActivePairingState {
+    fn drop(&mut self) {
+        self.psk.zeroize();
+    }
+}
+
+/// Manages at most one active single-use pairing session at a time.
+#[derive(Default)]
+pub struct PairingSessionManager {
+    active: Option<ActivePairingState>,
+}
+
+impl PairingSessionManager {
+    pub fn start(
+        &mut self,
+        host_id: DeviceId,
+        host_public_key: [u8; 32],
+        host_name: String,
+        lan_addresses: Vec<String>,
+        relay: Option<RemoteRelayHint>,
+    ) -> Result<RemoteActivePairing, RemoteTransportError> {
+        let psk = PairingUri::generate_psk()?;
+
+        let uri = PairingUri {
+            host_id,
+            host_public_key,
+            psk,
+            host_name,
+            lan_addresses,
+            relay,
+        }
+        .to_uri()?;
+
+        let expires_at_ms = now_ms().saturating_add(PAIRING_TTL_MS);
+
+        let summary = RemoteActivePairing {
+            pairing_uri: uri.clone(),
+            expires_at_ms,
+            remaining_attempts: PAIRING_MAX_ATTEMPTS,
+        };
+
+        self.active = Some(ActivePairingState {
+            psk,
+            pairing_uri: uri,
+            expires_at_ms,
+            remaining_attempts: PAIRING_MAX_ATTEMPTS,
+        });
+
+        Ok(summary)
+    }
+
+    pub fn cancel(&mut self) {
+        self.active = None;
+    }
+
+    pub fn active_summary(&mut self) -> Option<RemoteActivePairing> {
+        self.expire_if_needed();
+
+        self.active.as_ref().map(|state| RemoteActivePairing {
+            pairing_uri: state.pairing_uri.clone(),
+            expires_at_ms: state.expires_at_ms,
+            remaining_attempts: state.remaining_attempts,
+        })
+    }
+
+    /// Returns a copy of the active PSK if a valid unexpired session with attempts left exists.
+    pub fn current_psk(&mut self) -> Option<[u8; PAIRING_PSK_LEN]> {
+        self.expire_if_needed();
+
+        self.active
+            .as_ref()
+            .filter(|state| state.remaining_attempts > 0)
+            .map(|state| state.psk)
+    }
+
+    /// Consumes the active pairing session immediately after a client authenticates successfully.
+    pub fn consume_success(&mut self) {
+        self.active = None;
+    }
+
+    /// Records a failed pairing attempt, invalidating the session once attempts reach zero.
+    pub fn record_failure(&mut self) {
+        self.expire_if_needed();
+
+        if let Some(state) = self.active.as_mut() {
+            state.remaining_attempts = state.remaining_attempts.saturating_sub(1);
+
+            if state.remaining_attempts == 0 {
+                self.active = None;
+            }
+        }
+    }
+
+    fn expire_if_needed(&mut self) {
+        if let Some(state) = &self.active
+            && now_ms() >= state.expires_at_ms
+        {
+            self.active = None;
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

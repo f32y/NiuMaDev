@@ -1,0 +1,941 @@
+//! Top-level UniFFI `MobileCore` object coordinating paired hosts, Feed, sessions, blobs, and push.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nmd_protocol::id::{
+    BackgroundTaskId, BlobId, ChatId, DeviceId, HtmlRenderId, ProviderId, SubagentId, WorkspaceId,
+};
+use nmd_protocol::remote::{
+    RemoteChatSummary, RemoteCommand, RemoteEvent, RemoteFeedEntry, RemoteHostInfo,
+    RemoteProviderSummary, RemoteWorkspaceSummary,
+};
+use nmd_remote::{
+    ClientHostEvent, ClientIdentityMeta, ClientSecretStore, HostConnectionState, NetworkPreference,
+    PairedHostStore, RemoteHostClient, pair_with_uri,
+};
+use nmd_remote_core::{DeviceKey, format_grouped_device_id};
+use parking_lot::Mutex;
+use tokio::runtime::{Builder as TokioBuilder, Handle as TokioHandle, Runtime as TokioRuntime};
+use tokio::sync::{broadcast, watch};
+use tokio::time::timeout;
+
+use crate::chat::{BackgroundTaskHandle, ChatSessionHandle, SubagentSessionHandle};
+use crate::diagnostics::init_mobile_logging;
+use crate::error::MobileError;
+use crate::records::{
+    AppPhase, ArtifactAction, BackgroundTaskObserver, BlobDownloadResult, ChatObserver,
+    ChatSummaryRecord, CoreObserver, FeedEntryRecord, NetworkMode, PairedHostRecordView,
+    ProviderRecord, PushRegistrationRecord, SubagentObserver, WorkspaceRecord, parse_platform,
+};
+
+const EVENT_BUS_CAP: usize = 256;
+
+#[derive(Default)]
+struct CachedHostData {
+    workspaces: Vec<RemoteWorkspaceSummary>,
+    providers: Vec<RemoteProviderSummary>,
+    chats: Vec<RemoteChatSummary>,
+    feed: Vec<RemoteFeedEntry>,
+}
+
+struct CoreState {
+    clients: HashMap<DeviceId, RemoteHostClient>,
+    cache: HashMap<DeviceId, CachedHostData>,
+    network_pref: NetworkPreference,
+}
+
+/// Shared Rust core owned by the iOS app's `AppModel`.
+#[derive(uniffi::Object)]
+pub struct MobileCore {
+    runtime: TokioRuntime,
+    device_key: DeviceKey,
+    identity: ClientIdentityMeta,
+    store: Arc<PairedHostStore>,
+    state: Arc<Mutex<CoreState>>,
+    events_tx: broadcast::Sender<ClientHostEvent>,
+    observer: Arc<dyn CoreObserver>,
+    shutdown_tx: watch::Sender<bool>,
+}
+
+#[uniffi::export]
+impl MobileCore {
+    #[uniffi::constructor]
+    pub fn new(
+        state_dir: String,
+        device_name: String,
+        platform: String,
+        app_version: String,
+        observer: Box<dyn CoreObserver>,
+    ) -> Result<Arc<Self>, MobileError> {
+        init_mobile_logging();
+
+        let runtime = TokioBuilder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|err| MobileError::Internal {
+                message: err.to_string(),
+            })?;
+
+        let secrets = ClientSecretStore::open(PathBuf::from(state_dir))?;
+        let store = Arc::new(PairedHostStore::open(secrets)?);
+        let device_key = store.load_or_create_device_key()?;
+
+        let identity = ClientIdentityMeta {
+            device_name,
+            platform: parse_platform(&platform),
+            app_version,
+        };
+
+        let (events_tx, mut events_rx) = broadcast::channel(EVENT_BUS_CAP);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let observer: Arc<dyn CoreObserver> = Arc::from(observer);
+
+        let core = Arc::new(Self {
+            runtime,
+            device_key,
+            identity,
+            store,
+            state: Arc::new(Mutex::new(CoreState {
+                clients: HashMap::new(),
+                cache: HashMap::new(),
+                network_pref: NetworkPreference::Auto,
+            })),
+            events_tx,
+            observer,
+            shutdown_tx,
+        });
+
+        // Spawn clients for all persisted hosts.
+        for host in core.store.list() {
+            core.ensure_host_client(host.host_id);
+        }
+
+        // Background event loop updating local caches and notifying Swift `CoreObserver`.
+        let ev_tokio = core.runtime.handle().clone();
+        let ev_state = Arc::clone(&core.state);
+        let ev_observer = Arc::clone(&core.observer);
+
+        core.runtime.spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+
+                    event = events_rx.recv() => {
+                        match event {
+                            Ok(client_event) => {
+                                process_client_event(&ev_tokio, &ev_state, &ev_observer, client_event);
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => {
+                                ev_observer.hosts_changed();
+                                ev_observer.feed_changed();
+                            }
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(core)
+    }
+
+    pub fn device_id(&self) -> String {
+        self.device_key.device_id().as_str().to_string()
+    }
+
+    pub fn formatted_device_id(&self) -> String {
+        format_grouped_device_id(self.device_key.device_id().as_str())
+    }
+
+    pub fn set_app_phase(&self, phase: AppPhase) {
+        let foreground = phase == AppPhase::Active;
+        let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
+
+        for client in clients {
+            client.set_foreground(foreground);
+        }
+    }
+
+    pub fn set_network_mode(&self, mode: NetworkMode) {
+        let pref: NetworkPreference = mode.into();
+
+        let clients: Vec<RemoteHostClient> = {
+            let mut st = self.state.lock();
+
+            st.network_pref = pref;
+
+            st.clients.values().cloned().collect()
+        };
+
+        for client in clients {
+            client.set_network_preference(pref);
+        }
+    }
+
+    pub fn network_changed(&self) {
+        let clients: Vec<RemoteHostClient> = self.state.lock().clients.values().cloned().collect();
+
+        for client in clients {
+            client.network_changed();
+        }
+    }
+
+    /// Pairs with a desktop host using a `nmd://pair?v=3&...` URI.
+    pub fn pair(&self, uri: String) -> Result<PairedHostRecordView, MobileError> {
+        let record =
+            self.runtime
+                .block_on(pair_with_uri(&self.device_key, &self.identity, &uri))?;
+
+        let host_id = record.host_id.clone();
+
+        self.store.upsert(record.clone())?;
+        self.ensure_host_client(host_id);
+        self.observer.hosts_changed();
+
+        Ok(PairedHostRecordView::from_record(
+            &record,
+            HostConnectionState::Connecting,
+        ))
+    }
+
+    pub fn forget_host(&self, host_id: String) -> Result<(), MobileError> {
+        let id = DeviceId::from(host_id);
+
+        let existing_client = {
+            let mut st = self.state.lock();
+
+            st.cache.remove(&id);
+
+            st.clients.remove(&id)
+        };
+
+        if let Some(client) = existing_client {
+            let _ = self.runtime.block_on(timeout(
+                Duration::from_secs(3),
+                client.request(RemoteCommand::PushUnregister),
+            ));
+
+            client.shutdown();
+        }
+
+        self.store.remove(&id)?;
+        self.observer.hosts_changed();
+        self.observer.feed_changed();
+
+        Ok(())
+    }
+
+    pub fn rename_host(&self, host_id: String, name: String) -> Result<(), MobileError> {
+        let id = DeviceId::from(host_id);
+        let client = self.require_client(&id)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::HostRename { name: name.clone() }))?;
+
+        self.store.rename(&id, name)?;
+        self.observer.hosts_changed();
+
+        Ok(())
+    }
+
+    pub fn retry_host(&self, host_id: String) {
+        let id = DeviceId::from(host_id);
+
+        if let Some(client) = self.state.lock().clients.get(&id).cloned() {
+            client.retry_now();
+        }
+    }
+
+    pub fn refresh_all(&self) {
+        let clients: Vec<(DeviceId, RemoteHostClient)> = self
+            .state
+            .lock()
+            .clients
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+
+        for (host_id, client) in clients {
+            if matches!(client.state(), HostConnectionState::Online { .. }) {
+                self.spawn_refresh_host(host_id, client);
+            } else {
+                client.retry_now();
+            }
+        }
+    }
+
+    pub fn hosts(&self) -> Vec<PairedHostRecordView> {
+        let records = self.store.list();
+        let st = self.state.lock();
+
+        records
+            .iter()
+            .map(|rec| {
+                let status = st
+                    .clients
+                    .get(&rec.host_id)
+                    .map(RemoteHostClient::state)
+                    .unwrap_or(HostConnectionState::Disconnected);
+
+                PairedHostRecordView::from_record(rec, status)
+            })
+            .collect()
+    }
+
+    pub fn workspaces(&self, host_id: String) -> Vec<WorkspaceRecord> {
+        let id = DeviceId::from(host_id);
+        let st = self.state.lock();
+
+        st.cache
+            .get(&id)
+            .map(|c| c.workspaces.iter().map(WorkspaceRecord::from).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn providers(&self, host_id: String) -> Vec<ProviderRecord> {
+        let id = DeviceId::from(host_id);
+        let st = self.state.lock();
+
+        st.cache
+            .get(&id)
+            .map(|c| c.providers.iter().map(ProviderRecord::from).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn chats(&self, host_id: String) -> Vec<ChatSummaryRecord> {
+        let id = DeviceId::from(host_id.clone());
+        let st = self.state.lock();
+
+        st.cache
+            .get(&id)
+            .map(|c| {
+                c.chats
+                    .iter()
+                    .map(|s| ChatSummaryRecord::from_summary(&host_id, s))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Returns merged Task Feed entries across all paired hosts, sorted NeedsYou -> Working -> Unread -> Earlier.
+    pub fn feed_entries(&self) -> Vec<FeedEntryRecord> {
+        let hosts: HashMap<DeviceId, String> = self
+            .store
+            .list()
+            .into_iter()
+            .map(|h| (h.host_id, h.host_name))
+            .collect();
+
+        let st = self.state.lock();
+
+        let mut out = Vec::new();
+
+        for (host_id, cache) in &st.cache {
+            let host_name = hosts
+                .get(host_id)
+                .cloned()
+                .unwrap_or_else(|| host_id.as_str().to_string());
+
+            for entry in &cache.feed {
+                out.push(FeedEntryRecord::from_entry(
+                    host_id.as_str(),
+                    &host_name,
+                    entry,
+                ));
+            }
+        }
+
+        out.sort_by(|a, b| {
+            let rank = |bucket: &str| match bucket {
+                "needs_you" => 0,
+                "working" => 1,
+                "unread" => 2,
+                _ => 3,
+            };
+
+            rank(&a.bucket)
+                .cmp(&rank(&b.bucket))
+                .then_with(|| b.chat.updated_at_ms.cmp(&a.chat.updated_at_ms))
+        });
+
+        out
+    }
+
+    pub fn create_chat(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        provider_id: String,
+        title: Option<String>,
+    ) -> Result<ChatSummaryRecord, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+        let client = self.require_client(&hid)?;
+
+        let val = self
+            .runtime
+            .block_on(client.request(RemoteCommand::ChatCreate {
+                workspace_id: WorkspaceId::from(workspace_id),
+                provider_id: ProviderId::from(provider_id),
+                title,
+            }))?;
+
+        let summary: RemoteChatSummary =
+            serde_json::from_value(val).map_err(|err| MobileError::Internal {
+                message: err.to_string(),
+            })?;
+
+        self.upsert_cached_chat(&hid, summary.clone());
+
+        Ok(ChatSummaryRecord::from_summary(&host_id, &summary))
+    }
+
+    pub fn open_chat(
+        &self,
+        host_id: String,
+        chat_id: String,
+        observer: Box<dyn ChatObserver>,
+    ) -> Result<Arc<ChatSessionHandle>, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+        let cid = ChatId::from(chat_id);
+        let client = self.require_client(&hid)?;
+
+        let is_hibernated = self
+            .state
+            .lock()
+            .cache
+            .get(&hid)
+            .and_then(|c| c.chats.iter().find(|entry| entry.chat_id == cid))
+            .is_some_and(|entry| entry.is_hibernated);
+
+        Ok(ChatSessionHandle::open(
+            self.runtime.handle().clone(),
+            host_id,
+            cid,
+            is_hibernated,
+            client,
+            self.events_tx.subscribe(),
+            observer,
+        ))
+    }
+
+    pub fn open_subagent(
+        &self,
+        host_id: String,
+        chat_id: String,
+        subagent_id: String,
+        observer: Box<dyn SubagentObserver>,
+    ) -> Result<Arc<SubagentSessionHandle>, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+        let client = self.require_client(&hid)?;
+
+        Ok(SubagentSessionHandle::open(
+            self.runtime.handle().clone(),
+            host_id,
+            ChatId::from(chat_id),
+            SubagentId::from(subagent_id),
+            client,
+            self.events_tx.subscribe(),
+            observer,
+        ))
+    }
+
+    pub fn open_background_task(
+        &self,
+        host_id: String,
+        chat_id: String,
+        task_id: String,
+        observer: Box<dyn BackgroundTaskObserver>,
+    ) -> Result<Arc<BackgroundTaskHandle>, MobileError> {
+        let hid = DeviceId::from(host_id.clone());
+        let client = self.require_client(&hid)?;
+
+        Ok(BackgroundTaskHandle::open(
+            self.runtime.handle().clone(),
+            host_id,
+            ChatId::from(chat_id),
+            BackgroundTaskId::from(task_id),
+            client,
+            self.events_tx.subscribe(),
+            observer,
+        ))
+    }
+
+    pub fn rename_chat(
+        &self,
+        host_id: String,
+        chat_id: String,
+        title: String,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatRename {
+                chat_id: ChatId::from(chat_id),
+                title,
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn hibernate_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatHibernate {
+                chat_id: ChatId::from(chat_id),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn close_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatClose {
+                chat_id: ChatId::from(chat_id),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn mark_chat_read(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatMarkRead {
+                chat_id: ChatId::from(chat_id),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn quick_respond_permission(
+        &self,
+        host_id: String,
+        chat_id: String,
+        request_id: String,
+        option_id: Option<String>,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::PermissionRespond {
+                chat_id: ChatId::from(chat_id),
+                request_id,
+                option_id,
+            }))?;
+
+        self.spawn_refresh_feed(hid, client);
+
+        Ok(())
+    }
+
+    pub fn quick_review_artifact(
+        &self,
+        host_id: String,
+        chat_id: String,
+        artifact_id: String,
+        action: ArtifactAction,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ArtifactReview {
+                chat_id: ChatId::from(chat_id),
+                artifact_id,
+                action: action.into(),
+            }))?;
+
+        self.spawn_refresh_feed(hid, client);
+
+        Ok(())
+    }
+
+    pub fn search_workspace_files_json(
+        &self,
+        host_id: String,
+        workspace_id: String,
+        query: String,
+        limit: u32,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let val = self
+            .runtime
+            .block_on(client.request(RemoteCommand::WorkspaceSearchFiles {
+                workspace_id: WorkspaceId::from(workspace_id),
+                query,
+                limit: Some(limit),
+            }))?;
+
+        serde_json::to_string(&val).map_err(|err| MobileError::Internal {
+            message: err.to_string(),
+        })
+    }
+
+    pub fn upload_blob(
+        &self,
+        host_id: String,
+        media_type: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let blob_ref = self
+            .runtime
+            .block_on(client.upload_blob(media_type, bytes))?;
+
+        serde_json::to_string(&blob_ref).map_err(|err| MobileError::Internal {
+            message: err.to_string(),
+        })
+    }
+
+    pub fn download_blob(
+        &self,
+        host_id: String,
+        blob_id: String,
+    ) -> Result<BlobDownloadResult, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let (bytes, meta) = self
+            .runtime
+            .block_on(client.download_blob(BlobId::from(blob_id)))?;
+
+        Ok(BlobDownloadResult {
+            bytes,
+            media_type: meta.media_type,
+        })
+    }
+
+    pub fn download_html_render(
+        &self,
+        host_id: String,
+        render_id: String,
+    ) -> Result<String, MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        let (bytes, _) = self
+            .runtime
+            .block_on(client.download_html_render(HtmlRenderId::from(render_id)))?;
+
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn register_push(
+        &self,
+        host_id: String,
+        registration: PushRegistrationRecord,
+    ) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::PushRegister {
+                registration: registration.into(),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn unregister_push(&self, host_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::PushUnregister))?;
+
+        Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+
+        let clients: Vec<RemoteHostClient> =
+            self.state.lock().clients.drain().map(|(_, c)| c).collect();
+
+        for client in clients {
+            client.shutdown();
+        }
+    }
+}
+
+impl MobileCore {
+    fn ensure_host_client(&self, host_id: DeviceId) {
+        let mut st = self.state.lock();
+
+        if st.clients.contains_key(&host_id) {
+            return;
+        }
+
+        let _guard = self.runtime.enter();
+
+        let client = RemoteHostClient::spawn(
+            host_id.clone(),
+            self.device_key.clone(),
+            self.identity.clone(),
+            Arc::clone(&self.store),
+            st.network_pref,
+            self.events_tx.clone(),
+        );
+
+        st.clients.insert(host_id, client);
+    }
+
+    fn require_client(&self, host_id: &DeviceId) -> Result<RemoteHostClient, MobileError> {
+        self.state
+            .lock()
+            .clients
+            .get(host_id)
+            .cloned()
+            .ok_or_else(|| MobileError::NotConnected {
+                message: "Host is not paired".to_string(),
+            })
+    }
+
+    fn upsert_cached_chat(&self, host_id: &DeviceId, summary: RemoteChatSummary) {
+        upsert_cached_chat_into(&self.state, &self.observer, host_id, summary);
+    }
+
+    fn spawn_refresh_host(&self, host_id: DeviceId, client: RemoteHostClient) {
+        let state = Arc::clone(&self.state);
+        let observer = Arc::clone(&self.observer);
+
+        self.runtime.spawn(async move {
+            if let Ok(val) = client.request(RemoteCommand::HostInfo).await
+                && let Ok(info) = serde_json::from_value::<RemoteHostInfo>(val)
+            {
+                apply_host_info_into(&state, &observer, &host_id, info);
+            }
+
+            if let Ok(val) = client.request(RemoteCommand::FeedSnapshot).await
+                && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
+            {
+                {
+                    let mut st = state.lock();
+
+                    st.cache.entry(host_id).or_default().feed = feed;
+                }
+
+                observer.feed_changed();
+            }
+        });
+    }
+
+    fn spawn_refresh_feed(&self, host_id: DeviceId, client: RemoteHostClient) {
+        spawn_refresh_feed_on(
+            self.runtime.handle(),
+            &self.state,
+            &self.observer,
+            host_id,
+            client,
+        );
+    }
+}
+
+impl Drop for MobileCore {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn process_client_event(
+    tokio: &TokioHandle,
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    event: ClientHostEvent,
+) {
+    match event {
+        ClientHostEvent::StateChanged {
+            host_id,
+            state: conn_state,
+        } => {
+            observer.hosts_changed();
+
+            if matches!(conn_state, HostConnectionState::Online { .. })
+                && let Some(client) = state.lock().clients.get(&host_id).cloned()
+            {
+                spawn_refresh_feed_on(tokio, state, observer, host_id, client);
+            }
+        }
+        ClientHostEvent::HostUpdated { .. } => {
+            observer.hosts_changed();
+        }
+        ClientHostEvent::RemoteEvent { host_id, event } => match *event {
+            RemoteEvent::HostReady { info } => {
+                apply_host_info_into(state, observer, &host_id, *info);
+
+                if let Some(client) = state.lock().clients.get(&host_id).cloned() {
+                    spawn_refresh_feed_on(tokio, state, observer, host_id, client);
+                }
+            }
+            RemoteEvent::HostRenamed { .. } => {
+                observer.hosts_changed();
+            }
+            RemoteEvent::WorkspacesChanged { workspaces } => {
+                {
+                    let mut st = state.lock();
+
+                    st.cache.entry(host_id.clone()).or_default().workspaces = workspaces;
+                }
+
+                observer.host_data_changed(host_id.as_str().to_string());
+            }
+            RemoteEvent::ProvidersChanged { providers } => {
+                {
+                    let mut st = state.lock();
+
+                    st.cache.entry(host_id.clone()).or_default().providers = providers;
+                }
+
+                observer.host_data_changed(host_id.as_str().to_string());
+            }
+            RemoteEvent::ChatSummaryChanged { summary } => {
+                upsert_cached_chat_into(state, observer, &host_id, *summary);
+
+                if let Some(client) = state.lock().clients.get(&host_id).cloned() {
+                    spawn_refresh_feed_on(tokio, state, observer, host_id, client);
+                }
+            }
+            RemoteEvent::ChatDeleted { chat_id } => {
+                {
+                    let mut st = state.lock();
+
+                    if let Some(entry) = st.cache.get_mut(&host_id) {
+                        entry.chats.retain(|c| c.chat_id != chat_id);
+                        entry.feed.retain(|f| f.chat.chat_id != chat_id);
+                    }
+                }
+
+                observer.host_data_changed(host_id.as_str().to_string());
+                observer.feed_changed();
+            }
+            _ => {}
+        },
+    }
+}
+
+fn apply_host_info_into(
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: &DeviceId,
+    info: RemoteHostInfo,
+) {
+    {
+        let mut st = state.lock();
+
+        let entry = st.cache.entry(host_id.clone()).or_default();
+
+        entry.workspaces = info.workspaces;
+        entry.providers = info.providers;
+        entry.chats = info.chats;
+    }
+
+    observer.host_data_changed(host_id.as_str().to_string());
+}
+
+fn upsert_cached_chat_into(
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: &DeviceId,
+    summary: RemoteChatSummary,
+) {
+    {
+        let mut st = state.lock();
+
+        let entry = st.cache.entry(host_id.clone()).or_default();
+
+        if let Some(existing) = entry
+            .chats
+            .iter_mut()
+            .find(|c| c.chat_id == summary.chat_id)
+        {
+            *existing = summary;
+        } else {
+            entry.chats.push(summary);
+        }
+    }
+
+    observer.host_data_changed(host_id.as_str().to_string());
+}
+
+fn spawn_refresh_feed_on(
+    tokio: &TokioHandle,
+    state: &Arc<Mutex<CoreState>>,
+    observer: &Arc<dyn CoreObserver>,
+    host_id: DeviceId,
+    client: RemoteHostClient,
+) {
+    let state = Arc::clone(state);
+    let observer = Arc::clone(observer);
+
+    tokio.spawn(async move {
+        if let Ok(val) = client.request(RemoteCommand::FeedSnapshot).await
+            && let Ok(feed) = serde_json::from_value::<Vec<RemoteFeedEntry>>(val)
+        {
+            {
+                let mut st = state.lock();
+
+                st.cache.entry(host_id).or_default().feed = feed;
+            }
+
+            observer.feed_changed();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    struct NoopObserver;
+
+    impl CoreObserver for NoopObserver {
+        fn hosts_changed(&self) {}
+
+        fn host_data_changed(&self, _host_id: String) {}
+
+        fn feed_changed(&self) {}
+    }
+
+    #[test]
+    fn mobile_core_boots_and_formats_device_id() {
+        let dir = tempdir().unwrap();
+
+        let core = MobileCore::new(
+            dir.path().to_string_lossy().into_owned(),
+            "Unit Test iPhone".to_string(),
+            "ios".to_string(),
+            "3.0.0".to_string(),
+            Box::new(NoopObserver),
+        )
+        .unwrap();
+
+        assert_eq!(core.device_id().len(), 16);
+        assert_eq!(core.formatted_device_id().len(), 19);
+        assert!(core.hosts().is_empty());
+
+        core.shutdown();
+    }
+}

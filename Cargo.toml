@@ -3,8 +3,11 @@ resolver = "3"
 members = [
     "crates/app",
     "crates/chat_ui",
+    "crates/mobile",
     "crates/profiling",
     "crates/protocol",
+    "crates/remote",
+    "crates/remote_core",
     "crates/runtime",
     "crates/storage",
     "crates/terminal",
@@ -13,6 +16,7 @@ members = [
     "crates/updater",
     "third_party/libghostty-vt-sys",
     "tools/readability",
+    "tools/uniffi-bindgen",
 ]
 default-members = [
     "crates/app",
@@ -47,14 +51,17 @@ anyhow = "1.0"
 base64 = "0.23"
 bitflags = "2"
 bytes = "1.12"
+chacha20poly1305 = "0.10.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 embed-resource = "3.0.12"
 futures = "0.3"
+gethostname = "1.1.0"
 getrandom = "0.4"
 gpui = { path = "../zed/crates/gpui" }
 gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
 gpui_tokio = { path = "../zed/crates/gpui_tokio" }
 hex = "0.4"
+if-addrs = "0.15.0"
 image = { version = "0.25.1", default-features = false, features = [
     "bmp",
     "dds",
@@ -76,6 +83,7 @@ imara-diff = "0.2"
 libc = "0.2"
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 mach2 = "0.6"
+mdns-sd = "0.21.4"
 memchr = "2"
 merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
     "diagram-architecture",
@@ -101,6 +109,8 @@ mimalloc = "0.1.48"
 nmd_chat_ui = { path = "crates/chat_ui" }
 nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }
+nmd_remote = { path = "crates/remote", default-features = false }
+nmd_remote_core = { path = "crates/remote_core" }
 nmd_runtime = { path = "crates/runtime" }
 nmd_storage = { path = "crates/storage" }
 nmd_terminal = { path = "crates/terminal" }
@@ -117,26 +127,34 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSString",
 ] }
 parking_lot = "0.12"
+percent-encoding = "2.3.2"
 pulldown-cmark = { version = "0.13", default-features = false }
+qrcode = { version = "0.14.1", default-features = false }
 reqwest = { version = "0.12.24", default-features = false }
 rmcp = { version = "3.12", features = ["server", "transport-io"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustc-hash = "2"
 rust-i18n = "4"
+security-framework = "3.7.0"
 semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 smallvec = "1.16"
 smol_str = { version = "0.3", features = ["serde"] }
+snow = "0.10.0"
+subtle = "2.6.1"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "std", "tracing-log"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+uniffi = "0.32.2"
+uniffi_bindgen = "0.32.2"
 unicode-segmentation = "1.13"
 url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
@@ -144,6 +162,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
+zeroize = { version = "1.9.2", features = ["derive"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]

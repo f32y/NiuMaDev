@@ -886,6 +886,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
         device_name: "Devbox".to_string(),
         lan_enabled: true,
         lan_port: 47470,
+        lan_announce: true,
         relay_url: Some("https://relay.example.com".to_string()),
         relay_access_key_enc: Some(vec![1, 2, 3]),
         relay_host_token_enc: None,
@@ -934,7 +935,10 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
             push_token: Some("tok".to_string()),
             push_environment: Some(RemotePushEnvironment::Sandbox),
             push_key_enc: Some(vec![9, 8, 7]),
-            push_kinds: vec![RemotePushKind::ApprovalNeeded],
+            push_kinds: vec![
+                RemotePushKind::ApprovalNeeded,
+                RemotePushKind::ArtifactReviewNeeded,
+            ],
         })
         .unwrap()
     );

@@ -18,6 +18,7 @@ mod settings_appearance;
 mod settings_dialog;
 mod settings_mcp;
 mod settings_providers;
+mod settings_remote;
 mod settings_sessions;
 mod settings_shortcuts;
 mod settings_terminal;

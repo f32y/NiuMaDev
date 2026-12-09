@@ -1,0 +1,13 @@
+// Signing and identity for the NiuMaDev iOS app target.
+//
+// Values resolve in order from:
+//   1. Config/Local.xcconfig (gitignored; copy Local.xcconfig.example)
+//   2. NMD_DEVELOPMENT_TEAM / NMD_BUNDLE_ID / NMD_PUSH_ENDPOINT env vars
+//   3. Defaults below (simulator-only unsigned build with default bundle ID)
+
+#include? "Local.xcconfig"
+
+DEVELOPMENT_TEAM = $(NMD_DEVELOPMENT_TEAM)
+
+NMD_APP_BUNDLE_ID = $(NMD_BUNDLE_ID:default=io.f32.NiuMaDevMobile)
+PRODUCT_BUNDLE_IDENTIFIER = $(NMD_APP_BUNDLE_ID)

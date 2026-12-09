@@ -182,6 +182,7 @@ pub struct StoredRemoteHostConfig {
     pub device_name: String,
     pub lan_enabled: bool,
     pub lan_port: u16,
+    pub lan_announce: bool,
     pub relay_url: Option<String>,
     pub relay_access_key_enc: Option<Vec<u8>>,
     pub relay_host_token_enc: Option<Vec<u8>>,

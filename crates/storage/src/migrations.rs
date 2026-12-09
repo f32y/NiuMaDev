@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -343,6 +343,7 @@ CREATE TABLE remote_host_config (
   device_name            TEXT NOT NULL,
   lan_enabled            INTEGER NOT NULL DEFAULT 1 CHECK (lan_enabled IN (0, 1)),
   lan_port               INTEGER NOT NULL DEFAULT 47470 CHECK (lan_port BETWEEN 1 AND 65535),
+  lan_announce           INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1)),
   relay_url              TEXT,
   relay_access_key_enc   BLOB,
   relay_host_token_enc   BLOB,
@@ -454,21 +455,31 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return run_transaction(conn, |conn| {
             apply_v1_to_v2_migration(conn)?;
             apply_v2_to_v3_migration(conn)?;
+            apply_v3_to_v4_migration(conn)?;
 
-            apply_v3_to_v4_migration(conn)
+            apply_v4_to_v5_migration(conn)
         });
     }
 
     if current == 2 {
         return run_transaction(conn, |conn| {
             apply_v2_to_v3_migration(conn)?;
+            apply_v3_to_v4_migration(conn)?;
 
-            apply_v3_to_v4_migration(conn)
+            apply_v4_to_v5_migration(conn)
         });
     }
 
     if current == 3 {
-        return run_transaction(conn, apply_v3_to_v4_migration);
+        return run_transaction(conn, |conn| {
+            apply_v3_to_v4_migration(conn)?;
+
+            apply_v4_to_v5_migration(conn)
+        });
+    }
+
+    if current == 4 {
+        return run_transaction(conn, apply_v4_to_v5_migration);
     }
 
     if current != 0 {
@@ -580,6 +591,18 @@ fn apply_v3_to_v4_migration(conn: &Connection) -> Result<(), StorageError> {
     // Clear the old untitled English sentinel so untitled chats follow localized UI fallback
     // and remain eligible for automatic harness title generation.
     conn.execute("UPDATE chats SET title = '' WHERE title = 'New Chat'", [])?;
+    conn.pragma_update(None, "user_version", 4_i64)?;
+
+    Ok(())
+}
+
+fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "remote_host_config", "lan_announce")? {
+        conn.execute_batch(
+            "ALTER TABLE remote_host_config ADD COLUMN lan_announce INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1));",
+        )?;
+    }
+
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 
     Ok(())

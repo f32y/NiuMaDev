@@ -1,0 +1,56 @@
+[package]
+name = "nmd_remote"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+host = [
+    "dep:gethostname",
+    "dep:hex",
+    "dep:if-addrs",
+    "dep:mdns-sd",
+    "dep:nmd_runtime",
+    "dep:nmd_storage",
+    "dep:reqwest",
+]
+client = ["dep:chacha20poly1305"]
+
+[dependencies]
+base64.workspace = true
+chacha20poly1305 = { workspace = true, optional = true }
+futures.workspace = true
+gethostname = { workspace = true, optional = true }
+getrandom.workspace = true
+hex = { workspace = true, optional = true }
+if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
+nmd_protocol.workspace = true
+nmd_remote_core.workspace = true
+nmd_runtime = { workspace = true, optional = true }
+nmd_storage = { workspace = true, optional = true }
+parking_lot.workspace = true
+reqwest = { workspace = true, optional = true, features = [
+    "rustls-tls-native-roots",
+    "system-proxy",
+] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

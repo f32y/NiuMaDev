@@ -1,0 +1,8 @@
+// Copy this file to Local.xcconfig (gitignored) to sign device builds.
+// NMD_DEVELOPMENT_TEAM = ABCDE12345
+// NMD_BUNDLE_ID = io.f32.NiuMaDevMobile
+//
+// Optional override for the APNs push gateway endpoint. Note that xcconfig
+// treats "//" as a comment, so escape it as "https:/$()/relay.example.com/v3/push".
+// When left empty, the app derives https://<relay-host>/v3/push from each paired host's relay URL.
+// NMD_PUSH_ENDPOINT = https:/$()/relay.example.com/v3/push

@@ -27,6 +27,8 @@ mimalloc.workspace = true
 nmd_chat_ui.workspace = true
 nmd_profiling.workspace = true
 nmd_protocol.workspace = true
+nmd_remote = { workspace = true, features = ["host"] }
+nmd_remote_core.workspace = true
 nmd_runtime.workspace = true
 nmd_storage.workspace = true
 nmd_terminal.workspace = true
@@ -35,6 +37,7 @@ nmd_ui.workspace = true
 nmd_updater.workspace = true
 notify-rust.workspace = true
 parking_lot.workspace = true
+qrcode.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -2,6 +2,7 @@
 //! the Tokio-hosted `AppRuntime`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,8 +22,8 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
-    BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId,
-    ThemeId, WorkspaceId,
+    BackgroundTaskId, ChatId, DeviceId, ExternalChatId, McpServerId, ProviderId, SubagentId,
+    TerminalId, ThemeId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
@@ -30,6 +31,7 @@ use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
     ProviderStatusSnapshot, ProviderStatusState,
 };
+use nmd_protocol::remote::{RemoteActivePairing, RemoteHostConfigPatch, RemoteHostStatus};
 use nmd_protocol::state::{
     AppPreferencesPatch, DesktopUiStatePatch, PatchedAppState, PersistedAppState,
     PersistedWindowBounds,
@@ -45,6 +47,7 @@ use nmd_protocol::workspace::{
     ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource,
     ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
 };
+use nmd_remote::RemoteHostService;
 use nmd_runtime::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
 use nmd_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
 use nmd_runtime::agent_client::{
@@ -198,6 +201,7 @@ struct RuntimeBridgeInner {
     runtime: Mutex<Option<Arc<AppRuntime>>>,
     runtime_error: Mutex<Option<String>>,
     terminal_registry: Mutex<Option<Arc<TerminalRuntimeRegistry>>>,
+    remote_host: Mutex<Option<RemoteHostService>>,
     pending_options: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
     pending_warm_chats: Mutex<HashSet<ChatId>>,
     chat_start_locks: Arc<Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>>,
@@ -324,6 +328,7 @@ impl RuntimeBridge {
                 runtime: Mutex::new(None),
                 runtime_error: Mutex::new(None),
                 terminal_registry: Mutex::new(None),
+                remote_host: Mutex::new(None),
                 pending_options: Arc::new(Mutex::new(HashMap::new())),
                 pending_warm_chats: Mutex::new(HashSet::new()),
                 chat_start_locks: Arc::new(Mutex::new(HashMap::new())),
@@ -343,6 +348,68 @@ impl RuntimeBridge {
 
     pub fn runtime(&self) -> Option<Arc<AppRuntime>> {
         self.inner.runtime.lock().clone()
+    }
+
+    pub fn remote_host(&self) -> Option<RemoteHostService> {
+        self.inner.remote_host.lock().clone()
+    }
+
+    pub fn remote_host_status(&self) -> Option<RemoteHostStatus> {
+        self.remote_host().map(|host| host.status())
+    }
+
+    pub fn update_remote_config(
+        &self,
+        patch: RemoteHostConfigPatch,
+        cx: &mut App,
+        on_finished: impl FnOnce(Result<RemoteHostStatus, String>, &mut AsyncApp) + 'static,
+    ) {
+        let Some(host) = self.remote_host() else {
+            cx.spawn(async move |cx| {
+                on_finished(Err("Remote host is still starting".to_string()), cx);
+            })
+            .detach();
+
+            return;
+        };
+
+        let task = Tokio::spawn(cx, async move {
+            host.update_config(patch)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match task.await {
+                Ok(res) => res,
+                Err(err) => Err(format!("Tokio task error: {err}")),
+            };
+
+            on_finished(outcome, cx);
+        })
+        .detach();
+    }
+
+    pub fn start_remote_pairing(&self) -> Result<RemoteActivePairing, String> {
+        let host = self
+            .remote_host()
+            .ok_or_else(|| "Remote host is still starting".to_string())?;
+
+        host.start_pairing().map_err(|err| err.to_string())
+    }
+
+    pub fn cancel_remote_pairing(&self) {
+        if let Some(host) = self.remote_host() {
+            host.cancel_pairing();
+        }
+    }
+
+    pub fn revoke_remote_device(&self, device_id: &DeviceId) -> Result<bool, String> {
+        let host = self
+            .remote_host()
+            .ok_or_else(|| "Remote host is still starting".to_string())?;
+
+        host.revoke_device(device_id).map_err(|err| err.to_string())
     }
 
     pub fn desired_stream_coalesce_ms(&self) -> u64 {
@@ -485,18 +552,42 @@ impl RuntimeBridge {
         config.mcp_approvals = Some(Arc::clone(&self.inner.mcp_approvals));
         config.debug_log_dir = self.inner.data_dir.as_ref().map(|dir| dir.join("logs"));
 
-        let tokio_task =
-            gpui_tokio::Tokio::spawn(cx, async move { AppRuntime::start(config).await });
+        let in_memory_mode = self.inner.data_dir.is_none();
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let runtime = AppRuntime::start(config).await?;
+
+            let remote_host = if in_memory_mode {
+                RemoteHostService::start_with_options(
+                    Arc::clone(&runtime),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                    Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                    false,
+                )
+                .await
+                .ok()
+            } else {
+                RemoteHostService::start(
+                    Arc::clone(&runtime),
+                    env!("CARGO_PKG_VERSION").to_string(),
+                )
+                .await
+                .ok()
+            };
+
+            Ok::<_, RuntimeError>((runtime, remote_host))
+        });
 
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
-                Ok(Ok(runtime)) => {
+                Ok(Ok((runtime, remote_host))) => {
                     let latest_coalesce_ms =
                         bridge.inner.desired_coalesce_ms.load(Ordering::Relaxed);
 
                     runtime.set_stream_coalesce_ms(latest_coalesce_ms);
 
                     *bridge.inner.runtime.lock() = Some(runtime);
+                    *bridge.inner.remote_host.lock() = remote_host;
                     *bridge.inner.runtime_error.lock() = None;
 
                     Ok(())

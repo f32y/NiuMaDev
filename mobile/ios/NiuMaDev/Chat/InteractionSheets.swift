@@ -1,0 +1,607 @@
+import SwiftUI
+import UIKit
+
+import NiuMaDevCore
+
+struct ApprovalSheet: View {
+    let prompt: PermissionPromptPayload
+    let onRespond: (String?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hand.raised.fill")
+                                .foregroundStyle(Theme.attention)
+
+                            Text(prompt.title)
+                                .font(.headline)
+                                .foregroundStyle(Theme.ink)
+                        }
+
+                        if let subLabel = prompt.subagentLabel {
+                            Label(tr("Subagent: %@", subLabel), systemImage: "person.2")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+
+                        if let mcp = prompt.mcpTarget {
+                            let label = mcp.toolName.map { "\(mcp.serverName) · \($0)" } ?? mcp.serverName
+
+                            Label(tr("MCP Server: %@", label), systemImage: "puzzlepiece.extension")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+
+                    if let preview = prompt.rawInputPreview, !preview.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            SectionLabel(tr("Details"))
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                Text(preview)
+                                    .font(Theme.mono(12))
+                                    .foregroundStyle(Theme.codeText)
+                                    .textSelection(.enabled)
+                                    .padding(12)
+                            }
+                            .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+
+                    VStack(spacing: 10) {
+                        ForEach(prompt.options) { option in
+                            let isAllow = option.kind == "allow_once" || option.kind == "allow_always"
+                            let isReject = option.kind == "reject_once" || option.kind == "reject_always"
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button {
+                                    onRespond(option.optionId)
+                                } label: {
+                                    HStack {
+                                        Text(option.name)
+                                            .font(.subheadline.weight(.semibold))
+
+                                        Spacer()
+
+                                        if option.optionId.hasPrefix("__nmd_mcp_") {
+                                            Text("MCP")
+                                                .font(.caption2.weight(.bold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.white.opacity(0.2), in: .capsule)
+                                        }
+                                    }
+                                    .foregroundStyle(
+                                        isAllow ? Theme.onAccent : (isReject ? Theme.danger : Theme.ink)
+                                    )
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 14)
+                                    .background(
+                                        isAllow ? Theme.accent : Theme.card,
+                                        in: RoundedRectangle(cornerRadius: 14)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14)
+                                            .stroke(isReject ? Theme.danger.opacity(0.4) : Theme.rule, lineWidth: isAllow ? 0 : 0.6)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+
+                                if let warning = option.warning, !warning.isEmpty {
+                                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.attention)
+                                        .padding(.horizontal, 6)
+                                }
+                            }
+                        }
+
+                        Button(role: .destructive) {
+                            onRespond(nil)
+                        } label: {
+                            Text(tr("Deny & Cancel"))
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(Theme.canvas)
+            .navigationTitle(tr("Approval Required"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr("Close")) {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct QuestionSheet: View {
+    let prompt: QuestionPromptPayload
+    let stepByStep: Bool
+    let onSubmit: ([String: Any]?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var singleValues: [String: String] = [:]
+    @State private var multiValues: [String: Set<String>] = [:]
+    @State private var textValues: [String: String] = [:]
+    @State private var otherTextValues: [String: String] = [:]
+    @State private var boolValues: [String: Bool] = [:]
+    @State private var currentStepIndex = 0
+    @State private var validationError: String?
+
+    private let otherSentinel = "__other__"
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let msg = prompt.message, !msg.isEmpty {
+                            Text(msg)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.ink2)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                        }
+
+                        if stepByStep && prompt.questions.count > 1 {
+                            Text(tr("Question %d of %d", currentStepIndex + 1, prompt.questions.count))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.secondary)
+
+                            if currentStepIndex < prompt.questions.count {
+                                fieldCard(prompt.questions[currentStepIndex])
+                            }
+                        } else {
+                            ForEach(prompt.questions) { field in
+                                fieldCard(field)
+                            }
+                        }
+
+                        if let validationError {
+                            Text(validationError)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.danger)
+                        }
+                    }
+                    .padding(16)
+                }
+
+                footerActions
+            }
+            .background(Theme.canvas)
+            .navigationTitle(tr("Agent Question"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr("Decline")) {
+                        onSubmit(nil)
+                    }
+                }
+            }
+            .onAppear {
+                seedDefaults()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fieldCard(_ field: QuestionFieldPayload) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let header = field.header, !header.isEmpty {
+                Text(header)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+
+            HStack(alignment: .top, spacing: 4) {
+                Text(field.prompt)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.ink)
+
+                if field.required {
+                    Text("*")
+                        .foregroundStyle(Theme.danger)
+                }
+            }
+
+            switch field.inputKind {
+            case "single_select":
+                singleSelectControl(field)
+            case "multi_select":
+                multiSelectControl(field)
+            case "boolean":
+                Toggle(
+                    tr("Yes"),
+                    isOn: Binding(
+                        get: { boolValues[field.id] ?? false },
+                        set: { boolValues[field.id] = $0 }
+                    )
+                )
+            case "number", "integer":
+                TextField(
+                    field.defaultValue ?? tr("Enter a number"),
+                    text: Binding(
+                        get: { textValues[field.id] ?? "" },
+                        set: { textValues[field.id] = $0 }
+                    )
+                )
+                .keyboardType(field.inputKind == "integer" ? .numberPad : .decimalPad)
+                .padding(10)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+            default:
+                TextField(
+                    field.defaultValue ?? tr("Type your answer..."),
+                    text: Binding(
+                        get: { textValues[field.id] ?? "" },
+                        set: { textValues[field.id] = $0 }
+                    ),
+                    axis: .vertical
+                )
+                .lineLimit(2 ... 6)
+                .padding(10)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func singleSelectControl(_ field: QuestionFieldPayload) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(field.options) { opt in
+                let selected = singleValues[field.id] == opt.id
+
+                Button {
+                    singleValues[field.id] = opt.id
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(selected ? Theme.accent : Theme.tertiary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(opt.label)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.ink)
+
+                                if opt.recommended == true {
+                                    Text(tr("Recommended"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Theme.accent.opacity(0.14), in: .capsule)
+                                }
+                            }
+
+                            if let desc = opt.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                        }
+
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(selected ? Theme.accent.opacity(0.1) : Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if field.allowOther {
+                let selected = singleValues[field.id] == otherSentinel
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        singleValues[field.id] = otherSentinel
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                .foregroundStyle(selected ? Theme.accent : Theme.tertiary)
+
+                            Text(tr("Other"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.ink)
+
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(selected ? Theme.accent.opacity(0.1) : Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    if selected {
+                        TextField(
+                            field.otherPlaceholder ?? tr("Specify..."),
+                            text: Binding(
+                                get: { otherTextValues[field.id] ?? "" },
+                                set: { otherTextValues[field.id] = $0 }
+                            )
+                        )
+                        .padding(10)
+                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+    }
+
+    private func multiSelectControl(_ field: QuestionFieldPayload) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(field.options) { opt in
+                let selected = multiValues[field.id]?.contains(opt.id) == true
+
+                Button {
+                    var set = multiValues[field.id] ?? []
+
+                    if selected {
+                        set.remove(opt.id)
+                    } else {
+                        set.insert(opt.id)
+                    }
+
+                    multiValues[field.id] = set
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: selected ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(selected ? Theme.accent : Theme.tertiary)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(opt.label)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.ink)
+
+                            if let desc = opt.description, !desc.isEmpty {
+                                Text(desc)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                            }
+                        }
+
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(selected ? Theme.accent.opacity(0.1) : Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if field.allowOther {
+                TextField(
+                    field.otherPlaceholder ?? tr("Other (optional)"),
+                    text: Binding(
+                        get: { otherTextValues[field.id] ?? "" },
+                        set: { otherTextValues[field.id] = $0 }
+                    )
+                )
+                .padding(10)
+                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private var footerActions: some View {
+        HStack(spacing: 10) {
+            if stepByStep && prompt.questions.count > 1 && currentStepIndex > 0 {
+                Button(tr("Previous")) {
+                    currentStepIndex -= 1
+                }
+                .buttonStyle(SecondaryButtonStyle())
+            }
+
+            if stepByStep && currentStepIndex + 1 < prompt.questions.count {
+                Button(tr("Next")) {
+                    currentStepIndex += 1
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            } else {
+                Button(tr("Submit")) {
+                    submitAnswers()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+            }
+        }
+        .padding(16)
+        .background(Theme.sheet)
+    }
+
+    private func seedDefaults() {
+        for field in prompt.questions {
+            if let def = field.defaultValue {
+                switch field.inputKind {
+                case "single_select":
+                    singleValues[field.id] = def
+                case "boolean":
+                    boolValues[field.id] = def.lowercased() == "true"
+                default:
+                    textValues[field.id] = def
+                }
+            }
+        }
+    }
+
+    private func submitAnswers() {
+        var result: [String: Any] = [:]
+
+        for field in prompt.questions {
+            switch field.inputKind {
+            case "single_select":
+                let choice = singleValues[field.id] ?? ""
+
+                if choice == otherSentinel {
+                    let custom = (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                    if field.required && custom.isEmpty {
+                        validationError = tr("Please answer: %@", field.prompt)
+
+                        return
+                    }
+
+                    result[field.id] = custom
+                } else {
+                    if field.required && choice.isEmpty {
+                        validationError = tr("Please select an option for: %@", field.prompt)
+
+                        return
+                    }
+
+                    if !choice.isEmpty {
+                        result[field.id] = choice
+                    }
+                }
+            case "multi_select":
+                var chosen = Array(multiValues[field.id] ?? [])
+
+                let other = (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if !other.isEmpty {
+                    chosen.append(other)
+                }
+
+                if field.required && chosen.isEmpty {
+                    validationError = tr("Please select at least one option for: %@", field.prompt)
+
+                    return
+                }
+
+                result[field.id] = chosen
+            case "boolean":
+                result[field.id] = boolValues[field.id] ?? false
+            case "integer":
+                let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if let intVal = Int(raw) {
+                    result[field.id] = intVal
+                } else if field.required {
+                    validationError = tr("Please enter a valid integer for: %@", field.prompt)
+
+                    return
+                }
+            case "number":
+                let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if let dblVal = Double(raw) {
+                    result[field.id] = dblVal
+                } else if field.required {
+                    validationError = tr("Please enter a valid number for: %@", field.prompt)
+
+                    return
+                }
+            default:
+                let raw = (textValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                if field.required && raw.isEmpty {
+                    validationError = tr("Please answer: %@", field.prompt)
+
+                    return
+                }
+
+                result[field.id] = raw
+            }
+        }
+
+        validationError = nil
+
+        onSubmit(result)
+    }
+}
+
+struct UrlElicitationSheet: View {
+    let prompt: UrlPromptPayload
+    let onAction: (UrlAction) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "link.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Theme.accent)
+
+                        Text(prompt.displayHost)
+                            .font(.headline)
+                            .foregroundStyle(Theme.ink)
+                    }
+
+                    Text(prompt.message)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.ink2)
+
+                    Text(prompt.url)
+                        .font(Theme.mono(12))
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .padding(16)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 16))
+
+                if let url = URL(string: prompt.url) {
+                    Button {
+                        UIApplication.shared.open(url)
+                    } label: {
+                        Label(tr("Open in Safari"), systemImage: "safari")
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                }
+
+                Spacer()
+
+                VStack(spacing: 10) {
+                    Button(tr("Continue (Accept)")) {
+                        onAction(.accept)
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+
+                    HStack(spacing: 10) {
+                        Button(tr("Decline")) {
+                            onAction(.decline)
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+
+                        Button(tr("Cancel")) {
+                            onAction(.cancel)
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+            }
+            .padding(16)
+            .background(Theme.canvas)
+            .navigationTitle(tr("External Action"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr("Close")) {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}

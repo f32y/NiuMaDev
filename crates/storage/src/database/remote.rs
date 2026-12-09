@@ -18,18 +18,20 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
     let device_name: String = row.get(1)?;
     let lan_enabled: i64 = row.get(2)?;
     let lan_port: i64 = row.get(3)?;
-    let relay_url: Option<String> = row.get(4)?;
-    let relay_access_key_enc: Option<Vec<u8>> = row.get(5)?;
-    let relay_host_token_enc: Option<Vec<u8>> = row.get(6)?;
-    let device_private_key_enc: Vec<u8> = row.get(7)?;
-    let device_public_key_b64: String = row.get(8)?;
-    let updated_at_ms: i64 = row.get(9)?;
+    let lan_announce: i64 = row.get(4)?;
+    let relay_url: Option<String> = row.get(5)?;
+    let relay_access_key_enc: Option<Vec<u8>> = row.get(6)?;
+    let relay_host_token_enc: Option<Vec<u8>> = row.get(7)?;
+    let device_private_key_enc: Vec<u8> = row.get(8)?;
+    let device_public_key_b64: String = row.get(9)?;
+    let updated_at_ms: i64 = row.get(10)?;
 
     Ok(StoredRemoteHostConfig {
         enabled: enabled == 1,
         device_name,
         lan_enabled: lan_enabled == 1,
         lan_port: u16::try_from(lan_port).unwrap_or(47470),
+        lan_announce: lan_announce == 1,
         relay_url,
         relay_access_key_enc,
         relay_host_token_enc,
@@ -79,7 +81,7 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
 impl SqliteDatabase {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT enabled, device_name, lan_enabled, lan_port, relay_url,
+            "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce, relay_url,
                     relay_access_key_enc, relay_host_token_enc,
                     device_private_key_enc, device_public_key_b64, updated_at_ms
              FROM remote_host_config
@@ -98,16 +100,17 @@ impl SqliteDatabase {
     ) -> Result<(), StorageError> {
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO remote_host_config (
-               id, enabled, device_name, lan_enabled, lan_port, relay_url,
+               id, enabled, device_name, lan_enabled, lan_port, lan_announce, relay_url,
                relay_access_key_enc, relay_host_token_enc,
                device_private_key_enc, device_public_key_b64, updated_at_ms
              )
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                enabled = excluded.enabled,
                device_name = excluded.device_name,
                lan_enabled = excluded.lan_enabled,
                lan_port = excluded.lan_port,
+               lan_announce = excluded.lan_announce,
                relay_url = excluded.relay_url,
                relay_access_key_enc = excluded.relay_access_key_enc,
                relay_host_token_enc = excluded.relay_host_token_enc,
@@ -121,6 +124,7 @@ impl SqliteDatabase {
             config.device_name,
             i64::from(config.lan_enabled),
             i64::from(config.lan_port),
+            i64::from(config.lan_announce),
             config.relay_url.as_deref(),
             config.relay_access_key_enc.as_deref(),
             config.relay_host_token_enc.as_deref(),

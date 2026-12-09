@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
-    ConversationOutline, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, PendingNativeFork, RewindScope,
-    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, ViewSlots,
+    BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase,
+    ChatSnapshot, ConversationOutline, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID,
+    PendingNativeFork, RewindScope, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
+    ViewSlots,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -51,6 +52,7 @@ use crate::agent_client::{
     SharedAgentClient, UrlDecision, build_workspace_roots, normalize_chat_title,
     sanitize_additional_dirs,
 };
+use crate::background_task_output::load_background_task_output_blocking;
 use crate::builtin_mcp::{BuiltinMcpGrant, BuiltinMcpServer, HTML_RENDER_MCP_SERVER_NAME};
 use crate::claude::{ClaudeClient, ClaudeLaunchConfig};
 use crate::codex::{CodexClient, CodexPoolKey, CodexProcessPool, ProcessCodexConnector};
@@ -63,6 +65,7 @@ use crate::external_sessions::{
     resolve_resume_cwd,
 };
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
+use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
 use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{
     codex_models_to_discovered, dsh_catalog_to_discovered,
@@ -479,6 +482,7 @@ struct ChatLifecycleState {
 pub struct AppRuntime {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
+    html_renders: Arc<HtmlRenderStore>,
     cipher: Arc<SecretCipher>,
     mcp_server: Arc<BuiltinMcpServer>,
     client_factory: Arc<dyn AgentClientFactory>,
@@ -486,6 +490,7 @@ pub struct AppRuntime {
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
+    host_events: HostEventBus,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -496,6 +501,7 @@ pub struct AppRuntime {
 
 impl AppRuntime {
     pub async fn start(config: AppRuntimeConfig) -> Result<Arc<Self>, RuntimeError> {
+        let html_renders = Arc::clone(&config.html_renders);
         let mcp_server = BuiltinMcpServer::start(config.html_renders).await?;
 
         let client_factory = config
@@ -521,6 +527,7 @@ impl AppRuntime {
         Ok(Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
+            html_renders,
             cipher: config.cipher,
             mcp_server,
             client_factory,
@@ -528,6 +535,7 @@ impl AppRuntime {
             chat_lifecycle_states: Mutex::new(HashMap::new()),
             thought_level_memory,
             mcp_approvals,
+            host_events: HostEventBus::new(),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
@@ -581,6 +589,27 @@ impl AppRuntime {
 
     pub fn blobs(&self) -> &Arc<BlobStore> {
         &self.blobs
+    }
+
+    pub fn html_renders(&self) -> &Arc<HtmlRenderStore> {
+        &self.html_renders
+    }
+
+    pub fn host_events(&self) -> &HostEventBus {
+        &self.host_events
+    }
+
+    pub fn subscribe_host_events(&self) -> broadcast::Receiver<HostEvent> {
+        self.host_events.subscribe()
+    }
+
+    fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
+        spawn_chat_event_observer(Arc::clone(&active), self.host_events.clone());
+
+        self.active_chats.lock().insert(chat_id.clone(), active);
+
+        self.host_events
+            .emit(HostEvent::ChatSummaryChanged { chat_id });
     }
 
     pub fn cipher(&self) -> &Arc<SecretCipher> {
@@ -742,6 +771,8 @@ impl AppRuntime {
         self.db.lock().upsert_workspace(workspace, sort_order)?;
         self.file_index.invalidate(Some(&workspace.id));
 
+        self.host_events.emit(HostEvent::WorkspacesChanged);
+
         Ok(())
     }
 
@@ -751,7 +782,17 @@ impl AppRuntime {
     ) -> Result<Vec<ChatId>, RuntimeError> {
         self.file_index.invalidate(Some(workspace_id));
 
-        Ok(self.db.lock().delete_workspace(workspace_id)?)
+        let deleted_chats = self.db.lock().delete_workspace(workspace_id)?;
+
+        self.host_events.emit(HostEvent::WorkspacesChanged);
+
+        for chat_id in &deleted_chats {
+            self.host_events.emit(HostEvent::ChatDeleted {
+                chat_id: chat_id.clone(),
+            });
+        }
+
+        Ok(deleted_chats)
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderConfig>, RuntimeError> {
@@ -824,6 +865,8 @@ impl AppRuntime {
 
         redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
 
+        self.host_events.emit(HostEvent::ProvidersChanged);
+
         Ok((redacted, runtime_changed))
     }
 
@@ -860,6 +903,8 @@ impl AppRuntime {
 
         if deleted {
             self.invalidate_provider_pools(Some(provider_id)).await;
+
+            self.host_events.emit(HostEvent::ProvidersChanged);
         }
 
         Ok(deleted)
@@ -897,6 +942,8 @@ impl AppRuntime {
         }
 
         self.invalidate_provider_pools(Some(provider_id)).await;
+
+        self.host_events.emit(HostEvent::ProvidersChanged);
 
         Ok(template)
     }
@@ -1319,6 +1366,10 @@ impl AppRuntime {
 
         self.db.lock().upsert_chat(&record)?;
 
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: record.chat_id.clone(),
+        });
+
         Ok(record)
     }
 
@@ -1368,6 +1419,12 @@ impl AppRuntime {
             active.apply_custom_title(record.custom_title.as_deref());
         }
 
+        if updated.is_some() {
+            self.host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            });
+        }
+
         Ok(updated)
     }
 
@@ -1382,7 +1439,15 @@ impl AppRuntime {
             ..ChatRecordPatch::default()
         };
 
-        Ok(self.db.lock().update_chat(chat_id, &patch)?)
+        let updated = self.db.lock().update_chat(chat_id, &patch)?;
+
+        if updated.is_some() {
+            self.host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            });
+        }
+
+        Ok(updated)
     }
 
     pub fn load_history_tail(
@@ -1614,9 +1679,7 @@ impl AppRuntime {
 
         active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
-        self.active_chats
-            .lock()
-            .insert(chat_id, Arc::clone(&active));
+        self.register_active_chat(chat_id, Arc::clone(&active));
 
         Ok(active)
     }
@@ -1991,9 +2054,7 @@ impl AppRuntime {
             active.record_local_external_write_and_followup(true);
         }
 
-        self.active_chats
-            .lock()
-            .insert(request.chat_id, Arc::clone(&active));
+        self.register_active_chat(request.chat_id, Arc::clone(&active));
 
         Ok(active)
     }
@@ -2318,9 +2379,7 @@ impl AppRuntime {
 
         active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
-        self.active_chats
-            .lock()
-            .insert(new_chat_id, Arc::clone(&active));
+        self.register_active_chat(new_chat_id, Arc::clone(&active));
 
         Ok(active)
     }
@@ -2387,7 +2446,7 @@ impl AppRuntime {
 
         let attached = dormant.attach(page_size);
 
-        self.active_chats.lock().insert(chat_id.clone(), dormant);
+        self.register_active_chat(chat_id.clone(), dormant);
 
         Ok(attached)
     }
@@ -2677,6 +2736,10 @@ impl AppRuntime {
             },
         );
 
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: chat_id.clone(),
+        });
+
         epoch
     }
 
@@ -2692,6 +2755,10 @@ impl AppRuntime {
                 ..ChatRecordPatch::default()
             },
         );
+
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: chat_id.clone(),
+        });
 
         epoch
     }
@@ -2790,6 +2857,10 @@ impl AppRuntime {
 
         let _ = self.db.lock().close_chat_tab(chat_id, now_ms());
 
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: chat_id.clone(),
+        });
+
         drop(_guard);
 
         self.prune_unused_lifecycle_state(chat_id, &lock);
@@ -2836,6 +2907,10 @@ impl AppRuntime {
 
         let _ = self.db.lock().archive_chat(chat_id, now_ms());
 
+        self.host_events.emit(HostEvent::ChatSummaryChanged {
+            chat_id: chat_id.clone(),
+        });
+
         drop(_guard);
 
         self.prune_unused_lifecycle_state(chat_id, &lock);
@@ -2863,7 +2938,144 @@ impl AppRuntime {
 
         self.prune_unused_lifecycle_state(chat_id, &lock);
 
+        if deleted {
+            self.host_events.emit(HostEvent::ChatDeleted {
+                chat_id: chat_id.clone(),
+            });
+        }
+
         Ok(deleted)
+    }
+
+    pub async fn steer_prompt(
+        &self,
+        chat_id: &ChatId,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.steer_prompt(text, attachments, references).await
+    }
+
+    pub async fn steer_queued_prompt(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+    ) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.steer_queued_prompt(item_id).await
+    }
+
+    pub fn remove_queued_prompt(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+    ) -> Result<bool, RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        Ok(active.remove_queued_prompt(item_id))
+    }
+
+    pub fn update_queued_prompt(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+        text: String,
+        attachments: Vec<BlobRef>,
+        references: Vec<FileReference>,
+    ) -> Result<bool, RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.update_queued_prompt(item_id, text, attachments, references)
+    }
+
+    pub fn move_queued_prompt(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+        delta: isize,
+    ) -> Result<bool, RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        Ok(active.move_queued_prompt(item_id, delta))
+    }
+
+    pub fn set_queued_prompt_editing(
+        &self,
+        chat_id: &ChatId,
+        item_id: &str,
+        editing: bool,
+    ) -> Result<bool, RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.set_queued_prompt_editing(item_id, editing)
+    }
+
+    pub fn pause_queue(&self, chat_id: &ChatId) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.pause_queue();
+
+        Ok(())
+    }
+
+    pub fn resume_queue(&self, chat_id: &ChatId) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.resume_queue()
+    }
+
+    pub fn clear_queue(&self, chat_id: &ChatId) -> Result<(), RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        active.clear_queue();
+
+        Ok(())
+    }
+
+    /// Loads bounded background task log output from disk or task summary previews.
+    pub fn load_background_task_output(
+        &self,
+        chat_id: &ChatId,
+        task_id: &BackgroundTaskId,
+    ) -> Result<Option<BackgroundTaskOutputSnapshot>, RuntimeError> {
+        let (task, external_chat_id) = if let Some(active) = self.get_active_chat(chat_id) {
+            let (snapshot, _) = active.attach(Some(1));
+
+            let found = snapshot
+                .slots
+                .background_tasks
+                .into_iter()
+                .flatten()
+                .find(|entry| &entry.task_id == task_id);
+
+            (found, Some(active.external_chat_id().as_str().to_string()))
+        } else {
+            let db = self.db.lock();
+            let tasks = db.list_chat_background_tasks(chat_id)?;
+
+            let found = tasks
+                .into_iter()
+                .find(|entry| &entry.summary.task_id == task_id)
+                .map(|entry| entry.summary);
+
+            let ext = db
+                .get_chat(chat_id)?
+                .map(|record| record.external_chat_id.as_str().to_string());
+
+            (found, ext)
+        };
+
+        Ok(task.map(|entry| {
+            load_background_task_output_blocking(
+                chat_id.clone(),
+                entry,
+                external_chat_id.as_deref(),
+            )
+        }))
     }
 
     /// Queries enabled ACP and DSH providers via their native `list_chats` RPC.
