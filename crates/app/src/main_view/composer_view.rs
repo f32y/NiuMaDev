@@ -5133,8 +5133,11 @@ impl Render for ComposerView {
         let cancelling = self.session.phase == ChatPhase::Cancelling;
 
         let action_btn = if (running || cancelling) && !has_content && !is_editing_queued {
-            let stop_hover = theme.bg_control_active;
-            let stop_active = theme.bg_control;
+            let is_dark = theme.is_dark();
+            let stop_border = theme.danger.opacity(if is_dark { 0.28 } else { 0.22 });
+            let stop_hover = theme.danger.opacity(if is_dark { 0.24 } else { 0.18 });
+            let stop_hover_border = theme.danger.opacity(if is_dark { 0.38 } else { 0.32 });
+            let stop_active = theme.danger.opacity(if is_dark { 0.32 } else { 0.25 });
 
             let mut stop_btn = div()
                 .id("composer-stop-btn")
@@ -5144,14 +5147,16 @@ impl Render for ComposerView {
                 .justify_center()
                 .size(px(32.0))
                 .rounded_full()
-                .bg(theme.bg_control_hover)
+                .border_1()
+                .border_color(stop_border)
+                .bg(theme.danger_soft)
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 })
                 .child(
                     Icon::new(IconName::Square)
                         .size(px(12.0))
-                        .color(theme.fg_primary),
+                        .color(theme.danger),
                 );
 
             if cancelling {
@@ -5161,8 +5166,8 @@ impl Render for ComposerView {
             } else {
                 stop_btn = stop_btn
                     .cursor_pointer()
-                    .hover(move |s| s.bg(stop_hover))
-                    .active(move |s| s.bg(stop_active).opacity(0.85))
+                    .hover(move |s| s.bg(stop_hover).border_color(stop_hover_border))
+                    .active(move |s| s.bg(stop_active))
                     .tooltip(tooltip_text(tr!(cx, "composer.stop")))
                     .on_click(cx.listener(|_this, _event: &ClickEvent, _window, cx| {
                         cx.emit(ComposerEvent::CancelTurn);
