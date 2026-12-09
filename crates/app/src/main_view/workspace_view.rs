@@ -31,6 +31,7 @@ use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
     TranscriptItemId, WorkspaceId,
 };
+use nmd_protocol::path::{local_path_to_native_path_buf, parse_file_uri_to_local_path};
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, StatusBarItemId,
@@ -1544,7 +1545,7 @@ impl WorkspaceView {
     }
 
     fn resolve_diff_path(&self, raw_path: &str) -> PathBuf {
-        let candidate = PathBuf::from(raw_path.trim());
+        let candidate = local_path_to_native_path_buf(raw_path);
 
         if candidate.is_absolute() {
             return candidate;
@@ -1553,11 +1554,11 @@ impl WorkspaceView {
         if let Some(chat) = self.last_slice.active_chat.as_ref()
             && !chat.cwd.trim().is_empty()
         {
-            return PathBuf::from(&chat.cwd).join(&candidate);
+            return local_path_to_native_path_buf(&chat.cwd).join(&candidate);
         }
 
         if let Some(workspace) = self.last_slice.active_workspace.as_ref() {
-            return PathBuf::from(&workspace.root_path).join(&candidate);
+            return local_path_to_native_path_buf(&workspace.root_path).join(&candidate);
         }
 
         candidate
@@ -4715,7 +4716,11 @@ impl WorkspaceView {
                 });
             }
             TerminalPaneEvent::OpenLink(LinkTarget::Url(url)) => {
-                cx.open_url(url);
+                if let Some(local) = parse_file_uri_to_local_path(url) {
+                    cx.open_with_system(&local_path_to_native_path_buf(&local));
+                } else {
+                    cx.open_url(url);
+                }
             }
             TerminalPaneEvent::OpenLink(LinkTarget::WorkspaceFile { path, .. }) => {
                 cx.open_with_system(path);

@@ -4,7 +4,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +18,7 @@ use nmd_chat_ui::{
 };
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::ChatId;
+use nmd_protocol::path::local_path_to_native_path_buf;
 use nmd_runtime::agent_client::PermissionDecision;
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ProviderLogo, Scrollbar, Theme,
@@ -303,7 +303,7 @@ impl FeedView {
         let on_view_plan: Option<FeedCardAction> =
             chat.activity.plan_artifact_path.clone().map(|path| {
                 Rc::new(move |_window: &mut Window, cx: &mut App| {
-                    cx.open_with_system(Path::new(&path));
+                    cx.open_with_system(&local_path_to_native_path_buf(&path));
                 }) as FeedCardAction
             });
 

@@ -12,6 +12,7 @@ use agent_client_protocol::{
 use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
 use nmd_protocol::id::{ExternalChatId, SubagentId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
+use nmd_protocol::path::local_path_to_file_uri;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -837,7 +838,7 @@ impl AgentClient for AcpClient {
             let mut blocks = Vec::new();
 
             for reference in &submission.references {
-                let uri = format!("file://{}", reference.absolute_path);
+                let uri = local_path_to_file_uri(&reference.absolute_path);
 
                 blocks.push(acp::ContentBlock::ResourceLink(acp::ResourceLink::new(
                     reference.relative_path.clone(),

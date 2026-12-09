@@ -77,6 +77,7 @@ use libghostty_vt_sys::{
     ghostty_terminal_scroll_viewport, ghostty_terminal_set, ghostty_terminal_vt_write,
     sized as vt_sized,
 };
+use nmd_protocol::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::{
     TERMINAL_BLOCK_BUDGET_DEFAULT_BYTES, TERMINAL_KITTY_STORAGE_LIMIT_BYTES,
     TERMINAL_SCROLLBACK_DEFAULT_BYTES,
@@ -951,19 +952,5 @@ impl GhosttyTerminal {
 
 /// Decodes OSC 7 `file://host/path` URIs into a filesystem path.
 pub fn pwd_to_path(pwd: &str) -> PathBuf {
-    if let Some(rest) = pwd.strip_prefix("file://")
-        && let Some(slash) = rest.find('/')
-    {
-        let path = &rest[slash..];
-
-        let trimmed = if path.as_bytes().get(2) == Some(&b':') {
-            &path[1..]
-        } else {
-            path
-        };
-
-        return PathBuf::from(trimmed);
-    }
-
-    PathBuf::from(pwd)
+    PathBuf::from(normalize_osc7_cwd(pwd))
 }

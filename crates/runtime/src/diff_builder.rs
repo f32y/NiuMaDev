@@ -6,6 +6,7 @@ use std::slice;
 
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind, ToolDiffHunk};
+use nmd_protocol::path::normalize_local_path;
 
 /// Upper bound per side on raw file input fed into `imara-diff` to prevent OOM on huge blobs.
 pub const MAX_RAW_DIFF_INPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -55,6 +56,8 @@ pub fn build_precomputed_tool_diff(
     explicit_change_kind: Option<ToolDiffChangeKind>,
     upstream_truncated: bool,
 ) -> ToolDiff {
+    let path = normalize_local_path(&path);
+
     let inferred_kind = match raw_old {
         None => ToolDiffChangeKind::Added,
         Some("") if !raw_new.is_empty() => ToolDiffChangeKind::Added,
@@ -119,6 +122,8 @@ pub fn build_precomputed_unified_diff(
     raw_diff: &str,
     change_kind: ToolDiffChangeKind,
 ) -> ToolDiff {
+    let path = normalize_local_path(&path);
+
     if raw_diff.is_empty() {
         let content_hash = hash_precomputed(&path, change_kind, false, 0, 0, &[]);
 

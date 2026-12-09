@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use nmd_protocol::path::normalize_osc7_cwd;
 use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon};
 use nmd_ui::IconName;
 
@@ -11,30 +12,7 @@ const ASK_AGENT_TAIL_CHARS: usize = 8_800;
 
 /// Normalizes `file://` URLs and leading Windows `/C:/...` slash prefixes in CWDs.
 pub fn normalize_terminal_cwd(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    let stripped = if let Some(rest) = trimmed.strip_prefix("file://") {
-        // Strip optional `localhost` or hostname before `/...`.
-        if let Some(local) = rest.strip_prefix("localhost/") {
-            format!("/{local}")
-        } else if rest.starts_with('/') {
-            rest.to_string()
-        } else if let Some(slash) = rest.find('/') {
-            rest[slash..].to_string()
-        } else {
-            rest.to_string()
-        }
-    } else {
-        trimmed.to_string()
-    };
-
-    let bytes = stripped.as_bytes();
-
-    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
-        stripped[1..].to_string()
-    } else {
-        stripped
-    }
+    normalize_osc7_cwd(raw)
 }
 
 /// Formats terminal command metadata and output into a Markdown block ready to append

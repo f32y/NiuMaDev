@@ -5,6 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nmd_protocol::chat::{ToolCallKind, ToolLocation};
 use nmd_protocol::id::{ExternalChatId, ProviderId};
+use nmd_protocol::path::{
+    is_windows_drive_path, normalize_local_path, parse_file_uri_to_local_path,
+    strip_windows_drive_leading_slash,
+};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
 use serde_json::Value;
@@ -81,7 +85,7 @@ pub fn normalize_path_for_compare(raw: &str) -> String {
         .or_else(|| trimmed.strip_prefix(r"\\?\").map(str::to_string))
         .unwrap_or_else(|| trimmed.to_string());
 
-    let mut normalized = stripped.replace('\\', "/");
+    let mut normalized = strip_windows_drive_leading_slash(&stripped).replace('\\', "/");
 
     while normalized.len() > 1 && normalized.ends_with('/') {
         let bytes = normalized.as_bytes();
@@ -149,62 +153,13 @@ pub fn is_path_in_workspace(candidate_cwd: Option<&str>, workspace: &WorkspaceCo
 /// Converts a `file://` URI into a local filesystem path, handling Windows drive letters
 /// and percent-encoded UTF-8 sequences.
 pub fn file_uri_to_local_path(uri: &str) -> Option<String> {
-    let trimmed = uri.trim();
+    let decoded = parse_file_uri_to_local_path(uri)?;
 
-    let rest = trimmed
-        .strip_prefix("file:///")
-        .or_else(|| trimmed.strip_prefix("file://localhost/"))?;
-
-    let decoded = percent_decode(rest)?;
-
-    let bytes = decoded.as_bytes();
-
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        if cfg!(windows) {
-            return Some(decoded.replace('/', "\\"));
-        }
-
-        return Some(decoded);
+    if cfg!(windows) && is_windows_drive_path(&decoded) {
+        return Some(decoded.replace('/', "\\"));
     }
 
-    if decoded.starts_with('/') {
-        Some(decoded)
-    } else {
-        Some(format!("/{decoded}"))
-    }
-}
-
-fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut idx = 0;
-
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
-            let hi = hex_digit(bytes[idx + 1])?;
-            let lo = hex_digit(bytes[idx + 2])?;
-
-            out.push((hi << 4) | lo);
-
-            idx += 3;
-        } else {
-            out.push(bytes[idx]);
-
-            idx += 1;
-        }
-    }
-
-    String::from_utf8(out).ok()
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    Some(decoded)
 }
 
 fn provider_env_value<'a>(provider: &'a ProviderConfig, key: &str) -> Option<&'a str> {
@@ -697,16 +652,16 @@ pub fn extract_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {
         "DirectoryPath",
     ] {
         if let Some(path) = obj.get(key).and_then(Value::as_str) {
-            let trimmed = path.trim();
+            let normalized = normalize_local_path(path);
 
-            if !trimmed.is_empty() {
+            if !normalized.is_empty() {
                 let line = obj
                     .get("line")
                     .or_else(|| obj.get("StartLine"))
                     .and_then(Value::as_u64)
                     .and_then(|val| u32::try_from(val).ok());
 
-                seen.entry(trimmed.to_string()).or_insert(line);
+                seen.entry(normalized).or_insert(line);
             }
         }
     }

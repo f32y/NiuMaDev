@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock};
 use gpui::{Hsla, SharedString};
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
 use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::path::{normalize_local_path, relative_path_within_root};
 use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
 
@@ -396,13 +397,13 @@ pub fn clear_diff_cache() {
 }
 
 pub fn short_display_path(raw: &str) -> SharedString {
-    let trimmed = raw.trim();
+    let normalized = normalize_local_path(raw);
 
-    if trimmed.is_empty() {
+    if normalized.is_empty() {
         return SharedString::from("file");
     }
 
-    let path = Path::new(trimmed);
+    let path = Path::new(&normalized);
 
     if let Some(file_name) = path.file_name().and_then(|value| value.to_str()) {
         if let Some(parent) = path
@@ -419,7 +420,7 @@ pub fn short_display_path(raw: &str) -> SharedString {
         return SharedString::from(file_name.to_string());
     }
 
-    SharedString::from(trimmed.to_string())
+    SharedString::from(normalized)
 }
 
 /// Splits a file path into `(basename, optional_dir)` for diff rows, stripping `workspace_root`
@@ -428,14 +429,17 @@ pub fn split_display_file_path(
     raw: &str,
     workspace_root: Option<&str>,
 ) -> (SharedString, Option<SharedString>) {
-    let normalized = raw.trim().replace('\\', "/");
+    let normalized = normalize_local_path(raw).replace('\\', "/");
 
     if normalized.is_empty() {
         return (SharedString::from("file"), None);
     }
 
-    let relative = strip_workspace_root(&normalized, workspace_root);
-    let cleaned = relative.strip_prefix("./").unwrap_or(relative);
+    let relative = workspace_root
+        .and_then(|root| relative_path_within_root(&normalized, root))
+        .unwrap_or(normalized);
+
+    let cleaned = relative.strip_prefix("./").unwrap_or(&relative);
 
     match cleaned.rsplit_once('/') {
         Some((dir, base)) if !base.is_empty() => {
@@ -446,37 +450,6 @@ pub fn split_display_file_path(
         }
         _ => (SharedString::from(cleaned.to_string()), None),
     }
-}
-
-fn strip_workspace_root<'a>(normalized_path: &'a str, workspace_root: Option<&str>) -> &'a str {
-    let Some(root) = workspace_root.map(str::trim).filter(|val| !val.is_empty()) else {
-        return normalized_path;
-    };
-
-    let normalized_root = root.replace('\\', "/");
-    let trimmed_root = normalized_root.trim_end_matches('/');
-
-    if trimmed_root.is_empty() || normalized_path.len() <= trimmed_root.len() {
-        return normalized_path;
-    }
-
-    let prefix_matches = if trimmed_root.as_bytes().get(1) == Some(&b':') {
-        normalized_path
-            .get(..trimmed_root.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(trimmed_root))
-    } else {
-        normalized_path.starts_with(trimmed_root)
-    };
-
-    if prefix_matches
-        && let Some(rest) = normalized_path.get(trimmed_root.len()..)
-        && let Some(stripped) = rest.strip_prefix('/')
-        && !stripped.is_empty()
-    {
-        return stripped;
-    }
-
-    normalized_path
 }
 
 /// Computes (or retrieves from the shared 128-entry LRU cache) the diff line summary and
@@ -892,5 +865,30 @@ mod tests {
         assert!(patch.contains("--- a/src/huge.rs\n+++ b/src/huge.rs\n"));
         assert!(patch.contains("@@ -3948,3 +3948,4 @@\n"));
         assert!(patch.contains("-old_line\n+new_line_1\n+new_line_2\n"));
+    }
+
+    #[test]
+    fn split_display_file_path_strips_windows_leading_slash_and_file_uri() {
+        assert_eq!(
+            split_display_file_path(
+                "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+                Some("C:\\Workspace\\NiuMaDev")
+            ),
+            (
+                SharedString::from("diff_stats.rs"),
+                Some(SharedString::from("crates/chat_ui/src")),
+            )
+        );
+
+        assert_eq!(
+            split_display_file_path(
+                "file:///c%3A/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+                Some("C:\\Workspace\\NiuMaDev")
+            ),
+            (
+                SharedString::from("diff_stats.rs"),
+                Some(SharedString::from("crates/chat_ui/src")),
+            )
+        );
     }
 }

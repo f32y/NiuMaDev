@@ -27,6 +27,7 @@ use image::imageops::{FilterType, resize};
 use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader};
 use nmd_protocol::chat::BlobRef;
 use nmd_protocol::id::BlobId;
+use nmd_protocol::path::{parse_file_uri_to_local_path, strip_windows_drive_leading_slash};
 use nmd_ui::{ActiveTheme, Icon, IconName, tooltip_text, tr};
 use parking_lot::Mutex;
 use smallvec::SmallVec;
@@ -600,7 +601,7 @@ fn classify_markdown_image_src_with_home(
         }));
     }
 
-    let clean = strip_query_and_fragment(trimmed).trim();
+    let clean = strip_windows_drive_leading_slash(strip_query_and_fragment(trimmed).trim());
 
     if clean.is_empty() || has_non_drive_uri_scheme(clean) {
         return None;
@@ -1019,46 +1020,7 @@ fn decode_data_uri(uri: &str) -> Result<LoadedImageBytes, String> {
 }
 
 fn parse_file_url_to_path(raw: &str) -> Option<String> {
-    let clean = strip_query_and_fragment(raw.trim());
-
-    if clean.len() < 7 || !clean[..7].eq_ignore_ascii_case("file://") {
-        return None;
-    }
-
-    let rest = &clean[7..];
-
-    let without_host = if rest.len() >= 9
-        && rest[..9].eq_ignore_ascii_case("localhost")
-        && rest.as_bytes().get(9).is_none_or(|b| *b == b'/')
-    {
-        &rest[9..]
-    } else {
-        rest
-    };
-
-    if !without_host.starts_with('/') && !is_windows_drive_path(without_host) {
-        return None;
-    }
-
-    let mut decoded = String::from_utf8(percent_decode_bytes(without_host)).ok()?;
-
-    // Strip the leading slash before a Windows drive letter (`file:///C:/foo.png`).
-    let bytes = decoded.as_bytes();
-
-    if bytes.len() >= 3
-        && bytes[0] == b'/'
-        && bytes[1].is_ascii_alphabetic()
-        && bytes[2] == b':'
-        && bytes.get(3).is_none_or(|b| matches!(*b, b'/' | b'\\'))
-    {
-        decoded = decoded[1..].to_string();
-    }
-
-    if decoded.is_empty() {
-        return None;
-    }
-
-    Some(decoded)
+    parse_file_uri_to_local_path(strip_query_and_fragment(raw.trim()))
 }
 
 fn percent_decode_bytes(input: &str) -> Vec<u8> {
@@ -1564,6 +1526,13 @@ mod tests {
 
         assert_eq!(
             classify_markdown_image_src("FILE://localhost/C%3A/Users/demo/pic.png", None),
+            Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
+                path: SharedString::from("C:/Users/demo/pic.png")
+            }))
+        );
+
+        assert_eq!(
+            classify_markdown_image_src("/C:/Users/demo/pic.png", None),
             Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
                 path: SharedString::from("C:/Users/demo/pic.png")
             }))

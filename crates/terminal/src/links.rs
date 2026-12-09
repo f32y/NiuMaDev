@@ -1,6 +1,8 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use nmd_protocol::path::local_path_to_native_path_buf;
+
 use crate::ghostty::HyperlinkSpan;
 
 const URL_SCHEMES: [&str; 4] = ["https://", "http://", "file://", "mailto:"];
@@ -313,10 +315,10 @@ fn split_path_location(token: &str) -> (&str, Option<u32>, Option<u32>) {
 }
 
 fn resolve_existing_file(raw_path: &str, workspace_root: Option<&Path>) -> Option<PathBuf> {
-    let direct = Path::new(raw_path);
+    let direct = local_path_to_native_path_buf(raw_path);
 
     if direct.is_absolute() {
-        return direct.is_file().then(|| direct.to_path_buf());
+        return direct.is_file().then_some(direct);
     }
 
     let root = workspace_root?;

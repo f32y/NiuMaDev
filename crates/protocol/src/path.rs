@@ -1,0 +1,344 @@
+//! Cross-platform local path and `file://` URI normalization shared across workspace crates.
+
+use std::path::PathBuf;
+
+/// Strips a leading `/` or `\` before a Windows drive letter (such as `/C:/foo` -> `C:/foo`)
+/// while leaving POSIX paths (`/tmp/foo`) and UNC paths (`//server/share`) untouched.
+pub fn strip_windows_drive_leading_slash(path: &str) -> &str {
+    let bytes = path.as_bytes();
+
+    if bytes.len() >= 3
+        && matches!(bytes[0], b'/' | b'\\')
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && bytes.get(3).is_none_or(|&b| matches!(b, b'/' | b'\\'))
+    {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+/// Returns true when `path` starts with a Windows drive prefix (`C:`, `C:/...`, or `C:\...`).
+pub fn is_windows_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2).is_none_or(|&b| matches!(b, b'/' | b'\\'))
+}
+
+/// Returns true when `path` is an absolute local path on Unix or Windows, including malformed
+/// `/C:/...` drive paths and `~/...` home-relative paths.
+pub fn is_local_absolute_path(path: &str) -> bool {
+    let clean = strip_windows_drive_leading_slash(path.trim());
+
+    clean.starts_with('/')
+        || clean.starts_with("\\\\")
+        || clean.starts_with("~/")
+        || clean.starts_with("~\\")
+        || is_windows_drive_path(clean)
+}
+
+/// Decodes a local `file://` URI (`file:///...`, `file://localhost/...`, or `file://C:/...`)
+/// into a filesystem path, percent-decoding UTF-8 sequences (including `%20` and `%3A`) and
+/// stripping any leading slash before a Windows drive letter.
+///
+/// Rejects remote authorities such as `file://remote.example/share/foo`.
+pub fn parse_file_uri_to_local_path(raw: &str) -> Option<String> {
+    parse_file_uri_internal(raw, false)
+}
+
+/// Decodes an OSC 7 `file://<host>/path` URI or plain working directory into a normalized path,
+/// accepting local machine hostnames emitted by shell integration hooks.
+pub fn normalize_osc7_cwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if let Some(decoded) = parse_file_uri_internal(trimmed, true) {
+        return decoded;
+    }
+
+    strip_windows_drive_leading_slash(trimmed).to_string()
+}
+
+/// Normalizes a local path or `file://` URI into a clean local path string:
+/// - decodes local `file://` URIs including percent-encoded UTF-8 bytes
+/// - strips Windows leading-slash drive prefixes (`/C:/...` -> `C:/...`)
+/// - preserves relative paths and POSIX absolute paths unchanged
+pub fn normalize_local_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    if let Some(decoded) = parse_file_uri_to_local_path(trimmed) {
+        return decoded;
+    }
+
+    strip_windows_drive_leading_slash(trimmed).to_string()
+}
+
+/// Normalizes `raw` and converts path separators to the host OS convention (`\` on Windows)
+/// so OS launchers (`ShellExecuteW`, Explorer `/select,`) and `Path::is_absolute` handle it cleanly.
+pub fn local_path_to_native_path_buf(raw: &str) -> PathBuf {
+    let normalized = normalize_local_path(raw);
+
+    if cfg!(windows) {
+        PathBuf::from(normalized.replace('/', "\\"))
+    } else {
+        PathBuf::from(normalized)
+    }
+}
+
+/// Converts a local path into an RFC 8089 `file://` URI using forward slashes.
+pub fn local_path_to_file_uri(path: &str) -> String {
+    let normalized = normalize_local_path(path).replace('\\', "/");
+
+    if normalized.starts_with('/') {
+        format!("file://{normalized}")
+    } else {
+        format!("file:///{normalized}")
+    }
+}
+
+/// Returns the workspace-relative forward-slash path when `path` resides inside `workspace_root`,
+/// normalizing `file://` URIs, Windows `/C:/...` prefixes, separators, and Windows drive casing.
+pub fn relative_path_within_root(path: &str, workspace_root: &str) -> Option<String> {
+    let norm_root = normalize_local_path(workspace_root).replace('\\', "/");
+    let trimmed_root = norm_root.trim_end_matches('/');
+
+    if trimmed_root.is_empty() {
+        return None;
+    }
+
+    let norm_path = normalize_local_path(path).replace('\\', "/");
+
+    if norm_path.len() <= trimmed_root.len() {
+        return None;
+    }
+
+    let prefix_matches = if is_windows_drive_path(trimmed_root) {
+        norm_path
+            .get(..trimmed_root.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(trimmed_root))
+    } else {
+        norm_path.starts_with(trimmed_root)
+    };
+
+    if prefix_matches
+        && let Some(rest) = norm_path.get(trimmed_root.len()..)
+        && let Some(stripped) = rest.strip_prefix('/')
+        && !stripped.is_empty()
+    {
+        return Some(stripped.to_string());
+    }
+
+    None
+}
+
+fn parse_file_uri_internal(raw: &str, allow_any_host: bool) -> Option<String> {
+    let trimmed = raw.trim();
+
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("file://") {
+        return None;
+    }
+
+    let rest = &trimmed[7..];
+
+    if rest.is_empty() {
+        return None;
+    }
+
+    let path_part = if rest.starts_with('/') {
+        rest
+    } else if rest.len() >= 9
+        && rest[..9].eq_ignore_ascii_case("localhost")
+        && rest.as_bytes().get(9).is_none_or(|&b| b == b'/')
+    {
+        let tail = &rest[9..];
+
+        if tail.is_empty() {
+            return None;
+        }
+
+        tail
+    } else if starts_with_windows_drive_or_encoded(rest) {
+        rest
+    } else if allow_any_host {
+        let slash = rest.find('/')?;
+
+        &rest[slash..]
+    } else {
+        return None;
+    };
+
+    let decoded = String::from_utf8(percent_decode_bytes(path_part)).ok()?;
+    let cleaned = strip_windows_drive_leading_slash(&decoded);
+
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    Some(cleaned.to_string())
+}
+
+fn starts_with_windows_drive_or_encoded(input: &str) -> bool {
+    if is_windows_drive_path(input) {
+        return true;
+    }
+
+    let bytes = input.as_bytes();
+
+    bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && input[1..4].eq_ignore_ascii_case("%3a")
+        && bytes.get(4).is_none_or(|&b| matches!(b, b'/' | b'\\'))
+}
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let raw = input.as_bytes();
+
+    let mut out = Vec::with_capacity(raw.len());
+    let mut idx = 0;
+
+    while idx < raw.len() {
+        if raw[idx] == b'%'
+            && idx + 2 < raw.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(raw[idx + 1]), hex_nibble(raw[idx + 2]))
+        {
+            out.push((hi << 4) | lo);
+
+            idx += 3;
+
+            continue;
+        }
+
+        out.push(raw[idx]);
+
+        idx += 1;
+    }
+
+    out
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_windows_leading_slash_and_file_uris() {
+        assert_eq!(
+            normalize_local_path("/C:/Workspace/NiuMaDev/src/lib.rs"),
+            "C:/Workspace/NiuMaDev/src/lib.rs"
+        );
+        assert_eq!(
+            normalize_local_path("/c:\\Workspace\\foo.rs"),
+            "c:\\Workspace\\foo.rs"
+        );
+        assert_eq!(
+            normalize_local_path("file:///C:/Workspace/NiuMaDev/src/lib.rs"),
+            "C:/Workspace/NiuMaDev/src/lib.rs"
+        );
+        assert_eq!(
+            normalize_local_path("FILE://localhost/c%3A/Workspace/My%20Repo/a.rs"),
+            "c:/Workspace/My Repo/a.rs"
+        );
+        assert_eq!(
+            normalize_local_path("file://C:/Workspace/foo.rs"),
+            "C:/Workspace/foo.rs"
+        );
+        assert_eq!(
+            normalize_local_path("file://C%3A/Workspace/foo.rs"),
+            "C:/Workspace/foo.rs"
+        );
+        assert_eq!(
+            normalize_local_path("file:///tmp/my%20file.rs"),
+            "/tmp/my file.rs"
+        );
+        assert_eq!(
+            normalize_local_path("/Users/dev/project/src/lib.rs"),
+            "/Users/dev/project/src/lib.rs"
+        );
+        assert_eq!(
+            normalize_local_path("crates/chat_ui/src/diff_card.rs"),
+            "crates/chat_ui/src/diff_card.rs"
+        );
+        assert_eq!(
+            normalize_local_path("//server/share/file.rs"),
+            "//server/share/file.rs"
+        );
+        assert_eq!(normalize_local_path("/a:b"), "/a:b");
+    }
+
+    #[test]
+    fn rejects_remote_file_uri_authority_except_osc7() {
+        assert_eq!(
+            parse_file_uri_to_local_path("file://remote.example/share/pic.png"),
+            None
+        );
+        assert_eq!(parse_file_uri_to_local_path("file://"), None);
+        assert_eq!(parse_file_uri_to_local_path("file://localhost"), None);
+
+        assert_eq!(
+            normalize_osc7_cwd("file://MacBook.local/Users/dev/my%20repo"),
+            "/Users/dev/my repo"
+        );
+        assert_eq!(
+            normalize_osc7_cwd("file://MY-PC/C:/Users/dev/repo"),
+            "C:/Users/dev/repo"
+        );
+    }
+
+    #[test]
+    fn strips_workspace_root_across_windows_slashes_and_uris() {
+        assert_eq!(
+            relative_path_within_root(
+                "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+                "C:\\Workspace\\NiuMaDev"
+            ),
+            Some("crates/chat_ui/src/diff_stats.rs".to_string())
+        );
+        assert_eq!(
+            relative_path_within_root(
+                "file:///c%3A/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+                "C:\\Workspace\\NiuMaDev\\"
+            ),
+            Some("crates/chat_ui/src/diff_stats.rs".to_string())
+        );
+        assert_eq!(
+            relative_path_within_root("/C:/Workspace/NiuMaDev2/foo.rs", "C:\\Workspace\\NiuMaDev"),
+            None
+        );
+        assert_eq!(
+            relative_path_within_root("/Users/dev/repo/src/main.rs", "/Users/dev/repo"),
+            Some("src/main.rs".to_string())
+        );
+    }
+
+    #[test]
+    fn formats_rfc8089_file_uris() {
+        assert_eq!(
+            local_path_to_file_uri("C:\\Workspace\\NiuMaDev\\src\\lib.rs"),
+            "file:///C:/Workspace/NiuMaDev/src/lib.rs"
+        );
+        assert_eq!(
+            local_path_to_file_uri("/C:/Workspace/NiuMaDev/src/lib.rs"),
+            "file:///C:/Workspace/NiuMaDev/src/lib.rs"
+        );
+        assert_eq!(
+            local_path_to_file_uri("/Users/dev/repo/src/lib.rs"),
+            "file:///Users/dev/repo/src/lib.rs"
+        );
+    }
+}

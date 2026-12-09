@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use nmd_protocol::chat::{FileReference, FileReferenceKind};
 use nmd_protocol::id::WorkspaceId;
+use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
 use nmd_protocol::workspace::WorkspaceConfig;
 use parking_lot::Mutex;
 use tokio::io::AsyncReadExt;
@@ -173,13 +174,13 @@ impl WorkspaceFileIndex {
         workspace: &WorkspaceConfig,
         raw_file_path: &str,
     ) -> Option<FileReference> {
-        let trimmed = raw_file_path.trim();
+        let normalized = normalize_local_path(raw_file_path);
 
-        if trimmed.is_empty() {
+        if normalized.is_empty() {
             return None;
         }
 
-        let input_path = PathBuf::from(trimmed);
+        let input_path = local_path_to_native_path_buf(&normalized);
 
         let candidate = if input_path.is_absolute() {
             input_path

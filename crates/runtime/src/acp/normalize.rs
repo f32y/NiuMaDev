@@ -9,6 +9,7 @@ use nmd_protocol::chat::{
     ToolLocation, UrlPrompt, format_assistant_reply_preview,
 };
 use nmd_protocol::id::ToolCallId;
+use nmd_protocol::path::normalize_local_path;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -529,9 +530,8 @@ fn normalize_artifact_update(update: &Map<String, Value>) -> Option<ArtifactUpse
         .or_else(|| payload.get("filePath"))
         .or_else(|| payload.get("uri"))
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        .map(normalize_local_path)
+        .filter(|s| !s.is_empty());
 
     let title = payload
         .get("title")
@@ -650,9 +650,8 @@ fn extract_artifact_from_tool_call(
                     .or_else(|| obj.get("TargetFile"))
                     .and_then(Value::as_str)
             })
-            .map(str::trim)
+            .map(normalize_local_path)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
             .or_else(|| locations.first().map(|loc| loc.path.clone()));
 
         let title = path
@@ -709,9 +708,8 @@ fn extract_artifact_from_tool_call(
                 .or_else(|| obj.get("TargetFile"))
                 .and_then(Value::as_str)
         })
-        .map(str::trim)
+        .map(normalize_local_path)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
         .or_else(|| locations.first().map(|loc| loc.path.clone()))?;
 
     if !is_plan_artifact_path(&path) {
@@ -1651,11 +1649,7 @@ fn validate_http_url_host(url: &str) -> Option<String> {
 }
 
 fn normalize_path_uri(raw: &str) -> String {
-    if let Some(stripped) = raw.strip_prefix("file://") {
-        stripped.to_string()
-    } else {
-        raw.to_string()
-    }
+    normalize_local_path(raw)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1671,7 +1665,7 @@ mod tests {
     use nmd_protocol::chat::{ArtifactKind, ArtifactStatus, PlanStepStatus};
     use serde_json::json;
 
-    use super::{normalize_diff_entry, normalize_session_update_params};
+    use super::{normalize_diff_entry, normalize_session_update_params, normalize_tool_locations};
     use crate::agent_client::{ClientEvent, InlineImageSource};
 
     #[test]
@@ -2058,5 +2052,42 @@ mod tests {
                 .iter()
                 .any(|l| l == "+let row_2991 = \"edited_near_eof\";")
         );
+    }
+
+    #[test]
+    fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
+        let diff_raw = json!({
+            "path": "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+            "oldText": "old\n",
+            "newText": "new\n"
+        });
+
+        let diff = normalize_diff_entry(diff_raw.as_object().unwrap()).unwrap();
+
+        assert_eq!(
+            diff.path,
+            "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs"
+        );
+
+        let slash_diff_raw = json!({
+            "path": "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs",
+            "oldText": "old\n",
+            "newText": "new\n"
+        });
+
+        let slash_diff = normalize_diff_entry(slash_diff_raw.as_object().unwrap()).unwrap();
+
+        assert_eq!(
+            slash_diff.path,
+            "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs"
+        );
+
+        let locs = normalize_tool_locations(Some(&json!([
+            { "path": "file:///c%3A/Workspace/My%20Repo/src/lib.rs", "line": 42 }
+        ])));
+
+        assert_eq!(locs.len(), 1);
+        assert_eq!(locs[0].path, "c:/Workspace/My Repo/src/lib.rs");
+        assert_eq!(locs[0].line, Some(42));
     }
 }

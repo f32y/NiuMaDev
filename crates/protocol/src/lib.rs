@@ -2,6 +2,7 @@ pub mod chat;
 pub mod error;
 pub mod id;
 pub mod mcp;
+pub mod path;
 pub mod provider;
 pub mod remote;
 pub mod state;

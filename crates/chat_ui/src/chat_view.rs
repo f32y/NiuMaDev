@@ -21,6 +21,7 @@ use nmd_protocol::chat::{
     ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, format_assistant_reply_preview, has_active_plan,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
+use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
 use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
@@ -860,28 +861,15 @@ impl ChatView {
 
     fn resolve_relative_path(&self, file_path: &str) -> Option<SharedString> {
         let root = self.workspace_root.as_deref()?;
-        let root_trimmed = root.trim_end_matches(['/', '\\']);
 
-        if root_trimmed.is_empty() {
-            return None;
+        if let Some(rel) = relative_path_within_root(file_path, root) {
+            return Some(SharedString::from(rel));
         }
 
-        if let Some(rest) = file_path.strip_prefix(root_trimmed) {
-            let trimmed = rest.trim_start_matches(['/', '\\']);
+        let normalized = normalize_local_path(file_path);
 
-            if !trimmed.is_empty() {
-                return Some(SharedString::from(trimmed.to_string()));
-            }
-        }
-
-        let is_abs = file_path.starts_with('/')
-            || file_path.starts_with('~')
-            || (file_path.len() >= 3
-                && file_path.as_bytes()[0].is_ascii_alphabetic()
-                && file_path.as_bytes()[1] == b':');
-
-        if !is_abs {
-            let clean = file_path.trim_start_matches("./");
+        if !normalized.is_empty() && !is_local_absolute_path(&normalized) {
+            let clean = normalized.trim_start_matches("./");
 
             if !clean.is_empty() {
                 return Some(SharedString::from(clean.to_string()));
@@ -892,26 +880,23 @@ impl ChatView {
     }
 
     fn resolve_full_path(&self, file_path: &str) -> SharedString {
-        let is_abs = file_path.starts_with('/')
-            || file_path.starts_with('~')
-            || (file_path.len() >= 3
-                && file_path.as_bytes()[0].is_ascii_alphabetic()
-                && file_path.as_bytes()[1] == b':');
+        let normalized = normalize_local_path(file_path);
 
-        if is_abs {
-            return SharedString::from(file_path.to_string());
+        if is_local_absolute_path(&normalized) {
+            return SharedString::from(normalized);
         }
 
         if let Some(root) = self.workspace_root.as_deref() {
-            let root_trimmed = root.trim_end_matches(['/', '\\']);
-            let clean = file_path.trim_start_matches("./");
+            let norm_root = normalize_local_path(root);
+            let root_trimmed = norm_root.trim_end_matches(['/', '\\']);
+            let clean = normalized.trim_start_matches("./");
 
             if !root_trimmed.is_empty() && !clean.is_empty() {
                 return SharedString::from(format!("{root_trimmed}/{clean}"));
             }
         }
 
-        SharedString::from(file_path.to_string())
+        SharedString::from(normalized)
     }
 
     fn handle_mouse_down(

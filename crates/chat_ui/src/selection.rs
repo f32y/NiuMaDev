@@ -13,6 +13,7 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
     StyledText, TextLayout, Window, fill, point, px,
 };
+use nmd_protocol::path::{parse_file_uri_to_local_path, strip_windows_drive_leading_slash};
 use nmd_ui::AnimatedDisclosureSet;
 
 use crate::grouper::{PreparedRow, WorkStep};
@@ -1414,15 +1415,14 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
         return None;
     }
 
-    let stripped = if let Some(rest) = candidate
-        .strip_prefix("file://")
-        .or_else(|| candidate.strip_prefix("FILE://"))
-    {
-        if rest.is_empty() {
-            return None;
-        }
+    let is_file_uri = candidate.len() >= 7 && candidate[..7].eq_ignore_ascii_case("file://");
 
-        rest
+    let (base_path, line, column) = if is_file_uri {
+        let (raw_base, line, column) = split_location_suffix(candidate);
+        let uri_clean = raw_base.split(['?', '#']).next().unwrap_or(raw_base);
+        let decoded = parse_file_uri_to_local_path(uri_clean)?;
+
+        (decoded, line, column)
     } else {
         // Reject other URI schemes (e.g. javascript:, data:) while keeping Windows drive letters.
         if let Some(colon) = candidate.find(':') {
@@ -1451,10 +1451,11 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
             }
         }
 
-        candidate
-    };
+        let (raw_base, line, column) = split_location_suffix(candidate);
+        let cleaned = strip_windows_drive_leading_slash(raw_base);
 
-    let (base_path, line, column) = split_location_suffix(stripped);
+        (cleaned.to_string(), line, column)
+    };
 
     if base_path.is_empty()
         || base_path
@@ -1466,19 +1467,19 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
 
     let has_location = line.is_some();
 
-    if !from_href && !looks_like_local_path(base_path, has_location) {
+    if !from_href && !looks_like_local_path(&base_path, has_location) {
         return None;
     }
 
     let display_path = match (line, column) {
         (Some(l), Some(c)) => format!("{base_path}:{l}:{c}"),
         (Some(l), None) => format!("{base_path}:{l}"),
-        _ => base_path.to_string(),
+        _ => base_path.clone(),
     };
 
     Some(DetectedTarget::LocalFile {
         raw: SharedString::from(candidate.to_string()),
-        file_path: SharedString::from(base_path.to_string()),
+        file_path: SharedString::from(base_path),
         display_path: SharedString::from(display_path),
         line,
         column,
@@ -1757,6 +1758,52 @@ mod tests {
         assert_eq!(detect_target_from_selection("2026/12/05"), None);
         assert_eq!(
             detect_target_from_selection("plain selected sentence"),
+            None
+        );
+
+        assert_eq!(
+            classify_markdown_href(
+                "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs#L41-L52"
+            ),
+            Some(DetectedTarget::LocalFile {
+                raw: SharedString::from(
+                    "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs#L41-L52"
+                ),
+                file_path: SharedString::from(
+                    "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs"
+                ),
+                display_path: SharedString::from(
+                    "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs:41"
+                ),
+                line: Some(41),
+                column: None,
+            })
+        );
+
+        assert_eq!(
+            classify_markdown_href("file://localhost/c%3A/Workspace/My%20Repo/a.rs#L10"),
+            Some(DetectedTarget::LocalFile {
+                raw: SharedString::from("file://localhost/c%3A/Workspace/My%20Repo/a.rs#L10"),
+                file_path: SharedString::from("c:/Workspace/My Repo/a.rs"),
+                display_path: SharedString::from("c:/Workspace/My Repo/a.rs:10"),
+                line: Some(10),
+                column: None,
+            })
+        );
+
+        assert_eq!(
+            detect_target_from_selection("/C:/Workspace/NiuMaDev/src/lib.rs:12"),
+            Some(DetectedTarget::LocalFile {
+                raw: SharedString::from("/C:/Workspace/NiuMaDev/src/lib.rs:12"),
+                file_path: SharedString::from("C:/Workspace/NiuMaDev/src/lib.rs"),
+                display_path: SharedString::from("C:/Workspace/NiuMaDev/src/lib.rs:12"),
+                line: Some(12),
+                column: None,
+            })
+        );
+
+        assert_eq!(
+            classify_markdown_href("file://remote.example/share/secret.txt"),
             None
         );
     }

@@ -25,6 +25,7 @@ use nmd_protocol::id::{
     ThemeId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
     ProviderStatusSnapshot, ProviderStatusState,
@@ -3293,23 +3294,7 @@ impl RuntimeBridge {
 const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;
 
 fn normalize_local_log_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    if let Some(rest) = trimmed
-        .strip_prefix("file:///")
-        .or_else(|| trimmed.strip_prefix("FILE:///"))
-    {
-        let decoded = rest.replace("%20", " ");
-
-        // On Unix `file:///tmp/x` maps to `/tmp/x`; on Windows `file:///C:/...` maps to `C:/...`.
-        if cfg!(windows) {
-            return decoded;
-        }
-
-        return format!("/{decoded}");
-    }
-
-    trimmed.to_string()
+    normalize_local_path(raw)
 }
 
 fn resolve_background_task_log_path(
@@ -3338,7 +3323,7 @@ fn resolve_background_task_log_path(
         .filter(|s| !s.is_empty())
     {
         let normalized = normalize_local_log_path(raw_file);
-        let direct = PathBuf::from(&normalized);
+        let direct = local_path_to_native_path_buf(&normalized);
 
         if direct.is_file() {
             return Some(direct);
