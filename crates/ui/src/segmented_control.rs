@@ -151,9 +151,7 @@ impl RenderOnce for SegmentedControl {
                 item = item.tooltip(tooltip_text(tip));
             }
 
-            if is_selected {
-                item = item.font_weight(FontWeight::MEDIUM);
-            } else {
+            if !is_selected {
                 item = item.hover(move |s| s.text_color(hover_fg));
             }
 
@@ -162,7 +160,41 @@ impl RenderOnce for SegmentedControl {
             }
 
             if let Some(label) = option.label {
-                item = item.child(label);
+                if is_selected {
+                    item = item.child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .child(label),
+                    );
+                } else {
+                    // Reserve the active MEDIUM advance width so toggling options never shifts layout.
+                    item = item.child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_nowrap()
+                                    .text_color(Hsla::transparent_black())
+                                    .child(label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            ),
+                    );
+                }
             }
 
             if let Some(handler) = self.on_select.as_ref().map(Rc::clone) {

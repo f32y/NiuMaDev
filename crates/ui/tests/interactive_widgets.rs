@@ -1078,6 +1078,70 @@ fn segmented_control_slides_and_resizes_pill_with_reduce_motion(cx: &mut TestApp
     );
 }
 
+struct SegmentedStableWidthView {
+    selected: usize,
+}
+
+impl Render for SegmentedStableWidthView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .justify_end()
+            .w(px(520.0))
+            .p(px(12.0))
+            .child(SegmentedControl::new(
+                "stable-seg",
+                vec![
+                    SegmentOption::text("Queue"),
+                    SegmentOption::text("Send Immediately"),
+                ],
+                self.selected,
+            ))
+    }
+}
+
+#[gpui::test]
+fn segmented_control_preserves_exact_bounds_when_active_option_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let window = cx.add_window(|_window, _cx| SegmentedStableWidthView { selected: 0 });
+
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+
+    visual_cx.run_until_parked();
+
+    let item0_before = visual_cx
+        .debug_bounds("segmented-item:stable-seg:0")
+        .expect("item 0 bounds before toggle");
+
+    let item1_before = visual_cx
+        .debug_bounds("segmented-item:stable-seg:1")
+        .expect("item 1 bounds before toggle");
+
+    window
+        .update(&mut visual_cx, |view, _window, cx| {
+            view.selected = 1;
+
+            cx.notify();
+        })
+        .expect("toggle segmented selection");
+
+    visual_cx.run_until_parked();
+
+    let item0_after = visual_cx
+        .debug_bounds("segmented-item:stable-seg:0")
+        .expect("item 0 bounds after toggle");
+
+    let item1_after = visual_cx
+        .debug_bounds("segmented-item:stable-seg:1")
+        .expect("item 1 bounds after toggle");
+
+    assert_eq!(item0_before.origin.x, item0_after.origin.x);
+    assert_eq!(item0_before.size.width, item0_after.size.width);
+    assert_eq!(item1_before.origin.x, item1_after.origin.x);
+    assert_eq!(item1_before.size.width, item1_after.size.width);
+}
+
 #[gpui::test]
 fn collapsible_reveal_animates_expand_collapse_reopen_and_respects_reduce_motion(
     cx: &mut TestAppContext,
