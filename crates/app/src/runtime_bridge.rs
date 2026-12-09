@@ -2918,11 +2918,7 @@ impl RuntimeBridge {
 
     /// Returns the number of deleted external session tombstones recorded in SQLite.
     pub fn deleted_tombstone_count(&self) -> u64 {
-        self.inner
-            .db
-            .lock()
-            .get_storage_stats()
-            .map_or(0, |stats| stats.deleted_tombstone_count)
+        self.inner.db.lock().count_deleted_tombstones().unwrap_or(0)
     }
 
     fn is_chat_starting_or_locally_active(&self, chat_id: &ChatId, check_now: u64) -> bool {

@@ -164,6 +164,16 @@ impl SqliteDatabase {
         })
     }
 
+    /// Returns the row count of `deleted_chats` without scanning other tables.
+    pub fn count_deleted_tombstones(&self) -> Result<u64, StorageError> {
+        let count: i64 = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM deleted_chats")?
+            .query_row([], |row| row.get(0))?;
+
+        Ok(i64_to_u64(count))
+    }
+
     pub fn clear_transcript_cache(&self) -> Result<usize, StorageError> {
         let changes = self.savepoint(|| {
             let mut stmt = self.conn.prepare_cached("DELETE FROM transcript_items")?;

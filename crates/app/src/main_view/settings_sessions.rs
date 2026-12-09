@@ -79,6 +79,7 @@ pub(crate) struct ExternalSessionsSettingsPanel {
     preview_loading_key: Option<CandidateKey>,
     chosen_provider_by_kind: HashMap<ProviderKind, ProviderId>,
     tombstone_count: u64,
+    tombstone_refresh_gen: u64,
     open_select: Option<OpenSessionsSelect>,
     list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
@@ -99,8 +100,6 @@ impl ExternalSessionsSettingsPanel {
                 .cloned()
                 .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()))
         };
-
-        let tombstone_count = store.read(cx).bridge().deleted_tombstone_count();
 
         let search_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -132,7 +131,11 @@ impl ExternalSessionsSettingsPanel {
                     .or_else(|| store_ref.workspaces().first().map(|ws| ws.id.clone()));
             }
 
-            this.tombstone_count = store_ref.bridge().deleted_tombstone_count();
+            if !this.overlays.read(cx).is_settings_open() {
+                return;
+            }
+
+            this.refresh_tombstone_count_async(cx);
 
             cx.notify();
         });
@@ -169,12 +172,34 @@ impl ExternalSessionsSettingsPanel {
             preview_cache: HashMap::new(),
             preview_loading_key: None,
             chosen_provider_by_kind: HashMap::new(),
-            tombstone_count,
+            tombstone_count: 0,
+            tombstone_refresh_gen: 0,
             open_select: None,
             list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             _subscriptions: vec![search_sub, store_sub, theme_sub, locale_sub],
         }
+    }
+
+    fn refresh_tombstone_count_async(&mut self, cx: &mut Context<Self>) {
+        self.tombstone_refresh_gen = self.tombstone_refresh_gen.wrapping_add(1);
+
+        let generation = self.tombstone_refresh_gen;
+        let bridge = self.store.read(cx).bridge().clone();
+        let bg_task = cx.background_spawn(async move { bridge.deleted_tombstone_count() });
+
+        cx.spawn(async move |this, cx| {
+            let count = bg_task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.tombstone_refresh_gen == generation && this.tombstone_count != count {
+                    this.tombstone_count = count;
+
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Selects `workspace_id` (or falls back to active workspace) and starts a fresh disk scan.
@@ -211,6 +236,8 @@ impl ExternalSessionsSettingsPanel {
     }
 
     fn trigger_disk_scan(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tombstone_count_async(cx);
+
         let Some(workspace) = self.current_workspace(cx) else {
             self.candidates.clear();
 
@@ -236,7 +263,6 @@ impl ExternalSessionsSettingsPanel {
         let generation = self.scan_generation;
 
         self.scanning = true;
-        self.tombstone_count = bridge.deleted_tombstone_count();
 
         cx.notify();
 
@@ -250,8 +276,8 @@ impl ExternalSessionsSettingsPanel {
 
                 this.scanning = false;
                 this.candidates = candidates;
-                this.tombstone_count = this.store.read(cx).bridge().deleted_tombstone_count();
 
+                this.refresh_tombstone_count_async(cx);
                 this.prune_selection_state(cx);
 
                 cx.notify();

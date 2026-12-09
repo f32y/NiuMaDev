@@ -75,6 +75,43 @@ impl Drop for SubagentStreamHandle {
     }
 }
 
+/// Snapshot of dirty subagent state extracted under `ChatCore`'s lock so SQLite writes can run
+/// without holding `ChatCore`'s mutex (preserving the `core -> db` lock ordering invariant).
+pub struct DirtySubagentPersist {
+    pub subagent_id: SubagentId,
+    pub summary: SubagentSummary,
+    pub items: Option<Vec<TranscriptItem>>,
+}
+
+/// Persists extracted dirty subagent records to SQLite and returns `(id, meta_failed, items_failed)`
+/// for any writes that errored so callers can re-mark those entries dirty after releasing `db`.
+pub fn persist_dirty_subagents(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    dirty: &[DirtySubagentPersist],
+) -> Vec<(SubagentId, bool, bool)> {
+    let now = now_ms();
+
+    let mut failed = Vec::new();
+
+    for snapshot in dirty {
+        let meta_failed = db
+            .upsert_chat_subagent(chat_id, &snapshot.summary, Some(now))
+            .is_err();
+
+        let items_failed = snapshot.items.as_ref().is_some_and(|items| {
+            db.replace_subagent_transcript(chat_id, &snapshot.subagent_id, items)
+                .is_err()
+        });
+
+        if meta_failed || items_failed {
+            failed.push((snapshot.subagent_id.clone(), meta_failed, items_failed));
+        }
+    }
+
+    failed
+}
+
 struct SubagentHotStream {
     reducer: TranscriptReducer,
     subscribers: Arc<AtomicUsize>,
@@ -866,10 +903,9 @@ impl SubagentCoordinator {
         self.sync_main_slot(main_reducer);
     }
 
-    /// Persists all modified subagent summaries and child transcripts to SQLite.
-    pub fn persist_dirty(&mut self, db: &SqliteDatabase) {
-        let now = now_ms();
-
+    /// Extracts all dirty subagent summaries and child transcripts while clearing their dirty flags
+    /// so SQLite writes can run without holding `ChatCore`'s lock.
+    pub fn take_dirty_for_persist(&mut self) -> Vec<DirtySubagentPersist> {
         // Persist parents before children so foreign key / parent references stay ordered.
         let mut order: Vec<SubagentId> = self
             .entries
@@ -884,27 +920,65 @@ impl SubagentCoordinator {
                 .map_or(0, |entry| entry.summary.started_at_ms)
         });
 
+        let mut snapshots = Vec::with_capacity(order.len());
+
         for id in order {
             let Some(entry) = self.entries.get_mut(&id) else {
                 continue;
             };
 
-            if (entry.dirty_meta || entry.dirty_items)
-                && db
-                    .upsert_chat_subagent(&self.chat_id, &entry.summary, Some(now))
-                    .is_ok()
-            {
-                entry.dirty_meta = false;
-            }
+            let items = if entry.dirty_items {
+                entry
+                    .stream
+                    .as_ref()
+                    .map(|stream| stream.reducer.items().to_vec())
+            } else {
+                None
+            };
 
-            if entry.dirty_items
-                && let Some(stream) = entry.stream.as_ref()
-                && db
-                    .replace_subagent_transcript(&self.chat_id, &id, stream.reducer.items())
-                    .is_ok()
-            {
+            entry.dirty_meta = false;
+
+            if items.is_some() {
                 entry.dirty_items = false;
             }
+
+            snapshots.push(DirtySubagentPersist {
+                subagent_id: id,
+                summary: entry.summary.clone(),
+                items,
+            });
+        }
+
+        snapshots
+    }
+
+    /// Re-marks subagents whose persistence failed so the next checkpoint retries them.
+    pub fn restore_dirty_after_persist_failure(&mut self, failed: &[(SubagentId, bool, bool)]) {
+        for (id, meta_failed, items_failed) in failed {
+            if let Some(entry) = self.entries.get_mut(id) {
+                if *meta_failed {
+                    entry.dirty_meta = true;
+                }
+
+                if *items_failed {
+                    entry.dirty_items = true;
+                }
+            }
+        }
+    }
+
+    /// Persists all modified subagent summaries and child transcripts to SQLite.
+    pub fn persist_dirty(&mut self, db: &SqliteDatabase) {
+        let dirty = self.take_dirty_for_persist();
+
+        if dirty.is_empty() {
+            return;
+        }
+
+        let failed = persist_dirty_subagents(db, &self.chat_id, &dirty);
+
+        if !failed.is_empty() {
+            self.restore_dirty_after_persist_failure(&failed);
         }
     }
 

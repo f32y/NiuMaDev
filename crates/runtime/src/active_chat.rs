@@ -56,13 +56,15 @@ use crate::metrics_tracker::{
 };
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
-use crate::subagent_coordinator::{SubagentCoordinator, SubagentStreamHandle};
+use crate::subagent_coordinator::{
+    SubagentCoordinator, SubagentStreamHandle, persist_dirty_subagents,
+};
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
     is_thought_level_option_id, resolve_model_switch_thought_level,
 };
 use crate::transcript_reducer::{MAX_INLINE_IMAGES_PER_ITEM, TranscriptReducer};
-use crate::view_publisher::ViewPublisherConfig;
+use crate::view_publisher::{TranscriptPersistencePlan, ViewPublisherConfig};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RewoundPromptDraft {
@@ -527,6 +529,8 @@ pub struct ActiveChat {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     tokio_handle: Mutex<Option<TokioHandle>>,
+    checkpoint_lock: Mutex<()>,
+    background_checkpoint_task: Mutex<Option<JoinHandle<()>>>,
     pump_task: Mutex<Option<EventPump>>,
     turn_task: Mutex<Option<JoinHandle<()>>>,
     reactive_settle_task: Mutex<Option<JoinHandle<()>>>,
@@ -659,12 +663,21 @@ impl ActiveChat {
 
         thought_level_tracker.seed_if_absent(initial_model.as_deref(), initial_thought.as_deref());
 
-        let publisher = TranscriptReducer::new(
+        let mut publisher = TranscriptReducer::new(
             record.chat_id.clone(),
             initial_items,
             initial_slots,
             publisher_config,
         );
+
+        if !publisher.items().is_empty()
+            && db
+                .lock()
+                .transcript_matches_contiguous_len(&record.chat_id, publisher.items().len())
+                .unwrap_or(false)
+        {
+            publisher.mark_all_persisted();
+        }
 
         let core = Arc::new(Mutex::new(ChatCore {
             chat_id: record.chat_id.clone(),
@@ -709,6 +722,8 @@ impl ActiveChat {
             db,
             blobs,
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
+            checkpoint_lock: Mutex::new(()),
+            background_checkpoint_task: Mutex::new(None),
             pump_task: Mutex::new(None),
             turn_task: Mutex::new(None),
             reactive_settle_task: Mutex::new(None),
@@ -1678,134 +1693,151 @@ impl ActiveChat {
         let client_outcome = client.rewind_chat(request).await?;
 
         if scope.includes_conversation() {
-            let (chat_id, new_ext_id, remaining_items, checkpoints) = {
-                let mut core = self.core.lock();
+            let (chat_id, has_external_file, monitoring_enabled) = {
+                let _checkpoint_guard = self.checkpoint_lock.lock();
 
-                core.publisher.truncate_from_turn(target_turn);
-                core.rebuild_background_task_indices();
+                let (chat_id, new_ext_id, transcript_plan, checkpoints) = {
+                    let mut core = self.core.lock();
 
-                core.active_turn_started_at_ms = None;
+                    core.publisher.truncate_from_turn(target_turn);
+                    core.rebuild_background_task_indices();
 
-                let ChatCore {
-                    publisher,
-                    subagents,
-                    ..
-                } = &mut *core;
+                    core.active_turn_started_at_ms = None;
 
-                subagents.truncate_from_turn(target_turn, publisher);
+                    let ChatCore {
+                        publisher,
+                        subagents,
+                        ..
+                    } = &mut *core;
 
-                core.background_tasks
-                    .retain(|_, task| task.turn < target_turn);
+                    subagents.truncate_from_turn(target_turn, publisher);
 
-                core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
+                    core.background_tasks
+                        .retain(|_, task| task.turn < target_turn);
 
-                let bg_tasks: Vec<BackgroundTask> =
-                    core.background_tasks.values().cloned().collect();
+                    core.turn_checkpoints.retain(|&turn, _| turn < target_turn);
 
-                core.publisher
-                    .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
-
-                core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
-                core.publisher.replace_slot(ViewSlotPatch::Usage(None));
-                core.publisher.replace_slot(ViewSlotPatch::LastError(None));
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
-
-                let derived_activity = derive_last_model_activity_at_ms(core.publisher.items());
-
-                core.publisher
-                    .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
-
-                if core.publisher.items().is_empty()
-                    && let MetricsUpdate::EmitNow(metrics) =
-                        core.metrics_tracker.clear_settled_metrics()
-                {
-                    core.metrics_emit_scheduled = false;
+                    let bg_tasks: Vec<BackgroundTask> =
+                        core.background_tasks.values().cloned().collect();
 
                     core.publisher
-                        .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
-                }
+                        .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
 
-                core.publisher
-                    .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
-
-                if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
-                    core.external_chat_id = new_ext;
-                }
-
-                if let Some(mut options) = client_outcome.config_options.clone()
-                    && !options.is_empty()
-                {
-                    core.driver_has_native_full_access =
-                        config_options_have_native_full_access(&options);
-
-                    apply_client_full_access_overlay(&mut options, &mut core.full_access_active);
+                    core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+                    core.publisher.replace_slot(ViewSlotPatch::Usage(None));
+                    core.publisher.replace_slot(ViewSlotPatch::LastError(None));
 
                     core.publisher
-                        .replace_slot(ViewSlotPatch::ConfigOptions(options));
-                }
+                        .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
-                if let Some(commands) = client_outcome.commands.clone()
-                    && !commands.is_empty()
-                {
+                    let derived_activity = derive_last_model_activity_at_ms(core.publisher.items());
+
                     core.publisher
-                        .replace_slot(ViewSlotPatch::Commands(commands));
-                }
+                        .replace_slot(ViewSlotPatch::LastModelActivityAtMs(derived_activity));
 
-                core.flush_scheduled = false;
+                    if core.publisher.items().is_empty()
+                        && let MetricsUpdate::EmitNow(metrics) =
+                            core.metrics_tracker.clear_settled_metrics()
+                    {
+                        core.metrics_emit_scheduled = false;
 
-                core.publisher.flush();
-
-                (
-                    core.chat_id.clone(),
-                    client_outcome.new_external_chat_id.clone(),
-                    core.publisher.items().to_vec(),
-                    core.turn_checkpoints.clone(),
-                )
-            };
-
-            let db = self.db.lock();
-            let _ = db.truncate_transcript_from_seq(&chat_id, remaining_items.len() as i64);
-
-            let monitoring_enabled = self.is_external_sync_monitoring_enabled();
-
-            let mut has_external_file = false;
-
-            if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
-                if let Some(new_ext) = new_ext_id {
-                    record.external_chat_id = new_ext;
-                }
-
-                let rewind_now = now_ms();
-
-                record.backend_meta.turn_checkpoints = checkpoints;
-
-                if monitoring_enabled
-                    && let Some(import_meta) = record.backend_meta.external_import.as_mut()
-                {
-                    import_meta.last_local_write_at_ms = Some(rewind_now);
-
-                    if let Some(file_path) = import_meta.file_path.as_deref() {
-                        if let Some(disk) = read_file_watermark(Path::new(file_path)) {
-                            import_meta.synced_mtime_ms = Some(disk.mtime_ms);
-                            import_meta.synced_size_bytes = Some(disk.size_bytes);
-                            import_meta.dismissed_mtime_ms = None;
-                            import_meta.dismissed_size_bytes = None;
-                        }
-
-                        has_external_file = true;
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::TurnMetrics(metrics));
                     }
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::Phase(ChatPhase::Ready));
+
+                    if let Some(new_ext) = client_outcome.new_external_chat_id.clone() {
+                        core.external_chat_id = new_ext;
+                    }
+
+                    if let Some(mut options) = client_outcome.config_options.clone()
+                        && !options.is_empty()
+                    {
+                        core.driver_has_native_full_access =
+                            config_options_have_native_full_access(&options);
+
+                        apply_client_full_access_overlay(
+                            &mut options,
+                            &mut core.full_access_active,
+                        );
+
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::ConfigOptions(options));
+                    }
+
+                    if let Some(commands) = client_outcome.commands.clone()
+                        && !commands.is_empty()
+                    {
+                        core.publisher
+                            .replace_slot(ViewSlotPatch::Commands(commands));
+                    }
+
+                    core.flush_scheduled = false;
+
+                    core.publisher.flush();
+
+                    let transcript_plan = core.publisher.take_persistence_plan();
+
+                    (
+                        core.chat_id.clone(),
+                        client_outcome.new_external_chat_id.clone(),
+                        transcript_plan,
+                        core.turn_checkpoints.clone(),
+                    )
+                };
+
+                let db = self.db.lock();
+
+                let transcript_failed =
+                    apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
+
+                let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+
+                let mut has_external_file = false;
+
+                if let Ok(Some(mut record)) = db.get_chat(&chat_id) {
+                    if let Some(new_ext) = new_ext_id {
+                        record.external_chat_id = new_ext;
+                    }
+
+                    let rewind_now = now_ms();
+
+                    record.backend_meta.turn_checkpoints = checkpoints;
+
+                    if monitoring_enabled
+                        && let Some(import_meta) = record.backend_meta.external_import.as_mut()
+                    {
+                        import_meta.last_local_write_at_ms = Some(rewind_now);
+
+                        if let Some(file_path) = import_meta.file_path.as_deref() {
+                            if let Some(disk) = read_file_watermark(Path::new(file_path)) {
+                                import_meta.synced_mtime_ms = Some(disk.mtime_ms);
+                                import_meta.synced_size_bytes = Some(disk.size_bytes);
+                                import_meta.dismissed_mtime_ms = None;
+                                import_meta.dismissed_size_bytes = None;
+                            }
+
+                            has_external_file = true;
+                        }
+                    }
+
+                    record.usage = None;
+                    record.plan = Vec::new();
+                    record.updated_at_ms = rewind_now;
+
+                    let _ = db.upsert_chat(&record);
                 }
 
-                record.usage = None;
-                record.plan = Vec::new();
-                record.updated_at_ms = rewind_now;
+                drop(db);
 
-                let _ = db.upsert_chat(&record);
-            }
+                if transcript_failed {
+                    self.core.lock().publisher.mark_full_replace_needed();
+                }
 
-            drop(db);
+                (chat_id, has_external_file, monitoring_enabled)
+            };
 
             self.allow_local_external_watermark_sync
                 .store(true, Ordering::Relaxed);
@@ -2735,7 +2767,18 @@ impl ActiveChat {
         };
 
         if persist_checkpoint {
+            let _ = self.background_checkpoint_task.lock().take();
+
             self.checkpoint_to_storage();
+        } else {
+            let pending_checkpoint = self.background_checkpoint_task.lock().take();
+
+            if let Some(handle) = pending_checkpoint {
+                let _ = handle.await;
+            }
+
+            // Wait for any earlier background checkpoint already past the `core.closed` check.
+            drop(self.checkpoint_lock.lock());
         }
 
         if let Some(client) = client {
@@ -2838,8 +2881,6 @@ impl ActiveChat {
             )
         };
 
-        self.checkpoint_to_storage();
-
         let submission = PromptSubmission {
             text: submission_text,
             images,
@@ -2859,6 +2900,8 @@ impl ActiveChat {
         });
 
         *self.turn_task.lock() = Some(handle);
+
+        self.schedule_background_checkpoint();
 
         Ok(())
     }
@@ -4042,53 +4085,104 @@ impl ActiveChat {
         }
     }
 
-    pub fn checkpoint_to_storage(&self) {
-        let (chat_id, items, auto_title, usage, plan, turn_checkpoints, last_turn_metrics) = {
-            let core = self.core.lock();
+    fn schedule_background_checkpoint(self: &Arc<Self>) {
+        let handle = self
+            .tokio_handle
+            .lock()
+            .clone()
+            .or_else(|| TokioHandle::try_current().ok());
 
-            (
-                core.chat_id.clone(),
-                core.publisher.items().to_vec(),
-                core.auto_title.clone(),
-                core.publisher.slots().usage,
-                core.publisher.slots().plan.clone(),
-                core.turn_checkpoints.clone(),
-                core.metrics_tracker.last_settled_metrics().cloned(),
-            )
-        };
+        if let Some(handle) = handle {
+            let active = Arc::clone(self);
 
-        let checkpoint_now = now_ms();
-        let db = self.db.lock();
-        let _ = db.replace_transcript(&chat_id, &items);
+            let task = handle.spawn_blocking(move || {
+                active.checkpoint_to_storage_inner(true);
+            });
 
-        self.core.lock().subagents.persist_dirty(&db);
-
-        let existing_meta = db
-            .get_chat(&chat_id)
-            .ok()
-            .flatten()
-            .map(|record| record.backend_meta)
-            .unwrap_or_default();
-
-        let mut next_meta = existing_meta.clone();
-
-        next_meta.turn_checkpoints = turn_checkpoints;
-
-        write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
-
-        let monitoring_enabled = self.is_external_sync_monitoring_enabled();
-
-        let allow_external_sync = monitoring_enabled
-            && self
-                .allow_local_external_watermark_sync
-                .load(Ordering::Relaxed);
-
-        if allow_external_sync {
-            self.note_local_external_activity();
+            *self.background_checkpoint_task.lock() = Some(task);
+        } else {
+            self.checkpoint_to_storage_inner(true);
         }
+    }
 
-        let has_external_file =
-            if allow_external_sync && let Some(import_meta) = next_meta.external_import.as_mut() {
+    pub fn checkpoint_to_storage(&self) {
+        self.checkpoint_to_storage_inner(false);
+    }
+
+    fn checkpoint_to_storage_inner(&self, skip_if_closed: bool) {
+        let (chat_id, has_external_file) = {
+            let _checkpoint_guard = self.checkpoint_lock.lock();
+
+            let (
+                chat_id,
+                transcript_plan,
+                dirty_subagents,
+                auto_title,
+                usage,
+                plan,
+                turn_checkpoints,
+                last_turn_metrics,
+            ) = {
+                let mut core = self.core.lock();
+
+                if skip_if_closed && core.closed {
+                    return;
+                }
+
+                let transcript_plan = core.publisher.take_persistence_plan();
+                let dirty_subagents = core.subagents.take_dirty_for_persist();
+
+                (
+                    core.chat_id.clone(),
+                    transcript_plan,
+                    dirty_subagents,
+                    core.auto_title.clone(),
+                    core.publisher.slots().usage,
+                    core.publisher.slots().plan.clone(),
+                    core.turn_checkpoints.clone(),
+                    core.metrics_tracker.last_settled_metrics().cloned(),
+                )
+            };
+
+            let checkpoint_now = now_ms();
+            let db = self.db.lock();
+
+            let transcript_failed =
+                apply_transcript_persistence_plan(&db, &chat_id, &transcript_plan);
+
+            let failed_subagents = if dirty_subagents.is_empty() {
+                Vec::new()
+            } else {
+                persist_dirty_subagents(&db, &chat_id, &dirty_subagents)
+            };
+
+            let existing_meta = db
+                .get_chat(&chat_id)
+                .ok()
+                .flatten()
+                .map(|record| record.backend_meta)
+                .unwrap_or_default();
+
+            let mut next_meta = existing_meta.clone();
+
+            next_meta.turn_checkpoints = turn_checkpoints;
+
+            write_cached_turn_metrics(&mut next_meta, last_turn_metrics.as_ref());
+
+            let monitoring_enabled = self.is_external_sync_monitoring_enabled();
+
+            let allow_external_sync = monitoring_enabled
+                && self
+                    .allow_local_external_watermark_sync
+                    .load(Ordering::Relaxed);
+
+            if allow_external_sync {
+                self.note_local_external_activity();
+            }
+
+            let has_external_file = if allow_external_sync
+                && let Some(import_meta) = next_meta.external_import.as_mut()
+            {
                 import_meta.last_local_write_at_ms = Some(checkpoint_now);
 
                 if let Some(file_path) = import_meta.file_path.as_deref() {
@@ -4107,24 +4201,59 @@ impl ActiveChat {
                 false
             };
 
-        let backend_meta = (next_meta != existing_meta).then_some(next_meta);
+            let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
-        let patch = ChatRecordPatch {
-            title: (!auto_title.is_empty()).then_some(auto_title),
-            usage: Some(usage),
-            plan: Some(plan),
-            backend_meta,
-            updated_at_ms: Some(checkpoint_now),
-            ..ChatRecordPatch::default()
+            let patch = ChatRecordPatch {
+                title: (!auto_title.is_empty()).then_some(auto_title),
+                usage: Some(usage),
+                plan: Some(plan),
+                backend_meta,
+                updated_at_ms: Some(checkpoint_now),
+                ..ChatRecordPatch::default()
+            };
+
+            let _ = db.update_chat(&chat_id, &patch);
+
+            drop(db);
+
+            if transcript_failed || !failed_subagents.is_empty() {
+                let mut core = self.core.lock();
+
+                if transcript_failed {
+                    core.publisher.mark_full_replace_needed();
+                }
+
+                if !failed_subagents.is_empty() {
+                    core.subagents
+                        .restore_dirty_after_persist_failure(&failed_subagents);
+                }
+            }
+
+            (chat_id, has_external_file)
         };
-
-        let _ = db.update_chat(&chat_id, &patch);
-
-        drop(db);
 
         if has_external_file {
             self.schedule_external_watermark_followup(chat_id);
         }
+    }
+}
+
+fn apply_transcript_persistence_plan(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    plan: &TranscriptPersistencePlan,
+) -> bool {
+    match plan {
+        TranscriptPersistencePlan::NoChange => false,
+        TranscriptPersistencePlan::FullReplace(items) => {
+            db.replace_transcript(chat_id, items).is_err()
+        }
+        TranscriptPersistencePlan::Incremental {
+            truncate_from_seq,
+            upserts,
+        } => db
+            .apply_transcript_delta(chat_id, *truncate_from_seq, upserts)
+            .is_err(),
     }
 }
 
@@ -4582,12 +4711,16 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc as std_mpsc;
+    use std::thread;
+
     use nmd_protocol::chat::{
         BackgroundTaskKind, ChatBackendMeta, ToolCallKind, ToolCallStatus, ViewOp,
     };
     use nmd_protocol::id::ToolCallId;
     use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use tempfile::TempDir;
+    use tokio::time::timeout;
 
     use super::*;
     use crate::agent_client::{
@@ -6654,6 +6787,329 @@ mod tests {
         assert!(bg_items[1].is_settlement_entry());
         assert_eq!(bg_items[0].task_id.as_str(), "conv-poll/task-5");
         assert_eq!(bg_items[1].task_id.as_str(), "conv-poll/task-5");
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn incremental_checkpoint_preserves_untouched_rows_and_start_turn_does_not_block_on_db() {
+        struct DeferredReplyClient {
+            prompt_started_tx: Mutex<Option<oneshot::Sender<()>>>,
+            release_reply_rx: Mutex<Option<oneshot::Receiver<()>>>,
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+        }
+
+        impl AgentClient for DeferredReplyClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: None,
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-inc"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id: source_external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let started_tx = self.prompt_started_tx.lock().take();
+                let release_rx = self.release_reply_rx.lock().take();
+                let events_tx = self.events_tx.clone();
+
+                Box::pin(async move {
+                    if let Some(tx) = started_tx {
+                        let _ = tx.send(());
+                    }
+
+                    if let Some(rx) = release_rx {
+                        let _ = rx.await;
+                    }
+
+                    let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+                        delta: "second reply".to_string(),
+                    });
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let chat_id = ChatId::from("chat-incremental");
+
+        let seed_items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u1"),
+                turn: 1,
+                text: "historical turn 1".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 100,
+            })),
+            TranscriptItem::Notice(Box::new(NoticeItem {
+                id: TranscriptItemId::from("n1"),
+                turn: 1,
+                level: NoticeLevel::Info,
+                message: "historical note".to_string(),
+                created_at_ms: 101,
+            })),
+        ];
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: WorkspaceId::from("ws-inc"),
+            provider_id: None,
+            provider_kind: ProviderKind::Claude,
+            external_chat_id: ExternalChatId::from("ext-inc"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Incremental test".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: WorkspaceId::from("ws-inc"),
+                        name: "WS".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("upsert workspace");
+
+            guard.upsert_chat(&record).expect("upsert chat");
+
+            guard
+                .replace_transcript(&chat_id, &seed_items)
+                .expect("seed transcript");
+        }
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let (prompt_started_tx, prompt_started_rx) = oneshot::channel();
+        let (release_reply_tx, release_reply_rx) = oneshot::channel();
+
+        let client: SharedAgentClient = Arc::new(DeferredReplyClient {
+            prompt_started_tx: Mutex::new(Some(prompt_started_tx)),
+            release_reply_rx: Mutex::new(Some(release_reply_rx)),
+            events_tx,
+        });
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: seed_items,
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+        });
+
+        // Stamp a sentinel directly onto seq 0 in SQLite AFTER ActiveChat::open. If subsequent
+        // checkpoints run incrementally (not FullReplace), seq 0 stays untouched in SQLite.
+        let sentinel_row = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u1-sentinel"),
+            turn: 1,
+            text: "untouched historical row".to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 100,
+        }));
+
+        db.lock()
+            .upsert_transcript_item(&chat_id, 0, &sentinel_row)
+            .expect("write sentinel");
+
+        // Hold `db.lock()` on a separate OS thread while calling `submit_prompt` to prove
+        // `start_turn` returns immediately and dispatches `send_prompt` without blocking on SQLite.
+        let (db_locked_tx, db_locked_rx) = oneshot::channel();
+        let (release_db_tx, release_db_rx) = std_mpsc::channel::<()>();
+        let db_blocker_ref = Arc::clone(&db);
+
+        let db_blocker = thread::spawn(move || {
+            let _guard = db_blocker_ref.lock();
+            let _ = db_locked_tx.send(());
+            let _ = release_db_rx.recv();
+        });
+
+        db_locked_rx.await.expect("db blocker acquired lock");
+
+        active
+            .submit_prompt("turn 2 prompt".to_string(), Vec::new(), Vec::new())
+            .expect("submit prompt while db is locked");
+
+        timeout(Duration::from_secs(2), prompt_started_rx)
+            .await
+            .expect("send_prompt must start even while db.lock() is held")
+            .expect("started channel");
+
+        let _ = release_db_tx.send(());
+
+        db_blocker.join().expect("join db blocker");
+
+        // Release the mock turn reply and wait until turn 2 settles.
+        let _ = release_reply_tx.send(());
+
+        let mut settled = false;
+
+        for _ in 0..50 {
+            if active.attach(None).0.slots.phase == ChatPhase::Ready {
+                settled = true;
+
+                break;
+            }
+
+            sleep(Duration::from_millis(20)).await;
+        }
+
+        assert!(settled, "turn 2 must complete cleanly");
+
+        let persisted = db
+            .lock()
+            .get_transcript_tail(&chat_id, 20)
+            .expect("read persisted tail");
+
+        // seq 0 still keeps the sentinel -> proves incremental delta was used, not FullReplace!
+        assert_eq!(persisted.items[0].id().as_str(), "u1-sentinel");
+        assert_eq!(persisted.items[1].id().as_str(), "n1");
+        assert!(persisted.items.iter().any(|item| matches!(
+            item,
+            TranscriptItem::UserMessage(msg) if msg.text == "turn 2 prompt"
+        )));
+        assert!(persisted.items.iter().any(|item| matches!(
+            item,
+            TranscriptItem::AssistantMessage(msg) if msg.text == "second reply"
+        )));
 
         active.close().await;
     }

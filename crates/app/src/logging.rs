@@ -464,7 +464,14 @@ struct EventBufferWriter {
 
 impl Write for EventBufferWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buffer.extend_from_slice(buf);
+        // Strip embedded NUL bytes (for example from OS/font-kit error strings) so the log file
+        // stays plain UTF-8 text instead of looking binary to editors and tools.
+        if buf.contains(&0) {
+            self.buffer
+                .extend(buf.iter().copied().filter(|&byte| byte != 0));
+        } else {
+            self.buffer.extend_from_slice(buf);
+        }
 
         Ok(buf.len())
     }
@@ -656,5 +663,48 @@ mod tests {
         let fallback_default = build_env_filter(Some("not===valid["), None);
 
         assert!(fallback_default.to_string().contains("nmd_app=info"));
+    }
+
+    #[test]
+    fn background_writer_strips_embedded_nul_bytes() {
+        let dir = tempdir().expect("temp dir");
+        let logs_dir = logs_dir_for(dir.path());
+
+        let (log_path, file) =
+            rotate_and_open_log_file(&logs_dir, MAX_LOG_FILES).expect("open log file");
+
+        let (writer, thread) = BackgroundLogWriter::spawn(file).expect("spawn writer");
+
+        let guard = LogGuard {
+            log_path: log_path.clone(),
+            writer: Some(writer.clone()),
+            thread: Some(thread),
+        };
+
+        let subscriber = registry()
+            .with(build_env_filter(Some("nmd_app=info"), None))
+            .with(
+                ts_fmt::layer()
+                    .with_timer(LocalTimer)
+                    .with_ansi(false)
+                    .with_writer(writer),
+            );
+
+        subscriber::with_default(subscriber, || {
+            tracing::warn!("No localised string for en-US\0\0 trailing");
+        });
+
+        drop(guard);
+
+        let raw = fs::read(&log_path).expect("read raw log bytes");
+
+        assert!(
+            !raw.contains(&0),
+            "log output must not contain embedded NUL bytes"
+        );
+
+        let text = String::from_utf8(raw).expect("valid utf-8 log output");
+
+        assert!(text.contains("No localised string for en-US trailing"));
     }
 }

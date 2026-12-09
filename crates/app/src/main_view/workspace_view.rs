@@ -1918,19 +1918,29 @@ impl WorkspaceView {
                             self.fetch_git_branch(chat.cwd, cx);
                         }
 
-                        let discovered = self
-                            .store
-                            .read(cx)
-                            .bridge()
-                            .provider_discovered_models(&chat.provider_id);
+                        let bridge = self.store.read(cx).bridge().clone();
+                        let provider_id = chat.provider_id.clone();
+                        let provider_id_for_bg = provider_id.clone();
+                        let store_weak = self.store.downgrade();
 
-                        if !discovered.is_empty() {
-                            let provider_id = chat.provider_id.clone();
+                        let bg_task = cx.background_spawn(async move {
+                            bridge.provider_discovered_models(&provider_id_for_bg)
+                        });
 
-                            self.store.update(cx, |store, cx| {
-                                store.set_provider_discovered_models(provider_id, discovered, cx);
-                            });
-                        }
+                        cx.spawn(async move |_this, cx| {
+                            let discovered = bg_task.await;
+
+                            if !discovered.is_empty() {
+                                let _ = store_weak.update(cx, |store, cx| {
+                                    store.set_provider_discovered_models(
+                                        provider_id,
+                                        discovered,
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .detach();
                     }
                 }
 

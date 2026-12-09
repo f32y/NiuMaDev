@@ -1182,3 +1182,166 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
     assert_eq!(unlocked.custom_title, None);
     assert_eq!(unlocked.effective_title(), "Later Harness Title");
 }
+
+#[test]
+fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+
+    assert_eq!(db.count_deleted_tombstones().unwrap(), 0);
+
+    let ws = make_workspace("ws-delta", "/repo/delta", None);
+
+    db.upsert_workspace(&ws, None).unwrap();
+
+    let chat = make_chat("chat-delta", "ws-delta", None);
+
+    db.upsert_chat(&chat).unwrap();
+
+    // Tombstone count matches storage stats across inserts and clears.
+    let tombstone_chat = make_chat("chat-tomb", "ws-delta", None);
+
+    db.upsert_chat(&tombstone_chat).unwrap();
+
+    db.delete_chat(&tombstone_chat.chat_id, &ChatDeleteOptions::default())
+        .unwrap();
+
+    assert_eq!(db.count_deleted_tombstones().unwrap(), 1);
+    assert_eq!(
+        db.count_deleted_tombstones().unwrap(),
+        db.get_storage_stats().unwrap().deleted_tombstone_count
+    );
+
+    // Empty chat matches contiguous len 0, not 1.
+    assert!(
+        db.transcript_matches_contiguous_len(&chat.chat_id, 0)
+            .unwrap()
+    );
+    assert!(
+        !db.transcript_matches_contiguous_len(&chat.chat_id, 1)
+            .unwrap()
+    );
+
+    let blob_0 = BlobId::from("1".repeat(64));
+    let blob_1 = BlobId::from("2".repeat(64));
+    let blob_2 = BlobId::from("3".repeat(64));
+
+    let item_0 = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from("u0"),
+        turn: 1,
+        text: "first".to_string(),
+        attachments: vec![BlobRef {
+            blob_id: blob_0.clone(),
+            media_type: "image/png".to_string(),
+            byte_length: 10,
+        }],
+        references: None,
+        created_at_ms: 10,
+    }));
+
+    let item_1 = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+        id: TranscriptItemId::from("a1"),
+        turn: 1,
+        text: "initial reply".to_string(),
+        images: Some(vec![BlobRef {
+            blob_id: blob_1.clone(),
+            media_type: "image/png".to_string(),
+            byte_length: 12,
+        }]),
+        streaming: true,
+        created_at_ms: 20,
+    }));
+
+    // Incremental append into an empty chat.
+    db.apply_transcript_delta(&chat.chat_id, None, &[(0, item_0), (1, item_1)])
+        .unwrap();
+
+    assert!(
+        db.transcript_matches_contiguous_len(&chat.chat_id, 2)
+            .unwrap()
+    );
+    assert!(
+        !db.transcript_matches_contiguous_len(&chat.chat_id, 3)
+            .unwrap()
+    );
+    assert_eq!(
+        db.list_referenced_blob_ids().unwrap(),
+        HashSet::from([blob_0.clone(), blob_1])
+    );
+
+    // Update seq 1 in place (replacing its image ref with blob_2) and append seq 2 without
+    // touching seq 0.
+    let item_1_updated = TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+        id: TranscriptItemId::from("a1"),
+        turn: 1,
+        text: "updated reply".to_string(),
+        images: Some(vec![BlobRef {
+            blob_id: blob_2.clone(),
+            media_type: "image/png".to_string(),
+            byte_length: 14,
+        }]),
+        streaming: false,
+        created_at_ms: 20,
+    }));
+
+    let item_2 = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from("u2"),
+        turn: 2,
+        text: "second".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 30,
+    }));
+
+    db.apply_transcript_delta(&chat.chat_id, None, &[(1, item_1_updated), (2, item_2)])
+        .unwrap();
+
+    assert!(
+        db.transcript_matches_contiguous_len(&chat.chat_id, 3)
+            .unwrap()
+    );
+    assert_eq!(
+        db.list_referenced_blob_ids().unwrap(),
+        HashSet::from([blob_0.clone(), blob_2])
+    );
+
+    // Combined truncate_from_seq=1 + upsert at seq=1 drops old seq 1 & 2 (and blob_2) atomically.
+    let replacement_1 = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from("u1-rewound"),
+        turn: 2,
+        text: "rewound prompt".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 40,
+    }));
+
+    db.apply_transcript_delta(&chat.chat_id, Some(1), &[(1, replacement_1)])
+        .unwrap();
+
+    let tail = db.get_transcript_tail(&chat.chat_id, 10).unwrap();
+
+    assert_eq!(tail.total_items, 2);
+    assert_eq!(tail.items[0].id().as_str(), "u0");
+    assert_eq!(tail.items[1].id().as_str(), "u1-rewound");
+    assert_eq!(
+        db.list_referenced_blob_ids().unwrap(),
+        HashSet::from([blob_0])
+    );
+
+    // Gap in seq numbers must fail the contiguous length check.
+    let sparse_item = TranscriptItem::UserMessage(Box::new(UserMessageItem {
+        id: TranscriptItemId::from("u5"),
+        turn: 3,
+        text: "sparse".to_string(),
+        attachments: Vec::new(),
+        references: None,
+        created_at_ms: 50,
+    }));
+
+    db.upsert_transcript_item(&chat.chat_id, 5, &sparse_item)
+        .unwrap();
+
+    assert!(
+        !db.transcript_matches_contiguous_len(&chat.chat_id, 3)
+            .unwrap()
+    );
+}

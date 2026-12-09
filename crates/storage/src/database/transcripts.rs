@@ -297,6 +297,114 @@ impl SqliteDatabase {
         })
     }
 
+    /// Checks whether SQLite already stores exactly `expected_len` contiguous transcript items
+    /// with `seq` values `0..expected_len` for `chat_id`.
+    pub fn transcript_matches_contiguous_len(
+        &self,
+        chat_id: &ChatId,
+        expected_len: usize,
+    ) -> Result<bool, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT COUNT(*), MIN(seq), MAX(seq)
+             FROM transcript_items
+             WHERE chat_id = ?1",
+        )?;
+
+        let (count, min_seq, max_seq): (i64, Option<i64>, Option<i64>) = statement
+            .query_row([chat_id.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+
+        if expected_len == 0 {
+            return Ok(count == 0);
+        }
+
+        let Ok(expected_count) = i64::try_from(expected_len) else {
+            return Ok(false);
+        };
+
+        Ok(count == expected_count && min_seq == Some(0) && max_seq == Some(expected_count - 1))
+    }
+
+    /// Atomically applies incremental transcript mutations (optional tail truncation followed by
+    /// targeted `seq` upserts) in a single savepoint, leaving untouched historical rows intact.
+    pub fn apply_transcript_delta(
+        &self,
+        chat_id: &ChatId,
+        truncate_from_seq: Option<usize>,
+        upserts: &[(usize, TranscriptItem)],
+    ) -> Result<(), StorageError> {
+        if truncate_from_seq.is_none() && upserts.is_empty() {
+            return Ok(());
+        }
+
+        self.savepoint(|| {
+            if let Some(from_seq) = truncate_from_seq {
+                let from_seq_i64 = from_seq as i64;
+
+                self.conn
+                    .prepare_cached(
+                        "DELETE FROM transcript_items WHERE chat_id = ?1 AND seq >= ?2",
+                    )?
+                    .execute(params![chat_id.as_str(), from_seq_i64])?;
+
+                self.conn
+                    .prepare_cached(
+                        "DELETE FROM transcript_media_refs
+                         WHERE chat_id = ?1
+                           AND source_kind = ?2
+                           AND CAST(source_key AS INTEGER) >= ?3",
+                    )?
+                    .execute(params![
+                        chat_id.as_str(),
+                        MEDIA_SOURCE_TRANSCRIPT,
+                        from_seq_i64
+                    ])?;
+            }
+
+            if !upserts.is_empty() {
+                let mut statement = self.conn.prepare_cached(
+                    "INSERT INTO transcript_items (
+                       chat_id, seq, item_id, turn, kind, payload_json, created_at_ms
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(chat_id, seq) DO UPDATE SET
+                       item_id = excluded.item_id,
+                       turn = excluded.turn,
+                       kind = excluded.kind,
+                       payload_json = excluded.payload_json,
+                       created_at_ms = excluded.created_at_ms",
+                )?;
+
+                for (seq, raw_item) in upserts {
+                    let sanitized = raw_item.without_streaming();
+                    let payload_json = serde_json::to_string(&sanitized)?;
+                    let seq_key = seq.to_string();
+
+                    statement.execute(params![
+                        chat_id.as_str(),
+                        *seq as i64,
+                        sanitized.id().as_str(),
+                        i64::from(sanitized.turn()),
+                        sanitized.kind_str(),
+                        payload_json,
+                        u64_to_i64(sanitized.created_at_ms()),
+                    ])?;
+
+                    replace_media_refs_for_item(
+                        &self.conn,
+                        chat_id,
+                        MEDIA_SOURCE_TRANSCRIPT,
+                        &seq_key,
+                        &sanitized,
+                    )?;
+                }
+            }
+
+            Ok(())
+        })
+    }
+
     /// Truncates transcript items at or after `from_seq` (used during rewind to avoid
     /// deleting and re-inserting all earlier untouched rows).
     pub fn truncate_transcript_from_seq(

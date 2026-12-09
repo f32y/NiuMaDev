@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 
 use nmd_protocol::chat::{
@@ -38,6 +38,18 @@ struct LoggedPatch {
     estimated_bytes: usize,
 }
 
+/// Minimal SQLite persistence plan derived from dirty `ViewPublisher` mutations since the last
+/// checkpoint.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TranscriptPersistencePlan {
+    NoChange,
+    FullReplace(Vec<TranscriptItem>),
+    Incremental {
+        truncate_from_seq: Option<usize>,
+        upserts: Vec<(usize, TranscriptItem)>,
+    },
+}
+
 /// Coalesces high-frequency transcript mutations and slot transitions into bounded `ChatPatch`es.
 pub struct ViewPublisher {
     chat_id: ChatId,
@@ -49,6 +61,9 @@ pub struct ViewPublisher {
     patch_log: VecDeque<LoggedPatch>,
     patch_log_bytes: usize,
     sender: broadcast::Sender<ChatPatch>,
+    needs_full_replace: bool,
+    dirty_truncate_from: Option<usize>,
+    dirty_indices: BTreeSet<usize>,
 }
 
 impl ViewPublisher {
@@ -59,6 +74,7 @@ impl ViewPublisher {
         config: ViewPublisherConfig,
     ) -> Self {
         let (sender, _) = broadcast::channel(PATCH_BROADCAST_CAPACITY);
+        let needs_full_replace = !initial_items.is_empty();
 
         Self {
             chat_id,
@@ -70,6 +86,63 @@ impl ViewPublisher {
             patch_log: VecDeque::new(),
             patch_log_bytes: 0,
             sender,
+            needs_full_replace,
+            dirty_truncate_from: None,
+            dirty_indices: BTreeSet::new(),
+        }
+    }
+
+    /// Marks the current `items` snapshot as already persisted in SQLite (`seq = 0..len`),
+    /// enabling incremental delta checkpoints for subsequent mutations.
+    pub fn mark_all_persisted(&mut self) {
+        self.needs_full_replace = false;
+        self.dirty_truncate_from = None;
+
+        self.dirty_indices.clear();
+    }
+
+    /// Forces the next checkpoint to perform a full transcript rewrite (used after a failed delta).
+    pub fn mark_full_replace_needed(&mut self) {
+        self.needs_full_replace = true;
+        self.dirty_truncate_from = None;
+
+        self.dirty_indices.clear();
+    }
+
+    /// Extracts the minimal persistence plan for all mutations since the previous checkpoint and
+    /// clears dirty tracking.
+    pub fn take_persistence_plan(&mut self) -> TranscriptPersistencePlan {
+        if self.needs_full_replace {
+            self.needs_full_replace = false;
+            self.dirty_truncate_from = None;
+
+            self.dirty_indices.clear();
+
+            return TranscriptPersistencePlan::FullReplace(self.items.clone());
+        }
+
+        let truncate_from_seq = self.dirty_truncate_from.take();
+        let dirty_indices = mem::take(&mut self.dirty_indices);
+
+        if truncate_from_seq.is_none() && dirty_indices.is_empty() {
+            return TranscriptPersistencePlan::NoChange;
+        }
+
+        let mut upserts = Vec::with_capacity(dirty_indices.len());
+
+        for index in dirty_indices {
+            if let Some(item) = self.items.get(index) {
+                upserts.push((index, item.clone()));
+            }
+        }
+
+        if truncate_from_seq.is_none() && upserts.is_empty() {
+            return TranscriptPersistencePlan::NoChange;
+        }
+
+        TranscriptPersistencePlan::Incremental {
+            truncate_from_seq,
+            upserts,
         }
     }
 
@@ -154,6 +227,10 @@ impl ViewPublisher {
         let old_len = self.items.len();
 
         self.items = items.clone();
+        self.needs_full_replace = true;
+        self.dirty_truncate_from = None;
+
+        self.dirty_indices.clear();
 
         self.enqueue_op(ViewOp::SpliceItems {
             from_index: 0,
@@ -202,6 +279,10 @@ impl ViewPublisher {
 
         self.items.push(item.clone());
 
+        if !self.needs_full_replace {
+            self.dirty_indices.insert(index);
+        }
+
         self.enqueue_op(ViewOp::SpliceItems {
             from_index: index,
             delete_count: 0,
@@ -218,6 +299,10 @@ impl ViewPublisher {
 
         self.items[index] = item.clone();
 
+        if !self.needs_full_replace {
+            self.dirty_indices.insert(index);
+        }
+
         self.enqueue_op(ViewOp::SpliceItems {
             from_index: index,
             delete_count: 1,
@@ -233,6 +318,15 @@ impl ViewPublisher {
         let delete_count = self.items.len() - from_index;
 
         self.items.truncate(from_index);
+
+        if !self.needs_full_replace {
+            self.dirty_truncate_from = Some(
+                self.dirty_truncate_from
+                    .map_or(from_index, |prev| prev.min(from_index)),
+            );
+
+            self.dirty_indices.retain(|&idx| idx < from_index);
+        }
 
         self.enqueue_op(ViewOp::SpliceItems {
             from_index,
@@ -256,6 +350,10 @@ impl ViewPublisher {
                 thought.text.push_str(delta);
             }
             _ => return,
+        }
+
+        if !self.needs_full_replace {
+            self.dirty_indices.insert(index);
         }
 
         self.enqueue_op(ViewOp::AppendText {
@@ -561,5 +659,130 @@ fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
         }
         ViewSlotPatch::TurnMetrics(_) => 128,
         _ => 32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::{AssistantMessageItem, UserMessageItem};
+
+    use super::*;
+
+    fn user_item(id: &str, turn: u32, text: &str) -> TranscriptItem {
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: u64::from(turn) * 10,
+        }))
+    }
+
+    fn assistant_item(id: &str, turn: u32, text: &str) -> TranscriptItem {
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from(id),
+            turn,
+            text: text.to_string(),
+            images: None,
+            streaming: true,
+            created_at_ms: u64::from(turn) * 10 + 1,
+        }))
+    }
+
+    #[test]
+    fn persistence_plan_tracks_incremental_mutations_truncates_and_full_replace() {
+        let chat_id = ChatId::from("chat-vp");
+
+        // Empty initial publisher starts clean.
+        let mut empty_pub = ViewPublisher::new(
+            chat_id.clone(),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        assert_eq!(
+            empty_pub.take_persistence_plan(),
+            TranscriptPersistencePlan::NoChange
+        );
+
+        // Non-empty initial publisher requires FullReplace until mark_all_persisted() is called.
+        let mut hydrated = ViewPublisher::new(
+            chat_id,
+            vec![user_item("u1", 1, "one"), assistant_item("a1", 1, "hi")],
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        hydrated.mark_all_persisted();
+
+        assert_eq!(
+            hydrated.take_persistence_plan(),
+            TranscriptPersistencePlan::NoChange
+        );
+
+        // set_streaming alone does not dirty persistence (SQLite stores without_streaming()).
+        hydrated.set_streaming(1, &TranscriptItemId::from("a1"), false);
+
+        assert_eq!(
+            hydrated.take_persistence_plan(),
+            TranscriptPersistencePlan::NoChange
+        );
+
+        // Push + append_text + replace_item produce sorted, deduplicated incremental upserts.
+        let idx = hydrated.push_item(assistant_item("a2", 2, "hel"));
+
+        hydrated.append_text(idx, &TranscriptItemId::from("a2"), "lo");
+        hydrated.replace_item(0, user_item("u1", 1, "one-edited"));
+
+        match hydrated.take_persistence_plan() {
+            TranscriptPersistencePlan::Incremental {
+                truncate_from_seq,
+                upserts,
+            } => {
+                assert_eq!(truncate_from_seq, None);
+                assert_eq!(upserts.len(), 2);
+                assert_eq!(upserts[0].0, 0);
+                assert_eq!(upserts[1].0, 2);
+
+                match &upserts[1].1 {
+                    TranscriptItem::AssistantMessage(msg) => assert_eq!(msg.text, "hello"),
+                    other => panic!("expected assistant message, got {other:?}"),
+                }
+            }
+            other => panic!("expected incremental plan, got {other:?}"),
+        }
+
+        // Subsequent take is clean.
+        assert_eq!(
+            hydrated.take_persistence_plan(),
+            TranscriptPersistencePlan::NoChange
+        );
+
+        // Truncate + push before checkpoint emits both truncate_from_seq and new upserts.
+        hydrated.truncate_from(1);
+        hydrated.push_item(user_item("u2-new", 2, "rewound"));
+
+        match hydrated.take_persistence_plan() {
+            TranscriptPersistencePlan::Incremental {
+                truncate_from_seq,
+                upserts,
+            } => {
+                assert_eq!(truncate_from_seq, Some(1));
+                assert_eq!(upserts.len(), 1);
+                assert_eq!(upserts[0].0, 1);
+                assert_eq!(upserts[0].1.id().as_str(), "u2-new");
+            }
+            other => panic!("expected truncate+upsert incremental plan, got {other:?}"),
+        }
+
+        // mark_full_replace_needed / replace_all_items forces FullReplace.
+        hydrated.mark_full_replace_needed();
+
+        assert!(matches!(
+            hydrated.take_persistence_plan(),
+            TranscriptPersistencePlan::FullReplace(items) if items.len() == 2
+        ));
     }
 }
