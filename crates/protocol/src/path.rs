@@ -138,10 +138,19 @@ pub fn relative_path_within_root(path: &str, workspace_root: &str) -> Option<Str
     None
 }
 
+/// Returns true when `input` starts with ASCII `prefix` (case-insensitive) without slicing on
+/// potentially non-UTF-8 byte boundaries.
+pub fn starts_with_ignore_ascii_case(input: &str, prefix: &str) -> bool {
+    input
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 fn parse_file_uri_internal(raw: &str, allow_any_host: bool) -> Option<String> {
     let trimmed = raw.trim();
 
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("file://") {
+    if !starts_with_ignore_ascii_case(trimmed, "file://") {
         return None;
     }
 
@@ -153,8 +162,7 @@ fn parse_file_uri_internal(raw: &str, allow_any_host: bool) -> Option<String> {
 
     let path_part = if rest.starts_with('/') {
         rest
-    } else if rest.len() >= 9
-        && rest[..9].eq_ignore_ascii_case("localhost")
+    } else if starts_with_ignore_ascii_case(rest, "localhost")
         && rest.as_bytes().get(9).is_none_or(|&b| b == b'/')
     {
         let tail = &rest[9..];
@@ -193,7 +201,9 @@ fn starts_with_windows_drive_or_encoded(input: &str) -> bool {
 
     bytes.len() >= 4
         && bytes[0].is_ascii_alphabetic()
-        && input[1..4].eq_ignore_ascii_case("%3a")
+        && bytes
+            .get(1..4)
+            .is_some_and(|slice| slice.eq_ignore_ascii_case(b"%3a"))
         && bytes.get(4).is_none_or(|&b| matches!(b, b'/' | b'\\'))
 }
 
@@ -339,6 +349,18 @@ mod tests {
         assert_eq!(
             local_path_to_file_uri("/Users/dev/repo/src/lib.rs"),
             "file:///Users/dev/repo/src/lib.rs"
+        );
+    }
+
+    #[test]
+    fn handles_multibyte_utf8_without_panicking_on_prefix_checks() {
+        assert_eq!(parse_file_uri_to_local_path("横向滚动"), None);
+        assert_eq!(parse_file_uri_to_local_path("file://横向滚动/文件"), None);
+        assert_eq!(parse_file_uri_to_local_path("file://c滚/文件"), None);
+        assert_eq!(normalize_local_path("横向滚动"), "横向滚动");
+        assert_eq!(
+            normalize_local_path("file:///C:/中文目录/测试.rs"),
+            "C:/中文目录/测试.rs"
         );
     }
 }

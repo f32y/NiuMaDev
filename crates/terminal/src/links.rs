@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
-use nmd_protocol::path::local_path_to_native_path_buf;
+use nmd_protocol::path::{local_path_to_native_path_buf, starts_with_ignore_ascii_case};
 
 use crate::ghostty::HyperlinkSpan;
 
@@ -45,7 +45,7 @@ pub struct RowLinkInput {
 fn open_allowed(url: &str) -> bool {
     URL_SCHEMES
         .iter()
-        .any(|scheme| url.len() > scheme.len() && url[..scheme.len()].eq_ignore_ascii_case(scheme))
+        .any(|scheme| url.len() > scheme.len() && starts_with_ignore_ascii_case(url, scheme))
 }
 
 fn is_url_char(ch: char) -> bool {

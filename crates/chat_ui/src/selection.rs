@@ -13,7 +13,9 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
     StyledText, TextLayout, Window, fill, point, px,
 };
-use nmd_protocol::path::{parse_file_uri_to_local_path, strip_windows_drive_leading_slash};
+use nmd_protocol::path::{
+    parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
+};
 use nmd_ui::AnimatedDisclosureSet;
 
 use crate::grouper::{PreparedRow, WorkStep};
@@ -1415,7 +1417,7 @@ fn parse_local_file_target(candidate: &str, from_href: bool) -> Option<DetectedT
         return None;
     }
 
-    let is_file_uri = candidate.len() >= 7 && candidate[..7].eq_ignore_ascii_case("file://");
+    let is_file_uri = starts_with_ignore_ascii_case(candidate, "file://");
 
     let (base_path, line, column) = if is_file_uri {
         let (raw_base, line, column) = split_location_suffix(candidate);
@@ -1806,6 +1808,9 @@ mod tests {
             classify_markdown_href("file://remote.example/share/secret.txt"),
             None
         );
+
+        assert_eq!(detect_target_from_selection("横向滚动"), None);
+        assert_eq!(detect_target_from_selection("单行文本选区"), None);
     }
 
     #[test]
