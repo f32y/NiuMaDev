@@ -11,8 +11,10 @@ use agent_client_protocol::{
     on_receive_request,
 };
 use nmd_protocol::chat::{ChatConfigOption, SteeringMode, SubagentStatus};
-use nmd_protocol::id::{ExternalChatId, SubagentId};
-use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpTransportConfig};
+use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
+use nmd_protocol::mcp::{
+    McpKeyValueEntry, McpPermissionTarget, McpServerConfig, McpTransportConfig,
+};
 use nmd_protocol::path::local_path_to_file_uri;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -29,8 +31,9 @@ use crate::acp::background_tasks::{
 use crate::acp::normalize::{
     NormalizedElicitation, build_permission_response, build_question_elicitation_response,
     build_url_elicitation_response, extract_acp_prompt_usage_metrics,
-    normalize_config_options_json, normalize_elicitation_request, normalize_permission_request,
-    normalize_session_setup_config, normalize_session_update_params,
+    extract_mcp_target_from_session_update, normalize_config_options_json,
+    normalize_elicitation_request, normalize_permission_request, normalize_session_setup_config,
+    normalize_session_update_params,
 };
 use crate::acp::subagent_dialects::normalize_opencode_child_update;
 use crate::acp::subagent_loader::{
@@ -98,6 +101,7 @@ pub struct AcpClient {
     last_brain_subagent_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
     had_live_subagent_activity: Arc<AtomicBool>,
     last_emitted_title: Arc<Mutex<Option<String>>>,
+    tool_call_mcp_targets: Arc<Mutex<HashMap<ToolCallId, McpPermissionTarget>>>,
     antigravity_title_task: Mutex<Option<JoinHandle<()>>>,
     process: Mutex<Option<ManagedProcess>>,
     shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
@@ -209,8 +213,14 @@ impl AcpClient {
 
         let had_live_subagent_activity = Arc::new(AtomicBool::new(false));
         let last_emitted_title = Arc::new(Mutex::new(None::<String>));
+
+        let tool_call_mcp_targets =
+            Arc::new(Mutex::new(HashMap::<ToolCallId, McpPermissionTarget>::new()));
+
         let notif_scan_guard = Arc::new(AtomicBool::new(false));
 
+        let perm_mcp_targets = Arc::clone(&tool_call_mcp_targets);
+        let notif_mcp_targets = Arc::clone(&tool_call_mcp_targets);
         let notif_replaying = Arc::clone(&replaying);
         let notif_session = Arc::clone(&active_session_id);
         let notif_observer = Arc::clone(&background_observer);
@@ -230,7 +240,15 @@ impl AcpClient {
                 .name(CLIENT_NAME)
                 .on_receive_request(
                     async move |request: acp::RequestPermissionRequest, responder, connection| {
-                        let prompt = normalize_permission_request(&request);
+                        let mut prompt = normalize_permission_request(&request);
+
+                        if prompt.mcp_target.is_none()
+                            && let Some(cached) =
+                                perm_mcp_targets.lock().get(&prompt.tool_call_id).cloned()
+                        {
+                            prompt.mcp_target = Some(cached);
+                        }
+
                         let (tx, rx) = oneshot::channel::<PermissionDecision>();
 
                         if perm_tx
@@ -318,6 +336,7 @@ impl AcpClient {
                             &notif_baseline_subagents,
                             &notif_live_activity,
                             &notif_last_title,
+                            &notif_mcp_targets,
                             &notif_tx,
                         );
 
@@ -385,6 +404,7 @@ impl AcpClient {
                 last_brain_subagent_snapshots,
                 had_live_subagent_activity,
                 last_emitted_title,
+                tool_call_mcp_targets,
                 antigravity_title_task: Mutex::new(None),
                 process: Mutex::new(process),
                 shutdown_tx: Mutex::new(Some(shutdown_tx)),
@@ -402,6 +422,7 @@ impl AcpClient {
         *self.active_session_id.lock() = Some(session_id.to_string());
 
         self.last_brain_subagent_snapshots.lock().clear();
+        self.tool_call_mcp_targets.lock().clear();
 
         *self.last_emitted_title.lock() = None;
 
@@ -1095,6 +1116,7 @@ impl AgentClient for AcpClient {
             self.background_observer.lock().clear();
             self.subagent_observer.lock().clear();
             self.last_brain_subagent_snapshots.lock().clear();
+            self.tool_call_mcp_targets.lock().clear();
 
             *self.last_emitted_title.lock() = None;
 
@@ -1208,10 +1230,21 @@ fn handle_untyped_notification(
     baseline_subagents: &Mutex<HashSet<String>>,
     had_live_subagent_activity: &AtomicBool,
     last_emitted_title: &Mutex<Option<String>>,
+    tool_call_mcp_targets: &Mutex<HashMap<ToolCallId, McpPermissionTarget>>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
     match method {
         "session/update" => {
+            if let Some((tool_call_id, target)) = extract_mcp_target_from_session_update(params) {
+                let mut cache = tool_call_mcp_targets.lock();
+
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+
+                cache.insert(tool_call_id, target);
+            }
+
             if let Some(update) = params.get("update").and_then(Value::as_object)
                 && let Some(bg_task) = normalize_summary_only_acp_background_task(update)
             {
@@ -1347,6 +1380,7 @@ mod tests {
         let baseline = Mutex::new(HashSet::new());
         let live_activity = AtomicBool::new(false);
         let last_title = Mutex::new(None);
+        let mcp_targets = Mutex::new(HashMap::new());
 
         handle_untyped_notification(
             "elicitation/complete",
@@ -1358,6 +1392,7 @@ mod tests {
             &baseline,
             &live_activity,
             &last_title,
+            &mcp_targets,
             &tx,
         );
 
@@ -1378,6 +1413,7 @@ mod tests {
             &baseline,
             &live_activity,
             &last_title,
+            &mcp_targets,
             &tx,
         );
 
@@ -1400,6 +1436,7 @@ mod tests {
             &baseline,
             &live_activity,
             &last_title,
+            &mcp_targets,
             &tx,
         );
 

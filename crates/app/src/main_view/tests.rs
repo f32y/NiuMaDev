@@ -2066,6 +2066,7 @@ impl AgentClient for MockInteractiveClient {
                     ],
                     subagent_id: None,
                     subagent_label: None,
+                    mcp_target: None,
                 },
                 responder: perm_tx,
             });
@@ -8016,6 +8017,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         options: ProviderOptions::Antigravity(AntigravityProviderOptions {
             binary_path: String::new(),
             allow_bypass_permissions: true,
+            auto_allow_mcp_in_auto_mode: false,
             extra_args: Vec::new(),
             debug_log: false,
         }),
@@ -11415,6 +11417,7 @@ impl AgentClient for MockWizardAndStackClient {
                     }],
                     subagent_id: None,
                     subagent_label: None,
+                    mcp_target: None,
                 },
                 responder: p1_tx,
             });
@@ -11435,6 +11438,7 @@ impl AgentClient for MockWizardAndStackClient {
                     }],
                     subagent_id: None,
                     subagent_label: Some("worker".to_string()),
+                    mcp_target: None,
                 },
                 responder: p2_tx,
             });
@@ -18241,6 +18245,7 @@ async fn subagent_end_to_end_live_stream_rebind_nesting_needs_you_stop_and_dorma
                 kind: PermissionOptionKind::AllowOnce,
                 warning: None,
             }],
+            mcp_target: None,
         },
         responder: perm_tx,
     })

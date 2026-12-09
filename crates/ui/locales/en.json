@@ -220,6 +220,9 @@
   },
   "prompt": {
     "permission_title": "Approval required",
+    "mcp_badge": "MCP · %{server}",
+    "mcp_allow_session": "Allow in this session",
+    "mcp_allow_always": "Always allow",
     "question_title": "Agent question",
     "url_title": "External link request",
     "allow": "Allow",
@@ -637,6 +640,8 @@
     "args_placeholder": "e.g. --verbose --flag value",
     "default_permission": "Default permission",
     "default_permission_desc": "Permission mode applied to new chats for this provider.",
+    "antigravity_auto_allow_mcp": "Auto allow all MCP tool calls in Auto mode",
+    "antigravity_auto_allow_mcp_desc": "Automatically approve all MCP tool permission requests when an Antigravity chat is running in Auto mode.",
     "debug_log": "Debug logging",
     "debug_log_desc": "Emit verbose protocol diagnostics for troubleshooting.",
     "command_preview": "Command preview",
@@ -851,7 +856,15 @@
     "status_failed": "Failed",
     "saved_toast": "Saved MCP server %{name}",
     "deleted_toast": "Deleted MCP server %{name}",
-    "empty": "No MCP servers configured for this scope."
+    "empty": "No MCP servers configured for this scope.",
+    "approvals_title": "Always-allowed MCP servers",
+    "approvals_desc": "MCP servers permanently approved from permission prompts (including external CLI configs) run without asking.",
+    "approvals_empty": "No MCP servers are currently set to always allow.",
+    "approvals_revoke": "Revoke",
+    "approvals_clear_all": "Clear all",
+    "approvals_badge": "Always allowed",
+    "approval_revoked_toast": "Revoked always-allow for %{name}",
+    "approvals_cleared_toast": "Cleared all always-allowed MCP servers"
   },
   "about": {
     "subtitle": "Native multi-agent desktop workbench",

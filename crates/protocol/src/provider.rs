@@ -377,6 +377,8 @@ pub struct AntigravityProviderOptions {
     #[serde(default = "default_allow_bypass_permissions")]
     pub allow_bypass_permissions: bool,
     #[serde(default)]
+    pub auto_allow_mcp_in_auto_mode: bool,
+    #[serde(default)]
     pub extra_args: Vec<String>,
     pub debug_log: bool,
 }
@@ -648,5 +650,16 @@ mod tests {
                 .unwrap()
                 .is_default()
         );
+    }
+
+    #[test]
+    fn antigravity_options_defaults_auto_allow_mcp_in_auto_mode_to_false() {
+        let legacy_json =
+            r#"{"binaryPath":"agy","allowBypassPermissions":true,"extraArgs":[],"debugLog":false}"#;
+
+        let decoded: AntigravityProviderOptions =
+            serde_json::from_str(legacy_json).expect("deserialize legacy antigravity options");
+
+        assert!(!decoded.auto_allow_mcp_in_auto_mode);
     }
 }

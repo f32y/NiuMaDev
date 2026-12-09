@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use nmd_protocol::chat::{
     BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
-    ConversationOutline, FileReference, PendingNativeFork, RewindScope, SubagentStopOutcome,
-    SubagentViewSnapshot, TranscriptItem, ViewSlots,
+    ConversationOutline, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, PendingNativeFork, RewindScope,
+    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::mcp::{McpServerApproval, McpServerConfig};
 use nmd_protocol::provider::{
     ACP_PRESETS, AntigravityProviderOptions, BUILTIN_ANTIGRAVITY_PROVIDER_ID,
     BUILTIN_CLAUDE_CODE_PROVIDER_ID, BUILTIN_CODEX_PROVIDER_ID, BUILTIN_DSH_PROVIDER_ID,
@@ -63,6 +63,7 @@ use crate::external_sessions::{
     resolve_resume_cwd,
 };
 use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
+use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{
     codex_models_to_discovered, dsh_catalog_to_discovered,
     extract_discovered_models_from_config_options, is_chat_phase_working,
@@ -407,6 +408,7 @@ pub struct AppRuntimeConfig {
     pub debug_log_dir: Option<PathBuf>,
     pub client_factory: Option<Arc<dyn AgentClientFactory>>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
+    pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
 }
 
 impl AppRuntimeConfig {
@@ -425,6 +427,7 @@ impl AppRuntimeConfig {
             debug_log_dir: None,
             client_factory: None,
             thought_level_memory: None,
+            mcp_approvals: None,
         }
     }
 }
@@ -482,6 +485,7 @@ pub struct AppRuntime {
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
+    mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -502,6 +506,12 @@ impl AppRuntime {
             .thought_level_memory
             .unwrap_or_else(|| Arc::new(Mutex::new(ModelThoughtLevelMemory::new())));
 
+        let mcp_approvals = config.mcp_approvals.unwrap_or_else(|| {
+            Arc::new(Mutex::new(McpApprovalStore::load_from_db(
+                &config.db.lock(),
+            )))
+        });
+
         let external_sync_monitoring_enabled = config
             .db
             .lock()
@@ -517,6 +527,7 @@ impl AppRuntime {
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
             thought_level_memory,
+            mcp_approvals,
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
@@ -586,6 +597,76 @@ impl AppRuntime {
 
     pub fn thought_level_memory(&self) -> &Arc<Mutex<ModelThoughtLevelMemory>> {
         &self.thought_level_memory
+    }
+
+    pub fn mcp_approvals(&self) -> &Arc<Mutex<McpApprovalStore>> {
+        &self.mcp_approvals
+    }
+
+    pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
+        self.mcp_approvals.lock().list_approvals()
+    }
+
+    pub fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool, RuntimeError> {
+        let (removed, persisted) = {
+            let mut store = self.mcp_approvals.lock();
+
+            let removed = store.revoke_always_allow(server_name);
+
+            (removed, removed.then(|| store.to_persisted()))
+        };
+
+        if let Some(persisted) = persisted {
+            self.db.lock().set_mcp_approvals(&persisted, now_ms())?;
+        }
+
+        let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+        for chat in chats {
+            chat.revoke_session_mcp_server(server_name);
+        }
+
+        Ok(removed)
+    }
+
+    pub fn clear_all_mcp_server_approvals(&self) -> Result<bool, RuntimeError> {
+        let (cleared, persisted) = {
+            let mut store = self.mcp_approvals.lock();
+
+            let cleared = store.clear_all();
+
+            (cleared, cleared.then(|| store.to_persisted()))
+        };
+
+        if let Some(persisted) = persisted {
+            self.db.lock().set_mcp_approvals(&persisted, now_ms())?;
+        }
+
+        let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+        for chat in chats {
+            chat.clear_session_mcp_servers();
+        }
+
+        Ok(cleared)
+    }
+
+    /// Propagates the Antigravity `auto_allow_mcp_in_auto_mode` toggle to all active chats
+    /// using `provider`.
+    pub fn sync_provider_mcp_auto_allow(&self, provider: &ProviderConfig) {
+        let enabled = provider_auto_allow_mcp_in_auto_mode(provider);
+
+        let chats: Vec<Arc<ActiveChat>> = self
+            .active_chats
+            .lock()
+            .values()
+            .filter(|chat| chat.provider_id() == provider.id)
+            .cloned()
+            .collect();
+
+        for chat in chats {
+            chat.set_auto_allow_mcp_in_auto_mode(enabled);
+        }
     }
 
     /// Invalidates cross-chat and per-chat sticky thought-level entries affected by a provider
@@ -736,6 +817,8 @@ impl AppRuntime {
             previous.as_ref().and_then(|prev| prev.models.as_ref()),
             sanitized.models.as_ref(),
         );
+
+        self.sync_provider_mcp_auto_allow(&sanitized);
 
         let mut redacted = sanitized;
 
@@ -1525,6 +1608,8 @@ impl AppRuntime {
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
         });
 
         active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
@@ -1852,6 +1937,10 @@ impl AppRuntime {
             dormant.set_external_sync_monitoring_enabled(monitoring_enabled);
             dormant.set_allow_local_external_watermark_sync(allow_watermark_sync);
 
+            dormant.set_auto_allow_mcp_in_auto_mode(provider_auto_allow_mcp_in_auto_mode(
+                &request.provider,
+            ));
+
             dormant.attach_client(
                 session_start.external_chat_id,
                 init_outcome.capabilities,
@@ -1891,6 +1980,8 @@ impl AppRuntime {
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
         });
 
         active.set_external_sync_monitoring_enabled(monitoring_enabled);
@@ -2221,6 +2312,8 @@ impl AppRuntime {
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: provider_auto_allow_mcp_in_auto_mode(&request.provider),
         });
 
         active.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
@@ -2241,7 +2334,7 @@ impl AppRuntime {
             return Ok(active.attach(page_size));
         }
 
-        let (record, persisted_items) = {
+        let (record, persisted_items, auto_allow_mcp_in_auto_mode) = {
             let db = self.db.lock();
 
             let Some(record) = db.get_chat(chat_id)? else {
@@ -2253,7 +2346,18 @@ impl AppRuntime {
 
             let page = db.get_transcript_tail(chat_id, MAX_HYDRATED_TRANSCRIPT_ITEMS)?;
 
-            (record, page.items)
+            let resolved_provider_id = record
+                .provider_id
+                .clone()
+                .unwrap_or_else(|| ProviderId::from(record.provider_kind.as_str()));
+
+            let auto_allow_mcp = db
+                .get_provider(&resolved_provider_id)
+                .ok()
+                .flatten()
+                .is_some_and(|provider| provider_auto_allow_mcp_in_auto_mode(&provider));
+
+            (record, page.items, auto_allow_mcp)
         };
 
         let initial_slots = ViewSlots {
@@ -2275,6 +2379,8 @@ impl AppRuntime {
             db: Arc::clone(&self.db),
             blobs: Arc::clone(&self.blobs),
             thought_level_memory: Some(Arc::clone(&self.thought_level_memory)),
+            mcp_approvals: Some(Arc::clone(&self.mcp_approvals)),
+            auto_allow_mcp_in_auto_mode,
         });
 
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
@@ -2444,9 +2550,30 @@ impl AppRuntime {
         permission_request_id: &str,
         decision: PermissionDecision,
     ) -> Result<(), RuntimeError> {
+        let granted_always = matches!(
+            &decision,
+            PermissionDecision::Selected { option_id } if option_id == MCP_ALLOW_ALWAYS_OPTION_ID
+        );
+
         let active = self.require_active_chat(chat_id)?;
 
-        active.respond_permission(permission_request_id, decision)
+        active.respond_permission(permission_request_id, decision)?;
+
+        if granted_always {
+            let others: Vec<Arc<ActiveChat>> = self
+                .active_chats
+                .lock()
+                .iter()
+                .filter(|(id, _)| *id != chat_id)
+                .map(|(_, chat)| Arc::clone(chat))
+                .collect();
+
+            for chat in others {
+                chat.auto_approve_allowed_mcp_permissions();
+            }
+        }
+
+        Ok(())
     }
 
     pub fn respond_question(
@@ -3072,6 +3199,13 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
 }
 
 /// Returns the default built-in provider configurations seeded into a fresh SQLite database.
+fn provider_auto_allow_mcp_in_auto_mode(provider: &ProviderConfig) -> bool {
+    matches!(
+        &provider.options,
+        ProviderOptions::Antigravity(opts) if opts.auto_allow_mcp_in_auto_mode
+    )
+}
+
 pub fn default_builtin_providers() -> Vec<ProviderConfig> {
     vec![
         ProviderConfig {
@@ -3084,6 +3218,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
             options: ProviderOptions::Antigravity(AntigravityProviderOptions {
                 binary_path: String::new(),
                 allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),

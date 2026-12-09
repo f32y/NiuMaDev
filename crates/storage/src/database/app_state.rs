@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use nmd_protocol::chat::StoredComposerDraft;
 use nmd_protocol::id::{ChatId, is_valid_sha256_hex};
+use nmd_protocol::mcp::PersistedMcpApprovals;
 use nmd_protocol::state::{
     AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, PatchedAppState,
     PersistedAppState, create_default_desktop_ui_state, create_default_preferences,
@@ -17,6 +18,7 @@ use crate::error::StorageError;
 
 pub const PREFERENCES_STATE_KEY: &str = "preferences";
 pub const DESKTOP_UI_STATE_KEY: &str = "desktop_ui";
+pub const MCP_APPROVALS_STATE_KEY: &str = "mcp_approvals";
 
 const DRAFT_MEDIA_SOURCE_KIND: &str = "draft";
 const DRAFT_MEDIA_SOURCE_KEY: &str = "draft";
@@ -190,6 +192,18 @@ impl SqliteDatabase {
         updated_at_ms: u64,
     ) -> Result<(), StorageError> {
         self.write_app_state_value(DESKTOP_UI_STATE_KEY, state, updated_at_ms)
+    }
+
+    pub fn get_mcp_approvals(&self) -> Result<PersistedMcpApprovals, StorageError> {
+        self.read_merged_app_state(MCP_APPROVALS_STATE_KEY, PersistedMcpApprovals::default())
+    }
+
+    pub fn set_mcp_approvals(
+        &self,
+        approvals: &PersistedMcpApprovals,
+        updated_at_ms: u64,
+    ) -> Result<(), StorageError> {
+        self.write_app_state_value(MCP_APPROVALS_STATE_KEY, approvals, updated_at_ms)
     }
 
     pub fn list_drafts(&self) -> Result<BTreeMap<ChatId, StoredComposerDraft>, StorageError> {

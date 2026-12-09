@@ -19,8 +19,9 @@ use nmd_chat_ui::{
     render_plan_step_row,
 };
 use nmd_protocol::chat::{
-    BlobRef, FileReference, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
-    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
+    BlobRef, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
+    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
 };
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
@@ -1371,6 +1372,21 @@ pub(crate) fn render_permission_card(
                 .child(title_text),
         );
 
+    if let Some(mcp_target) = &prompt.mcp_target {
+        title_row = title_row.child(
+            div()
+                .debug_selector(|| "permission-mcp-badge".to_string())
+                .child(
+                    Badge::new(tr!(
+                        cx,
+                        "prompt.mcp_badge",
+                        server = mcp_target.server_name.as_str()
+                    ))
+                    .tone(UiTone::Accent),
+                ),
+        );
+    }
+
     if let Some(subagent_label) = &prompt.subagent_label
         && let Some(pill) = render_subagent_pill(
             &format!("perm-{req_id_key}"),
@@ -1576,12 +1592,18 @@ pub(crate) fn render_permission_card(
         let option_id = option.option_id.clone();
         let respond = Rc::clone(&on_respond);
 
+        let option_label: SharedString = match option.option_id.as_str() {
+            MCP_ALLOW_SESSION_OPTION_ID => tr!(cx, "prompt.mcp_allow_session"),
+            MCP_ALLOW_ALWAYS_OPTION_ID => tr!(cx, "prompt.mcp_allow_always"),
+            _ => SharedString::from(option.name.clone()),
+        };
+
         let mut btn = Button::new(
             SharedString::from(format!(
                 "permission-opt-{req_id_key}-{idx}-{}",
                 option.option_id
             )),
-            option.name.clone(),
+            option_label,
         )
         .size(UiSize::Sm)
         .disabled(submitting);

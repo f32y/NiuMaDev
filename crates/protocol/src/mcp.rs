@@ -94,3 +94,58 @@ pub enum McpImportConflictStrategy {
     Overwrite,
     Skip,
 }
+
+/// Structured MCP server/tool attribution attached to a `PermissionPrompt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPermissionTarget {
+    pub server_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+impl McpPermissionTarget {
+    pub fn new(server_name: impl Into<String>, tool_name: Option<String>) -> Option<Self> {
+        let trimmed_server = server_name.into().trim().to_string();
+
+        if trimmed_server.is_empty() {
+            return None;
+        }
+
+        let cleaned_tool = tool_name
+            .map(|tool| tool.trim().to_string())
+            .filter(|tool| !tool.is_empty());
+
+        Some(Self {
+            server_name: trimmed_server,
+            tool_name: cleaned_tool,
+        })
+    }
+}
+
+/// Normalizes an MCP server name into a canonical case-insensitive lookup key.
+pub fn normalize_mcp_server_key(server_name: &str) -> Option<String> {
+    let trimmed = server_name.trim();
+
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_ascii_lowercase())
+    }
+}
+
+/// Persisted "Always allow" approval entry for an MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerApproval {
+    pub server_name: String,
+    pub approved_at_ms: u64,
+}
+
+/// Persisted collection of client-managed MCP server approvals stored in `app_state`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistedMcpApprovals {
+    #[serde(default)]
+    pub always_allowed_servers: Vec<McpServerApproval>,
+}

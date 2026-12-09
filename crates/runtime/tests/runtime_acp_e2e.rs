@@ -788,6 +788,7 @@ async fn setup_test_harness(coalesce_ms: u64) -> TestHarness {
         options: ProviderOptions::Antigravity(AntigravityProviderOptions {
             binary_path: "agy".to_string(),
             allow_bypass_permissions: false,
+            auto_allow_mcp_in_auto_mode: false,
             extra_args: Vec::new(),
             debug_log: false,
         }),

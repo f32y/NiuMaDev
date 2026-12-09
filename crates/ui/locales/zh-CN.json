@@ -220,6 +220,9 @@
   },
   "prompt": {
     "permission_title": "需要权限审批",
+    "mcp_badge": "MCP · %{server}",
+    "mcp_allow_session": "本次会话允许",
+    "mcp_allow_always": "始终允许",
     "question_title": "Agent 提问",
     "url_title": "外部链接请求",
     "allow": "允许",
@@ -637,6 +640,8 @@
     "args_placeholder": "例如 --verbose --flag value",
     "default_permission": "默认权限",
     "default_permission_desc": "新建对话时为此提供方默认使用的权限模式。",
+    "antigravity_auto_allow_mcp": "在 Auto 模式下自动允许所有 MCP 工具调用",
+    "antigravity_auto_allow_mcp_desc": "开启后，当 Antigravity 对话处于 Auto 模式时，将自动放行所有 MCP 工具权限请求，不再弹窗确认。",
     "debug_log": "调试日志",
     "debug_log_desc": "输出更详细的协议诊断日志以便排查问题。",
     "command_preview": "启动命令预览",
@@ -851,7 +856,15 @@
     "status_failed": "失败",
     "saved_toast": "已保存 MCP 服务 %{name}",
     "deleted_toast": "已删除 MCP 服务 %{name}",
-    "empty": "当前作用域下尚未配置任何 MCP 服务。"
+    "empty": "当前作用域下尚未配置任何 MCP 服务。",
+    "approvals_title": "始终允许的 MCP 服务",
+    "approvals_desc": "在审批弹窗中选择「始终允许」的 MCP 服务（包含外部 CLI 配置）将直接放行，不再弹窗询问。",
+    "approvals_empty": "当前没有设置为始终允许的 MCP 服务。",
+    "approvals_revoke": "撤销",
+    "approvals_clear_all": "全部清除",
+    "approvals_badge": "始终允许",
+    "approval_revoked_toast": "已撤销 %{name} 的始终允许权限",
+    "approvals_cleared_toast": "已清除所有 MCP 的始终允许权限"
   },
   "about": {
     "subtitle": "原生多智能体桌面工作台",

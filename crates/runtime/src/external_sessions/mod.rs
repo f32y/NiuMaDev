@@ -119,6 +119,7 @@ mod tests {
             options: ProviderOptions::Antigravity(AntigravityProviderOptions {
                 binary_path: String::new(),
                 allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),

@@ -18,7 +18,7 @@ use nmd_chat_ui::{
 };
 use nmd_protocol::chat::{
     PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentStreamEvent,
-    SubagentSummary, TranscriptItem, UrlPrompt,
+    SubagentSummary, TranscriptItem, UrlPrompt, is_client_mcp_approval_option_id,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
@@ -1635,10 +1635,14 @@ impl SubagentSheet {
                         .options
                         .iter()
                         .find(|o| {
-                            matches!(
-                                o.kind,
-                                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
-                            )
+                            o.kind == PermissionOptionKind::AllowOnce
+                                && !is_client_mcp_approval_option_id(&o.option_id)
+                        })
+                        .or_else(|| {
+                            perm.options.iter().find(|o| {
+                                o.kind == PermissionOptionKind::AllowAlways
+                                    && !is_client_mcp_approval_option_id(&o.option_id)
+                            })
                         })
                         .map(|o| o.option_id.clone());
 

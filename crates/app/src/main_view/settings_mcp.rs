@@ -10,7 +10,8 @@ use gpui::{
 };
 use nmd_protocol::id::{McpServerId, WorkspaceId};
 use nmd_protocol::mcp::{
-    McpKeyValueEntry, McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig,
+    McpKeyValueEntry, McpServerApproval, McpServerConfig, McpServerScope, McpServerTransport,
+    McpTransportConfig, normalize_mcp_server_key,
 };
 use nmd_runtime::workspace::{
     DiscoveredExternalMcp, ExternalMcpSource, McpImportConflictStrategy, ParsedMcpImport,
@@ -964,17 +965,201 @@ impl McpSettingsPanel {
             )
             .into_any_element()
     }
+
+    fn render_always_allowed_section(
+        &self,
+        approvals: &[McpServerApproval],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+
+        let mut heading_row = div().flex().items_center().gap(px(6.0)).child(
+            div()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .child(tr!(cx, "mcp.approvals_title")),
+        );
+
+        if !approvals.is_empty() {
+            heading_row =
+                heading_row.child(Badge::new(approvals.len().to_string()).tone(UiTone::Ok));
+        }
+
+        let mut section_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .min_w_0()
+                    .flex_1()
+                    .child(heading_row)
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "mcp.approvals_desc")),
+                    ),
+            );
+
+        if !approvals.is_empty() {
+            section_header = section_header.child(
+                div()
+                    .debug_selector(|| "mcp-approvals-clear-all".to_string())
+                    .child(
+                        Button::new(
+                            "mcp-approvals-clear-all",
+                            tr!(cx, "mcp.approvals_clear_all"),
+                        )
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .on_click(cx.listener(
+                            |this, _event, _window, cx| {
+                                let res = this
+                                    .store
+                                    .read(cx)
+                                    .bridge()
+                                    .clear_all_mcp_server_approvals();
+
+                                if matches!(res, Ok(true)) {
+                                    this.overlays.update(cx, |overlays, cx| {
+                                        overlays.push_toast(
+                                            ToastTone::Info,
+                                            tr!(cx, "mcp.approvals_cleared_toast"),
+                                            None,
+                                            cx,
+                                        );
+                                    });
+
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            );
+        }
+
+        let mut group = SettingGroup::new();
+
+        if approvals.is_empty() {
+            group = group.row(
+                div()
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.fg_muted)
+                    .child(tr!(cx, "mcp.approvals_empty")),
+            );
+        } else {
+            for (idx, entry) in approvals.iter().enumerate() {
+                let server_name = entry.server_name.clone();
+                let dbg_server = entry.server_name.clone();
+
+                group = group.row(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .flex_1()
+                                .child(Icon::new(IconName::Shield).size(px(14.0)).color(theme.ok))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.fg_primary)
+                                        .truncate()
+                                        .child(entry.server_name.clone()),
+                                )
+                                .child(Badge::new(tr!(cx, "mcp.approvals_badge")).tone(UiTone::Ok)),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("mcp-approval-revoke:{dbg_server}"))
+                                .flex_shrink_0()
+                                .child(
+                                    Button::new(
+                                        ("mcp-approval-revoke", idx),
+                                        tr!(cx, "mcp.approvals_revoke"),
+                                    )
+                                    .size(UiSize::Xs)
+                                    .secondary()
+                                    .on_click(cx.listener(
+                                        move |this, _event, _window, cx| {
+                                            let res = this
+                                                .store
+                                                .read(cx)
+                                                .bridge()
+                                                .revoke_mcp_server_approval(&server_name);
+
+                                            if matches!(res, Ok(true)) {
+                                                this.overlays.update(cx, |overlays, cx| {
+                                                    overlays.push_toast(
+                                                        ToastTone::Info,
+                                                        tr!(
+                                                            cx,
+                                                            "mcp.approval_revoked_toast",
+                                                            name = server_name.as_str()
+                                                        ),
+                                                        None,
+                                                        cx,
+                                                    );
+                                                });
+
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .debug_selector(|| "mcp-approvals-section".to_string())
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .pt(px(6.0))
+            .child(section_header)
+            .child(group)
+            .into_any_element()
+    }
 }
 
 impl Render for McpSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
-        let (servers, workspaces) = {
+        let (servers, workspaces, always_allowed) = {
             let store = self.store.read(cx);
 
-            (store.mcp_servers().to_vec(), store.workspaces().to_vec())
+            (
+                store.mcp_servers().to_vec(),
+                store.workspaces().to_vec(),
+                store.bridge().list_always_allowed_mcp_servers(),
+            )
         };
+
+        let approved_server_keys: HashSet<String> = always_allowed
+            .iter()
+            .filter_map(|entry| normalize_mcp_server_key(&entry.server_name))
+            .collect();
 
         let ws_names: HashMap<WorkspaceId, String> = workspaces
             .iter()
@@ -1139,7 +1324,7 @@ impl Render for McpSettingsPanel {
                     .child(tr!(cx, "mcp.empty")),
             );
 
-            return col;
+            return col.child(self.render_always_allowed_section(&always_allowed, cx));
         }
 
         let mut list_group = SettingGroup::new();
@@ -1178,6 +1363,9 @@ impl Render for McpSettingsPanel {
                 }
             };
 
+            let is_always_allowed = normalize_mcp_server_key(&server.name)
+                .is_some_and(|key| approved_server_keys.contains(&key));
+
             let mut title_row = div()
                 .flex()
                 .items_center()
@@ -1192,6 +1380,11 @@ impl Render for McpSettingsPanel {
                 )
                 .child(Badge::new(transport_label).tone(UiTone::Neutral))
                 .child(Badge::new(scope_label).tone(UiTone::Accent));
+
+            if is_always_allowed {
+                title_row =
+                    title_row.child(Badge::new(tr!(cx, "mcp.approvals_badge")).tone(UiTone::Ok));
+            }
 
             if is_verifying {
                 title_row = title_row.child(Spinner::new().size(px(12.0)).color(theme.accent));
@@ -1317,6 +1510,7 @@ impl Render for McpSettingsPanel {
         }
 
         col.child(list_group)
+            .child(self.render_always_allowed_section(&always_allowed, cx))
     }
 }
 

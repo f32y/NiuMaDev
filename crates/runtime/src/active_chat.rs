@@ -13,7 +13,8 @@ use base64::engine::general_purpose::{
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase,
-    ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem, NoticeLevel,
+    ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference,
+    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeLevel,
     PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentStatus,
@@ -25,7 +26,7 @@ use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
-use nmd_protocol::mcp::McpServerConfig;
+use nmd_protocol::mcp::{McpServerConfig, PersistedMcpApprovals, normalize_mcp_server_key};
 use nmd_protocol::provider::{ModelThoughtLevelsPolicy, ProviderKind};
 use nmd_storage::blob_store::{BlobStore, MAX_IMAGE_BLOB_BYTES, sniff_image_media_type};
 use nmd_storage::database::SqliteDatabase;
@@ -50,6 +51,9 @@ use crate::external_sessions::{
     EXTERNAL_WATERMARK_FOLLOWUP_MS, EXTERNAL_WATERMARK_SECONDARY_FOLLOWUP_MS,
     LOCAL_WRITE_SUPPRESSION_MS, refresh_chat_sync_watermark,
     refresh_chat_sync_watermark_if_changed,
+};
+use crate::mcp_approvals::{
+    McpApprovalStore, find_native_mcp_allow_option_id, inject_client_mcp_permission_options,
 };
 use crate::metrics_tracker::{
     MetricsUpdate, SessionMetricsTracker, parse_cached_turn_metrics, write_cached_turn_metrics,
@@ -89,6 +93,7 @@ const BACKGROUND_WORK_POLL_INTERVAL_MS: u64 = 1_500;
 
 struct PendingPermission {
     prompt: PermissionPrompt,
+    mcp_native_allow_option_id: Option<String>,
     responder: oneshot::Sender<PermissionDecision>,
 }
 
@@ -132,12 +137,77 @@ struct ChatCore {
     metrics_tracker: SessionMetricsTracker,
     metrics_emit_scheduled: bool,
     thought_level_tracker: SessionThoughtLevelTracker,
+    session_allowed_mcp_servers: HashSet<String>,
+    mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
+    auto_allow_mcp_in_auto_mode: bool,
+    last_mode_id: Option<String>,
     driver_has_native_full_access: bool,
     full_access_active: bool,
     auto_title: String,
     custom_title: Option<String>,
     flush_scheduled: bool,
     closed: bool,
+}
+
+impl ChatCore {
+    fn is_in_auto_mode(&self) -> bool {
+        if let Some(mode_opt) = self
+            .publisher
+            .slots()
+            .config_options
+            .iter()
+            .find(|opt| opt.id == "mode" || opt.category.as_deref() == Some("mode"))
+        {
+            return mode_opt.current_value.trim().eq_ignore_ascii_case("auto");
+        }
+
+        self.last_mode_id
+            .as_deref()
+            .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("auto"))
+    }
+
+    fn should_auto_allow_all_mcp(&self) -> bool {
+        self.provider_kind == ProviderKind::Antigravity
+            && self.auto_allow_mcp_in_auto_mode
+            && self.is_in_auto_mode()
+    }
+}
+
+fn drain_matching_mcp_pending_permissions(
+    core: &mut ChatCore,
+    mut matches_server_key: impl FnMut(&str) -> bool,
+) -> bool {
+    let mut remaining = Vec::with_capacity(core.pending_permissions.len());
+    let mut approved_any = false;
+
+    for pending in core.pending_permissions.drain(..) {
+        let matched_allow = if !pending.prompt.is_question
+            && let Some(target) = pending.prompt.mcp_target.as_ref()
+            && let Some(server_key) = normalize_mcp_server_key(&target.server_name)
+            && matches_server_key(&server_key)
+        {
+            pending
+                .mcp_native_allow_option_id
+                .clone()
+                .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options))
+        } else {
+            None
+        };
+
+        if let Some(option_id) = matched_allow {
+            let _ = pending
+                .responder
+                .send(PermissionDecision::Selected { option_id });
+
+            approved_any = true;
+        } else {
+            remaining.push(pending);
+        }
+    }
+
+    core.pending_permissions = remaining;
+
+    approved_any
 }
 
 fn extract_selected_model_and_thought(
@@ -515,6 +585,8 @@ pub struct ActiveChatInit {
     pub db: Arc<Mutex<SqliteDatabase>>,
     pub blobs: Arc<BlobStore>,
     pub thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
+    pub mcp_approvals: Option<Arc<Mutex<McpApprovalStore>>>,
+    pub auto_allow_mcp_in_auto_mode: bool,
 }
 
 struct EventPump {
@@ -555,6 +627,8 @@ impl ActiveChat {
             db,
             blobs,
             thought_level_memory,
+            mcp_approvals,
+            auto_allow_mcp_in_auto_mode,
         } = init;
 
         let mut background_task_indices = HashMap::new();
@@ -709,6 +783,10 @@ impl ActiveChat {
             metrics_tracker: SessionMetricsTracker::new(initial_metrics),
             metrics_emit_scheduled: false,
             thought_level_tracker,
+            session_allowed_mcp_servers: HashSet::new(),
+            mcp_approvals,
+            auto_allow_mcp_in_auto_mode,
+            last_mode_id: record.last_mode_id.clone(),
             driver_has_native_full_access,
             full_access_active,
             auto_title,
@@ -1476,7 +1554,12 @@ impl ActiveChat {
         permission_request_id: &str,
         decision: PermissionDecision,
     ) -> Result<(), RuntimeError> {
-        let reschedule = {
+        let now = now_ms();
+
+        let (reschedule, persisted_mcp_approvals): (
+            Option<(u64, u64)>,
+            Option<PersistedMcpApprovals>,
+        ) = {
             let mut core = self.core.lock();
 
             let Some(pos) = core
@@ -1491,7 +1574,136 @@ impl ActiveChat {
 
             let pending = core.pending_permissions.remove(pos);
 
-            let _ = pending.responder.send(decision);
+            let (forwarded_decision, newly_allowed_server_key, persisted_snapshot) = match decision
+            {
+                PermissionDecision::Selected { ref option_id }
+                    if option_id == MCP_ALLOW_SESSION_OPTION_ID =>
+                {
+                    let native_allow = pending
+                        .mcp_native_allow_option_id
+                        .clone()
+                        .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options));
+
+                    let server_key = pending
+                        .prompt
+                        .mcp_target
+                        .as_ref()
+                        .and_then(|target| normalize_mcp_server_key(&target.server_name));
+
+                    if let Some(ref key) = server_key {
+                        core.session_allowed_mcp_servers.insert(key.clone());
+                    }
+
+                    let forwarded = match native_allow {
+                        Some(id) => PermissionDecision::Selected { option_id: id },
+                        None => PermissionDecision::Cancelled,
+                    };
+
+                    (forwarded, server_key, None)
+                }
+                PermissionDecision::Selected { ref option_id }
+                    if option_id == MCP_ALLOW_ALWAYS_OPTION_ID =>
+                {
+                    let native_allow = pending
+                        .mcp_native_allow_option_id
+                        .clone()
+                        .or_else(|| find_native_mcp_allow_option_id(&pending.prompt.options));
+
+                    let server_name = pending
+                        .prompt
+                        .mcp_target
+                        .as_ref()
+                        .map(|target| target.server_name.clone());
+
+                    let server_key = server_name.as_deref().and_then(normalize_mcp_server_key);
+
+                    let persisted = if let Some(ref server) = server_name {
+                        if let Some(ref store) = core.mcp_approvals {
+                            let mut guard = store.lock();
+
+                            guard.grant_always_allow(server, now);
+
+                            Some(guard.to_persisted())
+                        } else {
+                            if let Some(ref key) = server_key {
+                                core.session_allowed_mcp_servers.insert(key.clone());
+                            }
+
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let forwarded = match native_allow {
+                        Some(id) => PermissionDecision::Selected { option_id: id },
+                        None => PermissionDecision::Cancelled,
+                    };
+
+                    (forwarded, server_key, persisted)
+                }
+                other => (other, None, None),
+            };
+
+            let _ = pending.responder.send(forwarded_decision);
+
+            if let Some(ref allowed_key) = newly_allowed_server_key {
+                drain_matching_mcp_pending_permissions(&mut core, |key| key == allowed_key);
+            }
+
+            core.sync_metrics_external_wait(now);
+            core.sync_pending_slots();
+            core.publisher.flush();
+
+            (
+                core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS),
+                persisted_snapshot,
+            )
+        };
+
+        if let Some(persisted) = persisted_mcp_approvals
+            && let Err(error) = self.db.lock().set_mcp_approvals(&persisted, now)
+        {
+            tracing::warn!(%error, "failed to persist mcp_approvals update");
+        }
+
+        if let Some((epoch, delay_ms)) = reschedule {
+            self.schedule_reactive_settle(epoch, delay_ms);
+        }
+
+        Ok(())
+    }
+
+    pub fn revoke_session_mcp_server(&self, server_name: &str) {
+        let Some(key) = normalize_mcp_server_key(server_name) else {
+            return;
+        };
+
+        self.core.lock().session_allowed_mcp_servers.remove(&key);
+    }
+
+    pub fn clear_session_mcp_servers(&self) {
+        self.core.lock().session_allowed_mcp_servers.clear();
+    }
+
+    /// Updates whether Antigravity Auto mode automatically approves all MCP tool calls.
+    /// When enabled while already in Antigravity Auto mode, any queued MCP permission prompts
+    /// are immediately auto-approved.
+    pub fn set_auto_allow_mcp_in_auto_mode(self: &Arc<Self>, enabled: bool) {
+        let reschedule = {
+            let mut core = self.core.lock();
+
+            core.auto_allow_mcp_in_auto_mode = enabled;
+
+            if !core.should_auto_allow_all_mcp() {
+                return;
+            }
+
+            let approved_any = drain_matching_mcp_pending_permissions(&mut core, |_| true);
+
+            if !approved_any {
+                return;
+            }
 
             core.sync_metrics_external_wait(now_ms());
             core.sync_pending_slots();
@@ -1503,8 +1715,40 @@ impl ActiveChat {
         if let Some((epoch, delay_ms)) = reschedule {
             self.schedule_reactive_settle(epoch, delay_ms);
         }
+    }
 
-        Ok(())
+    /// Auto-approves any queued MCP permission prompts whose server has just been granted
+    /// persistent approval (e.g., from another open chat).
+    pub fn auto_approve_allowed_mcp_permissions(self: &Arc<Self>) {
+        let reschedule = {
+            let mut core = self.core.lock();
+
+            let Some(store) = core.mcp_approvals.as_ref().map(Arc::clone) else {
+                return;
+            };
+
+            let approved_any = {
+                let guard = store.lock();
+
+                drain_matching_mcp_pending_permissions(&mut core, |key| {
+                    guard.is_always_allowed(key)
+                })
+            };
+
+            if !approved_any {
+                return;
+            }
+
+            core.sync_metrics_external_wait(now_ms());
+            core.sync_pending_slots();
+            core.publisher.flush();
+
+            core.reactive_settle_plan(REACTIVE_AFTER_TASK_SETTLE_MS)
+        };
+
+        if let Some((epoch, delay_ms)) = reschedule {
+            self.schedule_reactive_settle(epoch, delay_ms);
+        }
     }
 
     pub fn respond_question(
@@ -1935,6 +2179,7 @@ impl ActiveChat {
             let mut core = self.core.lock();
 
             core.full_access_active = client_side_full_access;
+            core.last_mode_id = Some(mode_id.clone());
 
             let mut options = core.publisher.slots().config_options.clone();
             let mut updated = false;
@@ -3617,6 +3862,8 @@ impl ActiveChat {
                         mode_id
                     };
 
+                    core.last_mode_id = Some(effective_mode.clone());
+
                     let mut options = core.publisher.slots().config_options.clone();
 
                     for opt in &mut options {
@@ -3805,11 +4052,50 @@ impl ActiveChat {
                         let _ = responder.send(PermissionDecision::Selected {
                             option_id: allow_opt.option_id.clone(),
                         });
+                    } else if !prompt.is_question
+                        && let Some(mcp_target) = prompt.mcp_target.as_ref()
+                        && let Some(native_allow_id) =
+                            find_native_mcp_allow_option_id(&prompt.options)
+                    {
+                        let server_key = normalize_mcp_server_key(&mcp_target.server_name);
+
+                        let already_allowed = core.should_auto_allow_all_mcp()
+                            || server_key.as_deref().is_some_and(|key| {
+                                core.session_allowed_mcp_servers.contains(key)
+                                    || core
+                                        .mcp_approvals
+                                        .as_ref()
+                                        .is_some_and(|store| store.lock().is_always_allowed(key))
+                            });
+
+                        if already_allowed {
+                            let _ = responder.send(PermissionDecision::Selected {
+                                option_id: native_allow_id,
+                            });
+                        } else {
+                            prompt.options = inject_client_mcp_permission_options(prompt.options);
+
+                            core.metrics_tracker.pause_generation(now);
+
+                            core.pending_permissions.push(PendingPermission {
+                                prompt,
+                                mcp_native_allow_option_id: Some(native_allow_id),
+                                responder,
+                            });
+
+                            core.sync_pending_slots();
+
+                            reactive_settle_action = ReactiveSettleAction::Cancel;
+                            flush_immediately = true;
+                        }
                     } else {
                         core.metrics_tracker.pause_generation(now);
 
-                        core.pending_permissions
-                            .push(PendingPermission { prompt, responder });
+                        core.pending_permissions.push(PendingPermission {
+                            prompt,
+                            mcp_native_allow_option_id: None,
+                            responder,
+                        });
 
                         core.sync_pending_slots();
 
@@ -4923,6 +5209,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         let (_, mut patches) = active.attach(None);
@@ -5376,6 +5664,8 @@ mod tests {
             db: Arc::clone(&db),
             blobs: Arc::clone(&blobs),
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         let (_, mut patches) = active.attach(None);
@@ -5646,6 +5936,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         let (initial_snap, mut patches) = active.attach(None);
@@ -5913,6 +6205,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         active
@@ -6068,6 +6362,8 @@ mod tests {
             db: Arc::clone(&db),
             blobs: Arc::clone(&blobs),
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         active
@@ -6137,6 +6433,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         daemon_active
@@ -6391,6 +6689,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         active
@@ -6732,6 +7032,8 @@ mod tests {
             db,
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         active
@@ -7037,6 +7339,8 @@ mod tests {
             db: Arc::clone(&db),
             blobs,
             thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
         });
 
         // Stamp a sentinel directly onto seq 0 in SQLite AFTER ActiveChat::open. If subsequent
@@ -7114,6 +7418,616 @@ mod tests {
             item,
             TranscriptItem::AssistantMessage(msg) if msg.text == "second reply"
         )));
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn client_managed_mcp_permissions_support_session_and_always_allow() {
+        use nmd_protocol::chat::{PermissionOption, ToolCallKind};
+        use nmd_protocol::id::ToolCallId;
+        use nmd_protocol::mcp::McpPermissionTarget;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let mcp_approvals = Arc::new(Mutex::new(McpApprovalStore::load_from_db(&db.lock())));
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-mcp-perm"),
+            workspace_id: WorkspaceId::from("ws-mcp-perm"),
+            provider_id: Some(ProviderId::from("antigravity")),
+            provider_kind: ProviderKind::Antigravity,
+            cwd: dir.path().to_string_lossy().to_string(),
+            external_chat_id: ExternalChatId::from("ext-mcp-perm"),
+            title: "MCP Review".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: Some("auto".to_string()),
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: Some(Arc::clone(&mcp_approvals)),
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        let make_mcp_prompt = |req_id: &str, server: &str, tool: &str| PermissionPrompt {
+            permission_request_id: req_id.to_string(),
+            tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
+            title: format!("MCP Tool {tool}"),
+            tool_kind: ToolCallKind::Execute,
+            is_question: false,
+            raw_input_preview: None,
+            options: vec![
+                PermissionOption {
+                    option_id: "allow".to_string(),
+                    name: "Allow".to_string(),
+                    kind: PermissionOptionKind::AllowOnce,
+                    warning: None,
+                },
+                PermissionOption {
+                    option_id: "driver_always".to_string(),
+                    name: "Driver Always".to_string(),
+                    kind: PermissionOptionKind::AllowAlways,
+                    warning: None,
+                },
+                PermissionOption {
+                    option_id: "deny".to_string(),
+                    name: "Deny".to_string(),
+                    kind: PermissionOptionKind::RejectOnce,
+                    warning: None,
+                },
+            ],
+            subagent_id: None,
+            subagent_label: None,
+            mcp_target: McpPermissionTarget::new(server, Some(tool.to_string())),
+        };
+
+        // 1. Two concurrent MCP requests for `fastsh` + one non-MCP request.
+        let (tx1, rx1) = oneshot::channel();
+        let (tx2, rx2) = oneshot::channel();
+        let (tx_shell, rx_shell) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-fastsh-1", "fastsh", "run"),
+                responder: tx1,
+            })
+            .unwrap();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-fastsh-2", "fastsh", "run_batch"),
+                responder: tx2,
+            })
+            .unwrap();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: PermissionPrompt {
+                    permission_request_id: "req-shell-1".to_string(),
+                    tool_call_id: ToolCallId::from("tc-shell-1"),
+                    title: "Run cargo test".to_string(),
+                    tool_kind: ToolCallKind::Execute,
+                    is_question: false,
+                    raw_input_preview: None,
+                    options: vec![
+                        PermissionOption {
+                            option_id: "allow".to_string(),
+                            name: "Allow".to_string(),
+                            kind: PermissionOptionKind::AllowOnce,
+                            warning: None,
+                        },
+                        PermissionOption {
+                            option_id: "deny".to_string(),
+                            name: "Deny".to_string(),
+                            kind: PermissionOptionKind::RejectOnce,
+                            warning: None,
+                        },
+                    ],
+                    subagent_id: None,
+                    subagent_label: None,
+                    mcp_target: None,
+                },
+                responder: tx_shell,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        let pending = active.attach(None).0.slots.pending_permissions;
+
+        assert_eq!(pending.len(), 3);
+
+        let fastsh_opt_ids: Vec<&str> = pending[0]
+            .options
+            .iter()
+            .map(|o| o.option_id.as_str())
+            .collect();
+
+        assert_eq!(
+            fastsh_opt_ids,
+            vec![
+                "allow",
+                MCP_ALLOW_SESSION_OPTION_ID,
+                MCP_ALLOW_ALWAYS_OPTION_ID,
+                "deny",
+            ]
+        );
+
+        let shell_opt_ids: Vec<&str> = pending[2]
+            .options
+            .iter()
+            .map(|o| o.option_id.as_str())
+            .collect();
+
+        assert_eq!(shell_opt_ids, vec!["allow", "deny"]);
+
+        // 2. Choose "Allow in this session" on req-fastsh-1 -> translates to native "allow",
+        //    drains queued req-fastsh-2, leaves req-shell-1 pending, does NOT persist to SQLite.
+        active
+            .respond_permission(
+                "req-fastsh-1",
+                PermissionDecision::Selected {
+                    option_id: MCP_ALLOW_SESSION_OPTION_ID.to_string(),
+                },
+            )
+            .expect("respond session allow");
+
+        assert_eq!(
+            rx1.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+        assert_eq!(
+            rx2.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+        assert!(
+            db.lock()
+                .get_mcp_approvals()
+                .unwrap()
+                .always_allowed_servers
+                .is_empty()
+        );
+
+        let remaining = active.attach(None).0.slots.pending_permissions;
+
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].permission_request_id, "req-shell-1");
+
+        // Resolve shell request normally.
+        active
+            .respond_permission(
+                "req-shell-1",
+                PermissionDecision::Selected {
+                    option_id: "allow".to_string(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            rx_shell.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        // 3. Subsequent `fastsh` call (even different tool / different case) auto-approves immediately.
+        let (tx3, rx3) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-fastsh-3", "FASTSH", "session"),
+                responder: tx3,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(
+            rx3.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+        assert!(active.attach(None).0.slots.pending_permissions.is_empty());
+
+        // 4. Different MCP server (`renderdoc`) still prompts; choosing "Always allow" persists to SQLite.
+        let (tx_rd1, rx_rd1) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-rd-1", "renderdoc", "open_capture"),
+                responder: tx_rd1,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
+
+        active
+            .respond_permission(
+                "req-rd-1",
+                PermissionDecision::Selected {
+                    option_id: MCP_ALLOW_ALWAYS_OPTION_ID.to_string(),
+                },
+            )
+            .expect("respond always allow");
+
+        assert_eq!(
+            rx_rd1.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        let persisted = db
+            .lock()
+            .get_mcp_approvals()
+            .expect("read persisted approvals");
+
+        assert_eq!(persisted.always_allowed_servers.len(), 1);
+        assert_eq!(persisted.always_allowed_servers[0].server_name, "renderdoc");
+
+        // Next `renderdoc` call auto-approves immediately.
+        let (tx_rd2, rx_rd2) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-rd-2", "renderdoc", "pick_pixel"),
+                responder: tx_rd2,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(
+            rx_rd2.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        // 5. Revoking restores prompting immediately.
+        assert!(mcp_approvals.lock().revoke_always_allow("renderdoc"));
+
+        active.revoke_session_mcp_server("renderdoc");
+
+        let (tx_rd3, _rx_rd3) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp_prompt("req-rd-3", "renderdoc", "pick_pixel"),
+                responder: tx_rd3,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 1);
+
+        active.close().await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_auto_allow_mcp_in_auto_mode_respects_mode_and_live_toggle() {
+        use nmd_protocol::chat::{
+            ChatConfigOptionType, ConfigSelectOption, PermissionOption, ToolCallKind,
+        };
+        use nmd_protocol::id::ToolCallId;
+        use nmd_protocol::mcp::McpPermissionTarget;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-agy-auto-mcp"),
+            workspace_id: WorkspaceId::from("ws-agy-auto-mcp"),
+            provider_id: Some(ProviderId::from("antigravity")),
+            provider_kind: ProviderKind::Antigravity,
+            cwd: dir.path().to_string_lossy().to_string(),
+            external_chat_id: ExternalChatId::from("ext-agy-auto-mcp"),
+            title: "Antigravity Auto MCP".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: Some("auto".to_string()),
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        let initial_slots = ViewSlots {
+            phase: ChatPhase::Ready,
+            config_options: vec![ChatConfigOption {
+                id: "mode".to_string(),
+                name: "Mode".to_string(),
+                description: None,
+                category: Some("mode".to_string()),
+                option_type: ChatConfigOptionType::Select,
+                current_value: "auto".to_string(),
+                options: vec![
+                    ConfigSelectOption {
+                        value: "auto".to_string(),
+                        name: "Auto".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                    ConfigSelectOption {
+                        value: "ask".to_string(),
+                        name: "Ask".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    },
+                ],
+            }],
+            ..ViewSlots::default()
+        };
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots,
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db,
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        let make_mcp = |req_id: &str, server: &str| PermissionPrompt {
+            permission_request_id: req_id.to_string(),
+            tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
+            title: format!("MCP Tool {server}"),
+            tool_kind: ToolCallKind::Execute,
+            is_question: false,
+            raw_input_preview: None,
+            options: vec![
+                PermissionOption {
+                    option_id: "allow".to_string(),
+                    name: "Allow".to_string(),
+                    kind: PermissionOptionKind::AllowOnce,
+                    warning: None,
+                },
+                PermissionOption {
+                    option_id: "deny".to_string(),
+                    name: "Deny".to_string(),
+                    kind: PermissionOptionKind::RejectOnce,
+                    warning: None,
+                },
+            ],
+            subagent_id: None,
+            subagent_label: None,
+            mcp_target: McpPermissionTarget::new(server, Some("run".to_string())),
+        };
+
+        let make_shell = |req_id: &str| PermissionPrompt {
+            permission_request_id: req_id.to_string(),
+            tool_call_id: ToolCallId::from(format!("tc-{req_id}")),
+            title: "Run cargo test".to_string(),
+            tool_kind: ToolCallKind::Execute,
+            is_question: false,
+            raw_input_preview: None,
+            options: vec![
+                PermissionOption {
+                    option_id: "allow".to_string(),
+                    name: "Allow".to_string(),
+                    kind: PermissionOptionKind::AllowOnce,
+                    warning: None,
+                },
+                PermissionOption {
+                    option_id: "deny".to_string(),
+                    name: "Deny".to_string(),
+                    kind: PermissionOptionKind::RejectOnce,
+                    warning: None,
+                },
+            ],
+            subagent_id: None,
+            subagent_label: None,
+            mcp_target: None,
+        };
+
+        // 1. Default OFF: MCP + shell both prompt in Auto mode.
+        let (tx_mcp1, rx_mcp1) = oneshot::channel();
+        let (tx_shell1, rx_shell1) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp("mcp-1", "fastsh"),
+                responder: tx_mcp1,
+            })
+            .unwrap();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_shell("shell-1"),
+                responder: tx_shell1,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(active.attach(None).0.slots.pending_permissions.len(), 2);
+
+        // 2. Toggle ON live: queued MCP prompt is auto-approved immediately, shell stays pending.
+        active.set_auto_allow_mcp_in_auto_mode(true);
+
+        assert_eq!(
+            rx_mcp1.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        let pending = active.attach(None).0.slots.pending_permissions;
+
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].permission_request_id, "shell-1");
+
+        active
+            .respond_permission(
+                "shell-1",
+                PermissionDecision::Selected {
+                    option_id: "allow".to_string(),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            rx_shell1.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        // 3. Any other MCP server auto-approves in Auto mode, while non-MCP shell still prompts.
+        let (tx_mcp2, rx_mcp2) = oneshot::channel();
+        let (tx_shell2, _rx_shell2) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp("mcp-2", "renderdoc"),
+                responder: tx_mcp2,
+            })
+            .unwrap();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_shell("shell-2"),
+                responder: tx_shell2,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert_eq!(
+            rx_mcp2.await.unwrap(),
+            PermissionDecision::Selected {
+                option_id: "allow".to_string()
+            }
+        );
+
+        let pending = active.attach(None).0.slots.pending_permissions;
+
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].permission_request_id, "shell-2");
+
+        // 4. Switch out of Auto mode (to "ask"): MCP prompts again even while toggle is ON.
+        events_tx
+            .send(ClientEvent::ModeChanged {
+                mode_id: "ask".to_string(),
+            })
+            .unwrap();
+
+        let (tx_mcp3, _rx_mcp3) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp("mcp-3", "fastsh"),
+                responder: tx_mcp3,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        let pending = active.attach(None).0.slots.pending_permissions;
+
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().any(|p| p.permission_request_id == "mcp-3"));
+
+        // 5. Switch back to Auto mode, then toggle OFF: MCP prompts again.
+        events_tx
+            .send(ClientEvent::ModeChanged {
+                mode_id: "auto".to_string(),
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        active.set_auto_allow_mcp_in_auto_mode(false);
+
+        let (tx_mcp4, _rx_mcp4) = oneshot::channel();
+
+        events_tx
+            .send(ClientEvent::PermissionRequested {
+                prompt: make_mcp("mcp-4", "fastsh"),
+                responder: tx_mcp4,
+            })
+            .unwrap();
+
+        active.drain_pending_events().await;
+
+        assert!(
+            active
+                .attach(None)
+                .0
+                .slots
+                .pending_permissions
+                .iter()
+                .any(|p| p.permission_request_id == "mcp-4")
+        );
 
         active.close().await;
     }

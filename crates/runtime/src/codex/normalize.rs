@@ -1682,6 +1682,7 @@ pub fn normalize_codex_server_request(
                 ],
                 subagent_id: None,
                 subagent_label: None,
+                mcp_target: None,
             };
 
             CodexNormalizedServerRequest::Permission {
@@ -1745,6 +1746,7 @@ pub fn normalize_codex_server_request(
                 ],
                 subagent_id: None,
                 subagent_label: None,
+                mcp_target: None,
             };
 
             CodexNormalizedServerRequest::Permission {
@@ -1800,6 +1802,7 @@ pub fn normalize_codex_server_request(
                 ],
                 subagent_id: None,
                 subagent_label: None,
+                mcp_target: None,
             };
 
             CodexNormalizedServerRequest::Permission {

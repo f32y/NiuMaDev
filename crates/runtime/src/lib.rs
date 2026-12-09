@@ -13,6 +13,7 @@ pub mod handoff;
 pub mod json_rpc;
 pub mod login_env;
 pub mod managed_process;
+pub mod mcp_approvals;
 pub mod metrics_tracker;
 pub mod prompt_queue;
 pub mod provider_ops;

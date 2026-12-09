@@ -24,7 +24,7 @@ use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId,
     ThemeId, WorkspaceId,
 };
-use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
+use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
 use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
@@ -64,6 +64,7 @@ use nmd_runtime::external_sessions::{
     merge_remote_external_chats, preview_external_chat_file, run_parallel_external_disk_scan,
 };
 use nmd_runtime::login_env::LoginShellEnv;
+use nmd_runtime::mcp_approvals::McpApprovalStore;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmd_runtime::provider_ops::{
     PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
@@ -203,6 +204,7 @@ struct RuntimeBridgeInner {
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
+    mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     desired_coalesce_ms: AtomicU64,
     external_scan_roots_override: Arc<Mutex<Option<ExternalScanRootsOverride>>>,
 }
@@ -305,6 +307,8 @@ impl RuntimeBridge {
     ) -> Result<Self> {
         seed_default_providers_if_empty(&db)?;
 
+        let mcp_approvals = Arc::new(Mutex::new(McpApprovalStore::load_from_db(&db)));
+
         Ok(Self {
             inner: Arc::new(RuntimeBridgeInner {
                 data_dir,
@@ -326,6 +330,7 @@ impl RuntimeBridge {
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
                 thought_level_memory: Arc::new(Mutex::new(ModelThoughtLevelMemory::new())),
+                mcp_approvals,
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
                 external_scan_roots_override: Arc::new(Mutex::new(None)),
             }),
@@ -477,6 +482,7 @@ impl RuntimeBridge {
         config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
         config.mcp_bridge_binary = discover_mcp_bridge_binary();
         config.thought_level_memory = Some(Arc::clone(&self.inner.thought_level_memory));
+        config.mcp_approvals = Some(Arc::clone(&self.inner.mcp_approvals));
         config.debug_log_dir = self.inner.data_dir.as_ref().map(|dir| dir.join("logs"));
 
         let tokio_task =
@@ -620,6 +626,56 @@ impl RuntimeBridge {
 
     pub fn delete_mcp_server(&self, server_id: &McpServerId) -> Result<bool> {
         Ok(self.inner.db.lock().delete_mcp_server(server_id)?)
+    }
+
+    pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
+        self.inner.mcp_approvals.lock().list_approvals()
+    }
+
+    pub fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool> {
+        if let Some(runtime) = self.runtime() {
+            return Ok(runtime.revoke_mcp_server_approval(server_name)?);
+        }
+
+        let (removed, persisted) = {
+            let mut store = self.inner.mcp_approvals.lock();
+
+            let removed = store.revoke_always_allow(server_name);
+
+            (removed, removed.then(|| store.to_persisted()))
+        };
+
+        if let Some(persisted) = persisted {
+            self.inner
+                .db
+                .lock()
+                .set_mcp_approvals(&persisted, now_ms())?;
+        }
+
+        Ok(removed)
+    }
+
+    pub fn clear_all_mcp_server_approvals(&self) -> Result<bool> {
+        if let Some(runtime) = self.runtime() {
+            return Ok(runtime.clear_all_mcp_server_approvals()?);
+        }
+
+        let (cleared, persisted) = {
+            let mut store = self.inner.mcp_approvals.lock();
+
+            let cleared = store.clear_all();
+
+            (cleared, cleared.then(|| store.to_persisted()))
+        };
+
+        if let Some(persisted) = persisted {
+            self.inner
+                .db
+                .lock()
+                .set_mcp_approvals(&persisted, now_ms())?;
+        }
+
+        Ok(cleared)
     }
 
     pub fn discover_external_mcp(
@@ -856,6 +912,8 @@ impl RuntimeBridge {
                 prev_models.as_ref(),
                 redacted.models.as_ref(),
             );
+
+            runtime.sync_provider_mcp_auto_allow(&redacted);
         } else if did_provider_default_thought_level_change(
             prev_models.as_ref(),
             redacted.models.as_ref(),
@@ -947,6 +1005,8 @@ impl RuntimeBridge {
         }
 
         if let Some(runtime) = self.runtime() {
+            runtime.sync_provider_mcp_auto_allow(&template);
+
             let target = provider_id.clone();
 
             gpui_tokio::Tokio::spawn(cx, async move {
@@ -4187,6 +4247,7 @@ mod tests {
             options: ProviderOptions::Antigravity(AntigravityProviderOptions {
                 binary_path: String::new(),
                 allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),

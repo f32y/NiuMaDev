@@ -21,6 +21,7 @@ use crate::agent_client::{
     TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
 };
 use crate::diff_builder::build_precomputed_tool_diff;
+use crate::mcp_approvals::extract_mcp_target_from_tool_and_input;
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -1902,6 +1903,11 @@ pub fn normalize_dsh_waterfall_request(
                 None => base_title.to_string(),
             };
 
+            let mcp_target = extract_mcp_target_from_tool_and_input(
+                tool_name,
+                obj.get("arguments").or_else(|| obj.get("input")),
+            );
+
             let prompt = PermissionPrompt {
                 permission_request_id: Uuid::new_v4().to_string(),
                 tool_call_id: ToolCallId::from(tool_call_id),
@@ -1925,6 +1931,7 @@ pub fn normalize_dsh_waterfall_request(
                 ],
                 subagent_id: None,
                 subagent_label: None,
+                mcp_target,
             };
 
             DshNormalizedWaterfall::Approval(prompt)
@@ -2543,5 +2550,33 @@ mod command_line_tests {
             normalized[1].path.as_deref(),
             Some("/skills/review-diff/SKILL.md")
         );
+    }
+
+    #[test]
+    fn normalize_dsh_approval_request_extracts_mcp_target() {
+        use nmd_protocol::mcp::McpPermissionTarget;
+
+        let parsed = normalize_dsh_waterfall_request(
+            "approval/request",
+            "ev-mcp-1",
+            &json!({
+                "callId": "call-mcp-1",
+                "toolName": "mcp__renderdoc__open_capture"
+            }),
+            None,
+        );
+
+        match parsed {
+            DshNormalizedWaterfall::Approval(prompt) => {
+                assert_eq!(
+                    prompt.mcp_target,
+                    Some(McpPermissionTarget {
+                        server_name: "renderdoc".to_string(),
+                        tool_name: Some("open_capture".to_string()),
+                    })
+                );
+            }
+            _ => panic!("expected DshNormalizedWaterfall::Approval"),
+        }
     }
 }

@@ -25,7 +25,7 @@ use nmd_chat_ui::{
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
     FileReference, PermissionOptionKind, PlanStepStatus, SubagentStopOutcome, SubagentSummary,
-    TranscriptItem, ViewSlots,
+    TranscriptItem, ViewSlots, is_client_mcp_approval_option_id,
 };
 use nmd_protocol::id::{
     BackgroundTaskId, ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
@@ -6361,10 +6361,14 @@ fn derive_chat_activity(
             .options
             .iter()
             .find(|o| {
-                matches!(
-                    o.kind,
-                    PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
-                )
+                o.kind == PermissionOptionKind::AllowOnce
+                    && !is_client_mcp_approval_option_id(&o.option_id)
+            })
+            .or_else(|| {
+                perm.options.iter().find(|o| {
+                    o.kind == PermissionOptionKind::AllowAlways
+                        && !is_client_mcp_approval_option_id(&o.option_id)
+                })
             })
             .map(|o| o.option_id.clone());
 

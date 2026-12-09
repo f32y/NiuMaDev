@@ -135,14 +135,27 @@ pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &Effect
 }
 
 /// Returns true when two provider configurations have identical process-execution settings.
-/// Presentation changes (display name, icon, accent color, sort order, model preferences)
-/// return true so running backend pools do not restart needlessly.
+/// Presentation and client-side review changes (display name, icon, accent color, sort order,
+/// model preferences, client-side MCP auto-allow) return true so running backend pools do not
+/// restart needlessly.
 pub fn is_provider_runtime_equal(left: &ProviderConfig, right: &ProviderConfig) -> bool {
     left.id == right.id
         && left.enabled == right.enabled
-        && left.options == right.options
+        && is_provider_options_runtime_equal(&left.options, &right.options)
         && left.env == right.env
         && left.prompt_cache_ttl == right.prompt_cache_ttl
+}
+
+fn is_provider_options_runtime_equal(left: &ProviderOptions, right: &ProviderOptions) -> bool {
+    match (left, right) {
+        (ProviderOptions::Antigravity(a), ProviderOptions::Antigravity(b)) => {
+            a.binary_path == b.binary_path
+                && a.allow_bypass_permissions == b.allow_bypass_permissions
+                && a.extra_args == b.extra_args
+                && a.debug_log == b.debug_log
+        }
+        _ => left == right,
+    }
 }
 
 /// Returns `(command, driver_prefix_args)` resolved with driver and ACP preset defaults.
@@ -2934,6 +2947,7 @@ mod tests {
             options: ProviderOptions::Antigravity(AntigravityProviderOptions {
                 binary_path: String::new(),
                 allow_bypass_permissions: true,
+                auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
             }),

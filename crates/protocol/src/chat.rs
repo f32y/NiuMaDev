@@ -7,6 +7,7 @@ use crate::id::{
     BackgroundTaskId, BlobId, ChatId, HtmlRenderId, SubagentId, ToolCallId, TranscriptItemId,
     is_valid_sha256_hex,
 };
+use crate::mcp::McpPermissionTarget;
 use crate::provider::ProviderKind;
 use crate::workspace::ExternalChatSource;
 
@@ -947,6 +948,19 @@ pub struct ChatConfigOption {
     pub options: Vec<ConfigSelectOption>,
 }
 
+/// Client-managed synthetic permission option ID granting session-scoped MCP server approval.
+pub const MCP_ALLOW_SESSION_OPTION_ID: &str = "__nmd_mcp_allow_session";
+
+/// Client-managed synthetic permission option ID granting persistent MCP server approval.
+pub const MCP_ALLOW_ALWAYS_OPTION_ID: &str = "__nmd_mcp_allow_always";
+
+pub fn is_client_mcp_approval_option_id(option_id: &str) -> bool {
+    matches!(
+        option_id,
+        MCP_ALLOW_SESSION_OPTION_ID | MCP_ALLOW_ALWAYS_OPTION_ID
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionOptionKind {
@@ -983,6 +997,8 @@ pub struct PermissionPrompt {
     pub subagent_id: Option<SubagentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_target: Option<McpPermissionTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

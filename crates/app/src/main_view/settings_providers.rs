@@ -1878,6 +1878,7 @@ impl ProvidersSettingsPanel {
                 ProviderOptions::Antigravity(AntigravityProviderOptions {
                     binary_path: binary,
                     allow_bypass_permissions: true,
+                    auto_allow_mcp_in_auto_mode: false,
                     extra_args: args,
                     debug_log: false,
                 }),
@@ -3239,6 +3240,37 @@ impl ProvidersSettingsPanel {
                     )),
                 ),
         );
+
+        if let ProviderOptions::Antigravity(opts) = &draft.base.options {
+            let auto_allow_mcp = opts.auto_allow_mcp_in_auto_mode;
+
+            group = group.row(
+                SettingRow::new(tr!(cx, "providers_page.antigravity_auto_allow_mcp"))
+                    .description(tr!(cx, "providers_page.antigravity_auto_allow_mcp_desc"))
+                    .control(
+                        div()
+                            .debug_selector(|| "provider-antigravity-auto-allow-mcp".to_string())
+                            .child(
+                                ToggleSwitch::new(
+                                    "provider-antigravity-auto-allow-mcp",
+                                    auto_allow_mcp,
+                                )
+                                .on_toggle(cx.listener(
+                                    |this, &checked, _window, cx| {
+                                        if let Some(draft) = &mut this.provider_draft
+                                            && let ProviderOptions::Antigravity(opts) =
+                                                &mut draft.base.options
+                                        {
+                                            opts.auto_allow_mcp_in_auto_mode = checked;
+
+                                            this.save_discrete_provider_change(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        }
 
         let debug_log = option_debug_log(&draft.base.options);
 

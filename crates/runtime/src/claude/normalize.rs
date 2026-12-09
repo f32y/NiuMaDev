@@ -17,6 +17,7 @@ use crate::agent_client::{
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 use crate::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
+use crate::mcp_approvals::extract_mcp_target_from_tool_and_input;
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
@@ -889,6 +890,8 @@ pub fn build_claude_permission_prompt(
         (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_RAW_INPUT_PREVIEW_CHARS))
     };
 
+    let mcp_target = extract_mcp_target_from_tool_and_input(tool_name, Some(input));
+
     PermissionPrompt {
         permission_request_id: Uuid::new_v4().to_string(),
         tool_call_id: ToolCallId::from(tool_use_id),
@@ -899,6 +902,7 @@ pub fn build_claude_permission_prompt(
         options,
         subagent_id: None,
         subagent_label: None,
+        mcp_target,
     }
 }
 
@@ -1947,5 +1951,35 @@ mod tests {
                 .iter()
                 .any(|l| l == "+const ITEM_2901: &str = \"patched_value\";")
         );
+    }
+
+    #[test]
+    fn build_claude_permission_prompt_extracts_mcp_target() {
+        use nmd_protocol::mcp::McpPermissionTarget;
+        use serde_json::Map;
+
+        use super::build_claude_permission_prompt;
+
+        let req = Map::new();
+
+        let prompt = build_claude_permission_prompt(
+            "mcp__fastsh__run_batch",
+            &json!({ "cmds": ["echo hi"] }),
+            &req,
+            "tu-mcp-1",
+        );
+
+        assert_eq!(
+            prompt.mcp_target,
+            Some(McpPermissionTarget {
+                server_name: "fastsh".to_string(),
+                tool_name: Some("run_batch".to_string()),
+            })
+        );
+
+        let non_mcp =
+            build_claude_permission_prompt("Bash", &json!({ "command": "ls" }), &req, "tu-bash-1");
+
+        assert_eq!(non_mcp.mcp_target, None);
     }
 }

@@ -9,6 +9,7 @@ use nmd_protocol::chat::{
     ToolLocation, UrlPrompt, format_assistant_reply_preview,
 };
 use nmd_protocol::id::ToolCallId;
+use nmd_protocol::mcp::McpPermissionTarget;
 use nmd_protocol::path::normalize_local_path;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -25,6 +26,7 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_tool_diff;
 use crate::external_sessions::paths::parse_timestamp_ms;
+use crate::mcp_approvals::extract_mcp_target_from_acp_fields;
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
@@ -294,16 +296,17 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         })
         .collect();
 
+    let request_meta = serde_json::to_value(request)
+        .ok()
+        .and_then(|val| val.get("_meta").and_then(Value::as_object).cloned());
+
     let subagent_id = fields
         .and_then(|obj| obj.get("_meta"))
         .and_then(Value::as_object)
         .and_then(|meta| extract_meta_subagent_id(Some(meta)))
-        .or_else(|| {
-            serde_json::to_value(request)
-                .ok()
-                .and_then(|val| val.get("_meta").and_then(Value::as_object).cloned())
-                .and_then(|meta| extract_meta_subagent_id(Some(&meta)))
-        });
+        .or_else(|| extract_meta_subagent_id(request_meta.as_ref()));
+
+    let mcp_target = extract_mcp_target_from_acp_fields(fields, request_meta.as_ref());
 
     PermissionPrompt {
         permission_request_id: Uuid::new_v4().to_string(),
@@ -315,7 +318,28 @@ pub fn normalize_permission_request(request: &acp::RequestPermissionRequest) -> 
         options,
         subagent_id,
         subagent_label: None,
+        mcp_target,
     }
+}
+
+pub(crate) fn extract_mcp_target_from_session_update(
+    params: &Value,
+) -> Option<(ToolCallId, McpPermissionTarget)> {
+    let update = params.get("update").and_then(Value::as_object)?;
+    let kind = update.get("sessionUpdate").and_then(Value::as_str)?;
+
+    if kind != "tool_call" && kind != "tool_call_update" {
+        return None;
+    }
+
+    let tool_call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+
+    let target = extract_mcp_target_from_acp_fields(Some(update), None)?;
+
+    Some((ToolCallId::from(tool_call_id), target))
 }
 
 pub fn build_permission_response(decision: PermissionDecision) -> acp::RequestPermissionResponse {
@@ -2111,5 +2135,58 @@ mod tests {
         assert_eq!(locs.len(), 1);
         assert_eq!(locs[0].path, "c:/Workspace/My Repo/src/lib.rs");
         assert_eq!(locs[0].line, Some(42));
+    }
+
+    #[test]
+    fn normalize_permission_request_extracts_antigravity_mcp_target() {
+        use super::{McpPermissionTarget, acp, normalize_permission_request};
+
+        let req: acp::RequestPermissionRequest = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "toolCall": {
+                "toolCallId": "call_mcp_1",
+                "name": "call_mcp_tool",
+                "title": "MCP Tool run",
+                "kind": "execute",
+                "rawInput": {
+                    "ServerName": "fastsh",
+                    "ToolName": "run",
+                    "Arguments": { "cmd": "echo hi" }
+                }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        }))
+        .expect("deserialize RequestPermissionRequest");
+
+        let prompt = normalize_permission_request(&req);
+
+        assert_eq!(
+            prompt.mcp_target,
+            Some(McpPermissionTarget {
+                server_name: "fastsh".to_string(),
+                tool_name: Some("run".to_string()),
+            })
+        );
+
+        let non_mcp: acp::RequestPermissionRequest = serde_json::from_value(json!({
+            "sessionId": "sess-1",
+            "toolCall": {
+                "toolCallId": "call_shell_1",
+                "name": "run_command",
+                "title": "Run cargo test",
+                "kind": "execute",
+                "rawInput": { "CommandLine": "cargo test" }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+            ]
+        }))
+        .expect("deserialize non-MCP RequestPermissionRequest");
+
+        assert_eq!(normalize_permission_request(&non_mcp).mcp_target, None);
     }
 }
