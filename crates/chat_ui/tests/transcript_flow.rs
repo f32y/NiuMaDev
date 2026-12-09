@@ -932,7 +932,8 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
             .is_some()
     );
 
-    // Sending a new optimistic user prompt shifts the latest action bar to that user bubble.
+    // Sending a new optimistic user prompt clears the previous turn footer pin without keeping
+    // the new user bubble's action bar always visible; hovering it still reveals its actions.
     pane.update(visual_cx, |pane, cx| {
         pane.push_optimistic_user_message(
             "Third question".to_string(),
@@ -943,13 +944,82 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
 
     visual_cx.run_until_parked();
 
-    pane.read_with(visual_cx, |pane, _| {
-        assert_eq!(pane.latest_action_row_index(), Some(6));
-        assert!(matches!(
-            pane.active_action_target(),
-            Some(MessageActionTarget::User(_))
-        ));
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let latest_user_key = pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(pane.latest_action_row_index(), None);
+        assert_eq!(pane.active_action_target(), None);
+
+        match pane.rows().get(6).map(|row| row.as_ref()) {
+            Some(PreparedRow::UserMessage(user)) => user.key.clone(),
+            other => panic!("expected optimistic user row at index 6, got {other:?}"),
+        }
     });
+
+    let latest_user_selector: &'static str =
+        Box::leak(format!("user-actions:{latest_user_key}").into_boxed_str());
+
+    assert!(visual_cx.debug_bounds(latest_user_selector).is_none());
+    assert!(
+        visual_cx
+            .debug_bounds("turn-actions:turn-footer-2")
+            .is_none()
+    );
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            latest_user_key.clone(),
+            MessageActionTarget::User(latest_user_key.clone()),
+            true,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        assert_eq!(
+            pane.active_action_target(),
+            Some(MessageActionTarget::User(latest_user_key.clone()))
+        );
+    });
+
+    assert!(visual_cx.debug_bounds(latest_user_selector).is_some());
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.set_message_row_hover(
+            latest_user_key.clone(),
+            MessageActionTarget::User(latest_user_key),
+            false,
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds(latest_user_selector).is_none());
 }
 
 #[gpui::test]

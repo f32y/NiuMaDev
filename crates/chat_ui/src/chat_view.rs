@@ -1462,9 +1462,6 @@ impl ChatView {
         let idx = self.latest_action_row_index()?;
 
         match self.grouper.get(idx)?.as_ref() {
-            PreparedRow::UserMessage(user) if !user.text.is_empty() || user.created_at_ms > 0 => {
-                Some(MessageActionTarget::User(user.key.clone()))
-            }
             PreparedRow::TurnFooter(footer) => Some(MessageActionTarget::AgentTurn(footer.turn)),
             _ => None,
         }
@@ -1472,8 +1469,8 @@ impl ChatView {
 
     /// Returns the single message that should display its bottom quick-action bar.
     ///
-    /// When the pointer hovers a historical message with actions, that message exclusively
-    /// owns the visible action bar and the latest message hides its bar until hover ends.
+    /// User bubbles only reveal their action bar while hovered. When idle after a completed
+    /// assistant turn, that latest turn footer keeps its bar visible until another row is hovered.
     pub fn active_action_target(&self) -> Option<MessageActionTarget> {
         if let Some((_, target)) = &self.hovered_message_row
             && self.target_has_actions(target)
@@ -4909,8 +4906,10 @@ fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement
 fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
     for (idx, row) in rows.iter().enumerate().rev() {
         match row.as_ref() {
-            PreparedRow::TurnFooter(_) | PreparedRow::UserMessage(_) => return Some(idx),
-            PreparedRow::AssistantMarkdown(_) | PreparedRow::WorkGroup(_) => return None,
+            PreparedRow::TurnFooter(_) => return Some(idx),
+            PreparedRow::UserMessage(_)
+            | PreparedRow::AssistantMarkdown(_)
+            | PreparedRow::WorkGroup(_) => return None,
             PreparedRow::ForkBanner(_)
             | PreparedRow::ForkBoundary(_)
             | PreparedRow::PlanCard(_)
