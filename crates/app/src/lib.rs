@@ -6,6 +6,10 @@ pub use crate::app_store::{
     SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     detect_os_system_locale, parse_locale_tag,
 };
+pub use crate::logging::{
+    ACTIVE_LOG_FILE_NAME, LOG_FILTER_ENV, LOGS_DIR_NAME, LogGuard, MAX_LOG_FILES, init_logging,
+    logs_dir_for, prev_log_file_name, rotate_and_open_log_file,
+};
 pub use crate::main_view::MainView;
 pub use crate::markdown_export::{
     ChatExportMetadata, format_chat_as_markdown, sanitize_export_filename,
@@ -40,6 +44,7 @@ pub use crate::window::{
 pub mod update;
 
 mod app_store;
+mod logging;
 mod main_view;
 mod markdown_export;
 mod memory;

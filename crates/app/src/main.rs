@@ -27,6 +27,7 @@ fn main() -> ExitCode {
 
     let started_at = Instant::now();
     let data_dir = nmd_app::resolve_data_dir();
+    let _log_guard = nmd_app::init_logging(&data_dir);
 
     nmd_updater::settle_startup_update(Some(&data_dir));
 
