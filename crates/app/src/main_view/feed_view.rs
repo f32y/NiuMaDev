@@ -28,6 +28,7 @@ use nmd_ui::{
 use super::INSET_MARGIN;
 use crate::app_store::{
     ActiveSurface, AppStore, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
+    next_relative_time_refresh_delay_ms,
 };
 use crate::runtime_bridge::now_ms;
 
@@ -41,7 +42,9 @@ pub(crate) struct FeedView {
     scroll_handle: ScrollHandle,
     pending_done: HashMap<ChatId, PendingDoneEntry>,
     dismissed_chats: HashSet<ChatId>,
+    window_visible: bool,
     countdown_ticker: Option<Task<()>>,
+    relative_time_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -64,22 +67,93 @@ impl FeedView {
                     })
             });
 
-            if store_ref.active_surface() == ActiveSurface::Feed {
+            let feed_active = store_ref.active_surface() == ActiveSurface::Feed;
+
+            this.sync_relative_time_timer(cx);
+
+            if feed_active {
                 cx.notify();
             }
         });
 
         let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
         let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+        let window_visible = store.read(cx).is_window_visible();
 
-        Self {
+        let mut view = Self {
             store,
             scroll_handle: ScrollHandle::new(),
             pending_done: HashMap::new(),
             dismissed_chats: HashSet::new(),
+            window_visible,
             countdown_ticker: None,
+            relative_time_task: None,
             _subscriptions: vec![store_sub, theme_sub, locale_sub],
+        };
+
+        view.sync_relative_time_timer(cx);
+
+        view
+    }
+
+    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
         }
+
+        self.window_visible = visible;
+
+        self.sync_relative_time_timer(cx);
+
+        if visible && self.store.read(cx).active_surface() == ActiveSurface::Feed {
+            cx.notify();
+        }
+    }
+
+    fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {
+        self.relative_time_task = None;
+
+        if !self.window_visible {
+            return;
+        }
+
+        let store_ref = self.store.read(cx);
+
+        if store_ref.active_surface() != ActiveSurface::Feed {
+            return;
+        }
+
+        let current_ms = now_ms();
+
+        let Some(delay_ms) = store_ref
+            .chats()
+            .iter()
+            .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
+            .map(|chat| next_relative_time_refresh_delay_ms(chat.updated_at_ms, current_ms))
+            .min()
+        else {
+            return;
+        };
+
+        self.relative_time_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.relative_time_task = None;
+
+                if !this.window_visible {
+                    return;
+                }
+
+                this.sync_relative_time_timer(cx);
+
+                if this.store.read(cx).active_surface() == ActiveSurface::Feed {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn start_mark_done(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {

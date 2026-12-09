@@ -1222,6 +1222,8 @@ impl MainView {
 
         let store_for_visibility = store.clone();
         let workspace_for_visibility = workspace_view.clone();
+        let sidebar_for_visibility = sidebar.clone();
+        let feed_for_visibility = feed_view.clone();
 
         let visibility_sub = window.observe_window_visibility(move |visibility, _window, cx| {
             let visible = visibility.is_visible();
@@ -1231,6 +1233,14 @@ impl MainView {
             });
 
             workspace_for_visibility.update(cx, |pane, cx| {
+                pane.set_window_visible(visible, cx);
+            });
+
+            sidebar_for_visibility.update(cx, |pane, cx| {
+                pane.set_window_visible(visible, cx);
+            });
+
+            feed_for_visibility.update(cx, |pane, cx| {
                 pane.set_window_visible(visible, cx);
             });
         });

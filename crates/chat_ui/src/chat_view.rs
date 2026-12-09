@@ -18,7 +18,8 @@ use gpui::{
 use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeLevel,
     OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem, UserMessageItem,
-    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, format_assistant_reply_preview, has_active_plan,
+    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, derive_last_chat_activity_at_ms,
+    format_assistant_reply_preview, has_active_plan, transcript_item_activity_at_ms,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
@@ -198,6 +199,7 @@ pub struct ChatView {
     next_optimistic_seq: u64,
     cursor: ViewCursor,
     slots: ViewSlots,
+    latest_activity_at_ms: Option<u64>,
     fork_info: Option<ForkBannerInfo>,
     chat_width: ChatWidthPreference,
     compact_subagent_mode: bool,
@@ -366,6 +368,7 @@ impl ChatView {
             next_optimistic_seq: 0,
             cursor: ViewCursor::default(),
             slots: ViewSlots::default(),
+            latest_activity_at_ms: None,
             fork_info: None,
             chat_width,
             compact_subagent_mode: false,
@@ -644,6 +647,10 @@ impl ChatView {
 
     pub fn has_more_history(&self) -> bool {
         self.cursor.start_index > 0
+    }
+
+    pub fn latest_activity_at_ms(&self) -> Option<u64> {
+        self.latest_activity_at_ms
     }
 
     pub fn is_loading_older_history(&self) -> bool {
@@ -1958,6 +1965,13 @@ impl ChatView {
         self.rebuild_minimap_turns(cx);
         self.sync_elapsed_ticker(cx);
 
+        self.latest_activity_at_ms = derive_last_chat_activity_at_ms(&self.items)
+            .into_iter()
+            .chain(self.slots.active_turn_started_at_ms)
+            .chain(self.slots.last_model_activity_at_ms)
+            .filter(|&ts| ts > 0)
+            .max();
+
         cx.emit(ChatViewEvent::SlotsChanged {
             chat_id: self.chat_id.clone(),
             phase_changed: prev_phase != self.slots.phase,
@@ -1986,6 +2000,7 @@ impl ChatView {
         let mut user_message_arrived = false;
         let mut metrics_changed = false;
         let mut minimap_turns_dirty = false;
+        let mut batch_activity_at_ms: Option<u64> = None;
 
         let fade_now = cx.background_executor().now();
 
@@ -2105,6 +2120,15 @@ impl ChatView {
                             let local_end = (local_start + *delete_count).min(self.items.len());
 
                             for incoming in items {
+                                let item_ts = transcript_item_activity_at_ms(incoming);
+
+                                if item_ts > 0 {
+                                    batch_activity_at_ms = Some(
+                                        batch_activity_at_ms
+                                            .map_or(item_ts, |prev| prev.max(item_ts)),
+                                    );
+                                }
+
                                 match incoming {
                                     TranscriptItem::TurnStatus(_) => {
                                         turn_settled = true;
@@ -2184,6 +2208,17 @@ impl ChatView {
                         }
                     }
                     ViewOp::ReplaceSlot { slot } => {
+                        match slot {
+                            ViewSlotPatch::ActiveTurnStartedAtMs(Some(ts))
+                            | ViewSlotPatch::LastModelActivityAtMs(Some(ts))
+                                if *ts > 0 =>
+                            {
+                                batch_activity_at_ms =
+                                    Some(batch_activity_at_ms.map_or(*ts, |prev| prev.max(*ts)));
+                            }
+                            _ => {}
+                        }
+
                         self.apply_slot_patch(slot, &mut summary, &mut metrics_changed);
                     }
                 }
@@ -2192,7 +2227,20 @@ impl ChatView {
             self.cursor.revision = patch.to_revision;
         }
 
-        if summary.phase_changed || summary.title_changed || summary.composer_slots_changed {
+        let mut activity_at_changed = false;
+
+        if let Some(ts) = batch_activity_at_ms
+            && self.latest_activity_at_ms.is_none_or(|prev| ts > prev)
+        {
+            self.latest_activity_at_ms = Some(ts);
+            activity_at_changed = true;
+        }
+
+        if summary.phase_changed
+            || summary.title_changed
+            || summary.composer_slots_changed
+            || activity_at_changed
+        {
             cx.emit(ChatViewEvent::SlotsChanged {
                 chat_id: self.chat_id.clone(),
                 phase_changed: summary.phase_changed,

@@ -4,12 +4,14 @@
 
 use std::cell::Cell;
 use std::path::Path;
+use std::time::Duration;
 
 use gpui::{
     Anchor, AnyElement, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, FontWeight,
     Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, hsla, linear_color_stop, linear_gradient, point, px, svg,
+    Styled, Subscription, Task, Window, div, hsla, linear_color_stop, linear_gradient, point, px,
+    svg,
 };
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
@@ -26,7 +28,7 @@ use super::ShellOverlayState;
 use crate::app_store::{
     ActiveSurface, AppStore, ChatSummary, SidebarProviderSummary, SidebarSlice,
     TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, display_chat_title,
-    format_relative_time, is_chat_busy,
+    format_relative_time, is_chat_busy, next_relative_time_refresh_delay_ms,
 };
 use crate::runtime_bridge::now_ms;
 use crate::terminal_format::{find_terminal_profile, terminal_profile_icon};
@@ -226,6 +228,8 @@ pub(crate) struct SidebarView {
     editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
+    window_visible: bool,
+    relative_time_task: Option<Task<()>>,
     render_count: Cell<usize>,
     _subscriptions: Vec<Subscription>,
 }
@@ -275,6 +279,8 @@ impl SidebarView {
 
                 this.last_slice = next;
 
+                this.sync_relative_time_timer(cx);
+
                 cx.notify();
             }
         });
@@ -302,7 +308,9 @@ impl SidebarView {
             this.cancel_rename(window, cx);
         });
 
-        Self {
+        let window_visible = store.read(cx).is_window_visible();
+
+        let mut view = Self {
             store,
             overlays,
             last_slice,
@@ -311,6 +319,8 @@ impl SidebarView {
             editing_target: None,
             rename_input,
             context_menu: AnimatedPresence::closed(),
+            window_visible,
+            relative_time_task: None,
             render_count: Cell::new(0),
             _subscriptions: vec![
                 store_sub,
@@ -319,7 +329,74 @@ impl SidebarView {
                 rename_sub,
                 rename_blur_sub,
             ],
+        };
+
+        view.sync_relative_time_timer(cx);
+
+        view
+    }
+
+    pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.window_visible == visible {
+            return;
         }
+
+        self.window_visible = visible;
+
+        self.sync_relative_time_timer(cx);
+
+        if visible {
+            cx.notify();
+        }
+    }
+
+    /// Schedules a single wakeup at the earliest relative-time bucket rollover across visible
+    /// sidebar rows so timestamps (`now -> 1m -> ... -> 1h`) stay current without polling.
+    fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {
+        self.relative_time_task = None;
+
+        if !self.window_visible || self.workspaces_section_collapsed {
+            return;
+        }
+
+        let current_ms = now_ms();
+        let collapsed = &self.last_slice.collapsed_workspaces;
+
+        let chat_delays = self
+            .last_slice
+            .chats
+            .iter()
+            .filter(|chat| !chat.hibernated && !collapsed.iter().any(|id| id == &chat.workspace_id))
+            .map(|chat| next_relative_time_refresh_delay_ms(chat.updated_at_ms, current_ms));
+
+        let terminal_delays = self
+            .last_slice
+            .terminals
+            .iter()
+            .filter(|term| !term.hibernated && !collapsed.iter().any(|id| id == &term.workspace_id))
+            .map(|term| next_relative_time_refresh_delay_ms(term.updated_at_ms, current_ms));
+
+        let Some(delay_ms) = chat_delays.chain(terminal_delays).min() else {
+            return;
+        };
+
+        self.relative_time_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay_ms))
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.relative_time_task = None;
+
+                if !this.window_visible {
+                    return;
+                }
+
+                this.sync_relative_time_timer(cx);
+
+                cx.notify();
+            });
+        }));
     }
 
     #[cfg(test)]
@@ -1031,6 +1108,8 @@ impl SidebarView {
                         MouseButton::Left,
                         cx.listener(|this, _event, _window, cx| {
                             this.workspaces_section_collapsed = !this.workspaces_section_collapsed;
+
+                            this.sync_relative_time_timer(cx);
 
                             cx.notify();
                         }),
@@ -3124,6 +3203,11 @@ fn render_chat_trailing_status(
             .color(theme.danger)
             .into_any_element(),
         _ => div()
+            .debug_selector({
+                let chat_id = chat.chat_id.clone();
+
+                move || format!("chat-row-time:{}", chat_id.as_str())
+            })
             .text_size(px(11.5))
             .text_color(theme.fg_muted.opacity(0.75))
             .child(relative_time)

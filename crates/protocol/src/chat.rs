@@ -1504,6 +1504,33 @@ pub struct ChatTurnMetrics {
     pub updated_at_ms: u64,
 }
 
+/// Returns the most recent activity timestamp represented by a single transcript item.
+pub fn transcript_item_activity_at_ms(item: &TranscriptItem) -> u64 {
+    match item {
+        TranscriptItem::TurnStatus(status) => status.ended_at_ms.max(status.created_at_ms),
+        TranscriptItem::Subagent(subagent) => subagent
+            .summary
+            .settled_at_ms
+            .unwrap_or(subagent.summary.started_at_ms)
+            .max(subagent.created_at_ms),
+        TranscriptItem::BackgroundTask(task) => task
+            .settled_at_ms
+            .unwrap_or(task.started_at_ms)
+            .max(task.created_at_ms),
+        _ => item.created_at_ms(),
+    }
+}
+
+/// Derives the most recent message or reply activity timestamp across transcript items
+/// (including user prompts, assistant replies, tool calls, and settled turns) for recency display.
+pub fn derive_last_chat_activity_at_ms(items: &[TranscriptItem]) -> Option<u64> {
+    items
+        .iter()
+        .map(transcript_item_activity_at_ms)
+        .filter(|&ts| ts > 0)
+        .max()
+}
+
 pub fn derive_last_model_activity_at_ms(items: &[TranscriptItem]) -> Option<u64> {
     for item in items.iter().rev() {
         match item {
@@ -1978,5 +2005,54 @@ mod tests {
         }];
 
         assert!(has_active_plan(&with_in_progress));
+    }
+
+    #[test]
+    fn derive_last_chat_activity_at_ms_tracks_user_assistant_and_settled_turns() {
+        use super::{
+            AssistantMessageItem, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem,
+            derive_last_chat_activity_at_ms,
+        };
+        use crate::id::TranscriptItemId;
+
+        assert_eq!(derive_last_chat_activity_at_ms(&[]), None);
+
+        let items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-1"),
+                turn: 1,
+                text: "First".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 10_000,
+            })),
+            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                id: TranscriptItemId::from("a-1"),
+                turn: 1,
+                text: "Reply 1".to_string(),
+                images: None,
+                streaming: false,
+                created_at_ms: 12_000,
+            })),
+            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                id: TranscriptItemId::from("ts-1"),
+                turn: 1,
+                status: TurnOutcome::Completed,
+                started_at_ms: 10_000,
+                ended_at_ms: 15_000,
+                duration_ms: 5_000,
+                created_at_ms: 15_000,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u-2"),
+                turn: 2,
+                text: "Second".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 45_000,
+            })),
+        ];
+
+        assert_eq!(derive_last_chat_activity_at_ms(&items), Some(45_000));
     }
 }

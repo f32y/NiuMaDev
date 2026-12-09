@@ -3743,6 +3743,31 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    /// Advances a chat's last-activity timestamp monotonically when newer user prompts or agent
+    /// replies arrive so sidebar tabs, feed cards, and quick search reflect live recency.
+    pub fn sync_chat_updated_at(
+        &mut self,
+        chat_id: &ChatId,
+        updated_at_ms: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if updated_at_ms == 0 {
+            return;
+        }
+
+        let Some(chat) = self.chats.iter_mut().find(|chat| &chat.chat_id == chat_id) else {
+            return;
+        };
+
+        if updated_at_ms <= chat.updated_at_ms {
+            return;
+        }
+
+        chat.updated_at_ms = updated_at_ms;
+
+        self.notify_if_visible(cx);
+    }
+
     pub fn switch_chat_provider(
         &mut self,
         chat_id: &ChatId,
@@ -5072,6 +5097,29 @@ pub fn format_relative_time(updated_at_ms: u64, current_ms: u64) -> String {
     } else {
         format!("{}d", elapsed_secs / 86_400)
     }
+}
+
+/// Returns the delay in milliseconds until `format_relative_time(updated_at_ms, current_ms)`
+/// advances to its next bucket (`now -> 1m -> ... -> 1h -> ... -> 1d`).
+pub fn next_relative_time_refresh_delay_ms(updated_at_ms: u64, current_ms: u64) -> u64 {
+    const MINUTE_MS: u64 = 60_000;
+    const HOUR_MS: u64 = 3_600_000;
+    const DAY_MS: u64 = 86_400_000;
+    const SAFETY_BUFFER_MS: u64 = 250;
+
+    let elapsed_ms = current_ms.saturating_sub(updated_at_ms);
+
+    let remaining_ms = if elapsed_ms < MINUTE_MS {
+        MINUTE_MS - elapsed_ms
+    } else if elapsed_ms < HOUR_MS {
+        MINUTE_MS - (elapsed_ms % MINUTE_MS)
+    } else if elapsed_ms < DAY_MS {
+        HOUR_MS - (elapsed_ms % HOUR_MS)
+    } else {
+        DAY_MS - (elapsed_ms % DAY_MS)
+    };
+
+    remaining_ms.saturating_add(SAFETY_BUFFER_MS).max(1_000)
 }
 
 pub fn text_rendering_mode_for_antialiasing(mode: FontAntialiasing) -> TextRenderingMode {

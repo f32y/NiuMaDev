@@ -1162,15 +1162,17 @@ fn orthogonal_chat_titles_and_v3_to_v4_migration() {
     assert_eq!(pinned.custom_title.as_deref(), Some("Pinned Tab"));
     assert_eq!(pinned.effective_title(), "Pinned Tab");
 
-    // Subsequent harness auto title updates title without overwriting custom_title.
+    // Subsequent harness auto title updates title without overwriting custom_title or
+    // regressing updated_at_ms when an upstream event provides an older timestamp.
     let auto_2 = db
-        .update_chat_auto_title(&ChatId::from("chat-untitled"), "Later Harness Title", 3000)
+        .update_chat_auto_title(&ChatId::from("chat-untitled"), "Later Harness Title", 1500)
         .unwrap()
         .expect("auto updated while locked");
 
     assert_eq!(auto_2.title, "Later Harness Title");
     assert_eq!(auto_2.custom_title.as_deref(), Some("Pinned Tab"));
     assert_eq!(auto_2.effective_title(), "Pinned Tab");
+    assert_eq!(auto_2.updated_at_ms, 2000);
 
     // Clearing custom_title restores the latest harness auto title immediately.
     let unlocked = db

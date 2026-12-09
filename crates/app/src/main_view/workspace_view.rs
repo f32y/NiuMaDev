@@ -217,6 +217,22 @@ impl WorkspaceView {
                     this.last_slice == normalized
                 };
 
+                let active_chat_updated_at_only =
+                    match (&this.last_slice.active_chat, &next.active_chat) {
+                        (Some(prev_chat), Some(next_chat))
+                            if prev_chat.updated_at_ms != next_chat.updated_at_ms =>
+                        {
+                            let mut normalized = next.clone();
+
+                            if let Some(chat) = normalized.active_chat.as_mut() {
+                                chat.updated_at_ms = prev_chat.updated_at_ms;
+                            }
+
+                            this.last_slice == normalized
+                        }
+                        _ => false,
+                    };
+
                 this.last_slice = next;
 
                 if frame_rate_changed {
@@ -229,7 +245,7 @@ impl WorkspaceView {
                     this.propagate_terminal_preferences(cx);
                 }
 
-                if !frame_rate_only && !terminal_prefs_only {
+                if !frame_rate_only && !terminal_prefs_only && !active_chat_updated_at_only {
                     this.sync_active_chat(cx);
                     this.sync_active_terminals(cx);
 
@@ -1446,6 +1462,8 @@ impl WorkspaceView {
             .detach();
         }
 
+        let snapshot_activity_at_ms = pane.read(cx).latest_activity_at_ms();
+
         self.cached_views.insert(
             chat_id.clone(),
             CachedChatEntry {
@@ -1456,11 +1474,17 @@ impl WorkspaceView {
             },
         );
 
-        if let Some(title) = snapshot_title
-            && !title.trim().is_empty()
-        {
+        let sync_title = snapshot_title.filter(|title| !title.trim().is_empty());
+
+        if sync_title.is_some() || snapshot_activity_at_ms.is_some() {
             self.store.update(cx, |store, cx| {
-                store.sync_chat_title(&chat_id, title, cx);
+                if let Some(title) = sync_title {
+                    store.sync_chat_title(&chat_id, title, cx);
+                }
+
+                if let Some(updated_at_ms) = snapshot_activity_at_ms {
+                    store.sync_chat_updated_at(&chat_id, updated_at_ms, cx);
+                }
             });
         }
     }
@@ -1856,7 +1880,7 @@ impl WorkspaceView {
                     return;
                 };
 
-                let (slots, plan_docked, latest_preview, changed_files) = {
+                let (slots, plan_docked, latest_preview, changed_files, latest_activity_at_ms) = {
                     let pane_ref = entry.pane.read(cx);
 
                     (
@@ -1864,6 +1888,7 @@ impl WorkspaceView {
                         pane_ref.is_plan_docked(),
                         pane_ref.latest_assistant_preview(),
                         pane_ref.changed_file_count(),
+                        pane_ref.latest_activity_at_ms(),
                     )
                 };
 
@@ -1871,6 +1896,10 @@ impl WorkspaceView {
 
                 self.store.update(cx, |store, cx| {
                     store.sync_chat_activity(chat_id, activity, cx);
+
+                    if let Some(updated_at_ms) = latest_activity_at_ms {
+                        store.sync_chat_updated_at(chat_id, updated_at_ms, cx);
+                    }
                 });
 
                 if *phase_changed {
@@ -3276,6 +3305,7 @@ impl WorkspaceView {
 
         self.store.update(cx, |store, cx| {
             store.clear_external_sync_modified(&chat_id, cx);
+            store.sync_chat_updated_at(&chat_id, now_ms(), cx);
         });
 
         bridge.submit_prompt(

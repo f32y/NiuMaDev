@@ -4203,12 +4203,16 @@ impl ActiveChat {
 
             let backend_meta = (next_meta != existing_meta).then_some(next_meta);
 
+            let has_activity_changes =
+                !matches!(transcript_plan, TranscriptPersistencePlan::NoChange)
+                    || !dirty_subagents.is_empty();
+
             let patch = ChatRecordPatch {
                 title: (!auto_title.is_empty()).then_some(auto_title),
                 usage: Some(usage),
                 plan: Some(plan),
                 backend_meta,
-                updated_at_ms: Some(checkpoint_now),
+                updated_at_ms: has_activity_changes.then_some(checkpoint_now),
                 ..ChatRecordPatch::default()
             };
 

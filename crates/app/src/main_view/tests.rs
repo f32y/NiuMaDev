@@ -24,7 +24,8 @@ use nmd_protocol::chat::{
     QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource,
     QueuedPromptItem, SlashCommand, SubagentOperation, SubagentStatus, SubagentStopOutcome,
     ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem,
-    UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch,
+    ViewSlots,
 };
 use nmd_protocol::id::{
     ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, ThemeId, ToolCallId,
@@ -76,7 +77,8 @@ use zip::write::SimpleFileOptions;
 
 use crate::app_store::{
     ActiveSurface, AppStore, BackgroundViewLru, MAX_CACHED_BACKGROUND_VIEWS, SIDEBAR_MAX_WIDTH,
-    SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, parse_locale_tag,
+    SIDEBAR_MIN_WIDTH, detect_os_system_locale, display_chat_title, format_relative_time,
+    next_relative_time_refresh_delay_ms, parse_locale_tag,
 };
 use crate::main_view::MainView;
 use crate::main_view::completion_popup::{
@@ -20228,5 +20230,324 @@ async fn harness_title_update_refreshes_topbar_and_sidebar_and_manual_rename_loc
         })
         .await,
         "clearing custom_title must sync the restored auto title back to the live harness client"
+    );
+}
+
+#[test]
+fn relative_time_refresh_delay_tracks_bucket_rollovers() {
+    let base = 1_700_000_000_000;
+
+    assert_eq!(format_relative_time(base, base), "now");
+    assert_eq!(next_relative_time_refresh_delay_ms(base, base), 60_250);
+
+    let after_first_rollover = base + next_relative_time_refresh_delay_ms(base, base);
+
+    assert_eq!(format_relative_time(base, after_first_rollover), "1m");
+
+    let after_second_rollover =
+        after_first_rollover + next_relative_time_refresh_delay_ms(base, after_first_rollover);
+
+    assert_eq!(format_relative_time(base, after_second_rollover), "2m");
+
+    let one_hour_in = base + 3_600_250;
+
+    assert_eq!(format_relative_time(base, one_hour_in), "1h");
+    assert_eq!(
+        next_relative_time_refresh_delay_ms(base, one_hour_in),
+        3_600_000
+    );
+}
+
+#[gpui::test]
+async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp dir");
+    let bridge = RuntimeBridge::open_in_memory(dir.path()).expect("open in-memory db");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Recency".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    let chat = store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Dynamic Timestamp".to_string()),
+                cx,
+            )
+            .expect("create chat")
+    });
+
+    visual_cx.run_until_parked();
+
+    let chat_view = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view()
+            .read(cx)
+            .active_chat_view()
+            .expect("active chat pane mounted")
+    });
+
+    let base_ts = chat.updated_at_ms;
+    let t_user_1 = base_ts + 120_000;
+    let t_reply_1 = base_ts + 125_000;
+    let t_turn_1 = base_ts + 130_000;
+    let t_user_2 = base_ts + 600_000;
+    let t_reply_2 = base_ts + 605_000;
+    let t_turn_2 = base_ts + 620_000;
+
+    let read_sidebar_updated_at = |cx: &mut VisualTestContext| {
+        store.read_with(cx, |s, _| {
+            s.sidebar_slice()
+                .chats
+                .into_iter()
+                .find(|entry| entry.chat_id == chat.chat_id)
+                .expect("chat present in sidebar slice")
+                .updated_at_ms
+        })
+    };
+
+    // Turn 1: user message -> assistant reply -> settled turn.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 0,
+                to_revision: 1,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 0,
+                        delete_count: 0,
+                        items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                            id: TranscriptItemId::from("u-1"),
+                            turn: 1,
+                            text: "First prompt".to_string(),
+                            attachments: Vec::new(),
+                            references: None,
+                            created_at_ms: t_user_1,
+                        }))],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_1)),
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_sidebar_updated_at(visual_cx), t_user_1);
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 1,
+                to_revision: 2,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 1,
+                        delete_count: 0,
+                        items: vec![
+                            TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                                id: TranscriptItemId::from("a-1"),
+                                turn: 1,
+                                text: "First reply".to_string(),
+                                images: None,
+                                streaming: false,
+                                created_at_ms: t_reply_1,
+                            })),
+                            TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                                id: TranscriptItemId::from("ts-1"),
+                                turn: 1,
+                                status: TurnOutcome::Completed,
+                                started_at_ms: t_user_1,
+                                ended_at_ms: t_turn_1,
+                                duration_ms: t_turn_1 - t_user_1,
+                                created_at_ms: t_turn_1,
+                            })),
+                        ],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_1)),
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_1);
+
+    // Turn 2: user follow-up -> streaming assistant reply -> settled turn.
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 2,
+                to_revision: 3,
+                ops: vec![
+                    ViewOp::SpliceItems {
+                        from_index: 3,
+                        delete_count: 0,
+                        items: vec![TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                            id: TranscriptItemId::from("u-2"),
+                            turn: 2,
+                            text: "Second prompt".to_string(),
+                            attachments: Vec::new(),
+                            references: None,
+                            created_at_ms: t_user_2,
+                        }))],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::ActiveTurnStartedAtMs(Some(t_user_2)),
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_sidebar_updated_at(visual_cx), t_user_2);
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![ViewOp::SpliceItems {
+                    from_index: 4,
+                    delete_count: 0,
+                    items: vec![TranscriptItem::AssistantMessage(Box::new(
+                        AssistantMessageItem {
+                            id: TranscriptItemId::from("a-2"),
+                            turn: 2,
+                            text: "Streaming".to_string(),
+                            images: None,
+                            streaming: true,
+                            created_at_ms: t_reply_2,
+                        },
+                    ))],
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_sidebar_updated_at(visual_cx), t_reply_2);
+
+    let sidebar_before_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 4,
+                to_revision: 5,
+                ops: vec![ViewOp::AppendText {
+                    item_id: TranscriptItemId::from("a-2"),
+                    delta: " chunk".to_string(),
+                }],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let sidebar_after_stream = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+
+    assert_eq!(
+        sidebar_after_stream, sidebar_before_stream,
+        "streaming AppendText chunks must not redraw SidebarView"
+    );
+
+    chat_view.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat.chat_id.clone(),
+                from_revision: 5,
+                to_revision: 6,
+                ops: vec![
+                    ViewOp::SetStreaming {
+                        item_id: TranscriptItemId::from("a-2"),
+                        streaming: false,
+                    },
+                    ViewOp::SpliceItems {
+                        from_index: 5,
+                        delete_count: 0,
+                        items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                            id: TranscriptItemId::from("ts-2"),
+                            turn: 2,
+                            status: TurnOutcome::Completed,
+                            started_at_ms: t_user_2,
+                            ended_at_ms: t_turn_2,
+                            duration_ms: t_turn_2 - t_user_2,
+                            created_at_ms: t_turn_2,
+                        }))],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::LastModelActivityAtMs(Some(t_turn_2)),
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(read_sidebar_updated_at(visual_cx), t_turn_2);
+
+    // Relative-time timer refreshes SidebarView when the bucket boundary arrives.
+    let sidebar_before_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_secs(65));
+
+    visual_cx.run_until_parked();
+
+    let sidebar_after_tick = view.read_with(visual_cx, |v, cx| v.sidebar_render_count(cx));
+
+    assert!(
+        sidebar_after_tick > sidebar_before_tick,
+        "SidebarView must redraw when the relative-time bucket rollover timer fires"
     );
 }

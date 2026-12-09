@@ -457,7 +457,7 @@ impl SqliteDatabase {
     ) -> Result<Option<ChatRecord>, StorageError> {
         let sql = format!(
             "UPDATE chats
-             SET title = ?2, updated_at_ms = ?3
+             SET title = ?2, updated_at_ms = MAX(updated_at_ms, ?3)
              WHERE chat_id = ?1
              RETURNING {CHAT_SELECT_COLUMNS}"
         );
