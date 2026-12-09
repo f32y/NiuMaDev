@@ -196,6 +196,7 @@ pub struct FileDiffSummary {
     pub deleted: usize,
     pub truncated: bool,
     pub content_hash: u64,
+    pub total_text_bytes: usize,
     pub lines: Arc<Vec<DiffPreviewLine>>,
 }
 
@@ -520,6 +521,8 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
     let (added, deleted, preview_lines, lines_truncated) =
         compute_histogram_diff(&old_lines, &new_lines);
 
+    let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
+
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
         display_name: short_display_path(&diff.path),
@@ -529,6 +532,7 @@ fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSum
         deleted,
         truncated: diff.truncated.unwrap_or(false) || lines_truncated,
         content_hash,
+        total_text_bytes,
         lines: Arc::new(preview_lines),
     }
 }
@@ -621,6 +625,8 @@ fn materialize_precomputed_summary(diff: &ToolDiff, pre: &PrecomputedToolDiff) -
         }
     }
 
+    let total_text_bytes: usize = preview_lines.iter().map(|line| line.text.len()).sum();
+
     FileDiffSummary {
         path: SharedString::from(diff.path.clone()),
         display_name: short_display_path(&diff.path),
@@ -630,6 +636,7 @@ fn materialize_precomputed_summary(diff: &ToolDiff, pre: &PrecomputedToolDiff) -
         deleted: pre.deleted as usize,
         truncated: diff.truncated.unwrap_or(false),
         content_hash: pre.content_hash,
+        total_text_bytes,
         lines: Arc::new(preview_lines),
     }
 }

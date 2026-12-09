@@ -22,7 +22,7 @@ use syntect::parsing::{SyntaxReference, SyntaxSet};
 use two_face::syntax;
 use two_face::theme::{self, EmbeddedLazyThemeSet, EmbeddedThemeName};
 
-use crate::diff_stats::{DiffLineKind, DiffPreviewLine};
+use crate::diff_stats::{DiffLineKind, DiffPreviewLine, FileDiffSummary};
 
 pub const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
 pub const MAX_HIGHLIGHT_BLOCK_BYTES: usize = 128 * 1024;
@@ -526,41 +526,51 @@ pub fn peek_or_queue_code_highlight(
     None
 }
 
-/// Read-only cache lookup for an expanded diff card; populates `pending` on cache miss.
+/// Read-only cache lookup for an expanded diff card using its precomputed `content_hash`.
 pub fn peek_or_queue_diff_highlight(
-    path: &str,
-    lines: &Arc<Vec<DiffPreviewLine>>,
+    file: &FileDiffSummary,
     line_limit: usize,
     theme: &Theme,
     pending: &mut Vec<HighlightRequest>,
 ) -> Option<HighlightedDiffLines> {
-    let count = lines.len().min(line_limit);
+    let count = file.lines.len().min(line_limit);
 
     if count == 0 {
         return None;
     }
 
-    let lang = language_from_path(path)?;
-
-    normalize_language_token(lang.as_ref())?;
-
-    let total_bytes: usize = lines.iter().take(count).map(|line| line.text.len()).sum();
-
-    if total_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+    if count == file.lines.len() && file.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
         return None;
     }
 
+    let lang = language_from_path(file.path.as_ref())?;
+
+    normalize_language_token(lang.as_ref())?;
+
     let theme_name = resolve_syntax_theme(theme);
-    let key = make_diff_key(lang.as_ref(), lines, count, theme_name);
+    let key = make_diff_key(lang.as_ref(), file.content_hash, count, theme_name);
 
     if let Some(CachedHighlightValue::Diff(highlighted)) = HIGHLIGHT_CACHE.lock().peek(&key) {
         return Some(highlighted);
     }
 
+    if file.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+        let visible_bytes: usize = file
+            .lines
+            .iter()
+            .take(count)
+            .map(|line| line.text.len())
+            .sum();
+
+        if visible_bytes > MAX_HIGHLIGHT_BLOCK_BYTES {
+            return None;
+        }
+    }
+
     pending.push(HighlightRequest::Diff {
         key,
         language: lang,
-        lines: Arc::clone(lines),
+        lines: Arc::clone(&file.lines),
         line_limit: count,
         theme: theme_name,
     });
@@ -697,7 +707,7 @@ fn make_code_key(language: &str, code: &str, theme: EmbeddedThemeName) -> Highli
 
 fn make_diff_key(
     language: &str,
-    lines: &[DiffPreviewLine],
+    content_hash: u64,
     count: usize,
     theme: EmbeddedThemeName,
 ) -> HighlightCacheKey {
@@ -707,38 +717,15 @@ fn make_diff_key(
 
     CacheKind::Diff.hash(&mut sip);
     norm.hash(&mut sip);
+    content_hash.hash(&mut sip);
     count.hash(&mut sip);
     theme.hash(&mut sip);
-
-    let mut fnv = 0xcbf2_9ce4_8422_2325_u64;
-    let mut byte_len = 0usize;
-
-    fnv_mix(&mut fnv, norm.as_bytes());
-    fnv_mix(&mut fnv, &[0xfe]);
-
-    for line in lines.iter().take(count) {
-        let kind_tag = match line.kind {
-            DiffLineKind::Context => 1u8,
-            DiffLineKind::Added => 2u8,
-            DiffLineKind::Removed => 3u8,
-            DiffLineKind::HunkSeparator { .. } => 4u8,
-        };
-
-        kind_tag.hash(&mut sip);
-        line.text.hash(&mut sip);
-
-        fnv_mix(&mut fnv, &[kind_tag]);
-        fnv_mix(&mut fnv, line.text.as_bytes());
-        fnv_mix(&mut fnv, &[0]);
-
-        byte_len = byte_len.saturating_add(line.text.len());
-    }
 
     HighlightCacheKey {
         kind: CacheKind::Diff,
         sip_hash: sip.finish(),
-        fnv_hash: fnv,
-        byte_len,
+        fnv_hash: content_hash,
+        byte_len: count,
         theme,
     }
 }
@@ -822,10 +809,15 @@ fn syntect_style_to_gpui(style: SyntectStyle) -> Option<HighlightStyle> {
 
 #[cfg(test)]
 mod tests {
+    use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
     use nmd_ui::Theme;
     use two_face::theme::EmbeddedThemeName;
 
-    use super::resolve_syntax_theme;
+    use super::{
+        MAX_HIGHLIGHT_BLOCK_BYTES, make_diff_key, peek_or_queue_diff_highlight,
+        resolve_syntax_theme,
+    };
+    use crate::diff_stats::compute_tool_diff_summary;
 
     #[test]
     fn resolve_syntax_theme_honors_code_theme_override() {
@@ -857,5 +849,49 @@ mod tests {
         let follow = Theme::default_light().with_code_theme(Some("follow-theme"));
 
         assert_eq!(resolve_syntax_theme(&follow), EmbeddedThemeName::Github);
+    }
+
+    #[test]
+    fn diff_highlight_key_uses_content_hash_and_skips_oversized_expanded_diffs() {
+        let k1 = make_diff_key("rs", 100, 10, EmbeddedThemeName::Github);
+        let k2 = make_diff_key("rs", 200, 10, EmbeddedThemeName::Github);
+        let k3 = make_diff_key("rs", 100, 20, EmbeddedThemeName::Github);
+        let k4 = make_diff_key("ts", 100, 10, EmbeddedThemeName::Github);
+
+        assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
+
+        let huge_lines: Vec<String> = (0..1_500)
+            .map(|idx| format!("let line_{idx:04} = \"{}\";", "x".repeat(120)))
+            .collect();
+
+        let huge_diff = ToolDiff {
+            path: "src/huge_hl.rs".to_string(),
+            old_text: None,
+            new_text: huge_lines.join("\n"),
+            change_kind: Some(ToolDiffChangeKind::Added),
+            truncated: None,
+            precomputed: None,
+        };
+
+        let summary = compute_tool_diff_summary(&huge_diff);
+
+        assert!(summary.total_text_bytes > MAX_HIGHLIGHT_BLOCK_BYTES);
+
+        let theme = Theme::default_dark();
+
+        let mut pending = Vec::new();
+
+        // Full expanded view exceeds the highlight byte cap and skips queueing in O(1).
+        assert!(
+            peek_or_queue_diff_highlight(&summary, summary.lines.len(), &theme, &mut pending)
+                .is_none()
+        );
+        assert!(pending.is_empty());
+
+        // Bounded initial preview fits under the byte cap and queues background highlight work.
+        assert!(peek_or_queue_diff_highlight(&summary, 160, &theme, &mut pending).is_none());
+        assert_eq!(pending.len(), 1);
     }
 }

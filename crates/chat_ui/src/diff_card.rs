@@ -55,7 +55,7 @@ pub fn render_diff_card(
         let mut actions = div().flex().items_center().gap(px(2.0)).flex_shrink_0();
 
         if let Some(on_copy) = ctx.on_copy_patch.as_ref().map(Rc::clone) {
-            let patch = SharedString::from(file.to_unified_patch());
+            let file_for_copy = file.clone();
             let key = ctx.card_key.clone();
 
             actions = actions.child(render_diff_action_btn(
@@ -65,7 +65,9 @@ pub fn render_diff_card(
                 tr!(cx, "chat.copy_patch"),
                 theme,
                 move |_event, window, cx| {
-                    on_copy(patch.clone(), window, cx);
+                    let patch = SharedString::from(file_for_copy.to_unified_patch());
+
+                    on_copy(patch, window, cx);
                 },
             ));
         }
@@ -152,13 +154,8 @@ pub fn render_diff_card(
         total_lines.min(INITIAL_VISIBLE_DIFF_LINES)
     };
 
-    let highlighted_lines = peek_or_queue_diff_highlight(
-        file.path.as_ref(),
-        &file.lines,
-        visible_limit,
-        theme,
-        pending_highlights,
-    );
+    let highlighted_lines =
+        peek_or_queue_diff_highlight(file, visible_limit, theme, pending_highlights);
 
     let mut body = div()
         .flex()
