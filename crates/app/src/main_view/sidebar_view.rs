@@ -17,11 +17,11 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedPresence, Badge, ContextMenu,
-    ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, ProviderIcon,
-    ProviderLogo, Scrollbar, TerminalCaretIndicator, TextInputEvent, TextInputView, Theme,
-    ToastTone, UiLocale, UiSize, UiTone, blend_hsla, hex_hsla, resolve_agent_visual_status,
-    tooltip_text, tr,
+    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedDisclosureSet, AnimatedPresence,
+    Badge, CollapsibleReveal, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
+    MenuTrigger, OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, TerminalCaretIndicator,
+    TextInputEvent, TextInputView, Theme, ToastTone, UiLocale, UiSize, UiTone, blend_hsla,
+    hex_hsla, render_rotating_chevron, resolve_agent_visual_status, tooltip_text, tr,
 };
 
 use super::ShellOverlayState;
@@ -219,12 +219,22 @@ fn sidebar_row_palette(theme: &Theme) -> SidebarRowPalette {
     }
 }
 
+const WORKSPACES_SECTION_KEY: &str = "workspaces-section";
+
+fn workspaces_section_key() -> SharedString {
+    SharedString::new_static(WORKSPACES_SECTION_KEY)
+}
+
+fn workspace_disclosure_key(workspace_id: &WorkspaceId) -> SharedString {
+    SharedString::from(format!("ws:{}", workspace_id.as_str()))
+}
+
 pub(crate) struct SidebarView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: SidebarSlice,
     scroll_handle: ScrollHandle,
-    workspaces_section_collapsed: bool,
+    disclosures: AnimatedDisclosureSet,
     editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
@@ -255,6 +265,8 @@ impl SidebarView {
             let next = store.read(cx).sidebar_slice();
 
             if this.last_slice != next {
+                this.sync_workspace_disclosures(&next, cx);
+
                 match &this.editing_target {
                     Some(SidebarInlineEdit::Chat(chat_id))
                         if !next.chats.iter().any(|chat| &chat.chat_id == chat_id) =>
@@ -310,12 +322,18 @@ impl SidebarView {
 
         let window_visible = store.read(cx).is_window_visible();
 
+        let mut disclosures = AnimatedDisclosureSet::default_open();
+
+        for ws_id in &last_slice.collapsed_workspaces {
+            disclosures.close_immediately(&workspace_disclosure_key(ws_id));
+        }
+
         let mut view = Self {
             store,
             overlays,
             last_slice,
             scroll_handle: ScrollHandle::new(),
-            workspaces_section_collapsed: false,
+            disclosures,
             editing_target: None,
             rename_input,
             context_menu: AnimatedPresence::closed(),
@@ -334,6 +352,63 @@ impl SidebarView {
         view.sync_relative_time_timer(cx);
 
         view
+    }
+
+    fn sync_workspace_disclosures(&mut self, next: &SidebarSlice, cx: &mut Context<Self>) {
+        let prev_collapsed = &self.last_slice.collapsed_workspaces;
+        let next_collapsed = &next.collapsed_workspaces;
+
+        for ws_id in next_collapsed {
+            if !prev_collapsed.iter().any(|id| id == ws_id)
+                && next.workspaces.iter().any(|ws| &ws.id == ws_id)
+            {
+                self.disclosures.close(
+                    workspace_disclosure_key(ws_id),
+                    |this| &mut this.disclosures,
+                    |_, _, _| {},
+                    cx,
+                );
+
+                // Cancel inline rename for rows hidden inside a collapsing workspace so focus
+                // cannot stay trapped inside a clipped or unmounted subtree.
+                let editing_child_in_collapsed_ws = match &self.editing_target {
+                    Some(SidebarInlineEdit::Chat(chat_id)) => next
+                        .chats
+                        .iter()
+                        .any(|chat| &chat.chat_id == chat_id && &chat.workspace_id == ws_id),
+                    Some(SidebarInlineEdit::Terminal(terminal_id)) => next
+                        .terminals
+                        .iter()
+                        .any(|term| &term.id == terminal_id && &term.workspace_id == ws_id),
+                    Some(SidebarInlineEdit::Workspace(_)) | None => false,
+                };
+
+                if editing_child_in_collapsed_ws {
+                    self.editing_target = None;
+                }
+            }
+        }
+
+        for ws_id in prev_collapsed {
+            if !next_collapsed.iter().any(|id| id == ws_id)
+                && next.workspaces.iter().any(|ws| &ws.id == ws_id)
+            {
+                self.disclosures.open(
+                    workspace_disclosure_key(ws_id),
+                    |this| &mut this.disclosures,
+                    |_, _, _| {},
+                    cx,
+                );
+            }
+        }
+
+        self.disclosures.retain(|key| {
+            key.as_ref() == WORKSPACES_SECTION_KEY
+                || key
+                    .as_ref()
+                    .strip_prefix("ws:")
+                    .is_some_and(|raw_id| next.workspaces.iter().any(|ws| ws.id.as_str() == raw_id))
+        });
     }
 
     pub(crate) fn set_window_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -355,7 +430,7 @@ impl SidebarView {
     fn sync_relative_time_timer(&mut self, cx: &mut Context<Self>) {
         self.relative_time_task = None;
 
-        if !self.window_visible || self.workspaces_section_collapsed {
+        if !self.window_visible || self.is_workspaces_section_collapsed() {
             return;
         }
 
@@ -418,9 +493,8 @@ impl SidebarView {
         matches!(self.editing_target, Some(SidebarInlineEdit::Workspace(_)))
     }
 
-    #[cfg(test)]
     pub(crate) fn is_workspaces_section_collapsed(&self) -> bool {
-        self.workspaces_section_collapsed
+        !self.disclosures.is_open(&workspaces_section_key())
     }
 
     #[cfg(test)]
@@ -1054,34 +1128,32 @@ impl SidebarView {
     fn render_workspaces_section_header(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let section_group = SharedString::new_static("sidebar-workspaces-section");
-        let collapsed = self.workspaces_section_collapsed;
+        let section_open = self.disclosures.is_open(&workspaces_section_key());
         let overlays_add_ws = self.overlays.clone();
         let section_fg = theme.fg_primary.opacity(0.50);
         let section_hover_fg = theme.fg_secondary;
 
-        let chevron = if collapsed {
-            IconName::ChevronRight
-        } else {
-            IconName::ChevronDown
-        };
-
-        let mut chevron_icon = svg()
-            .path(chevron.path())
-            .size(px(12.0))
+        let mut chevron_wrap = div()
+            .flex()
+            .items_center()
+            .justify_center()
             .flex_shrink_0()
-            .text_color(section_fg)
-            .group_hover(section_group.clone(), move |style| {
-                style.text_color(section_hover_fg).opacity(1.0)
-            });
+            .group_hover(section_group.clone(), |style| style.opacity(1.0))
+            .child(render_rotating_chevron(
+                "sidebar-workspaces-chevron",
+                section_open,
+                px(12.0),
+                section_fg,
+            ));
 
-        if !collapsed {
-            chevron_icon = chevron_icon.opacity(0.0);
+        if section_open {
+            chevron_wrap = chevron_wrap.opacity(0.0);
         }
 
         div()
             .id("sidebar-workspaces-header")
             .debug_selector(|| "sidebar-workspaces-header".to_string())
-            .group(section_group.clone())
+            .group(section_group)
             .flex()
             .items_center()
             .justify_between()
@@ -1106,8 +1178,19 @@ impl SidebarView {
                     .hover(move |style| style.text_color(section_hover_fg))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _event, _window, cx| {
-                            this.workspaces_section_collapsed = !this.workspaces_section_collapsed;
+                        cx.listener(|this, _event, window, cx| {
+                            window.prevent_default();
+
+                            let now_open = this.disclosures.toggle(
+                                workspaces_section_key(),
+                                |this| &mut this.disclosures,
+                                |_, _, _| {},
+                                cx,
+                            );
+
+                            if !now_open && this.editing_target.is_some() {
+                                this.cancel_rename(window, cx);
+                            }
 
                             this.sync_relative_time_timer(cx);
 
@@ -1115,7 +1198,7 @@ impl SidebarView {
                         }),
                     )
                     .child(tr!(cx, "workspace.heading"))
-                    .child(chevron_icon),
+                    .child(chevron_wrap),
             )
             .child(
                 div()
@@ -1363,6 +1446,9 @@ impl SidebarView {
                 .bg(header_bg)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_surface))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
                 .on_click(move |_event, _window, cx| {
                     store_toggle.update(cx, |store, cx| {
                         store.toggle_workspace_collapsed(&ws_id_toggle, cx);
@@ -1509,14 +1595,29 @@ impl SidebarView {
                 .into_any_element()
         };
 
-        let mut group = div().flex().flex_col().gap(px(1.0)).child(ws_header);
+        let ws_key = workspace_disclosure_key(&workspace.id);
+        let is_open = self.disclosures.is_open(&ws_key);
+        let is_mounted = self.disclosures.is_mounted(&ws_key);
+        let initial_open = self.disclosures.initial_open(&ws_key);
 
-        if collapsed {
+        let mut group = div().flex().flex_col().child(ws_header);
+
+        if !is_mounted {
             return group;
         }
 
+        // Put the 1px spacing inside the collapsible body so collapsing to 0px and unmounting
+        // produces zero vertical jump for sibling workspaces below.
+        let mut body = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .pt(px(1.0))
+            .w_full();
+
         if tabs.is_empty() {
-            return group.child(
+            body = body.child(
                 div()
                     .debug_selector({
                         let ws_id = workspace.id.clone();
@@ -1530,35 +1631,58 @@ impl SidebarView {
                     .text_color(theme.fg_muted.opacity(0.60))
                     .child(tr!(cx, "chat.none")),
             );
-        }
-
-        for (tab_index, tab) in tabs.iter().enumerate() {
-            match tab {
-                WorkspaceTabRef::Chat(chat_id) => {
-                    if let Some(chat) = self
-                        .last_slice
-                        .chats
-                        .iter()
-                        .find(|chat| &chat.chat_id == chat_id)
-                    {
-                        group = group
-                            .child(self.render_chat_row(chat, tab_index, current_ms, palette, cx));
+        } else {
+            for (tab_index, tab) in tabs.iter().enumerate() {
+                match tab {
+                    WorkspaceTabRef::Chat(chat_id) => {
+                        if let Some(chat) = self
+                            .last_slice
+                            .chats
+                            .iter()
+                            .find(|chat| &chat.chat_id == chat_id)
+                        {
+                            body = body.child(
+                                self.render_chat_row(chat, tab_index, current_ms, palette, cx),
+                            );
+                        }
                     }
-                }
-                WorkspaceTabRef::Terminal(term_id) => {
-                    if let Some(term) = self
-                        .last_slice
-                        .terminals
-                        .iter()
-                        .find(|term| &term.id == term_id)
-                    {
-                        group = group.child(
-                            self.render_terminal_row(term, tab_index, current_ms, palette, cx),
-                        );
+                    WorkspaceTabRef::Terminal(term_id) => {
+                        if let Some(term) = self
+                            .last_slice
+                            .terminals
+                            .iter()
+                            .find(|term| &term.id == term_id)
+                        {
+                            body = body.child(
+                                self.render_terminal_row(term, tab_index, current_ms, palette, cx),
+                            );
+                        }
                     }
                 }
             }
         }
+
+        if !is_open {
+            body = body.child(div().absolute().inset_0().occlude());
+        }
+
+        let reveal_selector_ws_id = workspace.id.clone();
+
+        group = group.child(
+            div()
+                .w_full()
+                .debug_selector(move || {
+                    format!("ws-body-reveal:{}", reveal_selector_ws_id.as_str())
+                })
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("ws-body-reveal-{}", workspace.id.as_str())),
+                        is_open,
+                        body,
+                    )
+                    .initial_open(initial_open),
+                ),
+        );
 
         group
     }
@@ -2919,11 +3043,24 @@ impl Render for SidebarView {
             palette.hover_surface
         };
 
-        let mut list_content = div().flex().flex_col().gap(px(6.0)).pb(px(12.0));
+        let section_key = workspaces_section_key();
+        let section_open = self.disclosures.is_open(&section_key);
+        let section_mounted = self.disclosures.is_mounted(&section_key);
+        let section_initial_open = self.disclosures.initial_open(&section_key);
 
-        if !self.workspaces_section_collapsed {
+        let mut list_content = div().flex().flex_col().w_full();
+
+        if section_mounted {
+            let mut section_body = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .pb(px(12.0))
+                .w_full();
+
             if self.last_slice.workspaces.is_empty() {
-                list_content = list_content.child(
+                section_body = section_body.child(
                     div()
                         .px(px(8.0))
                         .py(px(6.0))
@@ -2941,11 +3078,29 @@ impl Render for SidebarView {
 
                     let ws_tabs = workspace_tabs_from_slice(&self.last_slice, &workspace.id);
 
-                    list_content = list_content.child(self.render_workspace_group(
+                    section_body = section_body.child(self.render_workspace_group(
                         workspace, ws_index, &ws_tabs, collapsed, current_ms, &palette, cx,
                     ));
                 }
             }
+
+            if !section_open {
+                section_body = section_body.child(div().absolute().inset_0().occlude());
+            }
+
+            list_content = list_content.child(
+                div()
+                    .w_full()
+                    .debug_selector(|| "sidebar-workspaces-reveal".to_string())
+                    .child(
+                        CollapsibleReveal::new(
+                            "sidebar-workspaces-reveal",
+                            section_open,
+                            section_body,
+                        )
+                        .initial_open(section_initial_open),
+                    ),
+            );
         }
 
         let feed_selected = self.last_slice.active_surface == ActiveSurface::Feed;

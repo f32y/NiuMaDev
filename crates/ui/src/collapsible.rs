@@ -41,7 +41,9 @@ impl CollapsibleMotion {
     pub const SLIDE_OFFSET_Y_PX: f32 = -4.0;
 
     /// Time to keep a collapsing subtree mounted before unmounting at zero height.
-    pub const EXIT_DURATION: Duration = Duration::from_millis(125);
+    /// Set slightly above COLLAPSE_SPRING's ~164ms settle time at EPSILON=0.01 so tall lists
+    /// finish closing without a visible jump on unmount.
+    pub const EXIT_DURATION: Duration = Duration::from_millis(170);
 
     /// Duration after which a freshly opened item is marked settled so virtualized scroll-in
     /// does not replay its open transition.
@@ -311,6 +313,11 @@ impl AnimatedDisclosureSet {
         } else {
             self.entries.remove(key);
         }
+    }
+
+    /// Retains only tracked disclosure entries whose keys satisfy `predicate`.
+    pub fn retain(&mut self, mut predicate: impl FnMut(&SharedString) -> bool) {
+        self.entries.retain(|key, _| predicate(key));
     }
 
     /// Clears all tracked disclosure states back to their default state.

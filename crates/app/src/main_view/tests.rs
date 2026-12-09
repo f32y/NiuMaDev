@@ -10929,7 +10929,7 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     assert!(!sidebar.read_with(visual_cx, |s, _| s.is_renaming()));
 
-    // Collapsing the Workspaces section hides workspace headers and rows.
+    // Collapsing the Workspaces section flips logical state immediately and unmounts rows after exit.
     let section_toggle = visual_cx
         .debug_bounds("sidebar-workspaces-toggle")
         .expect("workspaces section toggle bounds");
@@ -10938,6 +10938,13 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     visual_cx.run_until_parked();
 
     assert!(sidebar.read_with(visual_cx, |s, _| s.is_workspaces_section_collapsed()));
+
+    visual_cx
+        .background_executor
+        .advance_clock(CollapsibleMotion::EXIT_DURATION + Duration::from_millis(60));
+
+    visual_cx.run_until_parked();
+
     assert!(visual_cx.debug_bounds(ws_header_sel).is_none());
 }
 
@@ -20787,5 +20794,230 @@ async fn clicking_composer_send_and_stop_buttons_preserve_focus_and_sibling_cach
     assert!(
         composer_s2 > composer_s1,
         "MouseUp on Stop should redraw ComposerView to clear active state"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_workspace_collapse_animates_smoothly_and_isolates_sibling_panes(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let store = view.read_with(visual_cx, |main_view, _| main_view.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        let ws = store
+            .add_workspace(
+                "/tmp/anim-ws".to_string(),
+                Some("Anim Workspace".to_string()),
+                cx,
+            )
+            .expect("add workspace");
+
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("First Chat".to_string()),
+                cx,
+            )
+            .expect("create first chat");
+
+        store
+            .create_chat(
+                Some(ws.id.clone()),
+                None,
+                Some("Second Chat".to_string()),
+                cx,
+            )
+            .expect("create second chat");
+
+        ws
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let input_focus = composer.read_with(visual_cx, |c, cx| c.input_focus_handle(cx));
+
+    visual_cx.update(|window, cx| {
+        window.focus(&input_focus, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let header_sel: &'static str =
+        Box::leak(format!("ws-header:{}", ws.id.as_str()).into_boxed_str());
+
+    let reveal_sel: &'static str =
+        Box::leak(format!("ws-body-reveal:{}", ws.id.as_str()).into_boxed_str());
+
+    let header_bounds = visual_cx
+        .debug_bounds(header_sel)
+        .expect("workspace header rendered");
+
+    let open_height = f32::from(
+        visual_cx
+            .debug_bounds(reveal_sel)
+            .expect("workspace body reveal rendered")
+            .size
+            .height,
+    );
+
+    assert!(
+        open_height > 50.0,
+        "expanded workspace body should hold two chat rows, got {open_height}"
+    );
+
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let read_sibling_counts = |vcx: &mut VisualTestContext| {
+        view.read_with(vcx, |v, cx| {
+            let ws_view = v.workspace_view().read(cx);
+
+            let chat_view = ws_view
+                .active_chat_view()
+                .expect("active chat pane mounted");
+
+            (
+                v.topbar_render_count(cx),
+                chat_view.read(cx).render_count(),
+                ws_view.composer_view().read(cx).render_count(),
+                ws_view.status_bar().read(cx).render_count(),
+            )
+        })
+    };
+
+    let siblings_before = read_sibling_counts(visual_cx);
+
+    visual_cx.simulate_click(header_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        store.read_with(visual_cx, |s, _| s.is_workspace_collapsed(&ws.id)),
+        "workspace collapsed flag must flip immediately on click"
+    );
+    assert!(
+        visual_cx.update(|window, _| input_focus.is_focused(window)),
+        "clicking workspace header must not steal focus from the composer input"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let mid_collapse_height = f32::from(
+        visual_cx
+            .debug_bounds(reveal_sel)
+            .expect("workspace body remains mounted during collapse transition")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_collapse_height > 0.5 && mid_collapse_height < open_height - 1.0,
+        "workspace body should animate smoothly during collapse, got {mid_collapse_height} vs {open_height}"
+    );
+
+    for _ in 0..6 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(35));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    assert!(
+        visual_cx.debug_bounds(reveal_sel).is_none(),
+        "collapsed workspace body must unmount after EXIT_DURATION"
+    );
+    assert_eq!(
+        read_sibling_counts(visual_cx),
+        siblings_before,
+        "sidebar workspace collapse animation must not redraw sibling cached panes"
+    );
+
+    // Expanding programmatically via AppStore animates the workspace back to full height.
+    store.update(visual_cx, |store, cx| {
+        store.toggle_workspace_collapsed(&ws.id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(45));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let mid_expand_height = f32::from(
+        visual_cx
+            .debug_bounds(reveal_sel)
+            .expect("workspace body mounted during expand transition")
+            .size
+            .height,
+    );
+
+    assert!(
+        mid_expand_height > 0.5 && mid_expand_height < open_height - 1.0,
+        "workspace body should animate smoothly during expand, got {mid_expand_height} vs {open_height}"
+    );
+
+    for _ in 0..8 {
+        visual_cx
+            .background_executor
+            .advance_clock(Duration::from_millis(35));
+
+        let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+        visual_cx.run_until_parked();
+    }
+
+    let settled_height = f32::from(
+        visual_cx
+            .debug_bounds(reveal_sel)
+            .expect("workspace body settled open")
+            .size
+            .height,
+    );
+
+    assert!(
+        (settled_height - open_height).abs() < 1.0,
+        "expanded workspace body must settle back to {open_height}, got {settled_height}"
+    );
+
+    // Under reduce_motion, collapse unmounts immediately without waiting for exit timers.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    store.update(visual_cx, |store, cx| {
+        store.toggle_workspace_collapsed(&ws.id, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(reveal_sel).is_none(),
+        "reduce_motion collapse must unmount immediately"
     );
 }
