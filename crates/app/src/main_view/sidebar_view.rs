@@ -3246,39 +3246,42 @@ impl Render for SidebarView {
                     .child(Scrollbar::vertical(self.scroll_handle.clone())),
             )
             .child(div().mx(px(2.0)).h(px(1.0)).bg(theme.border_subtle))
-            .child(
-                div().pt(px(6.0)).child(
+            .child({
+                let settings_group = SharedString::new_static("nav-settings-btn");
+                let fg_muted = theme.fg_muted;
+                let fg_primary = theme.fg_primary;
+
+                div().flex().items_center().pt(px(6.0)).child(
                     div()
                         .id("nav-settings")
+                        .debug_selector(|| "nav-settings".to_string())
+                        .group(settings_group.clone())
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .w_full()
-                        .h(px(32.0))
-                        .px(px(8.0))
+                        .justify_center()
+                        .size(px(32.0))
                         .rounded(px(8.0))
                         .bg(Hsla::transparent_black())
                         .cursor_pointer()
                         .hover(move |style| style.bg(hover_surface))
+                        .tooltip(tooltip_text(tr!(cx, "nav.settings")))
                         .on_click(move |_event, _window, cx| {
                             overlays_settings.update(cx, |overlays, cx| {
                                 overlays.open_settings(cx);
                             });
                         })
                         .child(
-                            Icon::new(IconName::Settings)
+                            svg()
+                                .path(IconName::Settings.path())
                                 .size(px(15.0))
-                                .color(theme.fg_muted),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.fg_secondary)
-                                .child(tr!(cx, "nav.settings")),
+                                .flex_shrink_0()
+                                .text_color(fg_muted)
+                                .group_hover(settings_group, move |style| {
+                                    style.text_color(fg_primary)
+                                }),
                         ),
-                ),
-            );
+                )
+            });
 
         if let Some(menu) = self.render_context_menu(cx) {
             root = root.child(menu);
