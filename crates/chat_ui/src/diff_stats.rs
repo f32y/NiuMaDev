@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{Hsla, SharedString};
 use imara_diff::{Algorithm, Diff, InternedInput, TokenSource};
-use nmd_protocol::chat::{ToolDiff, ToolDiffChangeKind};
+use nmd_protocol::chat::{PrecomputedToolDiff, ToolDiff, ToolDiffChangeKind};
 use nmd_ui::{Theme, hex_hsla};
 use parking_lot::Mutex;
 
@@ -195,6 +195,7 @@ pub struct FileDiffSummary {
     pub added: usize,
     pub deleted: usize,
     pub truncated: bool,
+    pub content_hash: u64,
     pub lines: Arc<Vec<DiffPreviewLine>>,
 }
 
@@ -256,10 +257,34 @@ struct DiffCacheKey {
     new_len: usize,
     change_kind: Option<ToolDiffChangeKind>,
     truncated: Option<bool>,
+    is_precomputed: bool,
 }
 
 impl DiffCacheKey {
     fn from_tool_diff(diff: &ToolDiff) -> Self {
+        if let Some(pre) = &diff.precomputed {
+            let mut sip = DefaultHasher::new();
+
+            diff.path.hash(&mut sip);
+            diff.change_kind.hash(&mut sip);
+            diff.truncated.hash(&mut sip);
+            pre.added.hash(&mut sip);
+            pre.deleted.hash(&mut sip);
+            pre.content_hash.hash(&mut sip);
+            pre.hunks.len().hash(&mut sip);
+
+            return Self {
+                sip_hash: sip.finish(),
+                fnv_hash: pre.content_hash,
+                path_len: diff.path.len(),
+                old_len: pre.deleted as usize,
+                new_len: pre.added as usize,
+                change_kind: diff.change_kind,
+                truncated: diff.truncated,
+                is_precomputed: true,
+            };
+        }
+
         let mut sip = DefaultHasher::new();
 
         diff.path.hash(&mut sip);
@@ -291,6 +316,7 @@ impl DiffCacheKey {
             new_len: diff.new_text.len(),
             change_kind: diff.change_kind,
             truncated: diff.truncated,
+            is_precomputed: false,
         }
     }
 }
@@ -452,8 +478,8 @@ fn strip_workspace_root<'a>(normalized_path: &'a str, workspace_root: Option<&st
     normalized_path
 }
 
-/// Computes (or retrieves from the shared 128-entry LRU cache) the `imara-diff` line summary and
-/// collapsed hunk preview for `diff`.
+/// Computes (or retrieves from the shared 128-entry LRU cache) the diff line summary and
+/// collapsed hunk preview for `diff`, projecting precomputed runtime hunks without re-diffing.
 pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
     let key = DiffCacheKey::from_tool_diff(diff);
 
@@ -461,14 +487,18 @@ pub fn compute_tool_diff_summary(diff: &ToolDiff) -> FileDiffSummary {
         return cached;
     }
 
-    let summary = compute_tool_diff_uncached(diff);
+    let summary = compute_tool_diff_uncached(diff, key.fnv_hash);
 
     SHARED_DIFF_CACHE.lock().insert(key, summary.clone());
 
     summary
 }
 
-fn compute_tool_diff_uncached(diff: &ToolDiff) -> FileDiffSummary {
+fn compute_tool_diff_uncached(diff: &ToolDiff, content_hash: u64) -> FileDiffSummary {
+    if let Some(pre) = &diff.precomputed {
+        return materialize_precomputed_summary(diff, pre);
+    }
+
     let old_lines: Vec<&str> = diff
         .old_text
         .as_deref()
@@ -498,6 +528,108 @@ fn compute_tool_diff_uncached(diff: &ToolDiff) -> FileDiffSummary {
         added,
         deleted,
         truncated: diff.truncated.unwrap_or(false) || lines_truncated,
+        content_hash,
+        lines: Arc::new(preview_lines),
+    }
+}
+
+fn materialize_precomputed_summary(diff: &ToolDiff, pre: &PrecomputedToolDiff) -> FileDiffSummary {
+    let change_kind = diff.change_kind.unwrap_or_else(|| {
+        if pre.added > 0 && pre.deleted == 0 && pre.hunks.iter().all(|hunk| hunk.old_count == 0) {
+            ToolDiffChangeKind::Added
+        } else if pre.deleted > 0
+            && pre.added == 0
+            && pre.hunks.iter().all(|hunk| hunk.new_count == 0)
+        {
+            ToolDiffChangeKind::Deleted
+        } else {
+            ToolDiffChangeKind::Edited
+        }
+    });
+
+    let capacity: usize = pre
+        .hunks
+        .iter()
+        .map(|hunk| hunk.lines.len().saturating_add(1))
+        .sum();
+
+    let mut preview_lines = Vec::with_capacity(capacity);
+
+    for (hunk_idx, hunk) in pre.hunks.iter().enumerate() {
+        let omitted = hunk.omitted_before as usize;
+
+        if hunk_idx > 0 || omitted > 0 {
+            preview_lines.push(DiffPreviewLine {
+                old_line: None,
+                new_line: None,
+                kind: DiffLineKind::HunkSeparator { omitted },
+                text: SharedString::from(format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+                )),
+            });
+        }
+
+        let mut old_cursor = hunk.old_start.max(1) as usize;
+        let mut new_cursor = hunk.new_start.max(1) as usize;
+
+        for raw_line in &hunk.lines {
+            match raw_line.as_bytes().first().copied() {
+                Some(b'+') => {
+                    preview_lines.push(DiffPreviewLine {
+                        old_line: None,
+                        new_line: Some(new_cursor),
+                        kind: DiffLineKind::Added,
+                        text: SharedString::from(raw_line[1..].to_string()),
+                    });
+
+                    new_cursor = new_cursor.saturating_add(1);
+                }
+                Some(b'-') => {
+                    preview_lines.push(DiffPreviewLine {
+                        old_line: Some(old_cursor),
+                        new_line: None,
+                        kind: DiffLineKind::Removed,
+                        text: SharedString::from(raw_line[1..].to_string()),
+                    });
+
+                    old_cursor = old_cursor.saturating_add(1);
+                }
+                Some(b' ') => {
+                    preview_lines.push(DiffPreviewLine {
+                        old_line: Some(old_cursor),
+                        new_line: Some(new_cursor),
+                        kind: DiffLineKind::Context,
+                        text: SharedString::from(raw_line[1..].to_string()),
+                    });
+
+                    old_cursor = old_cursor.saturating_add(1);
+                    new_cursor = new_cursor.saturating_add(1);
+                }
+                _ => {
+                    preview_lines.push(DiffPreviewLine {
+                        old_line: Some(old_cursor),
+                        new_line: Some(new_cursor),
+                        kind: DiffLineKind::Context,
+                        text: SharedString::from(raw_line.clone()),
+                    });
+
+                    old_cursor = old_cursor.saturating_add(1);
+                    new_cursor = new_cursor.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    FileDiffSummary {
+        path: SharedString::from(diff.path.clone()),
+        display_name: short_display_path(&diff.path),
+        badge: FileExtBadge::from_path(&diff.path),
+        change_kind,
+        added: pre.added as usize,
+        deleted: pre.deleted as usize,
+        truncated: diff.truncated.unwrap_or(false),
+        content_hash: pre.content_hash,
         lines: Arc::new(preview_lines),
     }
 }
@@ -687,4 +819,71 @@ fn compute_histogram_diff(
     }
 
     (total_added, total_deleted, preview, truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::ToolDiffHunk;
+
+    use super::*;
+
+    #[test]
+    fn precomputed_diff_materializes_exact_lines_and_caches_in_o1() {
+        let diff = ToolDiff {
+            path: "src/huge.rs".to_string(),
+            old_text: None,
+            new_text: String::new(),
+            change_kind: Some(ToolDiffChangeKind::Edited),
+            truncated: None,
+            precomputed: Some(PrecomputedToolDiff {
+                added: 2,
+                deleted: 1,
+                content_hash: 0xdead_beef_cafe_babe,
+                hunks: vec![ToolDiffHunk {
+                    old_start: 3_948,
+                    old_count: 3,
+                    new_start: 3_948,
+                    new_count: 4,
+                    omitted_before: 3_947,
+                    lines: vec![
+                        " ctx_before".to_string(),
+                        "-old_line".to_string(),
+                        "+new_line_1".to_string(),
+                        "+new_line_2".to_string(),
+                        " ctx_after".to_string(),
+                    ],
+                }],
+            }),
+        };
+
+        let first = compute_tool_diff_summary(&diff);
+        let second = compute_tool_diff_summary(&diff);
+
+        assert_eq!(first, second);
+        assert_eq!(first.added, 2);
+        assert_eq!(first.deleted, 1);
+        assert!(!first.truncated);
+        assert_eq!(first.content_hash, 0xdead_beef_cafe_babe);
+        assert_eq!(first.lines.len(), 6);
+        assert_eq!(
+            first.lines[0].kind,
+            DiffLineKind::HunkSeparator { omitted: 3_947 }
+        );
+        assert_eq!(first.lines[0].text.as_ref(), "@@ -3948,3 +3948,4 @@");
+        assert_eq!(first.lines[1].old_line, Some(3_948));
+        assert_eq!(first.lines[1].new_line, Some(3_948));
+        assert_eq!(first.lines[2].old_line, Some(3_949));
+        assert_eq!(first.lines[2].new_line, None);
+        assert_eq!(first.lines[3].old_line, None);
+        assert_eq!(first.lines[3].new_line, Some(3_949));
+        assert_eq!(first.lines[4].new_line, Some(3_950));
+        assert_eq!(first.lines[5].old_line, Some(3_950));
+        assert_eq!(first.lines[5].new_line, Some(3_951));
+
+        let patch = first.to_unified_patch();
+
+        assert!(patch.contains("--- a/src/huge.rs\n+++ b/src/huge.rs\n"));
+        assert!(patch.contains("@@ -3948,3 +3948,4 @@\n"));
+        assert!(patch.contains("-old_line\n+new_line_1\n+new_line_2\n"));
+    }
 }

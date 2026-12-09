@@ -1499,6 +1499,7 @@ impl AgentClient for MockStreamingClient {
                     new_text: "pub fn updated() {}\npub fn added() {}\n".to_string(),
                     change_kind: Some(ToolDiffChangeKind::Edited),
                     truncated: None,
+                    precomputed: None,
                 }],
                 images: Vec::new(),
                 output_text: Some("Applied edit".to_string()),

@@ -21,6 +21,7 @@ agent-client-protocol.workspace = true
 base64.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+imara-diff.workspace = true
 nmd_protocol.workspace = true
 nmd_storage.workspace = true
 parking_lot.workspace = true

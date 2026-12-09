@@ -599,6 +599,7 @@ mod tests {
                     new_text: "let ok = true;\n".to_string(),
                     change_kind: Some(ToolDiffChangeKind::Edited),
                     truncated: None,
+                    precomputed: None,
                 }]),
                 images: None,
                 html_render: None,

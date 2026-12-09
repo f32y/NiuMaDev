@@ -509,7 +509,10 @@ fn estimate_item_bytes(item: &TranscriptItem) -> usize {
                 .unwrap_or(&[])
                 .iter()
                 .map(|d| {
-                    64 + d.path.len() + d.old_text.as_deref().map_or(0, str::len) + d.new_text.len()
+                    64 + d.path.len()
+                        + d.old_text.as_deref().map_or(0, str::len)
+                        + d.new_text.len()
+                        + d.precomputed.as_ref().map_or(0, |p| p.estimated_bytes())
                 })
                 .sum();
 

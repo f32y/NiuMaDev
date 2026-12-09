@@ -6,7 +6,7 @@ use nmd_protocol::chat::{
     ContextUsage, PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep,
     PlanStepPriority, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
     QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, ToolLocation, UrlPrompt, format_assistant_reply_preview,
+    ToolLocation, UrlPrompt, format_assistant_reply_preview,
 };
 use nmd_protocol::id::ToolCallId;
 use serde_json::{Map, Value};
@@ -21,8 +21,8 @@ use crate::agent_client::{
     ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample, TurnUsageMetricsScope,
     UrlDecision, extract_inline_image_from_block, extract_inline_images_from_value,
 };
+use crate::diff_builder::build_precomputed_tool_diff;
 
-const MAX_DIFF_TEXT_CHARS: usize = 96_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
 const TRUNCATED_OUTPUT_PREFIX: &str = "[Earlier output truncated]";
@@ -961,38 +961,15 @@ fn normalize_diff_entry(obj: &Map<String, Value>) -> Option<ToolDiff> {
 
     let old_has_marker = raw_old.is_some_and(|val| val.starts_with(TRUNCATED_OUTPUT_PREFIX));
     let new_has_marker = raw_new.starts_with(TRUNCATED_OUTPUT_PREFIX);
-    let old_over_limit = raw_old.is_some_and(|val| val.chars().count() > MAX_DIFF_TEXT_CHARS);
-    let new_over_limit = raw_new.chars().count() > MAX_DIFF_TEXT_CHARS;
-    let truncated = old_has_marker || new_has_marker || old_over_limit || new_over_limit;
+    let upstream_truncated = old_has_marker || new_has_marker;
 
-    let old_text = raw_old.map(|val| {
-        if old_over_limit {
-            truncate_chars(val, MAX_DIFF_TEXT_CHARS)
-        } else {
-            val.to_string()
-        }
-    });
-
-    let new_text = if new_over_limit {
-        truncate_chars(raw_new, MAX_DIFF_TEXT_CHARS)
-    } else {
-        raw_new.to_string()
-    };
-
-    let change_kind = match raw_old {
-        None => ToolDiffChangeKind::Added,
-        Some("") if !raw_new.is_empty() => ToolDiffChangeKind::Added,
-        Some(old) if !old.is_empty() && raw_new.is_empty() => ToolDiffChangeKind::Deleted,
-        _ => ToolDiffChangeKind::Edited,
-    };
-
-    Some(ToolDiff {
+    Some(build_precomputed_tool_diff(
         path,
-        old_text,
-        new_text,
-        change_kind: Some(change_kind),
-        truncated: truncated.then_some(true),
-    })
+        raw_old,
+        raw_new,
+        None,
+        upstream_truncated,
+    ))
 }
 
 fn normalize_plan_update(raw: Option<&Value>) -> Option<Vec<PlanStep>> {
@@ -1694,7 +1671,7 @@ mod tests {
     use nmd_protocol::chat::{ArtifactKind, ArtifactStatus, PlanStepStatus};
     use serde_json::json;
 
-    use super::normalize_session_update_params;
+    use super::{normalize_diff_entry, normalize_session_update_params};
     use crate::agent_client::{ClientEvent, InlineImageSource};
 
     #[test]
@@ -2037,5 +2014,49 @@ mod tests {
                     && art.request_feedback
                     && art.summary.as_deref() == Some("Detailed phased migration plan")
         )));
+    }
+
+    #[test]
+    fn normalize_diff_entry_precomputes_hunks_past_old_96k_limit() {
+        let mut lines = Vec::with_capacity(3_000);
+
+        for idx in 1..=3_000 {
+            lines.push(format!(
+                "let row_{idx:04} = \"filler_payload_exceeding_ninety_six_kilobytes_{idx:04}\";"
+            ));
+        }
+
+        let old_text = lines.join("\n");
+
+        assert!(old_text.len() > 150_000);
+
+        lines[2_990] = "let row_2991 = \"edited_near_eof\";".to_string();
+
+        let new_text = lines.join("\n");
+
+        let raw = json!({
+            "path": "src/big_file.rs",
+            "oldText": old_text,
+            "newText": new_text
+        });
+
+        let diff = normalize_diff_entry(raw.as_object().unwrap()).expect("diff must normalize");
+
+        assert_eq!(diff.old_text, None);
+        assert!(diff.new_text.is_empty());
+        assert_eq!(diff.truncated, None);
+
+        let pre = diff.precomputed.expect("precomputed hunks must exist");
+
+        assert_eq!(pre.added, 1);
+        assert_eq!(pre.deleted, 1);
+        assert_eq!(pre.hunks.len(), 1);
+        assert_eq!(pre.hunks[0].old_start, 2_988);
+        assert!(
+            pre.hunks[0]
+                .lines
+                .iter()
+                .any(|l| l == "+let row_2991 = \"edited_near_eof\";")
+        );
     }
 }

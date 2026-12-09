@@ -19,12 +19,12 @@ use crate::agent_client::{
     QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
     TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
+use crate::diff_builder::build_precomputed_unified_diff;
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
 pub const CODEX_BYPASS_PERMISSIONS_FLAG: &str = "--dangerously-bypass-approvals-and-sandbox";
 
-const MAX_DIFF_TEXT_CHARS: usize = 96_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
 
@@ -2180,21 +2180,11 @@ fn extract_file_change_diffs(changes: Option<&Value>) -> Vec<ToolDiff> {
             _ => ToolDiffChangeKind::Edited,
         };
 
-        let truncated = raw_diff.chars().count() > MAX_DIFF_TEXT_CHARS;
-
-        let new_text = if truncated {
-            truncate_chars(raw_diff, MAX_DIFF_TEXT_CHARS)
-        } else {
-            raw_diff.to_string()
-        };
-
-        diffs.push(ToolDiff {
-            path: path.to_string(),
-            old_text: None,
-            new_text,
-            change_kind: Some(change_kind),
-            truncated: truncated.then_some(true),
-        });
+        diffs.push(build_precomputed_unified_diff(
+            path.to_string(),
+            raw_diff,
+            change_kind,
+        ));
     }
 
     diffs

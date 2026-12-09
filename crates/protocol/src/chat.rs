@@ -89,16 +89,59 @@ pub enum ToolDiffChangeKind {
     Deleted,
 }
 
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolDiffHunk {
+    pub old_start: u32,
+    pub old_count: u32,
+    pub new_start: u32,
+    pub new_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub omitted_before: u32,
+
+    /// Lines prefixed with `' '` (context), `'+'` (added), or `'-'` (removed).
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrecomputedToolDiff {
+    pub added: u32,
+    pub deleted: u32,
+    pub content_hash: u64,
+    pub hunks: Vec<ToolDiffHunk>,
+}
+
+impl PrecomputedToolDiff {
+    pub fn estimated_bytes(&self) -> usize {
+        let hunk_bytes: usize = self
+            .hunks
+            .iter()
+            .map(|hunk| 32 + hunk.lines.iter().map(|line| 24 + line.len()).sum::<usize>())
+            .sum();
+
+        48 + hunk_bytes
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDiff {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_text: Option<String>,
+    #[serde(default)]
     pub new_text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_kind: Option<ToolDiffChangeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precomputed: Option<PrecomputedToolDiff>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

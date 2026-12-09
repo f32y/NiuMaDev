@@ -177,6 +177,7 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
         new_text: "line1\nline2_updated\nline3\n".to_string(),
         change_kind: Some(ToolDiffChangeKind::Edited),
         truncated: None,
+        precomputed: None,
     };
 
     let stats = compute_tool_diff_summary(&diff);
@@ -1204,6 +1205,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
         new_text: new_lines.join("\n"),
         change_kind: Some(ToolDiffChangeKind::Edited),
         truncated: None,
+        precomputed: None,
     };
 
     let summary = compute_tool_diff_summary(&diff);
@@ -1294,6 +1296,7 @@ fn imara_diff_computes_hunks_separators_shared_cache_and_bounds() {
             new_text: format!("new {idx}"),
             change_kind: Some(ToolDiffChangeKind::Edited),
             truncated: None,
+            precomputed: None,
         };
 
         let _ = compute_tool_diff_summary(&unique);
@@ -1341,6 +1344,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         new_text: added_lines.join("\n"),
         change_kind: Some(ToolDiffChangeKind::Added),
         truncated: None,
+        precomputed: None,
     };
 
     let small_diff = ToolDiff {
@@ -1349,6 +1353,7 @@ async fn diff_card_caps_initial_lines_at_160_expands_and_copies_patch(cx: &mut T
         new_text: "pub fn new_name() {}\n".to_string(),
         change_kind: Some(ToolDiffChangeKind::Edited),
         truncated: None,
+        precomputed: None,
     };
 
     pane.update(visual_cx, |pane, cx| {
@@ -1576,6 +1581,7 @@ async fn chat_view_lazy_highlights_closed_code_blocks_and_diffs_in_background(
         new_text: "pub fn new_value() -> i32 { 42 }\n".to_string(),
         change_kind: Some(ToolDiffChangeKind::Edited),
         truncated: None,
+        precomputed: None,
     };
 
     let markdown = "Here is the snippet:\n\n```rust\npub fn answer() -> u32 {\n    42\n}\n```";
@@ -2045,6 +2051,7 @@ async fn chat_view_work_group_and_diff_collapsibles_animate_smoothly_and_unmount
         new_text: "fn after() {}\n".to_string(),
         change_kind: Some(ToolDiffChangeKind::Edited),
         truncated: None,
+        precomputed: None,
     };
 
     pane.update(visual_cx, |pane, cx| {
@@ -2999,6 +3006,7 @@ fn chat_view_turn_diff_summary_paginates_beyond_20_files(cx: &mut TestAppContext
             new_text: format!("pub fn f_{idx}() -> usize {{ {idx} }}\n"),
             change_kind: Some(ToolDiffChangeKind::Edited),
             truncated: None,
+            precomputed: None,
         })
         .collect();
 
@@ -3125,6 +3133,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
             new_text: "fn a() -> usize { 1 }\n".to_string(),
             change_kind: Some(ToolDiffChangeKind::Edited),
             truncated: None,
+            precomputed: None,
         },
         ToolDiff {
             path: "src/old.rs".to_string(),
@@ -3132,6 +3141,7 @@ fn chat_view_turn_diff_rows_expose_hover_open_and_reveal_actions(cx: &mut TestAp
             new_text: String::new(),
             change_kind: Some(ToolDiffChangeKind::Deleted),
             truncated: None,
+            precomputed: None,
         },
     ];
 

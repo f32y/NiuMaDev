@@ -1366,7 +1366,17 @@ async fn codex_pool_multiplexes_sessions_dedups_cold_start_and_isolates_threads(
                 && tc.diffs.as_ref().is_some_and(|diffs| {
                     diffs.len() == 2
                         && diffs[0].change_kind == Some(ToolDiffChangeKind::Edited)
+                        && diffs[0].old_text.is_none()
+                        && diffs[0].new_text.is_empty()
+                        && diffs[0]
+                            .precomputed
+                            .as_ref()
+                            .is_some_and(|pre| pre.added == 1 && pre.deleted == 1)
                         && diffs[1].change_kind == Some(ToolDiffChangeKind::Added)
+                        && diffs[1]
+                            .precomputed
+                            .as_ref()
+                            .is_some_and(|pre| pre.added == 1 && pre.deleted == 0)
                 })
         }
         _ => false,

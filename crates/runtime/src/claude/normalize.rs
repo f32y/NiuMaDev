@@ -4,7 +4,7 @@ use nmd_protocol::chat::{
     ChatConfigOption, ChatConfigOptionType, ConfigSelectOption, ContextUsage, PermissionOption,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
-    SlashCommandKind, ToolCallKind, ToolDiff, ToolDiffChangeKind, ToolLocation, UrlPrompt,
+    SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -16,12 +16,12 @@ use crate::agent_client::{
     InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
+use crate::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
 pub const DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
 
-const MAX_DIFF_TEXT_CHARS: usize = 96_000;
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
 
@@ -1293,7 +1293,7 @@ fn extract_claude_tool_diffs(tool_name: &str, tool_use_result: Option<&Value>) -
             };
 
             if let Some(orig) = original_file
-                && orig.chars().count() <= MAX_DIFF_TEXT_CHARS
+                && orig.len() <= MAX_RAW_DIFF_INPUT_BYTES
                 && !old_str.is_empty()
                 && orig.contains(old_str)
             {
@@ -1353,38 +1353,13 @@ fn build_tool_diff(raw_path: &str, raw_old: Option<&str>, raw_new: &str) -> Opti
         return None;
     }
 
-    let old_over = raw_old.is_some_and(|val| val.chars().count() > MAX_DIFF_TEXT_CHARS);
-    let new_over = raw_new.chars().count() > MAX_DIFF_TEXT_CHARS;
-    let truncated = old_over || new_over;
-
-    let old_text = raw_old.map(|val| {
-        if old_over {
-            truncate_chars(val, MAX_DIFF_TEXT_CHARS)
-        } else {
-            val.to_string()
-        }
-    });
-
-    let new_text = if new_over {
-        truncate_chars(raw_new, MAX_DIFF_TEXT_CHARS)
-    } else {
-        raw_new.to_string()
-    };
-
-    let change_kind = match raw_old {
-        None => ToolDiffChangeKind::Added,
-        Some("") if !raw_new.is_empty() => ToolDiffChangeKind::Added,
-        Some(old) if !old.is_empty() && raw_new.is_empty() => ToolDiffChangeKind::Deleted,
-        _ => ToolDiffChangeKind::Edited,
-    };
-
-    Some(ToolDiff {
-        path: path.to_string(),
-        old_text,
-        new_text,
-        change_kind: Some(change_kind),
-        truncated: truncated.then_some(true),
-    })
+    Some(build_precomputed_tool_diff(
+        path.to_string(),
+        raw_old,
+        raw_new,
+        None,
+        false,
+    ))
 }
 
 fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<String> {
@@ -1854,8 +1829,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        merge_claude_commands, parse_commands_list, parse_commands_list_with_kind,
-        replace_claude_commands,
+        extract_claude_tool_diffs, merge_claude_commands, parse_commands_list,
+        parse_commands_list_with_kind, replace_claude_commands,
     };
 
     #[test]
@@ -1923,5 +1898,54 @@ mod tests {
         assert_eq!(refreshed[0].kind, SlashCommandKind::Skill);
         assert_eq!(refreshed[1].name, "cost");
         assert_eq!(refreshed[1].description, "Show cost");
+    }
+
+    #[test]
+    fn extract_claude_edit_diff_preserves_line_numbers_on_large_files() {
+        let mut lines = Vec::with_capacity(3_000);
+
+        for idx in 1..=3_000 {
+            lines.push(format!(
+                "const ITEM_{idx:04}: &str = \"large_file_padding_for_claude_edit_{idx:04}\";"
+            ));
+        }
+
+        let original_file = lines.join("\n");
+
+        assert!(original_file.len() > 150_000);
+
+        let old_str = lines[2_900].clone();
+        let new_str = "const ITEM_2901: &str = \"patched_value\";";
+
+        let payload = json!({
+            "filePath": "src/large_claude.rs",
+            "originalFile": original_file,
+            "oldString": old_str,
+            "newString": new_str,
+            "replaceAll": false
+        });
+
+        let diffs = extract_claude_tool_diffs("Edit", Some(&payload));
+
+        assert_eq!(diffs.len(), 1);
+        assert_eq!(diffs[0].old_text, None);
+        assert!(diffs[0].new_text.is_empty());
+        assert_eq!(diffs[0].truncated, None);
+
+        let pre = diffs[0]
+            .precomputed
+            .as_ref()
+            .expect("precomputed hunks must exist");
+
+        assert_eq!(pre.added, 1);
+        assert_eq!(pre.deleted, 1);
+        assert_eq!(pre.hunks.len(), 1);
+        assert_eq!(pre.hunks[0].old_start, 2_898);
+        assert!(
+            pre.hunks[0]
+                .lines
+                .iter()
+                .any(|l| l == "+const ITEM_2901: &str = \"patched_value\";")
+        );
     }
 }

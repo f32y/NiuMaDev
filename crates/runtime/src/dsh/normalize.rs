@@ -20,6 +20,7 @@ use crate::agent_client::{
     ClientEvent, InlineImageSource, PermissionDecision, PromptSubmission, QuestionDecision,
     TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
 };
+use crate::diff_builder::build_precomputed_tool_diff;
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -1422,18 +1423,15 @@ pub fn extract_dsh_tool_result_patch(
                 continue;
             };
 
-            let old_text = diff_obj
-                .get("oldText")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            let old_text = diff_obj.get("oldText").and_then(Value::as_str);
 
-            diffs.push(ToolDiff {
-                path: path.to_string(),
+            diffs.push(build_precomputed_tool_diff(
+                path.to_string(),
                 old_text,
-                new_text: new_text.to_string(),
-                change_kind: None,
-                truncated: None,
-            });
+                new_text,
+                None,
+                false,
+            ));
         }
     }
 

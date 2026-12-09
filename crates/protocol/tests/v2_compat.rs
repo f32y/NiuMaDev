@@ -1,7 +1,8 @@
 use nmd_protocol::chat::{
     BackgroundTaskKind, BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, NoticeLevel,
-    QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentStatus, ToolCallKind, ToolCallStatus,
-    TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, build_conversation_outline_entries,
+    PrecomputedToolDiff, QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentStatus,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolDiffHunk, TranscriptItem,
+    TurnOutcome, ViewOp, ViewSlotPatch, build_conversation_outline_entries,
     derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
     format_assistant_reply_preview,
 };
@@ -447,4 +448,58 @@ fn theme_parsing_and_color_math_match_v2() {
     assert_eq!(parsed.id.as_str(), "nord-custom");
     assert!(parsed.variants.dark.is_some());
     assert!(parsed.variants.light.is_none());
+}
+
+#[test]
+fn tool_diff_legacy_and_precomputed_round_trip() {
+    let legacy_json = json!({
+        "path": "src/main.rs",
+        "oldText": "fn a() {}\n",
+        "newText": "fn b() {}\n",
+        "changeKind": "edited"
+    });
+
+    let legacy: ToolDiff = serde_json::from_value(legacy_json).unwrap();
+
+    assert_eq!(legacy.path, "src/main.rs");
+    assert_eq!(legacy.old_text.as_deref(), Some("fn a() {}\n"));
+    assert_eq!(legacy.new_text, "fn b() {}\n");
+    assert_eq!(legacy.change_kind, Some(ToolDiffChangeKind::Edited));
+    assert_eq!(legacy.precomputed, None);
+
+    let precomputed = ToolDiff {
+        path: "src/huge.rs".to_string(),
+        old_text: None,
+        new_text: String::new(),
+        change_kind: Some(ToolDiffChangeKind::Edited),
+        truncated: None,
+        precomputed: Some(PrecomputedToolDiff {
+            added: 2,
+            deleted: 1,
+            content_hash: 0x0123_4567_89ab_cdef,
+            hunks: vec![ToolDiffHunk {
+                old_start: 4200,
+                old_count: 3,
+                new_start: 4200,
+                new_count: 4,
+                omitted_before: 4199,
+                lines: vec![
+                    " context".to_string(),
+                    "-old".to_string(),
+                    "+new1".to_string(),
+                    "+new2".to_string(),
+                ],
+            }],
+        }),
+    };
+
+    let encoded = serde_json::to_value(&precomputed).unwrap();
+
+    assert!(encoded.get("oldText").is_none());
+    assert_eq!(encoded["precomputed"]["added"], 2);
+    assert_eq!(encoded["precomputed"]["hunks"][0]["omittedBefore"], 4199);
+
+    let decoded: ToolDiff = serde_json::from_value(encoded).unwrap();
+
+    assert_eq!(decoded, precomputed);
 }

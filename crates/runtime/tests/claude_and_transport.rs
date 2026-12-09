@@ -1197,7 +1197,20 @@ async fn claude_client_full_stream_json_e2e_diffs_config_resume_and_fork() {
 
     assert_eq!(diffs.len(), 1);
     assert_eq!(diffs[0].change_kind, Some(ToolDiffChangeKind::Edited));
-    assert!(diffs[0].new_text.contains("new_val"));
+    assert_eq!(diffs[0].old_text, None);
+    assert!(diffs[0].new_text.is_empty());
+
+    let pre = diffs[0]
+        .precomputed
+        .as_ref()
+        .expect("Edit diff must carry precomputed hunks");
+
+    assert!(
+        pre.hunks
+            .iter()
+            .flat_map(|hunk| hunk.lines.iter())
+            .any(|line| line.starts_with('+') && line.contains("new_val"))
+    );
 
     // 2. Serialized config updates + error rollback safety: rejected model must not corrupt mode.
     harness.state.lock().reject_next_model = Some("broken-model".to_string());

@@ -1792,7 +1792,17 @@ async fn dsh_pool_multiplexes_sessions_dedups_cold_start_and_isolates_streams() 
                 && tc.diffs.as_ref().is_some_and(|diffs| {
                     diffs.len() == 1
                         && diffs[0].path == "src/lib.rs"
-                        && diffs[0].new_text == "fn updated() {}"
+                        && diffs[0].old_text.is_none()
+                        && diffs[0].new_text.is_empty()
+                        && diffs[0].precomputed.as_ref().is_some_and(|pre| {
+                            pre.added == 1
+                                && pre.deleted == 1
+                                && pre
+                                    .hunks
+                                    .iter()
+                                    .flat_map(|h| h.lines.iter())
+                                    .any(|line| line == "+fn updated() {}")
+                        })
                 })
         }
         _ => false,

@@ -5,6 +5,7 @@ pub mod app_runtime;
 pub mod builtin_mcp;
 pub mod claude;
 pub mod codex;
+pub mod diff_builder;
 pub mod dsh;
 pub mod error;
 pub mod external_sessions;
