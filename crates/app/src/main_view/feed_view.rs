@@ -1,0 +1,622 @@
+//! Multi-workspace Task Feed surface (`ActiveSurface::Feed`) rendering Onyx `FeedTaskCard`s
+//! grouped by `Needs you -> Working -> Unread -> Earlier`, with inline approvals, pause,
+//! plan jump, and 2200ms undoable mark-done countdown.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
+};
+use nmd_chat_ui::{
+    FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
+    FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
+};
+use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::id::ChatId;
+use nmd_runtime::agent_client::PermissionDecision;
+use nmd_ui::{
+    ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ProviderLogo, Scrollbar, Theme,
+    UiLocale, UiTone, tr,
+};
+
+use super::INSET_MARGIN;
+use crate::app_store::{
+    ActiveSurface, AppStore, ChatSummary, display_chat_title, format_relative_time, is_chat_busy,
+};
+use crate::runtime_bridge::now_ms;
+
+struct PendingDoneEntry {
+    started_at: Instant,
+    _task: Task<()>,
+}
+
+pub(crate) struct FeedView {
+    store: Entity<AppStore>,
+    scroll_handle: ScrollHandle,
+    pending_done: HashMap<ChatId, PendingDoneEntry>,
+    dismissed_chats: HashSet<ChatId>,
+    countdown_ticker: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl FeedView {
+    pub fn new(store: Entity<AppStore>, cx: &mut Context<Self>) -> Self {
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            // Re-surface a previously marked-done chat if it becomes busy or needs attention again.
+            let store_ref = store.read(cx);
+
+            this.dismissed_chats.retain(|chat_id| {
+                store_ref
+                    .chats()
+                    .iter()
+                    .find(|c| &c.chat_id == chat_id)
+                    .is_some_and(|chat| {
+                        !is_chat_busy(chat)
+                            && chat.phase != ChatPhase::AwaitingPermission
+                            && !chat.activity.has_unread
+                            && !chat.activity.plan_artifact_awaiting_review
+                    })
+            });
+
+            if store_ref.active_surface() == ActiveSurface::Feed {
+                cx.notify();
+            }
+        });
+
+        let theme_sub = cx.observe_global::<Theme>(|_this, cx| cx.notify());
+        let locale_sub = cx.observe_global::<UiLocale>(|_this, cx| cx.notify());
+
+        Self {
+            store,
+            scroll_handle: ScrollHandle::new(),
+            pending_done: HashMap::new(),
+            dismissed_chats: HashSet::new(),
+            countdown_ticker: None,
+            _subscriptions: vec![store_sub, theme_sub, locale_sub],
+        }
+    }
+
+    fn start_mark_done(&mut self, chat_id: ChatId, cx: &mut Context<Self>) {
+        if self.pending_done.contains_key(&chat_id) {
+            return;
+        }
+
+        if cx.reduce_motion() {
+            self.finish_mark_done(&chat_id, cx);
+
+            return;
+        }
+
+        let target = chat_id.clone();
+
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(FEED_CARD_COMPLETE_UNDO_MS))
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.finish_mark_done(&target, cx);
+            });
+        });
+
+        self.pending_done.insert(
+            chat_id,
+            PendingDoneEntry {
+                started_at: Instant::now(),
+                _task: task,
+            },
+        );
+
+        self.ensure_countdown_ticker(cx);
+
+        cx.notify();
+    }
+
+    fn undo_mark_done(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        if self.pending_done.remove(chat_id).is_some() {
+            if self.pending_done.is_empty() {
+                self.countdown_ticker = None;
+            }
+
+            cx.notify();
+        }
+    }
+
+    fn finish_mark_done(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        self.pending_done.remove(chat_id);
+        self.dismissed_chats.insert(chat_id.clone());
+
+        if self.pending_done.is_empty() {
+            self.countdown_ticker = None;
+        }
+
+        let chat_id_owned = chat_id.clone();
+
+        self.store.update(cx, |store, cx| {
+            store.mark_chat_read(&chat_id_owned, cx);
+        });
+
+        cx.notify();
+    }
+
+    fn ensure_countdown_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.countdown_ticker.is_some() || self.pending_done.is_empty() {
+            return;
+        }
+
+        self.countdown_ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+
+                let keep_running = this
+                    .update(cx, |this, cx| {
+                        if this.pending_done.is_empty() {
+                            this.countdown_ticker = None;
+
+                            return false;
+                        }
+
+                        cx.notify();
+
+                        true
+                    })
+                    .unwrap_or(false);
+
+                if !keep_running {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn build_card_data(
+        &self,
+        chat: &ChatSummary,
+        workspace_name: &str,
+        current_ms: u64,
+        cx: &App,
+    ) -> FeedCardData {
+        let status = classify_feed_status(chat);
+
+        let provider_logo = ProviderLogo::resolve(Some(chat.provider_kind), None);
+
+        let working = if status == FeedCardStatus::Working {
+            let current_step = chat
+                .activity
+                .active_plan_step
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| {
+                    if chat.activity.active_background_task_count > 0 {
+                        tr!(
+                            cx,
+                            "background_task.running_multiple",
+                            count = chat.activity.active_background_task_count
+                        )
+                    } else if chat.activity.active_subagent_count > 0 {
+                        tr!(
+                            cx,
+                            "subagent.active_bar_multiple",
+                            count = chat.activity.active_subagent_count
+                        )
+                    } else {
+                        tr!(cx, "chat.working")
+                    }
+                });
+
+            Some(FeedWorkingProgress {
+                completed: chat.activity.plan_completed,
+                total: chat.activity.plan_total,
+                current_step,
+            })
+        } else {
+            None
+        };
+
+        let plan = chat
+            .activity
+            .plan_artifact_title
+            .as_ref()
+            .map(|title| FeedPlanPreview {
+                title: SharedString::from(title.clone()),
+                summary: chat
+                    .activity
+                    .plan_artifact_summary
+                    .clone()
+                    .map(SharedString::from),
+                path: chat
+                    .activity
+                    .plan_artifact_path
+                    .clone()
+                    .map(SharedString::from),
+                awaiting_review: chat.activity.plan_artifact_awaiting_review,
+            });
+
+        let blocker =
+            chat.activity
+                .pending_blocker_title
+                .as_ref()
+                .map(|title| FeedBlockerPreview {
+                    title: SharedString::from(title.clone()),
+                    detail: chat
+                        .activity
+                        .pending_blocker_detail
+                        .clone()
+                        .map(SharedString::from),
+                    approve_label: None,
+                    deny_label: None,
+                });
+
+        let completing_remaining = self.pending_done.get(&chat.chat_id).map(|entry| {
+            let elapsed = entry.started_at.elapsed().as_secs_f32() * 1000.0;
+
+            (1.0 - elapsed / FEED_CARD_COMPLETE_UNDO_MS as f32).clamp(0.0, 1.0)
+        });
+
+        FeedCardData {
+            chat_id: chat.chat_id.clone(),
+            title: display_chat_title(&chat.title, cx),
+            workspace_name: SharedString::from(workspace_name.to_string()),
+            provider_logo,
+            status,
+            active_subagents: chat.activity.active_subagent_count,
+            active_background_tasks: chat.activity.active_background_task_count,
+            changed_files: chat.activity.changed_files,
+            relative_time: SharedString::from(format_relative_time(chat.updated_at_ms, current_ms)),
+            latest_preview: chat.activity.latest_preview.clone().map(SharedString::from),
+            working,
+            plan,
+            blocker,
+            completing_remaining,
+        }
+    }
+
+    fn render_card(
+        &self,
+        chat: &ChatSummary,
+        workspace_name: &str,
+        current_ms: u64,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let data = self.build_card_data(chat, workspace_name, current_ms, cx);
+        let chat_id_open = chat.chat_id.clone();
+        let store_open = self.store.clone();
+
+        let on_open: FeedCardAction = Rc::new(move |_window, cx| {
+            let target = chat_id_open.clone();
+
+            store_open.update(cx, |store, cx| {
+                store.select_chat(&target, cx);
+            });
+        });
+
+        let on_view_plan: Option<FeedCardAction> =
+            chat.activity.plan_artifact_path.clone().map(|path| {
+                Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    cx.open_with_system(Path::new(&path));
+                }) as FeedCardAction
+            });
+
+        let on_approve_proceed: Option<FeedCardAction> = if let (Some(req_id), Some(opt_id)) = (
+            chat.activity.pending_permission_request_id.clone(),
+            chat.activity.pending_approve_option_id.clone(),
+        ) {
+            let bridge = self.store.read(cx).bridge().clone();
+            let target_chat = chat.chat_id.clone();
+
+            Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+                let _ = bridge.respond_permission(
+                    &target_chat,
+                    &req_id,
+                    PermissionDecision::Selected {
+                        option_id: opt_id.clone(),
+                    },
+                );
+            }) as FeedCardAction)
+        } else if chat.activity.plan_artifact_awaiting_review {
+            let target = chat.chat_id.clone();
+            let store = self.store.clone();
+
+            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                store.update(cx, |store, cx| {
+                    store.select_chat(&target, cx);
+                });
+            }) as FeedCardAction)
+        } else {
+            None
+        };
+
+        let on_deny_blocker: Option<FeedCardAction> =
+            if let Some(req_id) = chat.activity.pending_permission_request_id.clone() {
+                let bridge = self.store.read(cx).bridge().clone();
+                let target_chat = chat.chat_id.clone();
+                let opt_id = chat.activity.pending_deny_option_id.clone();
+
+                Some(Rc::new(move |_window: &mut Window, _cx: &mut App| {
+                    let decision = match &opt_id {
+                        Some(id) => PermissionDecision::Selected {
+                            option_id: id.clone(),
+                        },
+                        None => PermissionDecision::Cancelled,
+                    };
+
+                    let _ = bridge.respond_permission(&target_chat, &req_id, decision);
+                }) as FeedCardAction)
+            } else {
+                None
+            };
+
+        let on_pause: Option<FeedCardAction> = if data.status == FeedCardStatus::Working {
+            let bridge = self.store.read(cx).bridge().clone();
+            let target_chat = chat.chat_id.clone();
+
+            Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                bridge.cancel_turn(target_chat.clone(), cx, |_res, _cx| {});
+            }) as FeedCardAction)
+        } else {
+            None
+        };
+
+        let entity_done = cx.entity().clone();
+        let chat_id_done = chat.chat_id.clone();
+
+        let on_mark_done: FeedCardAction = Rc::new(move |_window, cx| {
+            let target = chat_id_done.clone();
+
+            entity_done.update(cx, |this, cx| {
+                this.start_mark_done(target, cx);
+            });
+        });
+
+        let entity_undo = cx.entity().clone();
+        let chat_id_undo = chat.chat_id.clone();
+
+        let on_undo_done: FeedCardAction = Rc::new(move |_window, cx| {
+            entity_undo.update(cx, |this, cx| {
+                this.undo_mark_done(&chat_id_undo, cx);
+            });
+        });
+
+        FeedTaskCard::new(
+            SharedString::from(format!("feed-card-{}", chat.chat_id.as_str())),
+            data,
+        )
+        .on_open(Some(on_open))
+        .on_view_plan(on_view_plan)
+        .on_approve_proceed(on_approve_proceed)
+        .on_deny_blocker(on_deny_blocker)
+        .on_pause(on_pause)
+        .on_mark_done(Some(on_mark_done))
+        .on_undo_done(Some(on_undo_done))
+        .into_any_element()
+    }
+}
+
+pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
+    if chat.phase == ChatPhase::AwaitingPermission
+        || chat.activity.pending_blocker_title.is_some()
+        || chat.activity.plan_artifact_awaiting_review
+    {
+        FeedCardStatus::NeedsYou
+    } else if is_chat_busy(chat)
+        || chat.activity.active_subagent_count > 0
+        || chat.activity.active_background_task_count > 0
+    {
+        FeedCardStatus::Working
+    } else if chat.activity.has_unread {
+        FeedCardStatus::Unread
+    } else {
+        FeedCardStatus::Done
+    }
+}
+
+impl Render for FeedView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let current_ms = now_ms();
+        let store_ref = self.store.read(cx);
+
+        let workspace_names: HashMap<_, _> = store_ref
+            .workspaces()
+            .iter()
+            .map(|ws| (ws.id.clone(), ws.name.clone()))
+            .collect();
+
+        let mut chats: Vec<ChatSummary> = store_ref
+            .chats()
+            .iter()
+            .filter(|chat| !self.dismissed_chats.contains(&chat.chat_id))
+            .cloned()
+            .collect();
+
+        chats.sort_by_key(|chat| Reverse(chat.updated_at_ms));
+
+        let mut needs_you = Vec::new();
+        let mut working = Vec::new();
+        let mut unread = Vec::new();
+        let mut earlier = Vec::new();
+
+        for chat in &chats {
+            match classify_feed_status(chat) {
+                FeedCardStatus::NeedsYou => needs_you.push(chat),
+                FeedCardStatus::Working => working.push(chat),
+                FeedCardStatus::Unread => unread.push(chat),
+                FeedCardStatus::Done => earlier.push(chat),
+            }
+        }
+
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(760.0))
+            .gap(px(20.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(IconName::Layers)
+                                            .size(px(18.0))
+                                            .color(theme.accent),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(20.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.fg_primary)
+                                            .child(tr!(cx, "feed.title")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(!needs_you.is_empty(), |el| {
+                                        el.child(
+                                            Badge::new(format!(
+                                                "{} {}",
+                                                needs_you.len(),
+                                                tr!(cx, "feed.status_needs_you")
+                                            ))
+                                            .tone(UiTone::Warn),
+                                        )
+                                    })
+                                    .when(!working.is_empty(), |el| {
+                                        el.child(
+                                            Badge::new(format!(
+                                                "{} {}",
+                                                working.len(),
+                                                tr!(cx, "feed.status_working")
+                                            ))
+                                            .tone(UiTone::Accent),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "feed.subtitle")),
+                    ),
+            );
+
+        let mut sections = Vec::new();
+
+        if !needs_you.is_empty() {
+            sections.push((tr!(cx, "feed.section_needs_you"), UiTone::Warn, needs_you));
+        }
+
+        if !working.is_empty() {
+            sections.push((tr!(cx, "feed.section_working"), UiTone::Accent, working));
+        }
+
+        if !unread.is_empty() {
+            sections.push((tr!(cx, "feed.section_unread"), UiTone::Accent, unread));
+        }
+
+        if !earlier.is_empty() {
+            sections.push((tr!(cx, "feed.section_earlier"), UiTone::Neutral, earlier));
+        }
+
+        if sections.is_empty() {
+            column = column.child(
+                div().pt(px(40.0)).child(
+                    EmptyState::new(IconName::CircleCheck, tr!(cx, "feed.empty_title"))
+                        .description(tr!(cx, "feed.empty_desc")),
+                ),
+            );
+        } else {
+            for (heading, tone, group) in sections {
+                let mut group_col = div().flex().flex_col().gap(px(10.0)).w_full().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg_secondary)
+                                .child(heading),
+                        )
+                        .child(Badge::new(group.len().to_string()).tone(tone)),
+                );
+
+                for chat in group {
+                    let ws_name = workspace_names
+                        .get(&chat.workspace_id)
+                        .map(String::as_str)
+                        .unwrap_or("");
+
+                    group_col = group_col.child(self.render_card(chat, ws_name, current_ms, cx));
+                }
+
+                column = column.child(group_col);
+            }
+        }
+
+        div()
+            .debug_selector(|| "feed-view-root".to_string())
+            .flex()
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .pr(px(INSET_MARGIN))
+            .pb(px(INSET_MARGIN))
+            .child(
+                InsetCanvas::new().child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .size_full()
+                        .child(
+                            div()
+                                .id("feed-view-scroll")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.scroll_handle)
+                                .px(px(28.0))
+                                .py(px(24.0))
+                                .child(div().flex().justify_center().w_full().child(column)),
+                        )
+                        .child(Scrollbar::vertical(self.scroll_handle.clone())),
+                ),
+            )
+    }
+}
+
+trait FluentWhen: Sized {
+    fn when(self, condition: bool, f: impl FnOnce(Self) -> Self) -> Self {
+        if condition { f(self) } else { self }
+    }
+}
+
+impl<T> FluentWhen for T {}

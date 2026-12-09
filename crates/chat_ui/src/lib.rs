@@ -1,3 +1,11 @@
+pub use crate::artifact_card::{
+    ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
+};
+pub use crate::background_task_card::{
+    BackgroundTaskActionHandler, BackgroundTaskCardRenderContext, BackgroundTaskCopyHandler,
+    BackgroundTaskToggleHandler, background_task_status_icon, background_task_status_label,
+    format_background_task_elapsed, is_background_task_active, render_background_task_group_row,
+};
 pub use crate::chat_view::{
     ChatView, ChatViewEvent, HISTORY_PREFETCH_THRESHOLD_PX, MessageActionTarget, PatchApplySummary,
 };
@@ -10,12 +18,16 @@ pub use crate::diff_stats::{
     compute_tool_diff_summary, diff_cache_stats, short_display_path, split_display_file_path,
 };
 pub use crate::diff_summary::{INITIAL_VISIBLE_DIFF_FILES, format_exact_timestamp};
+pub use crate::feed_card::{
+    FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
+    FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
+};
 pub use crate::grouper::{
-    AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, ForkBannerInfo, ForkBannerRow,
-    ForkBoundaryRow, GrouperUpdate, NoticeRow, PendingStatusInput, PendingStatusRow, PlanCardRow,
-    PreparedRow, QuestionAnswerRow, SemanticWorkGroup, SubagentEntry, SubagentGroupRow,
-    TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow, WorkGroupRow, WorkStep,
-    format_elapsed_duration,
+    ArtifactRow, AssistantRow, BackgroundTaskEntry, BackgroundTaskGroupRow, ForkBannerInfo,
+    ForkBannerRow, ForkBoundaryRow, GrouperUpdate, NoticeRow, PendingStatusInput, PendingStatusRow,
+    PlanCardRow, PreparedRow, QuestionAnswerRow, SemanticWorkGroup, SubagentEntry,
+    SubagentGroupRow, TranscriptGrouper, TurnFooterRow, TurnInterruptedRow, UserRow, WorkGroupRow,
+    WorkStep, format_elapsed_duration,
 };
 pub use crate::highlight::{
     CURATED_CODE_THEMES, HighlightCacheStats, HighlightRequest, MAX_HIGHLIGHT_BLOCK_BYTES,
@@ -82,13 +94,16 @@ pub use crate::stream_fade::{
 pub use crate::subagent_card::{
     SubagentActionHandler, SubagentCardRenderContext, SubagentTextHandler, SubagentToggleHandler,
     format_compact_tokens, format_subagent_elapsed, render_subagent_group_row,
-    subagent_status_colors, subagent_status_icon, subagent_status_label,
+    subagent_status_colors, subagent_status_icon, subagent_status_icon_for, subagent_status_label,
 };
 
+pub mod artifact_card;
+pub mod background_task_card;
 pub mod chat_view;
 pub mod diff_card;
 pub mod diff_stats;
 pub mod diff_summary;
+pub mod feed_card;
 pub mod grouper;
 pub mod highlight;
 pub mod image_cache;

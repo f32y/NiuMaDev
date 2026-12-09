@@ -37,7 +37,7 @@ use nmd_storage::blob_store::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
     Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
-    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut,
+    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut, SurfaceRim,
     TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme,
     ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
 };
@@ -5188,6 +5188,7 @@ impl Render for ComposerView {
 
             let mut send_btn = div()
                 .id("composer-send-btn")
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5199,6 +5200,12 @@ impl Render for ComposerView {
 
             if has_content {
                 send_btn = send_btn
+                    .shadow(theme.shadow_send_button.clone())
+                    .child(SurfaceRim::button_bevel(
+                        px(16.0),
+                        theme.button_bevel_top,
+                        theme.button_bevel_bottom,
+                    ))
                     .cursor_pointer()
                     .hover(move |s| s.bg(accent_hover))
                     .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
@@ -5216,7 +5223,14 @@ impl Render for ComposerView {
         let drop_border = theme.accent;
         let drop_bg = theme.accent_soft;
 
+        let card_specular = if is_focused {
+            theme.surface_specular_top_focus
+        } else {
+            theme.surface_specular_top
+        };
+
         let mut card = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -5224,7 +5238,8 @@ impl Render for ComposerView {
             .border_1()
             .border_color(border_color)
             .bg(surface)
-            .shadow(theme.shadow_card.clone())
+            .shadow(theme.shadow_composer_card.clone())
+            .child(SurfaceRim::specular_top(px(20.0), card_specular))
             .drag_over::<ExternalPaths>(move |style, _paths, _window, _cx| {
                 style.border_color(drop_border).bg(drop_bg)
             })

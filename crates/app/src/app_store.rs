@@ -212,7 +212,30 @@ impl WorkspaceTabRef {
 pub enum ActiveSurface {
     #[default]
     Workspace,
+    Feed,
     Gallery,
+}
+
+/// Live activity metadata aggregated per chat for Sidebar status indicators and the Task Feed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatActivitySummary {
+    pub active_subagent_count: usize,
+    pub active_background_task_count: usize,
+    pub has_unread: bool,
+    pub latest_preview: Option<String>,
+    pub plan_completed: usize,
+    pub plan_total: usize,
+    pub active_plan_step: Option<String>,
+    pub plan_artifact_title: Option<String>,
+    pub plan_artifact_summary: Option<String>,
+    pub plan_artifact_path: Option<String>,
+    pub plan_artifact_awaiting_review: bool,
+    pub pending_blocker_title: Option<String>,
+    pub pending_blocker_detail: Option<String>,
+    pub pending_permission_request_id: Option<String>,
+    pub pending_approve_option_id: Option<String>,
+    pub pending_deny_option_id: Option<String>,
+    pub changed_files: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,6 +249,7 @@ pub struct ChatSummary {
     pub phase: ChatPhase,
     pub hibernated: bool,
     pub has_external_update: bool,
+    pub activity: ChatActivitySummary,
     pub last_mode_id: Option<String>,
     pub last_model_id: Option<String>,
     pub last_thought_level: Option<String>,
@@ -250,6 +274,7 @@ impl From<ChatRecord> for ChatSummary {
             phase: ChatPhase::Idle,
             hibernated: record.hibernated,
             has_external_update: false,
+            activity: ChatActivitySummary::default(),
             last_mode_id: record.last_mode_id,
             last_model_id: record.last_model_id,
             last_thought_level: record.last_thought_level,
@@ -1774,6 +1799,10 @@ impl AppStore {
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
 
+        if let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) {
+            chat.activity.has_unread = false;
+        }
+
         self.nav_history.push(self.current_nav_target());
 
         self.persist_desktop_ui(DesktopUiStatePatch {
@@ -1964,6 +1993,10 @@ impl AppStore {
         self.active_terminal_id = None;
         self.active_surface = ActiveSurface::Workspace;
         self.last_evicted_chat_id = self.background_views.touch(chat_id.clone());
+
+        if let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) {
+            chat.activity.has_unread = false;
+        }
 
         self.persist_desktop_ui(DesktopUiStatePatch {
             active_workspace_id: Some(Some(workspace_id)),
@@ -3536,7 +3569,18 @@ impl AppStore {
 
         let is_foreground_chat = self.window_visible
             && self.window_active
+            && self.active_surface == ActiveSurface::Workspace
             && self.active_chat_id.as_ref() == Some(chat_id);
+
+        if !is_foreground_chat
+            && matches!(
+                prev_phase,
+                ChatPhase::Prompting | ChatPhase::AwaitingPermission
+            )
+            && phase == ChatPhase::Ready
+        {
+            chat.activity.has_unread = true;
+        }
 
         if let Some(kind) = evaluate_phase_notification(PhaseNotificationInput {
             prev_phase,
@@ -3567,6 +3611,45 @@ impl AppStore {
 
             self.dispatch_desktop_notification(DesktopNotification { kind, title, body }, cx);
         }
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Updates a chat's aggregated live activity (subagents, background tasks, plan progress,
+    /// pending blockers, latest preview) while preserving unread state.
+    pub fn sync_chat_activity(
+        &mut self,
+        chat_id: &ChatId,
+        mut activity: ChatActivitySummary,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
+            return;
+        };
+
+        // Preserve unread flag until cleared via `mark_chat_read` or `select_chat`.
+        activity.has_unread = chat.activity.has_unread || activity.has_unread;
+
+        if chat.activity == activity {
+            return;
+        }
+
+        chat.activity = activity;
+
+        self.notify_if_visible(cx);
+    }
+
+    /// Clears the unread indicator on `chat_id`.
+    pub fn mark_chat_read(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
+            return;
+        };
+
+        if !chat.activity.has_unread {
+            return;
+        }
+
+        chat.activity.has_unread = false;
 
         self.notify_if_visible(cx);
     }

@@ -11,9 +11,10 @@ use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
 };
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch,
-    ChatPhase, ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem,
-    NoticeLevel, PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
+    ArtifactItem, ArtifactKind, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
+    BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase,
+    ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference, NoticeItem, NoticeLevel,
+    PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
     QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentStatus,
     SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
@@ -38,9 +39,10 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::agent_client::{
-    ClientCapabilities, ClientEvent, InlineImageSource, PermissionDecision, PromptImagePayload,
-    PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision, RewindChatRequest,
-    SharedAgentClient, SubagentDelta, TranscriptEvent, TurnCheckpointKind, UrlDecision,
+    ArtifactUpsertData, ClientCapabilities, ClientEvent, InlineImageSource, PermissionDecision,
+    PromptImagePayload, PromptOutcome, PromptStopReason, PromptSubmission, QuestionDecision,
+    RewindChatRequest, SharedAgentClient, SubagentDelta, TranscriptEvent, TurnCheckpointKind,
+    UrlDecision,
 };
 use crate::error::RuntimeError;
 use crate::external_sessions::jsonl::read_file_watermark;
@@ -116,7 +118,9 @@ struct ChatCore {
     waiting_for_background_work: bool,
     reactive_activity_epoch: u64,
     background_task_indices: HashMap<BackgroundTaskId, usize>,
+    background_task_settled_indices: HashMap<BackgroundTaskId, usize>,
     background_tasks: HashMap<BackgroundTaskId, BackgroundTask>,
+    artifact_indices: HashMap<String, usize>,
     pending_permissions: Vec<PendingPermission>,
     pending_questions: Vec<PendingQuestion>,
     pending_urls: Vec<PendingUrl>,
@@ -540,10 +544,27 @@ impl ActiveChat {
         } = init;
 
         let mut background_task_indices = HashMap::new();
+        let mut background_task_settled_indices = HashMap::new();
+        let mut artifact_indices = HashMap::new();
+        let mut seeded_plan_artifact: Option<ArtifactItem> = None;
 
         for (index, item) in initial_items.iter().enumerate() {
-            if let TranscriptItem::BackgroundTask(task) = item {
-                background_task_indices.insert(task.task_id.clone(), index);
+            match item {
+                TranscriptItem::BackgroundTask(task) => {
+                    if task.is_settlement_entry() {
+                        background_task_settled_indices.insert(task.task_id.clone(), index);
+                    } else {
+                        background_task_indices.insert(task.task_id.clone(), index);
+                    }
+                }
+                TranscriptItem::Artifact(artifact) => {
+                    artifact_indices.insert(artifact.artifact_id.clone(), index);
+
+                    if artifact.artifact_kind == ArtifactKind::Plan {
+                        seeded_plan_artifact = Some((**artifact).clone());
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -561,6 +582,10 @@ impl ActiveChat {
 
         if initial_slots.subagents.is_none() && !seeded_subagents.is_empty() {
             initial_slots.subagents = Some(seeded_subagents);
+        }
+
+        if initial_slots.latest_plan_artifact.is_none() && seeded_plan_artifact.is_some() {
+            initial_slots.latest_plan_artifact = seeded_plan_artifact;
         }
 
         if !has_active_plan(&initial_slots.plan) {
@@ -640,7 +665,9 @@ impl ActiveChat {
             waiting_for_background_work: false,
             reactive_activity_epoch: 0,
             background_task_indices,
+            background_task_settled_indices,
             background_tasks: HashMap::new(),
+            artifact_indices,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
             pending_urls: Vec::new(),
@@ -824,6 +851,66 @@ impl ActiveChat {
 
                 subagents.upsert(delta, main_turn, now, publisher, &self.db);
                 publisher.flush();
+
+                core.note_background_work_updated()
+            };
+
+            self.checkpoint_to_storage();
+
+            if let ReactiveSettleAction::Schedule { epoch, delay_ms } = reschedule {
+                self.schedule_reactive_settle(epoch, delay_ms);
+            }
+        }
+
+        Ok(outcome)
+    }
+
+    pub async fn stop_background_task(
+        self: &Arc<Self>,
+        task_id: BackgroundTaskId,
+    ) -> Result<SubagentStopOutcome, RuntimeError> {
+        let (client, external_chat_id, is_active) = {
+            let core = self.core.lock();
+
+            let active = core.background_tasks.get(&task_id).is_some_and(|task| {
+                matches!(
+                    task.status,
+                    BackgroundTaskStatus::Pending
+                        | BackgroundTaskStatus::Running
+                        | BackgroundTaskStatus::Stopping
+                )
+            });
+
+            (core.client.clone(), core.external_chat_id.clone(), active)
+        };
+
+        if !is_active {
+            return Ok(SubagentStopOutcome::NotRunning);
+        }
+
+        let Some(client) = client else {
+            return Ok(SubagentStopOutcome::NotRunning);
+        };
+
+        let outcome = client
+            .stop_background_task(external_chat_id, task_id.clone())
+            .await?;
+
+        if outcome == SubagentStopOutcome::Stopped {
+            let reschedule = {
+                let mut core = self.core.lock();
+
+                let now = now_ms();
+
+                if let Some(mut task) = core.background_tasks.get(&task_id).cloned() {
+                    task.status = BackgroundTaskStatus::Stopped;
+                    task.settled_at_ms = Some(now);
+                    task.can_stop = Some(false);
+
+                    upsert_background_task(&mut core, task, now);
+
+                    core.publisher.flush();
+                }
 
                 core.note_background_work_updated()
             };
@@ -3413,6 +3500,12 @@ impl ActiveChat {
 
                     flush_immediately = true;
                 }
+                ClientEvent::ArtifactUpserted(artifact) => {
+                    upsert_artifact(&mut core, artifact, now);
+
+                    flush_immediately = true;
+                    checkpoint_needed = true;
+                }
                 ClientEvent::CommandsUpdated(commands) => {
                     core.publisher
                         .replace_slot(ViewSlotPatch::Commands(commands));
@@ -3958,11 +4051,25 @@ fn apply_metrics_update(
 impl ChatCore {
     fn rebuild_background_task_indices(&mut self) {
         self.background_task_indices.clear();
+        self.background_task_settled_indices.clear();
+        self.artifact_indices.clear();
 
         for (index, item) in self.publisher.items().iter().enumerate() {
-            if let TranscriptItem::BackgroundTask(task) = item {
-                self.background_task_indices
-                    .insert(task.task_id.clone(), index);
+            match item {
+                TranscriptItem::BackgroundTask(task) => {
+                    if task.is_settlement_entry() {
+                        self.background_task_settled_indices
+                            .insert(task.task_id.clone(), index);
+                    } else {
+                        self.background_task_indices
+                            .insert(task.task_id.clone(), index);
+                    }
+                }
+                TranscriptItem::Artifact(artifact) => {
+                    self.artifact_indices
+                        .insert(artifact.artifact_id.clone(), index);
+                }
+                _ => {}
             }
         }
     }
@@ -4004,21 +4111,47 @@ fn rebind_background_task(
             .insert(to_task_id.clone(), index);
     }
 
+    if let Some(index) = core.background_task_settled_indices.remove(from_task_id)
+        && !core
+            .background_task_settled_indices
+            .contains_key(to_task_id)
+    {
+        if let Some(TranscriptItem::BackgroundTask(existing)) =
+            core.publisher.items().get(index).cloned()
+        {
+            let mut rebound = *existing;
+
+            rebound.id = TranscriptItemId::from(format!(
+                "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
+                to_task_id.as_str()
+            ));
+
+            rebound.task_id = to_task_id.clone();
+
+            core.publisher
+                .replace_item(index, TranscriptItem::BackgroundTask(Box::new(rebound)));
+        }
+
+        core.background_task_settled_indices
+            .insert(to_task_id.clone(), index);
+    }
+
     let list: Vec<BackgroundTask> = core.background_tasks.values().cloned().collect();
 
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));
 }
 
-fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
-    let task_id = task.task_id.clone();
-
-    core.background_tasks.insert(task_id.clone(), task.clone());
-
-    let item = BackgroundTaskItem {
-        id: TranscriptItemId::from(format!("bgtask-{}", task_id.as_str())),
-        turn: task.turn.max(core.publisher.turn_counter()),
-        task_id: task_id.clone(),
+fn build_background_task_item(
+    task: &BackgroundTask,
+    id: TranscriptItemId,
+    turn: u32,
+    created_at_ms: u64,
+) -> BackgroundTaskItem {
+    BackgroundTaskItem {
+        id,
+        turn,
+        task_id: task.task_id.clone(),
         group_id: task.group_id.clone(),
         task_kind: task.task_kind,
         label: task.label.clone(),
@@ -4039,13 +4172,70 @@ fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
         parent_subagent_id: task.parent_subagent_id.clone(),
         can_stop: task.can_stop,
         has_output: task.has_output,
-        created_at_ms: now,
-    };
+        created_at_ms,
+    }
+}
 
-    if let Some(&index) = core.background_task_indices.get(&task_id) {
-        core.publisher
-            .replace_item(index, TranscriptItem::BackgroundTask(Box::new(item)));
+fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
+    let task_id = task.task_id.clone();
+
+    let is_settled = !matches!(
+        task.status,
+        BackgroundTaskStatus::Pending
+            | BackgroundTaskStatus::Running
+            | BackgroundTaskStatus::Stopping
+    );
+
+    core.background_tasks.insert(task_id.clone(), task.clone());
+
+    let current_turn = task.turn.max(core.publisher.turn_counter());
+    let start_id = TranscriptItemId::from(format!("bgtask-{}", task_id.as_str()));
+
+    if let Some(&start_index) = core.background_task_indices.get(&task_id) {
+        let (orig_turn, orig_created) = match core.publisher.items().get(start_index) {
+            Some(TranscriptItem::BackgroundTask(existing)) => {
+                (existing.turn, existing.created_at_ms)
+            }
+            _ => (current_turn, now),
+        };
+
+        let start_item = build_background_task_item(&task, start_id, orig_turn, orig_created);
+
+        core.publisher.replace_item(
+            start_index,
+            TranscriptItem::BackgroundTask(Box::new(start_item)),
+        );
+
+        if is_settled {
+            let has_intervening_items = start_index + 1 < core.publisher.items().len();
+            let already_settled_idx = core.background_task_settled_indices.get(&task_id).copied();
+
+            if already_settled_idx.is_some() || has_intervening_items {
+                let settled_id = TranscriptItemId::from(format!(
+                    "{BACKGROUND_TASK_SETTLED_ID_PREFIX}{}",
+                    task_id.as_str()
+                ));
+
+                let settled_item = build_background_task_item(&task, settled_id, current_turn, now);
+
+                if let Some(settled_index) = already_settled_idx {
+                    core.publisher.replace_item(
+                        settled_index,
+                        TranscriptItem::BackgroundTask(Box::new(settled_item)),
+                    );
+                } else {
+                    let settled_index = core
+                        .publisher
+                        .push_item(TranscriptItem::BackgroundTask(Box::new(settled_item)));
+
+                    core.background_task_settled_indices
+                        .insert(task_id, settled_index);
+                }
+            }
+        }
     } else {
+        let item = build_background_task_item(&task, start_id, current_turn, now);
+
         let index = core
             .publisher
             .push_item(TranscriptItem::BackgroundTask(Box::new(item)));
@@ -4057,6 +4247,39 @@ fn upsert_background_task(core: &mut ChatCore, task: BackgroundTask, now: u64) {
 
     core.publisher
         .replace_slot(ViewSlotPatch::BackgroundTasks(list));
+}
+
+fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now: u64) {
+    let artifact_id = data.artifact_id.clone();
+
+    let item = ArtifactItem {
+        id: TranscriptItemId::from(format!("artifact-{artifact_id}")),
+        turn: core.publisher.turn_counter(),
+        artifact_id: artifact_id.clone(),
+        artifact_kind: data.artifact_kind,
+        title: data.title,
+        summary: data.summary,
+        path: data.path,
+        request_feedback: data.request_feedback,
+        status: data.status,
+        created_at_ms: now,
+    };
+
+    if let Some(&index) = core.artifact_indices.get(&artifact_id) {
+        core.publisher
+            .replace_item(index, TranscriptItem::Artifact(Box::new(item.clone())));
+    } else {
+        let index = core
+            .publisher
+            .push_item(TranscriptItem::Artifact(Box::new(item.clone())));
+
+        core.artifact_indices.insert(artifact_id, index);
+    }
+
+    if item.artifact_kind == ArtifactKind::Plan {
+        core.publisher
+            .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
+    }
 }
 
 fn build_question_receipt(
@@ -6299,6 +6522,28 @@ mod tests {
             settled,
             "chat must settle to Ready once poller reconciles background task and subagent"
         );
+
+        // Verify start and settlement entries both exist when intervening items separate them.
+        let (final_snap, _) = active.attach(None);
+
+        let bg_items: Vec<&BackgroundTaskItem> = final_snap
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::BackgroundTask(bt) => Some(bt.as_ref()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            bg_items.len(),
+            2,
+            "background task settling after intervening subagent item must emit both start and finish entries"
+        );
+        assert!(!bg_items[0].is_settlement_entry());
+        assert!(bg_items[1].is_settlement_entry());
+        assert_eq!(bg_items[0].task_id.as_str(), "conv-poll/task-5");
+        assert_eq!(bg_items[1].task_id.as_str(), "conv-poll/task-5");
 
         active.close().await;
     }

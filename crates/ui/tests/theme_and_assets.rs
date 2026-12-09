@@ -154,6 +154,12 @@ fn contrast_and_builtin_theme_resolution_work_for_light_and_dark() {
             assert_eq!(normal.appearance, appearance);
             assert_ne!(normal.border_subtle, strong.border_subtle);
             assert_ne!(normal.accent, strong.accent);
+            assert_eq!(normal.shadow_glass.len(), 2);
+            assert_eq!(normal.shadow_composer_card.len(), 2);
+            assert_eq!(normal.shadow_composer_card_focus.len(), 2);
+            assert_eq!(normal.shadow_send_button.len(), 2);
+            assert_eq!(normal.shadow_chip.len(), 2);
+            assert_ne!(normal.surface_hairline, strong.surface_hairline);
         }
     }
 }

@@ -458,6 +458,9 @@ fn apply_slot_patch(slots: &mut ViewSlots, patch: &ViewSlotPatch) -> bool {
         ViewSlotPatch::BackgroundTasks(value) => {
             update_field(&mut slots.background_tasks, Some(value.clone()))
         }
+        ViewSlotPatch::LatestPlanArtifact(value) => {
+            update_field(&mut slots.latest_plan_artifact, value.clone())
+        }
         ViewSlotPatch::CanBackgroundTools(value) => {
             update_field(&mut slots.can_background_tools, Some(*value))
         }
@@ -526,6 +529,11 @@ fn estimate_item_bytes(item: &TranscriptItem) -> usize {
         TranscriptItem::BackgroundTask(task) => {
             192 + task.label.len() + task.output_preview.as_deref().map_or(0, str::len)
         }
+        TranscriptItem::Artifact(artifact) => {
+            192 + artifact.title.len()
+                + artifact.summary.as_deref().map_or(0, str::len)
+                + artifact.path.as_deref().map_or(0, str::len)
+        }
     }
 }
 
@@ -545,6 +553,9 @@ fn estimate_slot_bytes(slot: &ViewSlotPatch) -> usize {
         ViewSlotPatch::QueuedPrompts(items) => items.iter().map(|q| 96 + q.text.len()).sum(),
         ViewSlotPatch::Subagents(items) => items.len() * 192,
         ViewSlotPatch::BackgroundTasks(items) => items.len() * 192,
+        ViewSlotPatch::LatestPlanArtifact(Some(item)) => {
+            192 + item.title.len() + item.summary.as_deref().map_or(0, str::len)
+        }
         ViewSlotPatch::TurnMetrics(_) => 128,
         _ => 32,
     }

@@ -558,6 +558,87 @@ pub struct BackgroundTaskItem {
     pub created_at_ms: u64,
 }
 
+/// Item ID prefix used for the separate transcript entry appended when a background task settles
+/// after intervening conversation items have already appeared.
+pub const BACKGROUND_TASK_SETTLED_ID_PREFIX: &str = "bgtask-done-";
+
+impl BackgroundTaskItem {
+    /// Returns whether this transcript item is the completion/settlement entry for a background task.
+    pub fn is_settlement_entry(&self) -> bool {
+        self.id
+            .as_str()
+            .starts_with(BACKGROUND_TASK_SETTLED_ID_PREFIX)
+    }
+
+    /// Projects this transcript item into a `BackgroundTask` summary record.
+    pub fn to_background_task(&self) -> BackgroundTask {
+        BackgroundTask {
+            task_id: self.task_id.clone(),
+            group_id: self.group_id.clone(),
+            turn: self.turn,
+            task_kind: self.task_kind,
+            label: self.label.clone(),
+            command: self.command.clone(),
+            cwd: self.cwd.clone(),
+            status: self.status,
+            started_at_ms: self.started_at_ms,
+            settled_at_ms: self.settled_at_ms,
+            duration_ms: self.duration_ms,
+            exit_code: self.exit_code,
+            progress: self.progress.clone(),
+            summary: self.summary.clone(),
+            error: self.error.clone(),
+            output_preview: self.output_preview.clone(),
+            output_file: self.output_file.clone(),
+            resource_links: self.resource_links.clone(),
+            parent_tool_call_id: self.parent_tool_call_id.clone(),
+            parent_subagent_id: self.parent_subagent_id.clone(),
+            can_stop: self.can_stop,
+            has_output: self.has_output,
+            is_daemon: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    #[default]
+    Plan,
+    Document,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactStatus {
+    #[default]
+    Draft,
+    AwaitingReview,
+    Approved,
+    Dismissed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactItem {
+    pub id: TranscriptItemId,
+    pub turn: u32,
+    pub artifact_id: String,
+    #[serde(default)]
+    pub artifact_kind: ArtifactKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub request_feedback: bool,
+    #[serde(default)]
+    pub status: ArtifactStatus,
+    pub created_at_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptItem {
@@ -570,6 +651,7 @@ pub enum TranscriptItem {
     TurnStatus(Box<TurnStatusItem>),
     Subagent(Box<SubagentItem>),
     BackgroundTask(Box<BackgroundTaskItem>),
+    Artifact(Box<ArtifactItem>),
 }
 
 impl TranscriptItem {
@@ -584,6 +666,7 @@ impl TranscriptItem {
             Self::TurnStatus(item) => &item.id,
             Self::Subagent(item) => &item.id,
             Self::BackgroundTask(item) => &item.id,
+            Self::Artifact(item) => &item.id,
         }
     }
 
@@ -598,6 +681,7 @@ impl TranscriptItem {
             Self::TurnStatus(item) => item.turn,
             Self::Subagent(item) => item.summary.turn,
             Self::BackgroundTask(item) => item.turn,
+            Self::Artifact(item) => item.turn,
         }
     }
 
@@ -612,6 +696,7 @@ impl TranscriptItem {
             Self::TurnStatus(_) => "turn_status",
             Self::Subagent(_) => "subagent",
             Self::BackgroundTask(_) => "background_task",
+            Self::Artifact(_) => "artifact",
         }
     }
 
@@ -626,6 +711,7 @@ impl TranscriptItem {
             Self::TurnStatus(item) => item.created_at_ms,
             Self::Subagent(item) => item.created_at_ms,
             Self::BackgroundTask(item) => item.created_at_ms,
+            Self::Artifact(item) => item.created_at_ms,
         }
     }
 
@@ -1185,6 +1271,8 @@ pub struct ViewSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_tasks: Option<Vec<BackgroundTask>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_plan_artifact: Option<ArtifactItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_background_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewind_capabilities: Option<RewindCapabilities>,
@@ -1231,6 +1319,7 @@ pub enum ViewSlotPatch {
     LastModelActivityAtMs(Option<u64>),
     Subagents(Vec<SubagentSummary>),
     BackgroundTasks(Vec<BackgroundTask>),
+    LatestPlanArtifact(Option<ArtifactItem>),
     CanBackgroundTools(bool),
     RewindCapabilities(RewindCapabilities),
 }
@@ -1389,6 +1478,7 @@ pub fn derive_last_model_activity_at_ms(items: &[TranscriptItem]) -> Option<u64>
             TranscriptItem::BackgroundTask(task) => {
                 return Some(task.settled_at_ms.unwrap_or(task.started_at_ms));
             }
+            TranscriptItem::Artifact(artifact) => return Some(artifact.created_at_ms),
             TranscriptItem::AssistantMessage(message) => return Some(message.created_at_ms),
             TranscriptItem::Thought(thought) => return Some(thought.created_at_ms),
             TranscriptItem::ToolCall(tool) => return Some(tool.created_at_ms),

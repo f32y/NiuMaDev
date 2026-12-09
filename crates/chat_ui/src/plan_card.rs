@@ -1,87 +1,28 @@
 //! Inline task checklist card rendered directly inside the latest turn of the transcript,
-//! paired with a low-power animated 4-dot indicator for active `InProgress` steps.
-
-use std::f32::consts::TAU;
-use std::time::Duration;
+//! paired with the globally synchronized 2x2 clockwise dot-chase spinner for active steps.
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, SharedString, Styled, div, px,
+    AnyElement, App, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, div, px,
 };
 use nmd_protocol::chat::PlanStepStatus;
-use nmd_ui::{ActiveTheme, Icon, IconName};
+use nmd_ui::{ActiveTheme, AgentDotSpinner, Icon, IconName};
 
 use crate::grouper::PlanCardRow;
 
-const DOTS_PERIOD_MS: u64 = 1000;
-const DOTS_QUANTIZE_STEPS: f32 = 12.0;
-
-/// Renders a crisp 2x2 four-dot progress indicator (`::`) for active plan steps.
-/// Pulses clockwise smoothly when `active` is true and stays static under `reduce_motion`.
+/// Renders a crisp 2x2 four-dot clockwise progress indicator (`::`) synchronized via
+/// `nmd_ui::AnimationClock`. Stays static under `reduce_motion` or when `!active`.
 pub fn render_plan_dots_indicator(
     id: impl Into<ElementId>,
     active: bool,
     color: Hsla,
-    cx: &App,
+    _cx: &App,
 ) -> AnyElement {
-    let reduce_motion = cx.reduce_motion();
-
-    if !active || reduce_motion {
-        return render_four_dots(color, [0.9, 0.55, 0.35, 0.7]).into_any_element();
-    }
-
-    div()
-        .flex_shrink_0()
-        .with_animation(
-            id,
-            Animation::new(Duration::from_millis(DOTS_PERIOD_MS)).repeat(),
-            move |slot, delta| {
-                let stepped = (delta * DOTS_QUANTIZE_STEPS).floor() / DOTS_QUANTIZE_STEPS;
-                let phase = stepped * TAU;
-
-                // Clockwise wave: top-left (0), top-right (1), bottom-right (2), bottom-left (3).
-                let dot_alpha = |idx: usize| -> f32 {
-                    let offset = (idx as f32) * (TAU * 0.25);
-                    let wave = ((phase - offset).cos() + 1.0) * 0.5;
-
-                    0.28 + 0.72 * wave
-                };
-
-                slot.child(render_four_dots(
-                    color,
-                    [dot_alpha(0), dot_alpha(1), dot_alpha(3), dot_alpha(2)],
-                ))
-            },
-        )
-        .into_any_element()
-}
-
-fn render_four_dots(color: Hsla, alphas: [f32; 4]) -> impl IntoElement {
-    let dot = |alpha: f32| div().size(px(3.5)).rounded_full().bg(color.opacity(alpha));
-
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
+    AgentDotSpinner::new(id)
         .size(px(14.0))
-        .gap(px(2.5))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.5))
-                .child(dot(alphas[0]))
-                .child(dot(alphas[1])),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.5))
-                .child(dot(alphas[2]))
-                .child(dot(alphas[3])),
-        )
+        .color(color)
+        .active(active)
+        .into_any_element()
 }
 
 /// Renders the inline task checklist card for the latest turn right below the user message.
@@ -123,7 +64,7 @@ pub fn render_plan_card(row: &PlanCardRow, cx: &App) -> AnyElement {
             PlanStepStatus::Completed => (
                 Icon::new(IconName::CircleCheck)
                     .size(px(14.0))
-                    .color(theme.ok)
+                    .color(theme.fg_muted)
                     .into_any_element(),
                 theme.fg_muted,
                 FontWeight::NORMAL,

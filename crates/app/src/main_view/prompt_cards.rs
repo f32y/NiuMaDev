@@ -26,9 +26,9 @@ use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_runtime::agent_client::{PermissionDecision, UrlDecision};
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
-    IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, TextAreaView,
-    TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla, render_rotating_chevron,
-    tooltip_text, tr,
+    IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, SurfaceRim,
+    TextAreaView, TextInputEvent, TextInputView, Theme, UiSize, UiTone, blend_hsla,
+    render_rotating_chevron, tooltip_text, tr,
 };
 use serde_json::{Number, Value};
 
@@ -233,6 +233,7 @@ pub(crate) fn render_auth_required_card(
 
     let mut card = div()
         .debug_selector(|| "auth-required-card".to_string())
+        .relative()
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -243,7 +244,11 @@ pub(crate) fn render_auth_required_card(
         .border_1()
         .border_color(border_color)
         .bg(surface)
-        .shadow(theme.shadow_card.clone())
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(14.0),
+            theme.surface_specular_top,
+        ))
         .child(header)
         .child(
             div()
@@ -1434,6 +1439,7 @@ pub(crate) fn render_permission_card(
 
     let mut card = div()
         .debug_selector(|| "permission-prompt-card".to_string())
+        .relative()
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -1443,7 +1449,11 @@ pub(crate) fn render_permission_card(
         .border_1()
         .border_color(border_color)
         .bg(surface)
-        .shadow(theme.shadow_card.clone())
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(14.0),
+            theme.surface_specular_top,
+        ))
         .child(
             div()
                 .debug_selector(move || format!("permission-card:{card_dbg_id}"))
@@ -1812,6 +1822,7 @@ pub(crate) fn render_question_card(
                 window.focus(&card_focus_click, cx);
             }
         })
+        .relative()
         .flex()
         .flex_col()
         .w_full()
@@ -1819,7 +1830,11 @@ pub(crate) fn render_question_card(
         .border_1()
         .border_color(border_color)
         .bg(surface)
-        .shadow(theme.shadow_card.clone())
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(14.0),
+            theme.surface_specular_top,
+        ))
         .child(header);
 
     if !disclosure.mounted {
@@ -2579,6 +2594,7 @@ pub(crate) fn render_url_card(
 
     div()
         .debug_selector(|| "url-prompt-card".to_string())
+        .relative()
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -2588,7 +2604,11 @@ pub(crate) fn render_url_card(
         .border_1()
         .border_color(border_color)
         .bg(surface)
-        .shadow(theme.shadow_card.clone())
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(14.0),
+            theme.surface_specular_top,
+        ))
         .child(header)
         .child(
             div()
@@ -2751,7 +2771,7 @@ pub(crate) fn render_plan_bar(
                 PlanStepStatus::Completed => (
                     Icon::new(IconName::CircleCheck)
                         .size(px(13.0))
-                        .color(theme.ok)
+                        .color(theme.fg_muted)
                         .into_any_element(),
                     theme.fg_muted,
                 ),

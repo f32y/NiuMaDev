@@ -11,19 +11,25 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-    Render, SharedString, Styled, Subscription, Task, WeakEntity, Window, div, px,
+    Anchor, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, WeakEntity, Window, div, point, px,
 };
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
-    flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
+    background_task_status_icon, flush_pending_image_gpu_drops, flush_pending_mermaid_gpu_drops,
+    format_background_task_elapsed, format_subagent_elapsed, is_background_task_active,
+    subagent_status_icon_for,
 };
 use nmd_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, FileReference, SubagentStopOutcome, SubagentSummary, ViewSlots,
+    ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
+    FileReference, PermissionOptionKind, PlanStepStatus, SubagentStopOutcome, SubagentSummary,
+    TranscriptItem, ViewSlots,
 };
 use nmd_protocol::id::{
-    ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId, TranscriptItemId, WorkspaceId,
+    BackgroundTaskId, ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
+    TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::state::{
@@ -50,14 +56,17 @@ use nmd_terminal_ui::{
     WakeReceiver, WakeSignal, create_wake_hook,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Badge, Button, Card, ChoiceCard, Disableable, Icon, IconName,
-    InsetCanvas, OverlayMotion, PaneSlot, ProviderLogo, ResizableSplit, Selectable, Spinner,
-    SplitDirection, Theme, ToastTone, UiLocale, UiSize, UiTone, tr,
+    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card,
+    ChoiceCard, CollapsibleReveal, Disableable, EdgeFadeMask, Icon, IconName, InsetCanvas,
+    OVERLAY_PRIORITY_POPOVER, OverlayMotion, PaneSlot, PopoverMenu, ProviderLogo, ResizableSplit,
+    Selectable, ShimmerText, SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone,
+    UiLocale, UiSize, UiTone, render_rotating_chevron, tooltip_text, tr,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 use tracing::warn;
 
+use super::background_task_sheet::{BackgroundTaskSheet, BackgroundTaskSheetEvent};
 use super::client_commands::ClientSlashCommand;
 use super::composer_view::{ComposerEvent, ComposerSessionState, ComposerView};
 use super::prompt_cards::{PendingTrustApproval, TrustModalHandlers, render_workspace_trust_modal};
@@ -69,10 +78,10 @@ use super::terminal_panes::{
 };
 use super::{INSET_MARGIN, ShellOverlayState, TerminalControlCommand};
 use crate::app_store::{
-    ActiveContentSlice, AppStore, ChatSummary, TerminalRuntimeState, TerminalSummary,
-    display_chat_title,
+    ActiveContentSlice, AppStore, ChatActivitySummary, ChatSummary, TerminalRuntimeState,
+    TerminalSummary, display_chat_title,
 };
-use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE};
+use crate::runtime_bridge::{AttachedChat, DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, now_ms};
 use crate::terminal_format::{
     find_terminal_profile, format_terminal_context_for_agent, terminal_profile_icon,
 };
@@ -143,6 +152,8 @@ pub(crate) struct WorkspaceView {
     active_chat_id: Option<ChatId>,
     open_subagent_by_chat: HashMap<ChatId, SubagentId>,
     subagent_sheet: Option<(ChatId, Entity<SubagentSheet>, Subscription)>,
+    background_task_sheet: Option<(ChatId, Entity<BackgroundTaskSheet>, Subscription)>,
+    running_panel_disclosure: AnimatedDisclosureSet,
     last_git_cwd: Option<String>,
     git_poll_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
@@ -309,6 +320,8 @@ impl WorkspaceView {
             active_chat_id: None,
             open_subagent_by_chat: HashMap::new(),
             subagent_sheet: None,
+            background_task_sheet: None,
+            running_panel_disclosure: AnimatedDisclosureSet::new(),
             last_git_cwd: None,
             git_poll_task: None,
             window_handle,
@@ -389,6 +402,14 @@ impl WorkspaceView {
         }
 
         if let Some((_, sheet, _)) = &self.subagent_sheet {
+            let sheet = sheet.clone();
+
+            sheet.update(cx, |sheet, cx| {
+                sheet.set_window_visible(visible, cx);
+            });
+        }
+
+        if let Some((_, sheet, _)) = &self.background_task_sheet {
             let sheet = sheet.clone();
 
             sheet.update(cx, |sheet, cx| {
@@ -1701,6 +1722,47 @@ impl WorkspaceView {
             } => {
                 self.stop_subagent_for_chat(chat_id.clone(), subagent_id.clone(), cx);
             }
+            ChatViewEvent::OpenBackgroundTask { chat_id, task_id } => {
+                self.open_background_task_sheet(chat_id.clone(), task_id.clone(), cx);
+            }
+            ChatViewEvent::LoadBackgroundTaskOutput { chat_id, task_id } => {
+                self.load_inline_background_task_output(chat_id.clone(), task_id.clone(), cx);
+            }
+            ChatViewEvent::StopBackgroundTask { chat_id, task_id } => {
+                self.stop_background_task_for_chat(chat_id.clone(), task_id.clone(), cx);
+            }
+            ChatViewEvent::ProceedArtifact { chat_id, title, .. } => {
+                let target_chat = chat_id.clone();
+                let prompt_text = format!("Proceed with {}", title.as_ref());
+                let entity = cx.entity().clone();
+
+                let win_handle = cx
+                    .active_window()
+                    .or_else(|| cx.windows().into_iter().next());
+
+                if let Some(handle) = win_handle {
+                    let _ = handle.update(cx, |_root, window, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.submit_prompt_for_active_chat(
+                                Some(&target_chat),
+                                prompt_text,
+                                Vec::new(),
+                                Vec::new(),
+                                false,
+                                window,
+                                cx,
+                            );
+                        });
+                    });
+                }
+            }
+            ChatViewEvent::OpenArtifact { path, .. } => {
+                if let Some(raw_path) = path {
+                    let resolved = self.resolve_diff_path(raw_path.as_ref());
+
+                    cx.open_with_system(&resolved);
+                }
+            }
             ChatViewEvent::ForkTurn {
                 chat_id,
                 turn,
@@ -1783,11 +1845,22 @@ impl WorkspaceView {
                     return;
                 };
 
-                let (slots, plan_docked) = {
+                let (slots, plan_docked, latest_preview, changed_files) = {
                     let pane_ref = entry.pane.read(cx);
 
-                    (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                    (
+                        pane_ref.slots().clone(),
+                        pane_ref.is_plan_docked(),
+                        pane_ref.latest_assistant_preview(),
+                        pane_ref.changed_file_count(),
+                    )
                 };
+
+                let activity = derive_chat_activity(&slots, latest_preview, changed_files);
+
+                self.store.update(cx, |store, cx| {
+                    store.sync_chat_activity(chat_id, activity, cx);
+                });
 
                 if *phase_changed {
                     let phase = slots.phase;
@@ -1887,6 +1960,27 @@ impl WorkspaceView {
                             cx,
                         );
                     });
+                }
+
+                if let Some((sheet_chat_id, sheet, _)) = &self.background_task_sheet
+                    && sheet_chat_id == chat_id
+                {
+                    let task_id = sheet.read(cx).task_id().clone();
+
+                    if let Some(updated_task) = slots
+                        .background_tasks
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .find(|t| t.task_id == task_id)
+                        .cloned()
+                    {
+                        let sheet = sheet.clone();
+
+                        sheet.update(cx, |sheet, cx| {
+                            sheet.sync_task(updated_task, cx);
+                        });
+                    }
                 }
 
                 if *composer_slots_changed && self.active_chat_id.as_ref() == Some(chat_id) {
@@ -3258,11 +3352,22 @@ impl WorkspaceView {
             });
 
             if let Some(entry) = self.cached_views.get(&pending.chat_id) {
-                let (slots, plan_docked) = {
+                let (slots, plan_docked, latest_preview, changed_files) = {
                     let pane_ref = entry.pane.read(cx);
 
-                    (pane_ref.slots().clone(), pane_ref.is_plan_docked())
+                    (
+                        pane_ref.slots().clone(),
+                        pane_ref.is_plan_docked(),
+                        pane_ref.latest_assistant_preview(),
+                        pane_ref.changed_file_count(),
+                    )
                 };
+
+                let activity = derive_chat_activity(&slots, latest_preview, changed_files);
+
+                self.store.update(cx, |store, cx| {
+                    store.sync_chat_activity(&pending.chat_id, activity, cx);
+                });
 
                 let fallback_summary = self
                     .last_slice
@@ -4849,7 +4954,11 @@ impl WorkspaceView {
             .size_full()
             .text_size(px(13.0))
             .text_color(theme.fg_muted)
-            .child(Spinner::new().size(px(16.0)))
+            .child(
+                TerminalCaretIndicator::new("terminal-spawning-caret")
+                    .size(px(16.0))
+                    .color(theme.fg_muted),
+            )
             .child(tr!(cx, "terminal.spawning"))
             .into_any_element()
     }
@@ -5051,25 +5160,52 @@ impl WorkspaceView {
 
         if let Some(pane) = chat_view {
             let pane_ref = pane.read(cx);
+            let slots = pane_ref.slots();
 
-            if pane_ref.is_subagents_docked() {
-                let active_subagents: Vec<SubagentSummary> = pane_ref
-                    .slots()
-                    .subagents
-                    .as_deref()
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|item| item.status.is_active())
-                    .cloned()
-                    .collect();
+            let active_subagents: Vec<SubagentSummary> = slots
+                .subagents
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|item| item.status.is_active())
+                .cloned()
+                .collect();
 
-                if !active_subagents.is_empty() {
-                    chat_column = chat_column.child(self.render_active_subagents_bar(
-                        &chat.chat_id,
-                        &active_subagents,
-                        cx,
-                    ));
-                }
+            let active_tasks: Vec<BackgroundTask> = slots
+                .background_tasks
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|task| is_background_task_active(task.status))
+                .cloned()
+                .collect();
+
+            let attention_subagents: HashSet<SubagentId> = slots
+                .pending_permissions
+                .iter()
+                .filter_map(|p| p.subagent_id.clone())
+                .chain(
+                    slots
+                        .pending_questions
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|q| q.subagent_id.clone()),
+                )
+                .collect();
+
+            let subagents_docked = pane_ref.is_subagents_docked();
+            let main_idle = !is_chat_phase_working(slots.phase);
+
+            if (subagents_docked && !active_subagents.is_empty()) || !active_tasks.is_empty() {
+                chat_column = chat_column.child(self.render_running_items_tray(
+                    &chat.chat_id,
+                    &active_subagents,
+                    &active_tasks,
+                    &attention_subagents,
+                    main_idle,
+                    cx,
+                ));
             }
         }
 
@@ -5139,6 +5275,8 @@ impl WorkspaceView {
         subagent_id: SubagentId,
         cx: &mut Context<Self>,
     ) {
+        self.background_task_sheet = None;
+
         self.open_subagent_by_chat
             .insert(chat_id.clone(), subagent_id.clone());
 
@@ -5253,6 +5391,12 @@ impl WorkspaceView {
         chat_width: ChatWidthPreference,
         cx: &mut Context<Self>,
     ) {
+        if let Some((sheet_chat_id, _, _)) = &self.background_task_sheet
+            && sheet_chat_id != chat_id
+        {
+            self.background_task_sheet = None;
+        }
+
         if self
             .subagent_sheet
             .as_ref()
@@ -5366,6 +5510,12 @@ impl WorkspaceView {
             }
             SubagentSheetEvent::StopSubagent(subagent_id) => {
                 self.stop_subagent_for_chat(chat_id, subagent_id.clone(), cx);
+            }
+            SubagentSheetEvent::OpenBackgroundTask(task_id) => {
+                self.open_background_task_sheet(chat_id, task_id.clone(), cx);
+            }
+            SubagentSheetEvent::StopBackgroundTask(task_id) => {
+                self.stop_background_task_for_chat(chat_id, task_id.clone(), cx);
             }
             SubagentSheetEvent::CopyText(text) => {
                 self.handle_chat_view_event(&ChatViewEvent::CopyText(text.clone()), cx);
@@ -5489,44 +5639,270 @@ impl WorkspaceView {
         }
     }
 
-    fn render_active_subagents_bar(
+    fn resolve_background_task_for_chat(
         &self,
         chat_id: &ChatId,
-        active: &[SubagentSummary],
+        task_id: &BackgroundTaskId,
+        cx: &App,
+    ) -> Option<BackgroundTask> {
+        if let Some(entry) = self.cached_views.get(chat_id) {
+            let pane = entry.pane.read(cx);
+
+            if let Some(task) = pane
+                .slots()
+                .background_tasks
+                .as_deref()
+                .and_then(|list| list.iter().find(|t| t.task_id == *task_id).cloned())
+            {
+                return Some(task);
+            }
+
+            if let Some(task) = pane.items().iter().rev().find_map(|item| match item {
+                TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
+                    Some(bt.to_background_task())
+                }
+                _ => None,
+            }) {
+                return Some(task);
+            }
+        }
+
+        if let Some((sheet_chat_id, sheet, _)) = &self.subagent_sheet
+            && sheet_chat_id == chat_id
+        {
+            let sub_pane = sheet.read(cx).chat_view().read(cx);
+
+            if let Some(task) = sub_pane.items().iter().rev().find_map(|item| match item {
+                TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
+                    Some(bt.to_background_task())
+                }
+                _ => None,
+            }) {
+                return Some(task);
+            }
+        }
+
+        None
+    }
+
+    fn load_inline_background_task_output(
+        &mut self,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane_weak) = self
+            .cached_views
+            .get(&chat_id)
+            .map(|entry| entry.pane.downgrade())
+        else {
+            return;
+        };
+
+        let Some(task) = self.resolve_background_task_for_chat(&chat_id, &task_id, cx) else {
+            let _ = pane_weak.update(cx, |pane, cx| {
+                pane.set_background_task_output(task_id, None, cx);
+            });
+
+            return;
+        };
+
+        let bridge = self.store.read(cx).bridge().clone();
+        let target_id = task_id.clone();
+
+        bridge.read_background_task_output(chat_id, task, cx, move |snapshot, async_cx| {
+            let combined: String = snapshot
+                .chunks
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            let output = (!combined.trim().is_empty()).then(|| SharedString::from(combined));
+
+            let _ = pane_weak.update(async_cx, |pane, cx| {
+                pane.set_background_task_output(target_id, output, cx);
+            });
+        });
+    }
+
+    fn schedule_focus_background_task_sheet(
+        &self,
+        sheet: &Entity<BackgroundTaskSheet>,
+        cx: &mut Context<Self>,
+    ) {
+        let focus_handle = sheet.focus_handle(cx);
+        let window_handle = self.window_handle;
+
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_root, window, cx| {
+                window.focus(&focus_handle, cx);
+            });
+        });
+    }
+
+    fn open_background_task_sheet(
+        &mut self,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = self.resolve_background_task_for_chat(&chat_id, &task_id, cx) else {
+            return;
+        };
+
+        self.subagent_sheet = None;
+
+        if let Some((existing_chat_id, sheet, _)) = &self.background_task_sheet
+            && existing_chat_id == &chat_id
+        {
+            let sheet = sheet.clone();
+
+            sheet.update(cx, |sheet, cx| {
+                sheet.switch_task(task, cx);
+            });
+
+            self.schedule_focus_background_task_sheet(&sheet, cx);
+
+            cx.notify();
+
+            return;
+        }
+
+        let bridge = self.store.read(cx).bridge().clone();
+        let window_visible = self.window_visible;
+        let event_chat_id = chat_id.clone();
+
+        let sheet = cx
+            .new(|cx| BackgroundTaskSheet::new(bridge, chat_id.clone(), task, window_visible, cx));
+
+        let sub = cx.subscribe(&sheet, move |this, _sheet, event, cx| {
+            this.handle_background_task_sheet_event(event_chat_id.clone(), event, cx);
+        });
+
+        self.schedule_focus_background_task_sheet(&sheet, cx);
+
+        self.background_task_sheet = Some((chat_id, sheet, sub));
+
+        cx.notify();
+    }
+
+    fn handle_background_task_sheet_event(
+        &mut self,
+        chat_id: ChatId,
+        event: &BackgroundTaskSheetEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            BackgroundTaskSheetEvent::Close => {
+                self.background_task_sheet = None;
+
+                cx.notify();
+            }
+            BackgroundTaskSheetEvent::StopTask(task_id) => {
+                self.stop_background_task_for_chat(chat_id, task_id.clone(), cx);
+            }
+            BackgroundTaskSheetEvent::CopyCommand(cmd) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_string()));
+
+                self.overlays.update(cx, |overlays, cx| {
+                    overlays.push_toast(
+                        ToastTone::Success,
+                        tr!(cx, "background_task.command_copied"),
+                        None,
+                        cx,
+                    );
+                });
+            }
+        }
+    }
+
+    fn stop_background_task_for_chat(
+        &mut self,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = self.store.read(cx).bridge().clone();
+        let weak_self = cx.weak_entity();
+        let target_chat = chat_id.clone();
+
+        bridge.stop_background_task(chat_id, task_id, cx, move |outcome, async_cx| {
+            let _ = weak_self.update(async_cx, |this, cx| {
+                if let Some((sheet_chat_id, sheet, _)) = &this.background_task_sheet
+                    && sheet_chat_id == &target_chat
+                {
+                    let sheet = sheet.clone();
+
+                    sheet.update(cx, |sheet, cx| {
+                        sheet.mark_stop_finished(cx);
+                    });
+                }
+
+                match outcome {
+                    Ok(SubagentStopOutcome::Stopped) => {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Success,
+                                tr!(cx, "background_task.stopped_toast"),
+                                None,
+                                cx,
+                            );
+                        });
+                    }
+                    Ok(SubagentStopOutcome::Unsupported) => {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Warning,
+                                tr!(cx, "background_task.stop_unsupported_toast"),
+                                None,
+                                cx,
+                            );
+                        });
+                    }
+                    Ok(SubagentStopOutcome::NotRunning) => {}
+                    Err(err) => {
+                        this.overlays.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "background_task.cancel"),
+                                Some(err.into()),
+                                cx,
+                            );
+                        });
+                    }
+                }
+            });
+        });
+    }
+
+    fn toggle_running_panel(&mut self, cx: &mut Context<Self>) {
+        let key = SharedString::new_static("running-items-panel");
+
+        self.running_panel_disclosure.toggle(
+            key,
+            |this: &mut Self| &mut this.running_panel_disclosure,
+            |_this, _key, _cx| {},
+            cx,
+        );
+
+        cx.notify();
+    }
+
+    fn render_running_items_tray(
+        &self,
+        chat_id: &ChatId,
+        active_subagents: &[SubagentSummary],
+        active_tasks: &[BackgroundTask],
+        attention_subagents: &HashSet<SubagentId>,
+        main_idle: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let total = active_subagents.len() + active_tasks.len();
 
-        let Some(latest) = active.last() else {
+        if total == 0 {
             return div().into_any_element();
-        };
-
-        let count_label = if active.len() == 1 {
-            tr!(cx, "subagent.active_bar_single")
-        } else {
-            tr!(cx, "subagent.active_bar_multiple", count = active.len())
-        };
-
-        let latest_label = if latest.label.trim().is_empty() {
-            tr!(cx, "subagent.default_label").to_string()
-        } else {
-            latest.label.clone()
-        };
-
-        let mut detail = latest_label;
-
-        if let Some(op) = &latest.current_operation {
-            let op_text = op
-                .summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(op.tool_name.as_str());
-
-            if !op_text.is_empty() {
-                detail.push_str(": ");
-                detail.push_str(op_text);
-            }
         }
 
         let max_width = match self.last_slice.chat_width {
@@ -5535,9 +5911,97 @@ impl WorkspaceView {
             ChatWidthPreference::Full => None,
         };
 
-        let mut actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+        let summary_label = if !active_subagents.is_empty() && !active_tasks.is_empty() {
+            tr!(
+                cx,
+                "background_task.mixed_running",
+                subagents = active_subagents.len(),
+                tasks = active_tasks.len()
+            )
+        } else if !active_subagents.is_empty() {
+            if active_subagents.len() == 1 {
+                tr!(cx, "subagent.active_bar_single")
+            } else {
+                tr!(
+                    cx,
+                    "subagent.active_bar_multiple",
+                    count = active_subagents.len()
+                )
+            }
+        } else if active_tasks.len() == 1 {
+            tr!(cx, "background_task.running_single")
+        } else {
+            tr!(
+                cx,
+                "background_task.running_multiple",
+                count = active_tasks.len()
+            )
+        };
 
-        if active.len() == 1 && latest.can_stop {
+        let leading_icon: AnyElement = if active_subagents.is_empty() && !active_tasks.is_empty() {
+            TerminalCaretIndicator::new("running-tray-caret")
+                .size(px(14.0))
+                .color(theme.accent)
+                .into_any_element()
+        } else {
+            AgentDotSpinner::new("running-tray-dots")
+                .size(px(13.5))
+                .color(theme.accent)
+                .into_any_element()
+        };
+
+        let latest_detail = if let Some(latest) = active_subagents.last() {
+            let mut text = if latest.label.trim().is_empty() {
+                tr!(cx, "subagent.default_label").to_string()
+            } else {
+                latest.label.clone()
+            };
+
+            if let Some(op) = &latest.current_operation {
+                let op_text = op
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(op.tool_name.as_str());
+
+                if !op_text.is_empty() {
+                    text.push_str(": ");
+                    text.push_str(op_text);
+                }
+            }
+
+            text
+        } else if let Some(task) = active_tasks.last() {
+            task.command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(task.label.as_str())
+                .to_string()
+        } else {
+            String::new()
+        };
+
+        let panel_key = SharedString::new_static("running-items-panel");
+        let is_open = self.running_panel_disclosure.is_open(&panel_key);
+        let is_mounted = self.running_panel_disclosure.is_mounted(&panel_key);
+        let initial_open = self.running_panel_disclosure.initial_open(&panel_key);
+        let now = now_ms();
+
+        // Right-side quick actions (preserving legacy debug selectors for existing subagent bar tests).
+        let mut actions = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        if active_subagents.len() == 1
+            && active_tasks.is_empty()
+            && let Some(latest) = active_subagents.first()
+            && latest.can_stop
+        {
             let stop_chat = chat_id.clone();
             let stop_id = latest.subagent_id.clone();
 
@@ -5550,42 +6014,154 @@ impl WorkspaceView {
                             .danger()
                             .icon(IconName::Square)
                             .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                cx.stop_propagation();
                                 this.stop_subagent_for_chat(stop_chat.clone(), stop_id.clone(), cx);
                             })),
                     ),
             );
         }
 
-        let view_chat = chat_id.clone();
-        let view_id = latest.subagent_id.clone();
+        if let Some(latest) = active_subagents.last() {
+            let view_chat = chat_id.clone();
+            let view_id = latest.subagent_id.clone();
 
-        actions = actions.child(
+            actions = actions.child(
+                div()
+                    .debug_selector(|| "active-subagents-bar-view".to_string())
+                    .child(
+                        Button::new("active-subagents-view", tr!(cx, "subagent.show"))
+                            .size(UiSize::Xs)
+                            .ghost()
+                            .icon(IconName::PanelBottom)
+                            .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                cx.stop_propagation();
+                                this.open_subagent_sheet(view_chat.clone(), view_id.clone(), cx);
+                            })),
+                    ),
+            );
+        } else if let Some(task) = active_tasks.last() {
+            let view_chat = chat_id.clone();
+            let view_task = task.task_id.clone();
+
+            actions = actions.child(
+                Button::new(
+                    "active-bg-task-view",
+                    tr!(cx, "background_task.view_output"),
+                )
+                .size(UiSize::Xs)
+                .ghost()
+                .icon(IconName::Terminal)
+                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                    cx.stop_propagation();
+                    this.open_background_task_sheet(view_chat.clone(), view_task.clone(), cx);
+                })),
+            );
+        }
+
+        // Bottom Idle Shimmer Popover (`w-80` grouped popover trigger when multiple items or idle).
+        if main_idle && total > 1 {
+            let pop_chat = chat_id.clone();
+            let pop_subs = active_subagents.to_vec();
+            let pop_tasks = active_tasks.to_vec();
+            let pop_attention = attention_subagents.clone();
+            let this_entity = cx.entity().clone();
+
+            actions = actions.child(
+                PopoverMenu::new("running-items-popover")
+                    .attach(Anchor::BottomRight)
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.0), px(-6.0)))
+                    .priority(OVERLAY_PRIORITY_POPOVER)
+                    .trigger_with_open(move |open, _window, cx| {
+                        let theme = cx.theme();
+                        let hover_bg = theme.bg_control_hover;
+
+                        div()
+                            .id("running-items-popover-trigger")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded_full()
+                            .bg(if open {
+                                theme.bg_control_hover
+                            } else {
+                                theme.bg_control
+                            })
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_secondary)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .child(tr!(
+                                cx,
+                                "background_task.running_items_title",
+                                count = total
+                            ))
+                            .child(
+                                Icon::new(IconName::ChevronUp)
+                                    .size(px(11.5))
+                                    .color(theme.fg_muted),
+                            )
+                    })
+                    .content_with_debug_selector(
+                        "running-items-popover-card",
+                        move |_window, cx| {
+                            render_running_items_popover_content(
+                                &this_entity,
+                                &pop_chat,
+                                &pop_subs,
+                                &pop_tasks,
+                                &pop_attention,
+                                now,
+                                cx,
+                            )
+                        },
+                    ),
+            );
+        }
+
+        actions = actions.child(render_rotating_chevron(
+            "running-panel-chevron",
+            is_open,
+            px(12.5),
+            theme.fg_muted,
+        ));
+
+        let title_node: AnyElement = if main_idle {
+            ShimmerText::new("running-tray-shimmer", summary_label)
+                .active(true)
+                .font_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .colors(theme.fg_secondary, theme.fg_primary)
+                .into_any_element()
+        } else {
             div()
-                .debug_selector(|| "active-subagents-bar-view".to_string())
-                .child(
-                    Button::new("active-subagents-view", tr!(cx, "subagent.show"))
-                        .size(UiSize::Xs)
-                        .ghost()
-                        .icon(IconName::PanelBottom)
-                        .on_click(cx.listener(move |this, _ev, _window, cx| {
-                            this.open_subagent_sheet(view_chat.clone(), view_id.clone(), cx);
-                        })),
-                ),
-        );
+                .flex_shrink_0()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.fg_primary)
+                .child(summary_label)
+                .into_any_element()
+        };
 
-        let mut bar = div()
-            .debug_selector(|| "active-subagents-bar".to_string())
+        let hover_bg = theme.bg_control;
+
+        let header = div()
+            .id("running-items-header")
             .flex()
             .items_center()
             .justify_between()
             .gap(px(10.0))
             .w_full()
             .px(px(12.0))
-            .py(px(6.0))
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(theme.accent_border)
-            .bg(theme.bg_panel)
+            .py(px(6.5))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                this.toggle_running_panel(cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -5593,16 +6169,8 @@ impl WorkspaceView {
                     .gap(px(7.0))
                     .min_w_0()
                     .flex_1()
-                    .child(Spinner::new().size(px(13.0)).color(theme.accent))
-                    .child(Icon::new(IconName::Bot).size(px(13.0)).color(theme.accent))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(count_label),
-                    )
+                    .child(leading_icon)
+                    .child(title_node)
                     .child(
                         div()
                             .min_w_0()
@@ -5612,10 +6180,48 @@ impl WorkspaceView {
                             .text_ellipsis()
                             .text_size(px(12.0))
                             .text_color(theme.fg_muted)
-                            .child(detail),
+                            .child(latest_detail),
                     ),
             )
             .child(actions);
+
+        let mut bar = div()
+            .debug_selector(|| "active-subagents-bar".to_string())
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(if !attention_subagents.is_empty() {
+                theme.warn.opacity(0.45)
+            } else {
+                theme.accent_border
+            })
+            .bg(theme.bg_panel)
+            .shadow(theme.shadow_card.clone())
+            .overflow_hidden()
+            .child(SurfaceRim::inset_hairline(px(12.0), theme.surface_hairline))
+            .child(header);
+
+        if is_mounted {
+            let entity = cx.entity().clone();
+
+            let list_body = render_running_items_expanded_list(
+                &entity,
+                chat_id,
+                active_subagents,
+                active_tasks,
+                attention_subagents,
+                now,
+                cx,
+            );
+
+            bar = bar.child(
+                CollapsibleReveal::new("running-items-reveal", is_open, list_body)
+                    .initial_open(initial_open),
+            );
+        }
 
         if let Some(width) = max_width {
             bar = bar.max_w(width);
@@ -5629,6 +6235,148 @@ impl WorkspaceView {
             .pt(px(4.0))
             .child(bar)
             .into_any_element()
+    }
+}
+
+fn derive_chat_activity(
+    slots: &ViewSlots,
+    latest_preview: Option<String>,
+    changed_files: usize,
+) -> ChatActivitySummary {
+    let active_subagent_count = slots
+        .subagents
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|s| s.status.is_active())
+        .count();
+
+    let active_background_task_count = slots
+        .background_tasks
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                BackgroundTaskStatus::Pending
+                    | BackgroundTaskStatus::Running
+                    | BackgroundTaskStatus::Stopping
+            )
+        })
+        .count();
+
+    let plan_total = slots.plan.len();
+
+    let plan_completed = slots
+        .plan
+        .iter()
+        .filter(|step| step.status == PlanStepStatus::Completed)
+        .count();
+
+    let active_plan_step = slots
+        .plan
+        .iter()
+        .find(|step| step.status == PlanStepStatus::InProgress)
+        .map(|step| step.content.clone());
+
+    let (
+        plan_artifact_title,
+        plan_artifact_summary,
+        plan_artifact_path,
+        plan_artifact_awaiting_review,
+    ) = match &slots.latest_plan_artifact {
+        Some(art) => (
+            Some(art.title.clone()),
+            art.summary.clone(),
+            art.path.clone(),
+            art.request_feedback && art.status != ArtifactStatus::Approved,
+        ),
+        None => (None, None, None, false),
+    };
+
+    let (
+        pending_blocker_title,
+        pending_blocker_detail,
+        pending_permission_request_id,
+        pending_approve_option_id,
+        pending_deny_option_id,
+    ) = if let Some(perm) = slots.pending_permissions.first() {
+        let approve_opt = perm
+            .options
+            .iter()
+            .find(|o| {
+                matches!(
+                    o.kind,
+                    PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+                )
+            })
+            .map(|o| o.option_id.clone());
+
+        let deny_opt = perm
+            .options
+            .iter()
+            .find(|o| {
+                matches!(
+                    o.kind,
+                    PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways
+                )
+            })
+            .map(|o| o.option_id.clone());
+
+        (
+            Some(perm.title.clone()),
+            perm.raw_input_preview.clone(),
+            Some(perm.permission_request_id.clone()),
+            approve_opt,
+            deny_opt,
+        )
+    } else if let Some(question) = slots
+        .pending_questions
+        .as_deref()
+        .and_then(|list| list.first())
+    {
+        let title = question
+            .message
+            .clone()
+            .or_else(|| question.questions.first().map(|q| q.prompt.clone()))
+            .unwrap_or_else(|| "Question pending".to_string());
+
+        (Some(title), None, None, None, None)
+    } else if let Some(url) = slots
+        .pending_url_elicitations
+        .as_deref()
+        .and_then(|list| list.first())
+    {
+        (
+            Some(url.message.clone()),
+            Some(url.display_host.clone()),
+            None,
+            None,
+            None,
+        )
+    } else {
+        (None, None, None, None, None)
+    };
+
+    ChatActivitySummary {
+        active_subagent_count,
+        active_background_task_count,
+        has_unread: false,
+        latest_preview,
+        plan_completed,
+        plan_total,
+        active_plan_step,
+        plan_artifact_title,
+        plan_artifact_summary,
+        plan_artifact_path,
+        plan_artifact_awaiting_review,
+        pending_blocker_title,
+        pending_blocker_detail,
+        pending_permission_request_id,
+        pending_approve_option_id,
+        pending_deny_option_id,
+        changed_files,
     }
 }
 
@@ -5683,6 +6431,12 @@ impl Render for WorkspaceView {
             .child(body)
             .when_some(
                 self.subagent_sheet
+                    .as_ref()
+                    .map(|(_, sheet, _)| sheet.clone()),
+                |el, sheet| el.child(sheet),
+            )
+            .when_some(
+                self.background_task_sheet
                     .as_ref()
                     .map(|(_, sheet, _)| sheet.clone()),
                 |el, sheet| el.child(sheet),
@@ -5750,6 +6504,495 @@ impl Render for WorkspaceView {
 
         root
     }
+}
+
+fn render_running_items_expanded_list(
+    workspace_entity: &Entity<WorkspaceView>,
+    chat_id: &ChatId,
+    active_subagents: &[SubagentSummary],
+    active_tasks: &[BackgroundTask],
+    attention_subagents: &HashSet<SubagentId>,
+    now_ms: u64,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let surface = theme.bg_panel;
+    let hover_bg = theme.bg_control;
+
+    let mut list = div()
+        .id("running-items-tray-list")
+        .flex()
+        .flex_col()
+        .w_full()
+        .max_h(px(200.0))
+        .overflow_y_scroll()
+        .border_t_1()
+        .border_color(theme.border_subtle);
+
+    for sub in active_subagents {
+        let needs_attention = attention_subagents.contains(&sub.subagent_id);
+        let row_group = SharedString::from(format!("running-row-sa-{}", sub.subagent_id.as_str()));
+
+        let label = if sub.label.trim().is_empty() {
+            tr!(cx, "subagent.default_label")
+        } else {
+            SharedString::from(sub.label.clone())
+        };
+
+        let elapsed = format_subagent_elapsed(sub, now_ms);
+
+        let entity_open = workspace_entity.clone();
+        let open_chat = chat_id.clone();
+        let open_id = sub.subagent_id.clone();
+
+        let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+        if let Some(el) = elapsed {
+            right = right.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(el),
+            );
+        }
+
+        if sub.can_stop {
+            let entity_stop = workspace_entity.clone();
+            let stop_chat = chat_id.clone();
+            let stop_id = sub.subagent_id.clone();
+            let danger = theme.danger;
+            let danger_soft = theme.danger_soft;
+
+            right = right.child(
+                div()
+                    .id(SharedString::from(format!("{row_group}-stop")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .opacity(0.0)
+                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(danger_soft))
+                    .tooltip(tooltip_text(tr!(cx, "subagent.stop")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+
+                        entity_stop.update(cx, |this, cx| {
+                            this.stop_subagent_for_chat(stop_chat.clone(), stop_id.clone(), cx);
+                        });
+                    })
+                    .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
+            );
+        }
+
+        let row = div()
+            .id(SharedString::from(format!("{row_group}-btn")))
+            .group(row_group.clone())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(12.0))
+            .py(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(move |_ev: &ClickEvent, _window, cx| {
+                entity_open.update(cx, |this, cx| {
+                    this.open_subagent_sheet(open_chat.clone(), open_id.clone(), cx);
+                });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(subagent_status_icon_for(
+                        SharedString::from(format!("{row_group}-icon")),
+                        sub.status,
+                        needs_attention,
+                        false,
+                        px(12.5),
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.0))
+                            .text_color(theme.fg_primary)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .opacity(0.0)
+                            .group_hover(row_group, |s| s.opacity(1.0))
+                            .child(EdgeFadeMask::right(surface, px(20.0))),
+                    ),
+            )
+            .child(right);
+
+        list = list.child(row);
+    }
+
+    for task in active_tasks {
+        let row_group = SharedString::from(format!("running-row-bg-{}", task.task_id.as_str()));
+
+        let label = task
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(task.label.as_str())
+            .to_string();
+
+        let elapsed = format_background_task_elapsed(
+            task.started_at_ms,
+            task.settled_at_ms,
+            task.duration_ms,
+            task.status,
+            now_ms,
+        );
+
+        let entity_open = workspace_entity.clone();
+        let open_chat = chat_id.clone();
+        let open_task = task.task_id.clone();
+
+        let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+        if let Some(el) = elapsed {
+            right = right.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.fg_muted)
+                    .child(el),
+            );
+        }
+
+        if task.can_stop == Some(true) {
+            let entity_stop = workspace_entity.clone();
+            let stop_chat = chat_id.clone();
+            let stop_task = task.task_id.clone();
+            let danger = theme.danger;
+            let danger_soft = theme.danger_soft;
+
+            right = right.child(
+                div()
+                    .id(SharedString::from(format!("{row_group}-stop")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .opacity(0.0)
+                    .group_hover(row_group.clone(), |s| s.opacity(1.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(danger_soft))
+                    .tooltip(tooltip_text(tr!(cx, "background_task.cancel")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_ev: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+
+                        entity_stop.update(cx, |this, cx| {
+                            this.stop_background_task_for_chat(
+                                stop_chat.clone(),
+                                stop_task.clone(),
+                                cx,
+                            );
+                        });
+                    })
+                    .child(Icon::new(IconName::Square).size(px(11.0)).color(danger)),
+            );
+        }
+
+        let row = div()
+            .id(SharedString::from(format!("{row_group}-btn")))
+            .group(row_group.clone())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .px(px(12.0))
+            .py(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(move |_ev: &ClickEvent, _window, cx| {
+                entity_open.update(cx, |this, cx| {
+                    this.open_background_task_sheet(open_chat.clone(), open_task.clone(), cx);
+                });
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(background_task_status_icon(
+                        SharedString::from(format!("{row_group}-icon")),
+                        task.status,
+                        px(13.0),
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_primary)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .opacity(0.0)
+                            .group_hover(row_group, |s| s.opacity(1.0))
+                            .child(EdgeFadeMask::right(surface, px(20.0))),
+                    ),
+            )
+            .child(right);
+
+        list = list.child(row);
+    }
+
+    list.into_any_element()
+}
+
+fn render_running_items_popover_content(
+    workspace_entity: &Entity<WorkspaceView>,
+    chat_id: &ChatId,
+    active_subagents: &[SubagentSummary],
+    active_tasks: &[BackgroundTask],
+    attention_subagents: &HashSet<SubagentId>,
+    now_ms: u64,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let hover_bg = theme.bg_control_hover;
+
+    let mut card = div()
+        .id("running-items-popover-card")
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .w(px(320.0))
+        .max_h(px(360.0))
+        .overflow_y_scroll()
+        .p(px(8.0));
+
+    if !active_subagents.is_empty() {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(6.0))
+                .py(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "background_task.subagents_section")),
+                )
+                .child(Badge::new(active_subagents.len().to_string()).tone(UiTone::Accent)),
+        );
+
+        for sub in active_subagents {
+            let needs_attention = attention_subagents.contains(&sub.subagent_id);
+
+            let label = if sub.label.trim().is_empty() {
+                tr!(cx, "subagent.default_label")
+            } else {
+                SharedString::from(sub.label.clone())
+            };
+
+            let elapsed = format_subagent_elapsed(sub, now_ms);
+            let entity_open = workspace_entity.clone();
+            let open_chat = chat_id.clone();
+            let open_id = sub.subagent_id.clone();
+
+            let mut row = div()
+                .id(SharedString::from(format!(
+                    "pop-subagent-{}",
+                    sub.subagent_id.as_str()
+                )))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_ev: &ClickEvent, _window, cx| {
+                    entity_open.update(cx, |this, cx| {
+                        this.open_subagent_sheet(open_chat.clone(), open_id.clone(), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(subagent_status_icon_for(
+                            SharedString::from(format!("pop-sa-icon-{}", sub.subagent_id.as_str())),
+                            sub.status,
+                            needs_attention,
+                            false,
+                            px(12.5),
+                            theme,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(12.0))
+                                .text_color(theme.fg_primary)
+                                .child(label),
+                        ),
+                );
+
+            if let Some(el) = elapsed {
+                row = row.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(el),
+                );
+            }
+
+            card = card.child(row);
+        }
+    }
+
+    if !active_tasks.is_empty() {
+        if !active_subagents.is_empty() {
+            card = card.child(div().w_full().h(px(1.0)).bg(theme.border_subtle));
+        }
+
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(6.0))
+                .py(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "background_task.section_title")),
+                )
+                .child(Badge::new(active_tasks.len().to_string()).tone(UiTone::Accent)),
+        );
+
+        for task in active_tasks {
+            let label = task
+                .command
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(task.label.as_str())
+                .to_string();
+
+            let elapsed = format_background_task_elapsed(
+                task.started_at_ms,
+                task.settled_at_ms,
+                task.duration_ms,
+                task.status,
+                now_ms,
+            );
+
+            let entity_open = workspace_entity.clone();
+            let open_chat = chat_id.clone();
+            let open_task = task.task_id.clone();
+
+            let mut row = div()
+                .id(SharedString::from(format!(
+                    "pop-bgtask-{}",
+                    task.task_id.as_str()
+                )))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .w_full()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_ev: &ClickEvent, _window, cx| {
+                    entity_open.update(cx, |this, cx| {
+                        this.open_background_task_sheet(open_chat.clone(), open_task.clone(), cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .min_w_0()
+                        .flex_1()
+                        .child(background_task_status_icon(
+                            SharedString::from(format!("pop-bg-icon-{}", task.task_id.as_str())),
+                            task.status,
+                            px(13.0),
+                            theme,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(11.5))
+                                .text_color(theme.fg_primary)
+                                .child(label),
+                        ),
+                );
+
+            if let Some(el) = elapsed {
+                row = row.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(theme.fg_muted)
+                        .child(el),
+                );
+            }
+
+            card = card.child(row);
+        }
+    }
+
+    card.into_any_element()
 }
 
 fn format_byte_delta(delta: i64) -> String {

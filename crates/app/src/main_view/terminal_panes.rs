@@ -18,8 +18,8 @@ use nmd_protocol::theme::ThemeAppearance;
 use nmd_terminal::CursorShape;
 use nmd_terminal_ui::{TerminalActionLabels, TerminalConfig, TerminalPane, TerminalTheme};
 use nmd_ui::{
-    ActiveTheme, Badge, Icon, IconName, Spinner, Theme, UiLocale, UiTone, default_font_fallbacks,
-    tooltip_text, tr,
+    ActiveTheme, Badge, Icon, IconName, TerminalCaretIndicator, Theme, UiLocale, UiTone,
+    default_font_fallbacks, tooltip_text, tr,
 };
 
 use crate::app_store::{AppStore, TerminalRuntimeState, TerminalSummary};
@@ -291,7 +291,11 @@ impl Render for TerminalDrawerPane {
                 left = left.child(Badge::new("ConPTY").tone(UiTone::Neutral));
             }
         } else if summary.state == TerminalRuntimeState::Spawning {
-            left = left.child(Spinner::new().size(px(12.0)));
+            left = left.child(
+                TerminalCaretIndicator::new("terminal-drawer-spawning-badge")
+                    .size(px(12.0))
+                    .color(theme.fg_muted),
+            );
         } else if let TerminalRuntimeState::Exited(code) = summary.state {
             let label = match code {
                 Some(c) => tr!(cx, "terminal.exited_badge", code = c),
@@ -390,7 +394,11 @@ impl Render for TerminalDrawerPane {
                 .gap(px(8.0))
                 .text_size(px(12.5))
                 .text_color(theme.fg_muted)
-                .child(Spinner::new().size(px(14.0)))
+                .child(
+                    TerminalCaretIndicator::new("terminal-drawer-spawning-body")
+                        .size(px(14.0))
+                        .color(theme.fg_muted),
+                )
                 .child(tr!(cx, "terminal.spawning"))
                 .into_any_element()
         };

@@ -12,7 +12,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
-    ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
+    BackgroundTaskId, ChatId, ExternalChatId, ProviderId, SubagentId, TranscriptItemId, WorkspaceId,
 };
 use nmd_protocol::mcp::McpServerConfig;
 use nmd_protocol::provider::{
@@ -2352,6 +2352,18 @@ impl AppRuntime {
         };
 
         active.stop_subagent(subagent_id).await
+    }
+
+    pub async fn stop_background_task(
+        &self,
+        chat_id: &ChatId,
+        task_id: BackgroundTaskId,
+    ) -> Result<SubagentStopOutcome, RuntimeError> {
+        let Some(active) = self.get_active_chat(chat_id) else {
+            return Ok(SubagentStopOutcome::NotRunning);
+        };
+
+        active.stop_background_task(task_id).await
     }
 
     pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline, RuntimeError> {

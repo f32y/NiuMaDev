@@ -10,8 +10,9 @@ use gpui::{
 use nmd_protocol::chat::{SubagentStatus, SubagentSummary};
 use nmd_protocol::id::SubagentId;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, Spinner, Theme,
-    render_rotating_chevron, tooltip_text, tr,
+    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedDisclosureSet, CollapsibleReveal,
+    Icon, IconName, ShimmerText, SurfaceRim, Theme, render_rotating_chevron,
+    resolve_agent_visual_status, tooltip_text, tr,
 };
 
 use crate::grouper::{SubagentEntry, SubagentGroupRow, format_elapsed_duration};
@@ -29,6 +30,7 @@ pub type SubagentTextHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 pub struct SubagentCardRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
+    pub attention_subagents: &'a HashSet<SubagentId>,
     pub expanded_groups: &'a AnimatedDisclosureSet,
     pub expanded_cards: &'a AnimatedDisclosureSet,
     pub expanded_code_blocks: &'a HashSet<SharedString>,
@@ -86,30 +88,52 @@ pub fn format_subagent_elapsed(summary: &SubagentSummary, now_ms: u64) -> Option
     (duration_ms >= MIN_SETTLED_DURATION_MS).then(|| format_elapsed_duration(duration_ms))
 }
 
+/// Returns the unified Onyx status icon element for a subagent lifecycle status
+/// (2x2 clockwise dot chase while active, blinking `>_` for background-only work,
+/// pulsing shield when awaiting user attention).
+pub fn subagent_status_icon_for(
+    id: impl Into<gpui::ElementId>,
+    status: SubagentStatus,
+    needs_attention: bool,
+    is_background_task: bool,
+    size: Pixels,
+    theme: &Theme,
+) -> AnyElement {
+    let pending_icon = needs_attention.then_some(IconName::Shield);
+
+    let fallback = match status {
+        SubagentStatus::Completed => AgentVisualStatus::Completed,
+        SubagentStatus::Failed => AgentVisualStatus::Failed,
+        SubagentStatus::Stopped => AgentVisualStatus::Stopped,
+        SubagentStatus::Idle | SubagentStatus::Unknown => AgentVisualStatus::Idle {
+            icon: Some(IconName::Bot),
+        },
+        SubagentStatus::Pending | SubagentStatus::Running => AgentVisualStatus::Loading,
+    };
+
+    let resolved = resolve_agent_visual_status(
+        pending_icon,
+        status.is_active() && is_background_task,
+        status.is_active(),
+        false,
+        fallback,
+    );
+
+    let mut el = AgentStatusIcon::new(id, resolved).size(size);
+
+    if matches!(
+        resolved,
+        AgentVisualStatus::Loading | AgentVisualStatus::BackgroundWorking
+    ) {
+        el = el.color(theme.accent);
+    }
+
+    el.into_any_element()
+}
+
 /// Returns the status icon element for a subagent lifecycle status.
 pub fn subagent_status_icon(status: SubagentStatus, size: Pixels, theme: &Theme) -> AnyElement {
-    match status {
-        SubagentStatus::Pending | SubagentStatus::Running => Spinner::new()
-            .size(size)
-            .color(theme.accent)
-            .into_any_element(),
-        SubagentStatus::Completed => Icon::new(IconName::CircleCheck)
-            .size(size)
-            .color(theme.ok)
-            .into_any_element(),
-        SubagentStatus::Failed => Icon::new(IconName::CircleAlert)
-            .size(size)
-            .color(theme.danger)
-            .into_any_element(),
-        SubagentStatus::Stopped => Icon::new(IconName::Square)
-            .size(size)
-            .color(theme.fg_muted)
-            .into_any_element(),
-        SubagentStatus::Idle | SubagentStatus::Unknown => Icon::new(IconName::Bot)
-            .size(size)
-            .color(theme.fg_muted)
-            .into_any_element(),
-    }
+    subagent_status_icon_for("subagent-status-icon", status, false, false, size, theme)
 }
 
 /// Returns the localized status label for a subagent status.
@@ -174,12 +198,25 @@ fn render_subagent_group_card(
 
     let stats = aggregate_group_stats(&row.entries, ctx.now_ms);
 
-    let border_color = if stats.running > 0 {
+    let any_attention = row
+        .entries
+        .iter()
+        .any(|entry| ctx.attention_subagents.contains(&entry.summary.subagent_id));
+
+    let border_color = if any_attention {
+        theme.warn.opacity(0.45)
+    } else if stats.running > 0 {
         theme.accent_border
     } else if stats.failed > 0 {
         theme.danger.opacity(0.35)
     } else {
         theme.border_subtle
+    };
+
+    let group_title = if stats.running > 0 {
+        tr!(cx, "subagent.group_starting", count = row.entries.len())
+    } else {
+        tr!(cx, "subagent.group_started", count = row.entries.len())
     };
 
     let hover_bg = theme.bg_control;
@@ -198,14 +235,21 @@ fn render_subagent_group_card(
             px(13.0),
             theme.fg_muted,
         ))
-        .child(subagent_status_icon(stats.status, px(13.5), theme))
+        .child(subagent_status_icon_for(
+            SharedString::from(format!("{}-grp-status", row.key)),
+            stats.status,
+            any_attention,
+            false,
+            px(13.5),
+            theme,
+        ))
         .child(
             div()
                 .flex_shrink_0()
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
-                .child(tr!(cx, "subagent.group_title", count = row.entries.len())),
+                .child(group_title),
         );
 
     if stats.running > 0 {
@@ -285,15 +329,22 @@ fn render_subagent_group_card(
 
     let mut card = div()
         .debug_selector(move || format!("subagent-group-card:{root_selector}"))
+        .relative()
         .flex()
         .flex_col()
         .w_full()
         .my(px(6.0))
-        .rounded(px(10.0))
+        .rounded(px(12.0))
         .border_1()
         .border_color(border_color)
-        .bg(theme.bg_panel)
+        .bg(if any_attention {
+            theme.warn_soft.opacity(0.35)
+        } else {
+            theme.bg_panel
+        })
+        .shadow(theme.shadow_card.clone())
         .overflow_hidden()
+        .child(SurfaceRim::inset_hairline(px(12.0), theme.surface_hairline))
         .child(header);
 
     if is_mounted {
@@ -339,6 +390,8 @@ fn render_subagent_run_card(
     let is_mounted = ctx.expanded_cards.is_mounted(&card_key);
     let initial_open = ctx.expanded_cards.initial_open(&card_key);
     let is_active = summary.status.is_active();
+    let needs_attention = ctx.attention_subagents.contains(&summary.subagent_id);
+    let hover_group = SharedString::from(format!("{card_key}-hover-grp"));
 
     let label: SharedString = if summary.label.trim().is_empty() {
         tr!(cx, "subagent.default_label")
@@ -352,18 +405,37 @@ fn render_subagent_run_card(
         .map(str::trim)
         .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case(label.as_ref()));
 
-    let op_snippet = is_active.then(|| {
-        summary.current_operation.as_ref().map(|op| {
-            op.summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(op.tool_name.as_str())
-                .to_string()
-        })
-    });
+    let live_subtitle = if is_active {
+        summary
+            .current_operation
+            .as_ref()
+            .map(|op| {
+                op.summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(op.tool_name.as_str())
+                    .to_string()
+            })
+            .or_else(|| {
+                summary
+                    .last_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+            })
+    } else {
+        summary
+            .error
+            .as_deref()
+            .or(summary.last_message.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.lines().next().unwrap_or(s).trim().to_string())
+    };
 
-    let mut left = div()
+    let mut top_row = div()
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -375,7 +447,14 @@ fn render_subagent_run_card(
             px(12.5),
             theme.fg_muted,
         ))
-        .child(subagent_status_icon(summary.status, px(13.0), theme))
+        .child(subagent_status_icon_for(
+            SharedString::from(format!("{card_key}-status")),
+            summary.status,
+            needs_attention,
+            false,
+            px(13.0),
+            theme,
+        ))
         .child(
             div()
                 .flex_shrink_0()
@@ -390,32 +469,58 @@ fn render_subagent_run_card(
         );
 
     if let Some(agent_type) = show_agent_type {
-        left = left.child(render_muted_pill(
+        top_row = top_row.child(render_muted_pill(
             SharedString::from(agent_type.to_string()),
             theme,
         ));
     }
 
     if is_active && summary.is_background {
-        left = left.child(render_count_chip(
+        top_row = top_row.child(render_count_chip(
             tr!(cx, "subagent.background_badge"),
             theme.accent,
             theme.accent_soft,
         ));
     }
 
-    if let Some(Some(snippet)) = op_snippet {
-        left = left.child(
+    let mut left = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .min_w_0()
+        .flex_1()
+        .child(top_row);
+
+    if !is_open && let Some(subtitle) = live_subtitle {
+        let subtitle_el: AnyElement = if is_active && summary.current_operation.is_some() {
             div()
+                .pl(px(36.0))
+                .overflow_hidden()
+                .child(
+                    ShimmerText::new(SharedString::from(format!("{card_key}-live-op")), subtitle)
+                        .active(true)
+                        .font_size(px(11.5))
+                        .colors(theme.fg_muted, theme.fg_primary),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .pl(px(36.0))
                 .min_w_0()
-                .flex_1()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.0))
-                .text_color(theme.fg_muted)
-                .child(snippet),
-        );
+                .text_size(px(11.5))
+                .text_color(if summary.status == SubagentStatus::Failed {
+                    theme.danger
+                } else {
+                    theme.fg_muted
+                })
+                .child(subtitle)
+                .into_any_element()
+        };
+
+        left = left.child(subtitle_el);
     }
 
     let mut right = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
@@ -445,17 +550,22 @@ fn render_subagent_run_card(
         let subagent_id = summary.subagent_id.clone();
         let selector_id = summary.subagent_id.clone();
 
-        right = right.child(render_card_action_button(
-            SharedString::from(format!("{card_key}-stop")),
-            move || format!("subagent-card-stop:{}", selector_id.as_str()),
-            IconName::Square,
-            tr!(cx, "subagent.stop"),
-            theme.danger,
-            theme.danger_soft,
-            move |_event, window, cx| {
-                on_stop(subagent_id.clone(), window, cx);
-            },
-        ));
+        right = right.child(
+            div()
+                .opacity(0.0)
+                .group_hover(hover_group.clone(), |s| s.opacity(1.0))
+                .child(render_card_action_button(
+                    SharedString::from(format!("{card_key}-stop")),
+                    move || format!("subagent-card-stop:{}", selector_id.as_str()),
+                    IconName::Square,
+                    tr!(cx, "subagent.stop"),
+                    theme.danger,
+                    theme.danger_soft,
+                    move |_event, window, cx| {
+                        on_stop(subagent_id.clone(), window, cx);
+                    },
+                )),
+        );
     }
 
     if summary.has_transcript
@@ -484,13 +594,14 @@ fn render_subagent_run_card(
     let mut header = div()
         .id(SharedString::from(format!("{card_key}-header")))
         .debug_selector(move || format!("subagent-card-header:{}", header_selector.as_str()))
+        .group(hover_group)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
-        .min_h(px(34.0))
+        .min_h(px(36.0))
         .px(px(12.0))
-        .py(px(6.0))
+        .py(px(7.0))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .child(left)
@@ -506,12 +617,15 @@ fn render_subagent_run_card(
 
     let mut card = div()
         .debug_selector(move || format!("subagent-card:{}", card_selector.as_str()))
+        .relative()
         .flex()
         .flex_col()
         .w_full();
 
     if !nested {
-        let border_color = if is_active {
+        let border_color = if needs_attention {
+            theme.warn.opacity(0.45)
+        } else if is_active {
             theme.accent_border
         } else if summary.status == SubagentStatus::Failed {
             theme.danger.opacity(0.35)
@@ -519,12 +633,22 @@ fn render_subagent_run_card(
             theme.border_subtle
         };
 
+        let bg_color = if needs_attention {
+            theme.warn_soft.opacity(0.38)
+        } else {
+            theme.bg_panel
+        };
+
         card = card
-            .rounded(px(10.0))
+            .rounded(px(14.0))
             .border_1()
             .border_color(border_color)
-            .bg(theme.bg_panel)
-            .overflow_hidden();
+            .bg(bg_color)
+            .shadow(theme.shadow_card.clone())
+            .overflow_hidden()
+            .child(SurfaceRim::inset_hairline(px(14.0), theme.surface_hairline));
+    } else if needs_attention {
+        card = card.bg(theme.warn_soft.opacity(0.30));
     }
 
     card = card.child(header);

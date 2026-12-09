@@ -1,12 +1,14 @@
 //! Root window view composed of flat parallel `PaneSlot` islands, a resizable sidebar split,
 //! and a centralized root `OverlayHost`.
 
+mod background_task_sheet;
 mod cache_expiry;
 mod client_commands;
 mod clipboard_media;
 mod completion_popup;
 mod composer_view;
 mod content_view;
+mod feed_view;
 mod project_history_dialog;
 mod prompt_cards;
 mod quick_search_dialog;
@@ -66,6 +68,7 @@ use nmd_ui::{
 
 use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
+use self::feed_view::FeedView;
 use self::project_history_dialog::ProjectHistoryDialog;
 use self::quick_search_dialog::QuickSearchDialog;
 use self::resume_session_dialog::ResumeSessionDialog;
@@ -848,6 +851,7 @@ pub struct MainView {
     topbar: Entity<TopbarView>,
     sidebar: Entity<SidebarView>,
     workspace_view: Entity<WorkspaceView>,
+    feed_view: Entity<FeedView>,
     preview_view: Entity<ContentView>,
     quick_search: Entity<QuickSearchDialog>,
     resume_session: Entity<ResumeSessionDialog>,
@@ -934,6 +938,7 @@ impl MainView {
         let workspace_view =
             cx.new(|cx| WorkspaceView::new(store.clone(), overlays.clone(), window, cx));
 
+        let feed_view = cx.new(|cx| FeedView::new(store.clone(), cx));
         let preview_view = cx.new(|cx| ContentView::new(store.clone(), cx));
         let quick_search = cx.new(|cx| QuickSearchDialog::new(store.clone(), overlays.clone(), cx));
 
@@ -1348,6 +1353,7 @@ impl MainView {
             topbar,
             sidebar,
             workspace_view,
+            feed_view,
             preview_view,
             quick_search,
             resume_session,
@@ -2890,6 +2896,7 @@ impl Render for MainView {
                 .size_full()
                 .child(self.workspace_view.clone())
                 .into_any_element(),
+            ActiveSurface::Feed => PaneSlot::fill(self.feed_view.clone()).into_any_element(),
             ActiveSurface::Gallery => PaneSlot::fill(self.preview_view.clone()).into_any_element(),
         };
 

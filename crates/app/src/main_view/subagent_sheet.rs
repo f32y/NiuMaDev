@@ -13,20 +13,20 @@ use gpui::{
 };
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, ImageByteLoader, ImageLightboxRequest, MermaidLightboxRequest,
-    format_compact_tokens, format_subagent_elapsed, subagent_status_colors, subagent_status_icon,
-    subagent_status_label,
+    format_compact_tokens, format_subagent_elapsed, subagent_status_colors,
+    subagent_status_icon_for, subagent_status_label,
 };
 use nmd_protocol::chat::{
-    PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentStreamEvent, SubagentSummary,
-    UrlPrompt,
+    PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentStreamEvent,
+    SubagentSummary, TranscriptItem, UrlPrompt,
 };
-use nmd_protocol::id::{ChatId, SubagentId};
+use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
 use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmd_runtime::subagent_coordinator::SubagentStreamHandle;
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Button, Disableable, Icon, IconName, Spinner, Theme,
-    UiLocale, UiSize, blend_hsla, tooltip_text, tr,
+    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, Badge, Button, Disableable, Icon,
+    IconName, Theme, UiLocale, UiSize, UiTone, blend_hsla, tooltip_text, tr,
 };
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -41,6 +41,7 @@ use crate::runtime_bridge::{
 };
 
 const MAX_SWITCHER_DEPTH: usize = 8;
+const TREE_SECTION_VISIBLE_LIMIT: usize = 8;
 const QUESTION_DISCLOSURE_KEY: &str = "subagent-sheet-question";
 
 #[derive(Clone, Debug)]
@@ -52,6 +53,8 @@ pub(crate) enum SubagentSheetEvent {
         to_subagent_id: SubagentId,
     },
     StopSubagent(SubagentId),
+    OpenBackgroundTask(BackgroundTaskId),
+    StopBackgroundTask(BackgroundTaskId),
     CopyText(SharedString),
     QuoteSelection(SharedString),
     SendToTerminal(SharedString),
@@ -122,6 +125,7 @@ pub(crate) struct SubagentSheet {
     loading: bool,
     stopping: bool,
     switcher_open: bool,
+    expanded_tree_sections: HashSet<SubagentTreeGroup>,
     window_visible: bool,
     elapsed_ticker: Option<Task<()>>,
     focus_handle: FocusHandle,
@@ -197,6 +201,7 @@ impl SubagentSheet {
             loading: true,
             stopping: false,
             switcher_open: false,
+            expanded_tree_sections: HashSet::new(),
             window_visible,
             elapsed_ticker: None,
             focus_handle,
@@ -215,7 +220,6 @@ impl SubagentSheet {
         &self.active_subagent_id
     }
 
-    #[cfg(test)]
     pub(crate) fn chat_view(&self) -> &Entity<ChatView> {
         &self.chat_view
     }
@@ -574,7 +578,59 @@ impl SubagentSheet {
             ChatViewEvent::LoadOlderHistory { before_index, .. } => {
                 self.load_older_subagent_page(*before_index, cx);
             }
+            ChatViewEvent::OpenBackgroundTask { task_id, .. } => {
+                cx.emit(SubagentSheetEvent::OpenBackgroundTask(task_id.clone()));
+            }
+            ChatViewEvent::LoadBackgroundTaskOutput { task_id, .. } => {
+                let maybe_task = self
+                    .chat_view
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        TranscriptItem::BackgroundTask(bt) if bt.task_id == *task_id => {
+                            Some(bt.to_background_task())
+                        }
+                        _ => None,
+                    });
+
+                let pane_weak = self.chat_view.downgrade();
+                let target_id = task_id.clone();
+
+                if let Some(task) = maybe_task {
+                    self.bridge.read_background_task_output(
+                        self.chat_id.clone(),
+                        task,
+                        cx,
+                        move |snapshot, async_cx| {
+                            let combined: String = snapshot
+                                .chunks
+                                .iter()
+                                .map(|c| c.text.as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+
+                            let output =
+                                (!combined.trim().is_empty()).then(|| SharedString::from(combined));
+
+                            let _ = pane_weak.update(async_cx, |pane, cx| {
+                                pane.set_background_task_output(target_id, output, cx);
+                            });
+                        },
+                    );
+                } else {
+                    self.chat_view.update(cx, |pane, cx| {
+                        pane.set_background_task_output(target_id, None, cx);
+                    });
+                }
+            }
+            ChatViewEvent::StopBackgroundTask { task_id, .. } => {
+                cx.emit(SubagentSheetEvent::StopBackgroundTask(task_id.clone()));
+            }
             ChatViewEvent::OpenParentChat(_)
+            | ChatViewEvent::ProceedArtifact { .. }
+            | ChatViewEvent::OpenArtifact { .. }
             | ChatViewEvent::ForkTurn { .. }
             | ChatViewEvent::RewindTurn { .. }
             | ChatViewEvent::SlotsChanged { .. }
@@ -1087,7 +1143,17 @@ impl SubagentSheet {
 
                     cx.notify();
                 }))
-                .child(subagent_status_icon(self.summary.status, px(13.5), theme))
+                .child(subagent_status_icon_for(
+                    SharedString::from(format!(
+                        "subagent-sheet-hdr-status-{}",
+                        self.active_subagent_id.as_str()
+                    )),
+                    self.summary.status,
+                    self.has_attention_for(&self.active_subagent_id),
+                    false,
+                    px(13.5),
+                    theme,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -1342,10 +1408,41 @@ impl SubagentSheet {
             .into_any_element()
     }
 
+    fn has_attention_for(&self, subagent_id: &SubagentId) -> bool {
+        self.pending_permissions
+            .iter()
+            .any(|p| p.subagent_id.as_ref() == Some(subagent_id))
+            || self
+                .pending_questions
+                .iter()
+                .any(|q| q.subagent_id.as_ref() == Some(subagent_id))
+            || self
+                .pending_url_elicitations
+                .iter()
+                .any(|u| u.subagent_id.as_ref() == Some(subagent_id))
+    }
+
     fn render_switcher_dropdown(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let hover_bg = theme.bg_control_hover;
-        let tree_rows = flatten_subagent_tree(&self.all_subagents);
+
+        let attention_ids: HashSet<&SubagentId> = self
+            .pending_permissions
+            .iter()
+            .filter_map(|p| p.subagent_id.as_ref())
+            .chain(
+                self.pending_questions
+                    .iter()
+                    .filter_map(|q| q.subagent_id.as_ref()),
+            )
+            .chain(
+                self.pending_url_elicitations
+                    .iter()
+                    .filter_map(|u| u.subagent_id.as_ref()),
+            )
+            .collect();
+
+        let grouped_sections = group_subagent_tree(&self.all_subagents, &attention_ids);
 
         let mut menu = div()
             .id("subagent-sheet-switcher-menu")
@@ -1353,15 +1450,15 @@ impl SubagentSheet {
             .occlude()
             .flex()
             .flex_col()
-            .w(px(300.0))
-            .max_h(px(320.0))
+            .w(px(340.0))
+            .max_h(px(420.0))
             .overflow_y_scroll()
             .p(px(6.0))
-            .rounded(px(10.0))
+            .rounded(px(12.0))
             .border_1()
             .border_color(theme.border_strong)
             .bg(theme.bg_popover)
-            .shadow(theme.shadow_popover.clone())
+            .shadow(theme.shadow_glass.clone())
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -1392,82 +1489,326 @@ impl SubagentSheet {
                     .child(tr!(cx, "subagent.main_agent")),
             );
 
-        if !tree_rows.is_empty() {
-            menu = menu.child(
-                div()
-                    .w_full()
-                    .h(px(1.0))
-                    .my(px(4.0))
-                    .bg(theme.border_subtle),
-            );
-        }
+        for (group_kind, entries) in grouped_sections {
+            if entries.is_empty() {
+                continue;
+            }
 
-        for (item, depth) in tree_rows {
-            let target_id = item.subagent_id.clone();
-            let selector_id = item.subagent_id.clone();
-            let is_current = item.subagent_id == self.active_subagent_id;
-            let indent_px = (depth as f32) * 14.0;
-            let row_hover_bg = theme.bg_control_hover;
+            let (section_label, section_tone) = match group_kind {
+                SubagentTreeGroup::NeedsAttention => {
+                    (tr!(cx, "subagent.tree_needs_attention"), UiTone::Warn)
+                }
+                SubagentTreeGroup::Working => (tr!(cx, "subagent.tree_working"), UiTone::Accent),
+                SubagentTreeGroup::Completed => (tr!(cx, "subagent.tree_completed"), UiTone::Ok),
+                SubagentTreeGroup::Cancelled => {
+                    (tr!(cx, "subagent.tree_cancelled"), UiTone::Neutral)
+                }
+            };
 
-            let mut row = div()
-                .id(SharedString::from(format!(
-                    "subagent-switcher-item-{}",
-                    item.subagent_id.as_str()
-                )))
-                .debug_selector(move || format!("subagent-switcher-item:{}", selector_id.as_str()))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .w_full()
-                .pl(px(8.0 + indent_px))
-                .pr(px(8.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .bg(if is_current {
-                    theme.accent_soft
-                } else {
-                    gpui::transparent_black()
-                })
-                .hover(move |s| s.bg(row_hover_bg))
-                .on_click(cx.listener(move |this, _ev: &ClickEvent, _window, cx| {
-                    this.switch_subagent(target_id.clone(), cx);
-                }))
+            menu = menu
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.0))
+                        .my(px(4.0))
+                        .bg(theme.border_subtle),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(subagent_status_icon(item.status, px(12.0), theme))
+                        .justify_between()
+                        .px(px(8.0))
+                        .py(px(3.0))
                         .child(
                             div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(12.5))
-                                .font_weight(if is_current {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(theme.fg_primary)
-                                .child(display_summary_label(item, cx)),
-                        ),
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.fg_muted)
+                                .child(section_label),
+                        )
+                        .child(Badge::new(entries.len().to_string()).tone(section_tone)),
                 );
 
-            if is_current {
-                row = row.child(
-                    Icon::new(IconName::Check)
-                        .size(px(12.5))
-                        .color(theme.accent),
-                );
+            let expanded = self.expanded_tree_sections.contains(&group_kind);
+
+            let visible_count = if expanded {
+                entries.len()
+            } else {
+                entries.len().min(TREE_SECTION_VISIBLE_LIMIT)
+            };
+
+            for (item, depth) in entries.iter().take(visible_count) {
+                let target_id = item.subagent_id.clone();
+                let selector_id = item.subagent_id.clone();
+                let is_current = item.subagent_id == self.active_subagent_id;
+                let needs_attention = attention_ids.contains(&item.subagent_id);
+                let row_hover_bg = theme.bg_control_hover;
+
+                let mut row = div()
+                    .id(SharedString::from(format!(
+                        "subagent-switcher-item-{}",
+                        item.subagent_id.as_str()
+                    )))
+                    .debug_selector(move || {
+                        format!("subagent-switcher-item:{}", selector_id.as_str())
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .bg(if is_current {
+                        theme.accent_soft
+                    } else if needs_attention {
+                        theme.warn_soft.opacity(0.40)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(move |s| s.bg(row_hover_bg))
+                    .on_click(cx.listener(move |this, _ev: &ClickEvent, _window, cx| {
+                        this.switch_subagent(target_id.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(subagent_status_icon_for(
+                                SharedString::from(format!(
+                                    "subagent-tree-icon-{}",
+                                    item.subagent_id.as_str()
+                                )),
+                                item.status,
+                                needs_attention,
+                                false,
+                                px(12.0),
+                                theme,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.5))
+                                    .font_weight(if is_current {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(theme.fg_primary)
+                                    .child(display_summary_label(item, cx)),
+                            ),
+                    );
+
+                if is_current {
+                    row = row.child(
+                        Icon::new(IconName::Check)
+                            .size(px(12.5))
+                            .color(theme.accent),
+                    );
+                }
+
+                let mut node_block = div().flex().flex_col().gap(px(3.0)).w_full().child(row);
+
+                // Inline amber attention approval box directly inside the tree!
+                if let Some(perm) = self
+                    .pending_permissions
+                    .iter()
+                    .find(|p| p.subagent_id.as_ref() == Some(&item.subagent_id))
+                {
+                    let req_id_approve = perm.permission_request_id.clone();
+                    let req_id_deny = perm.permission_request_id.clone();
+
+                    let submitting = self
+                        .submitting_permissions
+                        .contains(&perm.permission_request_id);
+
+                    let approve_option = perm
+                        .options
+                        .iter()
+                        .find(|o| {
+                            matches!(
+                                o.kind,
+                                PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways
+                            )
+                        })
+                        .map(|o| o.option_id.clone());
+
+                    let deny_option = perm
+                        .options
+                        .iter()
+                        .find(|o| {
+                            matches!(
+                                o.kind,
+                                PermissionOptionKind::RejectOnce
+                                    | PermissionOptionKind::RejectAlways
+                            )
+                        })
+                        .map(|o| o.option_id.clone());
+
+                    let mut actions = div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+                    if let Some(opt_id) = approve_option {
+                        let req_id = req_id_approve.clone();
+
+                        actions = actions.child(
+                            div()
+                                .debug_selector({
+                                    let id = item.subagent_id.clone();
+
+                                    move || format!("subagent-tree-approve:{}", id.as_str())
+                                })
+                                .child(
+                                    Button::new(
+                                        SharedString::from(format!(
+                                            "tree-approve-{}",
+                                            perm.permission_request_id
+                                        )),
+                                        tr!(cx, "subagent.tree_approve"),
+                                    )
+                                    .primary()
+                                    .size(UiSize::Xs)
+                                    .disabled(submitting)
+                                    .on_click(cx.listener(
+                                        move |this, _ev: &ClickEvent, _window, cx| {
+                                            cx.stop_propagation();
+
+                                            this.submit_permission_decision(
+                                                req_id.clone(),
+                                                PermissionDecision::Selected {
+                                                    option_id: opt_id.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+
+                    actions = actions.child(
+                        div()
+                            .debug_selector({
+                                let id = item.subagent_id.clone();
+
+                                move || format!("subagent-tree-deny:{}", id.as_str())
+                            })
+                            .child(
+                                Button::new(
+                                    SharedString::from(format!(
+                                        "tree-deny-{}",
+                                        perm.permission_request_id
+                                    )),
+                                    tr!(cx, "subagent.tree_deny"),
+                                )
+                                .danger()
+                                .size(UiSize::Xs)
+                                .disabled(submitting)
+                                .on_click(cx.listener(
+                                    move |this, _ev: &ClickEvent, _window, cx| {
+                                        cx.stop_propagation();
+
+                                        let decision = match &deny_option {
+                                            Some(opt_id) => PermissionDecision::Selected {
+                                                option_id: opt_id.clone(),
+                                            },
+                                            None => PermissionDecision::Cancelled,
+                                        };
+
+                                        this.submit_permission_decision(
+                                            req_id_deny.clone(),
+                                            decision,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                    );
+
+                    node_block = node_block.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .mx(px(4.0))
+                            .mb(px(3.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(theme.warn.opacity(0.42))
+                            .bg(theme.warn_soft)
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.fg_primary)
+                                    .child(perm.title.clone()),
+                            )
+                            .child(actions),
+                    );
+                }
+
+                // Vertical guide-line indentation for nested child subagents (`depth > 0`).
+                let wrapped: AnyElement = if *depth > 0 {
+                    let indent_px = (*depth as f32) * 14.0;
+
+                    div()
+                        .pl(px(indent_px))
+                        .w_full()
+                        .child(
+                            div()
+                                .pl(px(8.0))
+                                .border_l_1()
+                                .border_color(theme.border_subtle)
+                                .w_full()
+                                .child(node_block),
+                        )
+                        .into_any_element()
+                } else {
+                    node_block.into_any_element()
+                };
+
+                menu = menu.child(wrapped);
             }
 
-            menu = menu.child(row);
+            if !expanded && entries.len() > TREE_SECTION_VISIBLE_LIMIT {
+                let remaining = entries.len() - TREE_SECTION_VISIBLE_LIMIT;
+
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("tree-show-more-{group_kind:?}")))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _ev: &ClickEvent, _window, cx| {
+                            this.expanded_tree_sections.insert(group_kind);
+
+                            cx.notify();
+                        }))
+                        .child(tr!(cx, "subagent.tree_show_more", count = remaining)),
+                );
+            }
         }
 
         div()
@@ -1649,7 +1990,11 @@ impl Render for SubagentSheet {
                 .gap(px(8.0))
                 .text_size(px(13.0))
                 .text_color(fg_muted)
-                .child(Spinner::new().size(px(15.0)).color(accent))
+                .child(
+                    AgentDotSpinner::new("subagent-sheet-loading-dots")
+                        .size(px(15.0))
+                        .color(accent),
+                )
                 .child(tr!(cx, "subagent.loading"))
                 .into_any_element()
         } else if !has_rows {
@@ -1802,6 +2147,57 @@ fn placeholder_summary(subagent_id: SubagentId) -> SubagentSummary {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SubagentTreeGroup {
+    NeedsAttention,
+    Working,
+    Completed,
+    Cancelled,
+}
+
+/// Groups a flattened subagent tree into ordered status buckets:
+/// `NeedsAttention -> Working -> Completed -> Cancelled`.
+pub(crate) fn group_subagent_tree<'a>(
+    all_subagents: &'a [SubagentSummary],
+    attention_ids: &HashSet<&SubagentId>,
+) -> Vec<(SubagentTreeGroup, Vec<(&'a SubagentSummary, usize)>)> {
+    let flat = flatten_subagent_tree(all_subagents);
+
+    let mut needs_attention = Vec::new();
+    let mut working = Vec::new();
+    let mut completed = Vec::new();
+    let mut cancelled = Vec::new();
+
+    for (summary, depth) in flat {
+        let bucket = if attention_ids.contains(&summary.subagent_id) {
+            SubagentTreeGroup::NeedsAttention
+        } else if summary.status.is_active() {
+            SubagentTreeGroup::Working
+        } else if matches!(
+            summary.status,
+            SubagentStatus::Stopped | SubagentStatus::Failed
+        ) {
+            SubagentTreeGroup::Cancelled
+        } else {
+            SubagentTreeGroup::Completed
+        };
+
+        match bucket {
+            SubagentTreeGroup::NeedsAttention => needs_attention.push((summary, depth)),
+            SubagentTreeGroup::Working => working.push((summary, depth)),
+            SubagentTreeGroup::Completed => completed.push((summary, depth)),
+            SubagentTreeGroup::Cancelled => cancelled.push((summary, depth)),
+        }
+    }
+
+    vec![
+        (SubagentTreeGroup::NeedsAttention, needs_attention),
+        (SubagentTreeGroup::Working, working),
+        (SubagentTreeGroup::Completed, completed),
+        (SubagentTreeGroup::Cancelled, cancelled),
+    ]
+}
+
 /// Flattens a flat list of `SubagentSummary` into depth-indented preorder tree entries,
 /// guarding against cycles and capping depth at `MAX_SWITCHER_DEPTH`.
 pub(crate) fn flatten_subagent_tree(
@@ -1913,5 +2309,47 @@ mod tests {
                 ("cyc-b", 1),
             ]
         );
+    }
+
+    #[test]
+    fn group_subagent_tree_partitions_attention_working_completed_and_cancelled() {
+        let mut att = mk_summary("sa-att", None, "Needs approval");
+
+        att.status = SubagentStatus::Running;
+
+        let mut work = mk_summary("sa-work", None, "Working");
+
+        work.status = SubagentStatus::Running;
+
+        let mut done = mk_summary("sa-done", None, "Completed");
+
+        done.status = SubagentStatus::Completed;
+
+        let mut stopped = mk_summary("sa-stop", None, "Stopped");
+
+        stopped.status = SubagentStatus::Stopped;
+
+        let items = vec![done, stopped, work, att];
+        let att_id = SubagentId::from("sa-att");
+        let attention: HashSet<&SubagentId> = HashSet::from([&att_id]);
+
+        let grouped = group_subagent_tree(&items, &attention);
+
+        assert_eq!(grouped.len(), 4);
+        assert_eq!(grouped[0].0, SubagentTreeGroup::NeedsAttention);
+        assert_eq!(grouped[0].1.len(), 1);
+        assert_eq!(grouped[0].1[0].0.subagent_id.as_str(), "sa-att");
+
+        assert_eq!(grouped[1].0, SubagentTreeGroup::Working);
+        assert_eq!(grouped[1].1.len(), 1);
+        assert_eq!(grouped[1].1[0].0.subagent_id.as_str(), "sa-work");
+
+        assert_eq!(grouped[2].0, SubagentTreeGroup::Completed);
+        assert_eq!(grouped[2].1.len(), 1);
+        assert_eq!(grouped[2].1[0].0.subagent_id.as_str(), "sa-done");
+
+        assert_eq!(grouped[3].0, SubagentTreeGroup::Cancelled);
+        assert_eq!(grouped[3].1.len(), 1);
+        assert_eq!(grouped[3].1[0].0.subagent_id.as_str(), "sa-stop");
     }
 }

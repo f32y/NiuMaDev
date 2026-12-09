@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 use nmd_protocol::chat::{
-    AssistantMessageItem, BackgroundTaskItem, BackgroundTaskStatus, BlobRef, FileReference,
-    NoticeItem, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
+    ArtifactItem, ArtifactKind, ArtifactStatus, AssistantMessageItem, BackgroundTaskItem,
+    BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference, NoticeItem, NoticeLevel,
+    PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
 };
-use nmd_protocol::id::{ChatId, TranscriptItemId};
+use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 
 use crate::diff_stats::{
     FileDiffSummary, FileExtBadge, compute_tool_diff_summary, short_display_path,
@@ -166,15 +167,43 @@ pub struct SubagentGroupRow {
 
 #[derive(Clone, Debug)]
 pub struct BackgroundTaskEntry {
+    pub item_id: TranscriptItemId,
+    pub task_id: BackgroundTaskId,
+    pub task_kind: BackgroundTaskKind,
+    pub is_settlement: bool,
     pub label: SharedString,
+    pub command: Option<SharedString>,
+    pub cwd: Option<SharedString>,
     pub status: BackgroundTaskStatus,
+    pub started_at_ms: u64,
+    pub settled_at_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub exit_code: Option<i32>,
     pub detail: Option<SharedString>,
+    pub error: Option<SharedString>,
+    pub output_preview: Option<SharedString>,
+    pub output_file: Option<SharedString>,
+    pub can_stop: bool,
+    pub is_daemon: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct BackgroundTaskGroupRow {
     pub key: SharedString,
     pub entries: Vec<BackgroundTaskEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ArtifactRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub artifact_id: SharedString,
+    pub artifact_kind: ArtifactKind,
+    pub title: SharedString,
+    pub summary: Option<SharedString>,
+    pub path: Option<SharedString>,
+    pub request_feedback: bool,
+    pub status: ArtifactStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -239,6 +268,7 @@ pub enum PreparedRow {
     QuestionAnswer(QuestionAnswerRow),
     SubagentGroup(SubagentGroupRow),
     BackgroundTaskGroup(BackgroundTaskGroupRow),
+    Artifact(ArtifactRow),
     PendingStatus(PendingStatusRow),
 }
 
@@ -257,6 +287,7 @@ impl PreparedRow {
             Self::QuestionAnswer(row) => &row.key,
             Self::SubagentGroup(row) => &row.key,
             Self::BackgroundTaskGroup(row) => &row.key,
+            Self::Artifact(row) => &row.key,
             Self::PendingStatus(row) => &row.key,
         }
     }
@@ -726,6 +757,7 @@ impl TranscriptGrouper {
                 }
                 TranscriptItem::BackgroundTask(first) => {
                     let group_id = first.group_id.clone();
+                    let anchor_id = first.id.clone();
                     let start = index;
 
                     while index < items.len() {
@@ -740,9 +772,15 @@ impl TranscriptGrouper {
 
                     next_cached.push(build_or_reuse_background_group(
                         &items[start..index],
+                        &anchor_id,
                         &group_id,
                         &prev_by_key,
                     ));
+                }
+                TranscriptItem::Artifact(artifact) => {
+                    next_cached.push(build_or_reuse_artifact_row(artifact, &prev_by_key));
+
+                    index += 1;
                 }
                 TranscriptItem::TurnStatus(status) => {
                     if status.status == TurnOutcome::Cancelled {
@@ -1411,6 +1449,7 @@ fn row_turn(row: &PreparedRow) -> Option<u32> {
         PreparedRow::TurnInterrupted(r) => Some(r.turn),
         PreparedRow::TurnFooter(r) => Some(r.turn),
         PreparedRow::SubagentGroup(r) => Some(r.turn),
+        PreparedRow::Artifact(r) => Some(r.turn),
         PreparedRow::ForkBanner(_)
         | PreparedRow::ForkBoundary(_)
         | PreparedRow::Notice(_)
@@ -1968,10 +2007,11 @@ fn subagent_entry(sub: &SubagentItem) -> SubagentEntry {
 
 fn build_or_reuse_background_group(
     slice: &[TranscriptItem],
+    anchor_id: &TranscriptItemId,
     group_id: &str,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
 ) -> CachedRow {
-    let key = SharedString::from(format!("bgtask-{group_id}"));
+    let key = SharedString::from(format!("bgtask-grp-{}", anchor_id.as_str()));
 
     let mut hasher = DefaultHasher::new();
 
@@ -1980,10 +2020,20 @@ fn build_or_reuse_background_group(
     for item in slice {
         if let TranscriptItem::BackgroundTask(task) = item {
             task.id.hash(&mut hasher);
+            task.task_id.hash(&mut hasher);
             task.label.hash(&mut hasher);
+            task.command.hash(&mut hasher);
+            task.cwd.hash(&mut hasher);
             task.status.hash(&mut hasher);
+            task.settled_at_ms.hash(&mut hasher);
+            task.duration_ms.hash(&mut hasher);
+            task.exit_code.hash(&mut hasher);
             task.summary.hash(&mut hasher);
             task.progress.hash(&mut hasher);
+            task.error.hash(&mut hasher);
+            task.output_preview.hash(&mut hasher);
+            task.output_file.hash(&mut hasher);
+            task.can_stop.hash(&mut hasher);
         }
     }
 
@@ -2028,9 +2078,73 @@ fn background_task_entry(task: &BackgroundTaskItem) -> BackgroundTaskEntry {
         .map(SharedString::from);
 
     BackgroundTaskEntry {
+        item_id: task.id.clone(),
+        task_id: task.task_id.clone(),
+        task_kind: task.task_kind,
+        is_settlement: task.is_settlement_entry(),
         label: SharedString::from(task.label.clone()),
+        command: task.command.clone().map(SharedString::from),
+        cwd: task.cwd.clone().map(SharedString::from),
         status: task.status,
+        started_at_ms: task.started_at_ms,
+        settled_at_ms: task.settled_at_ms,
+        duration_ms: task.duration_ms,
+        exit_code: task.exit_code,
         detail,
+        error: task.error.clone().map(SharedString::from),
+        output_preview: task.output_preview.clone().map(SharedString::from),
+        output_file: task.output_file.clone().map(SharedString::from),
+        can_stop: task.can_stop.unwrap_or(false),
+        is_daemon: false,
+    }
+}
+
+fn build_or_reuse_artifact_row(
+    artifact: &ArtifactItem,
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("artifact-{}", artifact.artifact_id));
+
+    let mut hasher = DefaultHasher::new();
+
+    artifact.id.hash(&mut hasher);
+    artifact.turn.hash(&mut hasher);
+    artifact.artifact_id.hash(&mut hasher);
+    artifact.artifact_kind.hash(&mut hasher);
+    artifact.title.hash(&mut hasher);
+    artifact.summary.hash(&mut hasher);
+    artifact.path.hash(&mut hasher);
+    artifact.request_feedback.hash(&mut hasher);
+    artifact.status.hash(&mut hasher);
+
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
+    {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::Artifact(ArtifactRow {
+        key: key.clone(),
+        turn: artifact.turn,
+        artifact_id: SharedString::from(artifact.artifact_id.clone()),
+        artifact_kind: artifact.artifact_kind,
+        title: SharedString::from(artifact.title.clone()),
+        summary: artifact.summary.clone().map(SharedString::from),
+        path: artifact.path.clone().map(SharedString::from),
+        request_feedback: artifact.request_feedback,
+        status: artifact.status,
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
     }
 }
 

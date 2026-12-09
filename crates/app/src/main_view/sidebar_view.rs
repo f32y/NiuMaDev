@@ -15,9 +15,11 @@ use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
 use nmd_protocol::workspace::WorkspaceConfig;
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, ContextMenu, ContextMenuItem, Icon, IconButton, IconName,
-    MenuTrigger, OverlayMotion, ProviderIcon, ProviderLogo, Scrollbar, Spinner, TextInputEvent,
-    TextInputView, Theme, ToastTone, UiLocale, UiSize, blend_hsla, hex_hsla, tooltip_text, tr,
+    ActiveTheme, AgentStatusIcon, AgentVisualStatus, AnimatedPresence, Badge, ContextMenu,
+    ContextMenuItem, Icon, IconButton, IconName, MenuTrigger, OverlayMotion, ProviderIcon,
+    ProviderLogo, Scrollbar, TerminalCaretIndicator, TextInputEvent, TextInputView, Theme,
+    ToastTone, UiLocale, UiSize, UiTone, blend_hsla, hex_hsla, resolve_agent_visual_status,
+    tooltip_text, tr,
 };
 
 use super::ShellOverlayState;
@@ -2864,6 +2866,87 @@ impl Render for SidebarView {
             }
         }
 
+        let feed_selected = self.last_slice.active_surface == ActiveSurface::Feed;
+
+        let feed_needs_you_count = self
+            .last_slice
+            .chats
+            .iter()
+            .filter(|c| {
+                c.phase == ChatPhase::AwaitingPermission
+                    || c.activity.pending_blocker_title.is_some()
+                    || c.activity.plan_artifact_awaiting_review
+            })
+            .count();
+
+        let feed_unread_count = self
+            .last_slice
+            .chats
+            .iter()
+            .filter(|c| c.activity.has_unread)
+            .count();
+
+        let store_feed = self.store.clone();
+
+        let mut feed_row = div()
+            .id("sidebar-feed-nav")
+            .debug_selector(|| "sidebar-feed-nav".to_string())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .w_full()
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
+            .bg(if feed_selected {
+                palette.selected_surface
+            } else {
+                Hsla::transparent_black()
+            })
+            .text_size(px(13.0))
+            .font_weight(if feed_selected {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .text_color(if feed_selected {
+                theme.fg_primary
+            } else {
+                theme.fg_secondary
+            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover_surface))
+            .on_click(move |_event, _window, cx| {
+                store_feed.update(cx, |store, cx| {
+                    store.set_surface(ActiveSurface::Feed, cx);
+                });
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        Icon::new(IconName::Layers)
+                            .size(px(14.5))
+                            .color(if feed_selected {
+                                theme.accent
+                            } else {
+                                theme.fg_muted
+                            }),
+                    )
+                    .child(tr!(cx, "nav.feed")),
+            );
+
+        if feed_needs_you_count > 0 {
+            feed_row =
+                feed_row.child(Badge::new(feed_needs_you_count.to_string()).tone(UiTone::Warn));
+        } else if feed_unread_count > 0 {
+            feed_row =
+                feed_row.child(Badge::new(feed_unread_count.to_string()).tone(UiTone::Accent));
+        }
+
         let mut root = div()
             .flex()
             .flex_col()
@@ -2872,35 +2955,41 @@ impl Render for SidebarView {
             .pb(px(8.0))
             .bg(theme.bg_frame)
             .child(
-                div().pb(px(10.0)).child(
-                    div()
-                        .id("sidebar-new-chat")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .w_full()
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(new_chat_bg)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .shadow(theme.shadow_button.clone())
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(new_chat_hover_bg))
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.create_chat_or_prompt_workspace(None, None, cx);
-                        }))
-                        .child(
-                            Icon::new(IconName::Plus)
-                                .size(px(15.0))
-                                .color(theme.fg_primary),
-                        )
-                        .child(tr!(cx, "nav.new_chat")),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .pb(px(8.0))
+                    .child(
+                        div()
+                            .id("sidebar-new-chat")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .w_full()
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(new_chat_bg)
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .shadow(theme.shadow_button.clone())
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_primary)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(new_chat_hover_bg))
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.create_chat_or_prompt_workspace(None, None, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Plus)
+                                    .size(px(15.0))
+                                    .color(theme.fg_primary),
+                            )
+                            .child(tr!(cx, "nav.new_chat")),
+                    )
+                    .child(feed_row),
             )
             .child(div().mx(px(2.0)).h(px(1.0)).bg(theme.border_subtle))
             .child(self.render_workspaces_section_header(cx))
@@ -2976,18 +3065,50 @@ fn render_chat_trailing_status(
             .into_any_element();
     }
 
-    if is_chat_busy(chat) {
-        if chat.phase == ChatPhase::AwaitingPermission {
-            return Icon::new(IconName::Bell)
-                .size(px(14.0))
-                .color(theme.warn)
-                .into_any_element();
+    let pending_icon = if chat.phase == ChatPhase::AwaitingPermission
+        || chat.activity.pending_blocker_title.is_some()
+        || chat.activity.plan_artifact_awaiting_review
+    {
+        Some(if chat.activity.plan_artifact_awaiting_review {
+            IconName::FileText
+        } else {
+            IconName::Bell
+        })
+    } else {
+        None
+    };
+
+    let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
+    let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
+
+    let resolved = resolve_agent_visual_status(
+        pending_icon,
+        bg_working_only,
+        main_loading,
+        chat.activity.has_unread,
+        AgentVisualStatus::Idle { icon: None },
+    );
+
+    if !matches!(resolved, AgentVisualStatus::Idle { .. }) {
+        let icon_color = match resolved {
+            AgentVisualStatus::PendingInteraction { .. } => Some(theme.warn),
+            AgentVisualStatus::BackgroundWorking => Some(theme.accent),
+            AgentVisualStatus::Loading => Some(theme.fg_secondary),
+            AgentVisualStatus::Unread => Some(theme.accent),
+            _ => None,
+        };
+
+        let mut icon = AgentStatusIcon::new(
+            SharedString::from(format!("sidebar-chat-status-{}", chat.chat_id.as_str())),
+            resolved,
+        )
+        .size(px(14.0));
+
+        if let Some(color) = icon_color {
+            icon = icon.color(color);
         }
 
-        return Spinner::new()
-            .size(px(14.0))
-            .color(theme.fg_muted)
-            .into_any_element();
+        return icon.into_any_element();
     }
 
     match chat.phase {
@@ -3036,10 +3157,13 @@ fn render_terminal_trailing_status(
     }
 
     if term.state == TerminalRuntimeState::Spawning || term.busy {
-        return Spinner::new()
-            .size(px(13.0))
-            .color(theme.accent)
-            .into_any_element();
+        return TerminalCaretIndicator::new(SharedString::from(format!(
+            "sidebar-term-caret-{}",
+            term.id.as_str()
+        )))
+        .size(px(14.0))
+        .color(theme.accent)
+        .into_any_element();
     }
 
     if term.hibernated {

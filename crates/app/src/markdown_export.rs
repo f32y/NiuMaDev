@@ -276,6 +276,23 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
 
                 append_subagent_markdown(&mut out, sub);
             }
+            TranscriptItem::Artifact(artifact) => {
+                current_turn = Some(artifact.turn);
+                wrote_any_item = true;
+
+                let _ = writeln!(out, "> **Artifact:** {}", artifact.title);
+
+                if let Some(summary) = artifact
+                    .summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = writeln!(out, "> {summary}");
+                }
+
+                out.push('\n');
+            }
             TranscriptItem::TurnStatus(_) | TranscriptItem::BackgroundTask(_) => {}
         }
     }

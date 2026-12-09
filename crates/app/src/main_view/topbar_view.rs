@@ -18,8 +18,8 @@ use gpui::{Hsla, Rgba, svg};
 use nmd_protocol::id::{ChatId, TerminalId};
 use nmd_ui::{
     ActiveTheme, Badge, ContextMenuItem, Disableable, Icon, IconButton, IconName, PopoverMenu,
-    Spinner, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale, UiSize,
-    UiTone, tooltip_text, tr,
+    TerminalCaretIndicator, TextInputEvent, TextInputView, Theme, ToastTone, TooltipView, UiLocale,
+    UiSize, UiTone, tooltip_text, tr,
 };
 
 use super::{SIDEBAR_SPRING, ShellOverlayState};
@@ -907,6 +907,7 @@ impl TopbarView {
         if slice.active_surface != ActiveSurface::Workspace {
             let section_label = match slice.active_surface {
                 ActiveSurface::Workspace => SharedString::new_static(""),
+                ActiveSurface::Feed => tr!(cx, "nav.feed"),
                 ActiveSurface::Gallery => tr!(cx, "nav.gallery"),
             };
 
@@ -1075,7 +1076,11 @@ impl TopbarView {
                     title_chip = title_chip.child(Badge::new("ConPTY").tone(UiTone::Neutral));
                 }
             } else if term.state == TerminalRuntimeState::Spawning {
-                title_chip = title_chip.child(Spinner::new().size(px(12.0)));
+                title_chip = title_chip.child(
+                    TerminalCaretIndicator::new("topbar-term-spawning")
+                        .size(px(13.0))
+                        .color(theme.accent),
+                );
             } else if let TerminalRuntimeState::Exited(code) = term.state {
                 let label = match code {
                     Some(c) => tr!(cx, "terminal.exited_badge", code = c),

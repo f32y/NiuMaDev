@@ -1125,6 +1125,7 @@ fn collect_row_text_pieces(
         | PreparedRow::TurnFooter(_)
         | PreparedRow::SubagentGroup(_)
         | PreparedRow::BackgroundTaskGroup(_)
+        | PreparedRow::Artifact(_)
         | PreparedRow::PendingStatus(_) => {}
     }
 

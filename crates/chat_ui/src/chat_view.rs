@@ -16,26 +16,31 @@ use gpui::{
     px,
 };
 use nmd_protocol::chat::{
-    BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics,
-    FileReference, NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities,
-    TranscriptItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
-    format_assistant_reply_preview, has_active_plan,
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeLevel,
+    OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem, UserMessageItem,
+    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, format_assistant_reply_preview, has_active_plan,
 };
-use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
+use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::state::{
     CHAT_WIDTH_COMFORTABLE_PX, CHAT_WIDTH_WIDE_PX, ChatWidthPreference, FrameRateLimit,
 };
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, Icon, IconName, Scrollbar, ShimmerText, Spinner, Theme,
-    UiLocale, blend_hsla, tr,
+    ActiveTheme, AnimatedDisclosureSet, EdgeFadeMask, Icon, IconName, Scrollbar, ShimmerText,
+    Spinner, SurfaceRim, Theme, UiLocale, blend_hsla, tr,
 };
 
+use crate::artifact_card::{
+    ArtifactActionHandler, ArtifactCardVariant, PlanArtifactCard, PlanArtifactCardData,
+};
+use crate::background_task_card::{
+    BackgroundTaskCardRenderContext, render_background_task_group_row,
+};
 use crate::diff_summary::{
     INITIAL_VISIBLE_DIFF_FILES, TurnFooterRenderContext, render_turn_footer,
 };
 use crate::grouper::{
-    BackgroundTaskGroupRow, ForkBannerInfo, GrouperUpdate, NoticeRow, PendingStatusInput,
-    PreparedRow, QuestionAnswerRow, TranscriptGrouper, TurnInterruptedRow, format_elapsed_duration,
+    ForkBannerInfo, GrouperUpdate, NoticeRow, PendingStatusInput, PreparedRow, QuestionAnswerRow,
+    TranscriptGrouper, TurnInterruptedRow, format_elapsed_duration,
 };
 use crate::highlight::{HighlightRequest, dispatch_highlight_requests};
 use crate::image_cache::{
@@ -92,6 +97,29 @@ pub enum ChatViewEvent {
     StopSubagent {
         chat_id: ChatId,
         subagent_id: SubagentId,
+    },
+    OpenBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    LoadBackgroundTaskOutput {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    StopBackgroundTask {
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+    },
+    ProceedArtifact {
+        chat_id: ChatId,
+        artifact_id: SharedString,
+        title: SharedString,
+        path: Option<SharedString>,
+    },
+    OpenArtifact {
+        chat_id: ChatId,
+        title: SharedString,
+        path: Option<SharedString>,
     },
     ForkTurn {
         chat_id: ChatId,
@@ -177,6 +205,9 @@ pub struct ChatView {
     expanded_tool_steps: AnimatedDisclosureSet,
     expanded_subagent_groups: AnimatedDisclosureSet,
     expanded_subagent_cards: AnimatedDisclosureSet,
+    expanded_background_tasks: AnimatedDisclosureSet,
+    bg_task_outputs: HashMap<BackgroundTaskId, SharedString>,
+    loading_bg_task_outputs: HashSet<BackgroundTaskId>,
     expanded_diff_footers: AnimatedDisclosureSet,
     expanded_diff_file_lists: HashSet<SharedString>,
     expanded_diff_files: AnimatedDisclosureSet,
@@ -187,6 +218,7 @@ pub struct ChatView {
     hovered_message_row: Option<(SharedString, MessageActionTarget)>,
     show_scroll_to_bottom: bool,
     scrolling_to_bottom: bool,
+    show_top_fade: bool,
     plan_docked: bool,
     plan_card_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     subagents_docked: bool,
@@ -278,6 +310,13 @@ impl ChatView {
                         this.scrolling_to_bottom = false;
                     }
 
+                    let next_top_fade = scroll_top_px > 2.0;
+
+                    if this.show_top_fade != next_top_fade {
+                        this.show_top_fade = next_top_fade;
+                        should_notify = true;
+                    }
+
                     let next_show_button = raw_show_button && !this.scrolling_to_bottom;
 
                     if this.show_scroll_to_bottom != next_show_button {
@@ -334,6 +373,9 @@ impl ChatView {
             expanded_tool_steps: AnimatedDisclosureSet::new(),
             expanded_subagent_groups: AnimatedDisclosureSet::new(),
             expanded_subagent_cards: AnimatedDisclosureSet::new(),
+            expanded_background_tasks: AnimatedDisclosureSet::new(),
+            bg_task_outputs: HashMap::new(),
+            loading_bg_task_outputs: HashSet::new(),
             expanded_diff_footers: AnimatedDisclosureSet::new(),
             expanded_diff_file_lists: HashSet::new(),
             expanded_diff_files: AnimatedDisclosureSet::new(),
@@ -344,6 +386,7 @@ impl ChatView {
             hovered_message_row: None,
             show_scroll_to_bottom: false,
             scrolling_to_bottom: false,
+            show_top_fade: false,
             plan_docked: false,
             plan_card_bounds: Rc::new(Cell::new(None)),
             subagents_docked: false,
@@ -566,6 +609,36 @@ impl ChatView {
 
     pub fn rows(&self) -> &[Arc<PreparedRow>] {
         self.grouper.rows()
+    }
+
+    /// Returns a compact plain-text preview of the latest assistant reply for Task Feed cards.
+    pub fn latest_assistant_preview(&self) -> Option<String> {
+        for item in self.items.iter().rev() {
+            if let TranscriptItem::AssistantMessage(msg) = item
+                && let Some(preview) = format_assistant_reply_preview(&msg.text, 200)
+            {
+                return Some(preview);
+            }
+        }
+
+        None
+    }
+
+    /// Counts distinct edited file paths across tool diffs in the loaded transcript window.
+    pub fn changed_file_count(&self) -> usize {
+        let mut paths = HashSet::new();
+
+        for item in &self.items {
+            if let TranscriptItem::ToolCall(tool) = item
+                && let Some(diffs) = &tool.diffs
+            {
+                for diff in diffs {
+                    paths.insert(diff.path.as_str());
+                }
+            }
+        }
+
+        paths.len()
     }
 
     pub fn has_more_history(&self) -> bool {
@@ -2213,6 +2286,9 @@ impl ChatView {
 
         self.deferred_rows_dirty = false;
         self.deferred_minimap_dirty = false;
+        self.deferred_flush_task = None;
+        self.pending_vsync_flush = false;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
 
         if !rows_dirty && !minimap_dirty {
             return;
@@ -2241,6 +2317,45 @@ impl ChatView {
         }
 
         cx.notify();
+    }
+
+    fn flush_deferred_stream_updates_for_render(&mut self, cx: &mut Context<Self>) {
+        if !self.window_visible {
+            return;
+        }
+
+        let rows_dirty = self.deferred_rows_dirty;
+        let minimap_dirty = self.deferred_minimap_dirty;
+
+        self.deferred_rows_dirty = false;
+        self.deferred_minimap_dirty = false;
+        self.deferred_flush_task = None;
+        self.pending_vsync_flush = false;
+        self.vsync_flush_generation = self.vsync_flush_generation.wrapping_add(1);
+
+        if !rows_dirty && !minimap_dirty {
+            return;
+        }
+
+        self.last_stream_reconcile_at = Some(cx.background_executor().now());
+
+        if rows_dirty {
+            let update = self.reconcile_rows();
+
+            self.apply_list_update(update, false);
+            self.reconcile_selection_after_rows_changed();
+            self.sync_elapsed_ticker(cx);
+        }
+
+        if minimap_dirty {
+            let weak_self = cx.weak_entity();
+
+            cx.defer(move |cx| {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.rebuild_minimap_turns(cx);
+                });
+            });
+        }
     }
 
     fn schedule_paced_stream_flush(&mut self, cx: &mut Context<Self>) {
@@ -2321,7 +2436,9 @@ impl ChatView {
             })
             .is_ok();
 
-        if !scheduled {
+        if scheduled {
+            cx.notify();
+        } else {
             self.pending_vsync_flush = false;
 
             self.flush_deferred_stream_updates(cx);
@@ -2463,6 +2580,10 @@ impl ChatView {
             }
             ViewSlotPatch::BackgroundTasks(tasks) => {
                 self.slots.background_tasks = Some(tasks.clone());
+                summary.composer_slots_changed = true;
+            }
+            ViewSlotPatch::LatestPlanArtifact(artifact) => {
+                self.slots.latest_plan_artifact = artifact.clone();
                 summary.composer_slots_changed = true;
             }
             ViewSlotPatch::CanBackgroundTools(can_bg) => {
@@ -2628,6 +2749,79 @@ impl ChatView {
 
         if !self.compact_subagent_mode {
             cx.emit(ChatViewEvent::FocusComposer);
+        }
+
+        cx.notify();
+    }
+
+    pub fn toggle_background_task_entry(
+        &mut self,
+        entry_key: SharedString,
+        row_key: SharedString,
+        task_id: BackgroundTaskId,
+        needs_lazy_load: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        let opening = !self.expanded_background_tasks.is_open(&entry_key);
+
+        self.expanded_background_tasks.toggle(
+            entry_key,
+            |this| &mut this.expanded_background_tasks,
+            |this, id, _cx| this.remeasure_row_by_prefix(id),
+            cx,
+        );
+
+        self.remeasure_row_by_key(&row_key);
+
+        if opening
+            && needs_lazy_load
+            && !self.bg_task_outputs.contains_key(&task_id)
+            && self.loading_bg_task_outputs.insert(task_id.clone())
+        {
+            cx.emit(ChatViewEvent::LoadBackgroundTaskOutput {
+                chat_id: self.chat_id.clone(),
+                task_id,
+            });
+        }
+
+        cx.notify();
+    }
+
+    /// Stores asynchronously loaded background task output for inline expanded transcript rows.
+    pub fn set_background_task_output(
+        &mut self,
+        task_id: BackgroundTaskId,
+        output: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loading_bg_task_outputs.remove(&task_id);
+
+        if let Some(text) = output
+            && !text.trim().is_empty()
+        {
+            self.bg_task_outputs.insert(task_id.clone(), text);
+        }
+
+        let affected_keys: Vec<SharedString> = self
+            .grouper
+            .rows()
+            .iter()
+            .filter_map(|row| match row.as_ref() {
+                PreparedRow::BackgroundTaskGroup(group)
+                    if group.entries.iter().any(|e| e.task_id == task_id) =>
+                {
+                    Some(group.key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        for key in affected_keys {
+            self.remeasure_row_by_key(&key);
         }
 
         cx.notify();
@@ -3222,9 +3416,33 @@ impl ChatView {
                 let entity_mermaid = entity.clone();
                 let entity_url = entity.clone();
 
+                let attention_subagents: HashSet<SubagentId> = self
+                    .slots
+                    .pending_permissions
+                    .iter()
+                    .filter_map(|p| p.subagent_id.clone())
+                    .chain(
+                        self.slots
+                            .pending_questions
+                            .as_deref()
+                            .unwrap_or(&[])
+                            .iter()
+                            .filter_map(|q| q.subagent_id.clone()),
+                    )
+                    .chain(
+                        self.slots
+                            .pending_url_elicitations
+                            .as_deref()
+                            .unwrap_or(&[])
+                            .iter()
+                            .filter_map(|u| u.subagent_id.clone()),
+                    )
+                    .collect();
+
                 let sub_ctx = SubagentCardRenderContext {
                     now_ms: now_ms(),
                     workspace_root: self.workspace_root.as_deref(),
+                    attention_subagents: &attention_subagents,
                     expanded_groups: &self.expanded_subagent_groups,
                     expanded_cards: &self.expanded_subagent_cards,
                     expanded_code_blocks: &self.expanded_code_blocks,
@@ -3312,7 +3530,117 @@ impl ChatView {
                     rendered
                 }
             }
-            PreparedRow::BackgroundTaskGroup(group) => render_background_task_group_row(group, cx),
+            PreparedRow::BackgroundTaskGroup(group) => {
+                let entity_toggle = entity.clone();
+                let entity_open = entity.clone();
+                let entity_stop = entity.clone();
+                let entity_copy = entity.clone();
+
+                let bg_ctx = BackgroundTaskCardRenderContext {
+                    now_ms: now_ms(),
+                    workspace_root: self.workspace_root.as_deref(),
+                    expanded_entries: &self.expanded_background_tasks,
+                    loaded_outputs: &self.bg_task_outputs,
+                    loading_outputs: &self.loading_bg_task_outputs,
+                    on_toggle_entry: Some(Rc::new(
+                        move |entry_key, row_key, task_id, needs_lazy_load, _window, cx| {
+                            entity_toggle.update(cx, |this, cx| {
+                                this.toggle_background_task_entry(
+                                    entry_key,
+                                    row_key,
+                                    task_id,
+                                    needs_lazy_load,
+                                    cx,
+                                );
+                            });
+                        },
+                    )),
+                    on_open_task: Some(Rc::new(move |task_id, _window, cx| {
+                        entity_open.update(cx, |this, cx| {
+                            cx.emit(ChatViewEvent::OpenBackgroundTask {
+                                chat_id: this.chat_id.clone(),
+                                task_id,
+                            });
+                        });
+                    })),
+                    on_stop_task: Some(Rc::new(move |task_id, _window, cx| {
+                        entity_stop.update(cx, |this, cx| {
+                            cx.emit(ChatViewEvent::StopBackgroundTask {
+                                chat_id: this.chat_id.clone(),
+                                task_id,
+                            });
+                        });
+                    })),
+                    on_copy_text: Some(Rc::new(move |text, _window, cx| {
+                        entity_copy.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::CopyText(text));
+                        });
+                    })),
+                };
+
+                render_background_task_group_row(group, &bg_ctx, cx)
+            }
+            PreparedRow::Artifact(artifact) => {
+                let data = PlanArtifactCardData {
+                    artifact_id: artifact.artifact_id.clone(),
+                    artifact_kind: artifact.artifact_kind,
+                    title: artifact.title.clone(),
+                    summary: artifact.summary.clone(),
+                    path: artifact.path.clone(),
+                    request_feedback: artifact.request_feedback,
+                    status: artifact.status,
+                };
+
+                let chat_id_proceed = self.chat_id.clone();
+                let artifact_id_proceed = artifact.artifact_id.clone();
+                let title_proceed = artifact.title.clone();
+                let path_proceed = artifact.path.clone();
+                let entity_proceed = entity.clone();
+
+                let on_proceed: Option<ArtifactActionHandler> =
+                    Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let chat_id = chat_id_proceed.clone();
+                        let artifact_id = artifact_id_proceed.clone();
+                        let title = title_proceed.clone();
+                        let path = path_proceed.clone();
+
+                        entity_proceed.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::ProceedArtifact {
+                                chat_id,
+                                artifact_id,
+                                title,
+                                path,
+                            });
+                        });
+                    }));
+
+                let chat_id_open = self.chat_id.clone();
+                let title_open = artifact.title.clone();
+                let path_open = artifact.path.clone();
+                let entity_open = entity.clone();
+
+                let on_open: Option<ArtifactActionHandler> = artifact.path.as_ref().map(|_| {
+                    Rc::new(move |_window: &mut Window, cx: &mut App| {
+                        let chat_id = chat_id_open.clone();
+                        let title = title_open.clone();
+                        let path = path_open.clone();
+
+                        entity_open.update(cx, |_this, cx| {
+                            cx.emit(ChatViewEvent::OpenArtifact {
+                                chat_id,
+                                title,
+                                path,
+                            });
+                        });
+                    }) as ArtifactActionHandler
+                });
+
+                PlanArtifactCard::new(artifact.key.clone(), data)
+                    .variant(ArtifactCardVariant::Card)
+                    .on_proceed(on_proceed)
+                    .on_open(on_open)
+                    .into_any_element()
+            }
             PreparedRow::PendingStatus(status) => {
                 if status.waiting_approval {
                     let theme = cx.theme();
@@ -3429,6 +3757,13 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_count.set(self.render_count.get() + 1);
+
+        if self.pending_vsync_flush
+            && self.window_visible
+            && (self.deferred_rows_dirty || self.deferred_minimap_dirty)
+        {
+            self.flush_deferred_stream_updates_for_render(cx);
+        }
 
         let has_plan_card = self.inline_plan_row_index().is_some();
         let track_subagents = !self.compact_subagent_mode && self.has_active_subagents();
@@ -3644,10 +3979,19 @@ impl Render for ChatView {
                             let raw_show_button = compute_show_scroll_to_bottom(&list_handle);
                             let scrollbar_dragging = list_handle.is_scrollbar_dragging();
 
-                            let (prev_show_button, scrolling_to_bottom) = {
+                            let scroll_top_px =
+                                -f32::from(list_handle.scroll_px_offset_for_scrollbar().y);
+
+                            let next_top_fade = scroll_top_px > 2.0;
+
+                            let (prev_show_button, scrolling_to_bottom, prev_top_fade) = {
                                 let view = entity.read(cx);
 
-                                (view.show_scroll_to_bottom, view.scrolling_to_bottom)
+                                (
+                                    view.show_scroll_to_bottom,
+                                    view.scrolling_to_bottom,
+                                    view.show_top_fade,
+                                )
                             };
 
                             let clear_scrolling_flag =
@@ -3656,11 +4000,16 @@ impl Render for ChatView {
                             let next_scrolling = scrolling_to_bottom && !clear_scrolling_flag;
                             let next_show_button = raw_show_button && !next_scrolling;
 
-                            if prev_show_button != next_show_button || clear_scrolling_flag {
+                            if prev_show_button != next_show_button
+                                || clear_scrolling_flag
+                                || prev_top_fade != next_top_fade
+                            {
                                 let entity_scroll = entity.clone();
 
                                 cx.defer(move |cx| {
                                     entity_scroll.update(cx, |this, cx| {
+                                        let mut changed = false;
+
                                         if !raw_show_button || scrollbar_dragging {
                                             this.scrolling_to_bottom = false;
                                         }
@@ -3670,7 +4019,15 @@ impl Render for ChatView {
 
                                         if this.show_scroll_to_bottom != effective {
                                             this.show_scroll_to_bottom = effective;
+                                            changed = true;
+                                        }
 
+                                        if this.show_top_fade != next_top_fade {
+                                            this.show_top_fade = next_top_fade;
+                                            changed = true;
+                                        }
+
+                                        if changed {
                                             cx.notify();
                                         }
                                     });
@@ -3800,6 +4157,14 @@ impl Render for ChatView {
             );
         }
 
+        if self.show_top_fade && !self.grouper.is_empty() {
+            container = container.child(EdgeFadeMask::top(theme.bg_canvas, px(28.0)));
+        }
+
+        if !self.grouper.is_empty() {
+            container = container.child(EdgeFadeMask::bottom(theme.bg_canvas, px(36.0)));
+        }
+
         container = container.child(
             Scrollbar::for_list(self.list_state.clone())
                 .list_vertical_padding(px(LIST_VERTICAL_PADDING_PX)),
@@ -3859,6 +4224,7 @@ impl Render for ChatView {
                         div()
                             .id("chat-scroll-to-bottom")
                             .debug_selector(|| "chat-scroll-to-bottom".to_string())
+                            .relative()
                             .occlude()
                             .flex()
                             .items_center()
@@ -3866,11 +4232,11 @@ impl Render for ChatView {
                             .gap(px(6.0))
                             .h(px(30.0))
                             .px(px(12.0))
-                            .rounded(px(8.0))
+                            .rounded_full()
                             .border_1()
                             .border_color(theme.border_strong)
                             .bg(btn_surface)
-                            .shadow(theme.shadow_card.clone())
+                            .shadow(theme.shadow_glass.clone())
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_primary)
@@ -3884,6 +4250,10 @@ impl Render for ChatView {
 
                                 cx.emit(ChatViewEvent::FocusComposer);
                             }))
+                            .child(SurfaceRim::specular_top(
+                                px(15.0),
+                                theme.surface_specular_top,
+                            ))
                             .child(
                                 Icon::new(IconName::ArrowDown)
                                     .size(px(13.0))
@@ -4312,72 +4682,6 @@ fn render_question_answer_row(
     body.into_any_element()
 }
 
-fn render_background_task_group_row(group: &BackgroundTaskGroupRow, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .w_full()
-        .my(px(6.0))
-        .pl(px(10.0))
-        .border_l_2()
-        .border_color(theme.border_subtle);
-
-    for entry in &group.entries {
-        let icon: AnyElement = match entry.status {
-            BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping => Spinner::new()
-                .size(px(12.0))
-                .color(theme.accent)
-                .into_any_element(),
-            BackgroundTaskStatus::Completed => Icon::new(IconName::CircleCheck)
-                .size(px(12.0))
-                .color(theme.ok)
-                .into_any_element(),
-            BackgroundTaskStatus::Failed => Icon::new(IconName::CircleAlert)
-                .size(px(12.0))
-                .color(theme.danger)
-                .into_any_element(),
-            _ => Icon::new(IconName::Terminal)
-                .size(px(12.0))
-                .color(theme.fg_muted)
-                .into_any_element(),
-        };
-
-        let mut row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .text_size(px(12.5))
-            .child(icon)
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_secondary)
-                    .child(entry.label.clone()),
-            );
-
-        if let Some(detail) = &entry.detail {
-            row = row.child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(theme.fg_muted)
-                    .child(detail.clone()),
-            );
-        }
-
-        col = col.child(row);
-    }
-
-    col.into_any_element()
-}
-
 fn render_fork_banner(info: &ForkBannerInfo, entity: Entity<ChatView>, cx: &App) -> AnyElement {
     let theme = cx.theme();
 
@@ -4582,6 +4886,7 @@ fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
             | PreparedRow::QuestionAnswer(_)
             | PreparedRow::SubagentGroup(_)
             | PreparedRow::BackgroundTaskGroup(_)
+            | PreparedRow::Artifact(_)
             | PreparedRow::PendingStatus(_) => continue,
         }
     }

@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, px,
+    AnyElement, App, BorderStyle, Bounds, Corners, Edges, FontWeight, Hsla, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div, fill, point, px,
+    quad, size,
 };
 
 use crate::assets::IconName;
@@ -63,6 +64,8 @@ impl RenderOnce for InsetCanvas {
 #[derive(IntoElement)]
 pub struct Card {
     elevated: bool,
+    glass: bool,
+    hairline: bool,
     padding: f32,
     children: Vec<AnyElement>,
 }
@@ -71,6 +74,8 @@ impl Card {
     pub fn new() -> Self {
         Self {
             elevated: false,
+            glass: false,
+            hairline: false,
             padding: 14.0,
             children: Vec::new(),
         }
@@ -78,6 +83,18 @@ impl Card {
 
     pub fn elevated(mut self) -> Self {
         self.elevated = true;
+
+        self
+    }
+
+    pub fn glass(mut self) -> Self {
+        self.glass = true;
+
+        self
+    }
+
+    pub fn hairline(mut self) -> Self {
+        self.hairline = true;
 
         self
     }
@@ -106,6 +123,7 @@ impl RenderOnce for Card {
         let theme = cx.theme();
 
         let mut card = div()
+            .relative()
             .flex()
             .flex_col()
             .w_full()
@@ -115,8 +133,24 @@ impl RenderOnce for Card {
             .border_color(theme.border_subtle)
             .bg(theme.bg_panel);
 
-        if self.elevated {
+        if self.glass {
+            card = card.shadow(theme.shadow_glass.clone());
+        } else if self.elevated {
             card = card.shadow(theme.shadow_card.clone());
+        }
+
+        if self.glass || self.hairline {
+            let mut rim = SurfaceRim::new(px(12.0));
+
+            if self.glass {
+                rim = rim.top_specular(theme.surface_specular_top);
+            }
+
+            if self.hairline {
+                rim = rim.hairline(theme.surface_hairline);
+            }
+
+            card = card.child(rim);
         }
 
         for child in self.children {
@@ -124,6 +158,225 @@ impl RenderOnce for Card {
         }
 
         card
+    }
+}
+
+/// Non-interactive GPU overlay reproducing Onyx inset specular highlights, button bevels,
+/// and 0.5px hairline rims inside any `.relative()` container.
+#[derive(IntoElement)]
+pub struct SurfaceRim {
+    radius: Pixels,
+    top_specular: Option<Hsla>,
+    bottom_bevel: Option<Hsla>,
+    hairline: Option<Hsla>,
+}
+
+impl SurfaceRim {
+    pub fn new(radius: Pixels) -> Self {
+        Self {
+            radius,
+            top_specular: None,
+            bottom_bevel: None,
+            hairline: None,
+        }
+    }
+
+    pub fn specular_top(radius: Pixels, color: Hsla) -> Self {
+        Self::new(radius).top_specular(color)
+    }
+
+    pub fn button_bevel(radius: Pixels, top_color: Hsla, bottom_color: Hsla) -> Self {
+        Self::new(radius)
+            .top_specular(top_color)
+            .bottom_bevel(bottom_color)
+    }
+
+    pub fn inset_hairline(radius: Pixels, color: Hsla) -> Self {
+        Self::new(radius).hairline(color)
+    }
+
+    pub fn top_specular(mut self, color: Hsla) -> Self {
+        self.top_specular = Some(color);
+
+        self
+    }
+
+    pub fn bottom_bevel(mut self, color: Hsla) -> Self {
+        self.bottom_bevel = Some(color);
+
+        self
+    }
+
+    pub fn hairline(mut self, color: Hsla) -> Self {
+        self.hairline = Some(color);
+
+        self
+    }
+}
+
+impl RenderOnce for SurfaceRim {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let radius = self.radius;
+        let top_specular = self.top_specular;
+        let bottom_bevel = self.bottom_bevel;
+        let hairline = self.hairline;
+
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                let width = f32::from(bounds.size.width);
+                let height = f32::from(bounds.size.height);
+
+                if width <= 2.0 || height <= 2.0 {
+                    return;
+                }
+
+                let clamped_radius = f32::from(radius).min(width * 0.5).min(height * 0.5);
+
+                if let Some(color) = hairline {
+                    window.paint_quad(quad(
+                        bounds,
+                        Corners::all(px(clamped_radius)),
+                        Hsla::transparent_black(),
+                        Edges::all(px(0.5)),
+                        color,
+                        BorderStyle::default(),
+                    ));
+                }
+
+                // Inset horizontal highlight spans clear of rounded corners so they never bleed.
+                let horizontal_inset = (clamped_radius * 0.55).min(width * 0.35);
+                let span_width = (width - horizontal_inset * 2.0).max(0.0);
+
+                if span_width > 1.0 {
+                    if let Some(color) = top_specular {
+                        let line_bounds = Bounds::new(
+                            point(bounds.left() + px(horizontal_inset), bounds.top() + px(0.5)),
+                            size(px(span_width), px(1.0)),
+                        );
+
+                        window.paint_quad(
+                            fill(line_bounds, color).corner_radii(Corners::all(px(0.5))),
+                        );
+                    }
+
+                    if let Some(color) = bottom_bevel {
+                        let line_bounds = Bounds::new(
+                            point(
+                                bounds.left() + px(horizontal_inset),
+                                bounds.bottom() - px(1.5),
+                            ),
+                            size(px(span_width), px(1.25)),
+                        );
+
+                        window.paint_quad(
+                            fill(line_bounds, color).corner_radii(Corners::all(px(0.5))),
+                        );
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// Direction from which an `EdgeFadeMask` fades from opaque surface color to transparent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EdgeFadeDirection {
+    Top,
+    Bottom,
+    Right,
+}
+
+/// Non-interactive smooth alpha scrim reproducing CSS `mask-image` / scroll-edge fade masks.
+#[derive(IntoElement)]
+pub struct EdgeFadeMask {
+    direction: EdgeFadeDirection,
+    color: Hsla,
+    extent: Pixels,
+}
+
+impl EdgeFadeMask {
+    pub fn top(color: Hsla, height: Pixels) -> Self {
+        Self {
+            direction: EdgeFadeDirection::Top,
+            color,
+            extent: height,
+        }
+    }
+
+    pub fn bottom(color: Hsla, height: Pixels) -> Self {
+        Self {
+            direction: EdgeFadeDirection::Bottom,
+            color,
+            extent: height,
+        }
+    }
+
+    pub fn right(color: Hsla, width: Pixels) -> Self {
+        Self {
+            direction: EdgeFadeDirection::Right,
+            color,
+            extent: width,
+        }
+    }
+}
+
+impl RenderOnce for EdgeFadeMask {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let direction = self.direction;
+        let color = self.color;
+
+        let el = canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                const BANDS: usize = 12;
+
+                let width = f32::from(bounds.size.width);
+                let height = f32::from(bounds.size.height);
+
+                if width <= 0.5 || height <= 0.5 {
+                    return;
+                }
+
+                for i in 0..BANDS {
+                    let t0 = i as f32 / BANDS as f32;
+                    let t1 = (i + 1) as f32 / BANDS as f32;
+                    let mid = (t0 + t1) * 0.5;
+                    // Smooth quadratic ease-out so the fade dissolves imperceptibly.
+                    let inv = 1.0 - mid;
+                    let alpha = (inv * inv) * color.a;
+
+                    if alpha <= 0.002 {
+                        continue;
+                    }
+
+                    let band_bounds = match direction {
+                        EdgeFadeDirection::Top => Bounds::new(
+                            point(bounds.left(), bounds.top() + px(height * t0)),
+                            size(px(width), px(height * (t1 - t0) + 0.5)),
+                        ),
+                        EdgeFadeDirection::Bottom => Bounds::new(
+                            point(bounds.left(), bounds.bottom() - px(height * t1)),
+                            size(px(width), px(height * (t1 - t0) + 0.5)),
+                        ),
+                        EdgeFadeDirection::Right => Bounds::new(
+                            point(bounds.right() - px(width * t1), bounds.top()),
+                            size(px(width * (t1 - t0) + 0.5), px(height)),
+                        ),
+                    };
+
+                    window.paint_quad(fill(band_bounds, color.opacity(alpha)));
+                }
+            },
+        );
+
+        match self.direction {
+            EdgeFadeDirection::Top => el.absolute().top_0().left_0().right_0().h(self.extent),
+            EdgeFadeDirection::Bottom => el.absolute().bottom_0().left_0().right_0().h(self.extent),
+            EdgeFadeDirection::Right => el.absolute().top_0().bottom_0().right_0().w(self.extent),
+        }
     }
 }
 

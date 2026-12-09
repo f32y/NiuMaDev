@@ -1,10 +1,10 @@
 //! Desktop application entry point and root window view.
 
 pub use crate::app_store::{
-    ActiveSurface, AppStore, BackgroundViewLru, ChatSummary, MAX_CACHED_BACKGROUND_VIEWS,
-    NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
-    TerminalRuntimeState, TerminalSummary, WorkspaceTabRef, detect_os_system_locale,
-    parse_locale_tag,
+    ActiveSurface, AppStore, BackgroundViewLru, ChatActivitySummary, ChatSummary,
+    MAX_CACHED_BACKGROUND_VIEWS, NavHistory, NavTarget, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
+    detect_os_system_locale, parse_locale_tag,
 };
 pub use crate::main_view::MainView;
 pub use crate::markdown_export::{

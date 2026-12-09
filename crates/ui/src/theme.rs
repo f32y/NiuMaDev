@@ -266,7 +266,17 @@ pub struct Theme {
     pub scrollbar_thumb_active: Hsla,
     pub backdrop_dialog: Hsla,
     pub backdrop_lightbox: Hsla,
+    pub surface_specular_top: Hsla,
+    pub surface_specular_top_focus: Hsla,
+    pub surface_hairline: Hsla,
+    pub button_bevel_top: Hsla,
+    pub button_bevel_bottom: Hsla,
     pub shadow_card: Vec<BoxShadow>,
+    pub shadow_glass: Vec<BoxShadow>,
+    pub shadow_composer_card: Vec<BoxShadow>,
+    pub shadow_composer_card_focus: Vec<BoxShadow>,
+    pub shadow_send_button: Vec<BoxShadow>,
+    pub shadow_chip: Vec<BoxShadow>,
     pub shadow_button: Vec<BoxShadow>,
     pub shadow_pill: Vec<BoxShadow>,
     pub shadow_popover: Vec<BoxShadow>,
@@ -565,12 +575,139 @@ impl Theme {
         let backdrop_dialog = hsla(0.0, 0.0, 0.0, if is_dark { 0.52 } else { 0.28 });
         let backdrop_lightbox = hsla(0.0, 0.0, 0.0, 0.78);
 
+        let surface_specular_top = if is_dark {
+            rgba_hsla(255, 255, 255, 0.08)
+        } else {
+            rgba_hsla(255, 255, 255, 0.92)
+        };
+
+        let surface_specular_top_focus = if is_dark {
+            rgba_hsla(255, 255, 255, 0.12)
+        } else {
+            rgba_hsla(255, 255, 255, 1.0)
+        };
+
+        let surface_hairline = if is_dark {
+            rgba_hsla(
+                255,
+                255,
+                255,
+                if contrast == ThemeContrast::Strong {
+                    0.16
+                } else {
+                    0.10
+                },
+            )
+        } else {
+            rgba_hsla(
+                0,
+                0,
+                0,
+                if contrast == ThemeContrast::Strong {
+                    0.16
+                } else {
+                    0.10
+                },
+            )
+        };
+
+        let button_bevel_top = rgba_hsla(255, 255, 255, if is_dark { 0.28 } else { 0.32 });
+        let button_bevel_bottom = rgba_hsla(0, 0, 0, if is_dark { 0.16 } else { 0.125 });
+
         let shadow_card = if is_dark {
-            vec![BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.32)).blur_radius(px(10.0))]
+            vec![
+                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.32)).blur_radius(px(10.0)),
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.22)).blur_radius(px(3.0)),
+            ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(10.0)),
-                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.04)).blur_radius(px(2.0)),
+                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.055))
+                    .blur_radius(px(10.0)),
+                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.04)).blur_radius(px(2.0)),
+            ]
+        };
+
+        let shadow_glass = if is_dark {
+            vec![
+                BoxShadow::new(px(0.0), px(20.0), hsla(0.0, 0.0, 0.0, 0.375))
+                    .blur_radius(px(44.0))
+                    .spread_radius(px(-12.0)),
+                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.275))
+                    .blur_radius(px(10.0))
+                    .spread_radius(px(-2.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(14.0), rgba_hsla(10, 10, 12, 0.06))
+                    .blur_radius(px(34.0))
+                    .spread_radius(px(-10.0)),
+                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.025))
+                    .blur_radius(px(6.0))
+                    .spread_radius(px(-1.0)),
+            ]
+        };
+
+        let shadow_composer_card = if is_dark {
+            vec![
+                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.30))
+                    .blur_radius(px(10.0))
+                    .spread_radius(px(-2.0)),
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.20)).blur_radius(px(3.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.055))
+                    .blur_radius(px(8.0))
+                    .spread_radius(px(-2.0)),
+                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.035)).blur_radius(px(2.0)),
+            ]
+        };
+
+        let shadow_composer_card_focus = if is_dark {
+            vec![
+                BoxShadow::new(px(0.0), px(6.0), hsla(0.0, 0.0, 0.0, 0.45))
+                    .blur_radius(px(16.0))
+                    .spread_radius(px(-3.0)),
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.25)).blur_radius(px(4.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(10, 10, 12, 0.09))
+                    .blur_radius(px(12.0))
+                    .spread_radius(px(-2.0)),
+                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.045)).blur_radius(px(3.0)),
+            ]
+        };
+
+        let shadow_send_button = if is_dark {
+            vec![
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.38)).blur_radius(px(2.0)),
+                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, 0.35))
+                    .blur_radius(px(12.0))
+                    .spread_radius(px(-4.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(10, 10, 12, 0.08)).blur_radius(px(2.0)),
+                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(10, 10, 12, 0.07))
+                    .blur_radius(px(10.0))
+                    .spread_radius(px(-2.0)),
+            ]
+        };
+
+        let shadow_chip = if is_dark {
+            vec![
+                BoxShadow::new(px(0.0), px(4.0), hsla(0.0, 0.0, 0.0, 0.50))
+                    .blur_radius(px(12.0))
+                    .spread_radius(px(-4.0)),
+                BoxShadow::new(px(0.0), px(1.0), hsla(0.0, 0.0, 0.0, 0.30)).blur_radius(px(2.0)),
+            ]
+        } else {
+            vec![
+                BoxShadow::new(px(0.0), px(4.0), rgba_hsla(16, 24, 40, 0.16))
+                    .blur_radius(px(12.0))
+                    .spread_radius(px(-4.0)),
+                BoxShadow::new(px(0.0), px(1.0), rgba_hsla(16, 24, 40, 0.06)).blur_radius(px(2.0)),
             ]
         };
 
@@ -590,20 +727,34 @@ impl Theme {
         };
 
         let shadow_popover = if is_dark {
-            vec![BoxShadow::new(px(0.0), px(10.0), hsla(0.0, 0.0, 0.0, 0.48)).blur_radius(px(28.0))]
+            vec![
+                BoxShadow::new(px(0.0), px(12.0), hsla(0.0, 0.0, 0.0, 0.48))
+                    .blur_radius(px(30.0))
+                    .spread_radius(px(-6.0)),
+                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.30)).blur_radius(px(8.0)),
+            ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(10.0), hsla(0.0, 0.0, 0.0, 0.10)).blur_radius(px(28.0)),
-                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.05)).blur_radius(px(6.0)),
+                BoxShadow::new(px(0.0), px(10.0), rgba_hsla(10, 10, 12, 0.10))
+                    .blur_radius(px(28.0))
+                    .spread_radius(px(-6.0)),
+                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.05)).blur_radius(px(6.0)),
             ]
         };
 
         let shadow_dialog = if is_dark {
-            vec![BoxShadow::new(px(0.0), px(16.0), hsla(0.0, 0.0, 0.0, 0.55)).blur_radius(px(40.0))]
+            vec![
+                BoxShadow::new(px(0.0), px(18.0), hsla(0.0, 0.0, 0.0, 0.56))
+                    .blur_radius(px(44.0))
+                    .spread_radius(px(-8.0)),
+                BoxShadow::new(px(0.0), px(3.0), hsla(0.0, 0.0, 0.0, 0.34)).blur_radius(px(10.0)),
+            ]
         } else {
             vec![
-                BoxShadow::new(px(0.0), px(16.0), hsla(0.0, 0.0, 0.0, 0.16)).blur_radius(px(40.0)),
-                BoxShadow::new(px(0.0), px(2.0), hsla(0.0, 0.0, 0.0, 0.06)).blur_radius(px(8.0)),
+                BoxShadow::new(px(0.0), px(16.0), rgba_hsla(10, 10, 12, 0.16))
+                    .blur_radius(px(40.0))
+                    .spread_radius(px(-8.0)),
+                BoxShadow::new(px(0.0), px(2.0), rgba_hsla(10, 10, 12, 0.06)).blur_radius(px(8.0)),
             ]
         };
 
@@ -644,7 +795,17 @@ impl Theme {
             scrollbar_thumb_active,
             backdrop_dialog,
             backdrop_lightbox,
+            surface_specular_top,
+            surface_specular_top_focus,
+            surface_hairline,
+            button_bevel_top,
+            button_bevel_bottom,
             shadow_card,
+            shadow_glass,
+            shadow_composer_card,
+            shadow_composer_card_focus,
+            shadow_send_button,
+            shadow_chip,
             shadow_button,
             shadow_pill,
             shadow_popover,

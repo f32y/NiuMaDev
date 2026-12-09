@@ -9,6 +9,7 @@ use gpui::{
     TextRun, Window, div, px, size,
 };
 
+use crate::status_indicator::AnimationClock;
 use crate::theme::{ActiveTheme, blend_hsla};
 
 const SHIMMER_DURATION_MS: u64 = 1800;
@@ -97,13 +98,17 @@ impl RenderOnce for ShimmerText {
                 .into_any_element();
         }
 
-        let anim = Animation::new(Duration::from_millis(SHIMMER_DURATION_MS))
+        let period = Duration::from_millis(SHIMMER_DURATION_MS);
+
+        let anim = Animation::new(period)
             .repeat()
             .with_max_fps(SHIMMER_MAX_FPS);
 
         div()
             .debug_selector(|| "shimmer-text".to_string())
-            .with_animation(self.id, anim, move |el, phase| {
+            .with_animation(self.id, anim, move |el, _delta| {
+                let phase = AnimationClock::cycle_phase(period);
+
                 el.child(ShimmerLineElement {
                     text: text.clone(),
                     font_size,

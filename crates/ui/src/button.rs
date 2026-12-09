@@ -4,6 +4,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
+use crate::card::SurfaceRim;
 use crate::icon::{Icon, Spinner};
 use crate::styled_ext::{Disableable, Selectable, UiSize};
 use crate::theme::{ActiveTheme, Theme};
@@ -183,6 +184,7 @@ impl RenderOnce for Button {
 
         let mut element = div()
             .id(self.id)
+            .relative()
             .flex()
             .items_center()
             .justify_center()
@@ -195,6 +197,12 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .flex_shrink_0();
 
+        let corner_radius = if self.pill {
+            self.size.height() * 0.5
+        } else {
+            px(8.0)
+        };
+
         if self.pill {
             element = element.rounded_full();
         } else {
@@ -205,8 +213,18 @@ impl RenderOnce for Button {
             element = element.border_1().border_color(border);
         }
 
-        if style.use_shadow {
-            element = element.shadow(theme.shadow_button.clone());
+        if style.use_shadow && !inactive {
+            if self.variant == ButtonVariant::Primary {
+                element = element.shadow(theme.shadow_send_button.clone()).child(
+                    SurfaceRim::button_bevel(
+                        corner_radius,
+                        theme.button_bevel_top,
+                        theme.button_bevel_bottom,
+                    ),
+                );
+            } else {
+                element = element.shadow(theme.shadow_button.clone());
+            }
         }
 
         if inactive {
@@ -357,12 +375,19 @@ impl RenderOnce for IconButton {
 
         let mut element = div()
             .id(self.id)
+            .relative()
             .flex()
             .items_center()
             .justify_center()
             .size(side)
             .bg(style.bg)
             .flex_shrink_0();
+
+        let corner_radius = if self.rounded_full {
+            side * 0.5
+        } else {
+            px(8.0)
+        };
 
         if self.rounded_full {
             element = element.rounded_full();
@@ -374,8 +399,18 @@ impl RenderOnce for IconButton {
             element = element.border_1().border_color(border);
         }
 
-        if style.use_shadow {
-            element = element.shadow(theme.shadow_button.clone());
+        if style.use_shadow && !self.disabled {
+            if self.variant == ButtonVariant::Primary {
+                element = element.shadow(theme.shadow_send_button.clone()).child(
+                    SurfaceRim::button_bevel(
+                        corner_radius,
+                        theme.button_bevel_top,
+                        theme.button_bevel_bottom,
+                    ),
+                );
+            } else {
+                element = element.shadow(theme.shadow_button.clone());
+            }
         }
 
         if self.disabled {

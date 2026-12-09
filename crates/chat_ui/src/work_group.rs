@@ -9,8 +9,8 @@ use gpui::{
 };
 use nmd_protocol::chat::{ToolCallKind, ToolCallStatus, ToolDiffChangeKind, TurnOutcome};
 use nmd_ui::{
-    ActiveTheme, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName, ShimmerText, Spinner,
-    Theme, render_rotating_chevron, tr,
+    ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, CollapsibleReveal, Icon, IconName,
+    ShimmerText, Theme, render_rotating_chevron, tr,
 };
 
 use crate::diff_card::{DiffCardRenderContext, render_diff_card};
@@ -351,10 +351,12 @@ fn render_work_step(
             let step_key = id.clone();
 
             let status_icon: AnyElement = match status {
-                ToolCallStatus::Pending | ToolCallStatus::InProgress => Spinner::new()
-                    .size(px(12.0))
-                    .color(theme.fg_muted)
-                    .into_any_element(),
+                ToolCallStatus::Pending | ToolCallStatus::InProgress => {
+                    AgentDotSpinner::new(SharedString::from(format!("{id}-cmd-dots")))
+                        .size(px(12.0))
+                        .color(theme.fg_muted)
+                        .into_any_element()
+                }
                 ToolCallStatus::Failed | ToolCallStatus::Cancelled => {
                     Icon::new(IconName::TriangleAlert)
                         .size(px(12.0))
@@ -548,7 +550,11 @@ fn render_work_step(
             }
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+                row = row.child(
+                    AgentDotSpinner::new(SharedString::from(format!("{id}-read-dots")))
+                        .size(px(12.0))
+                        .color(theme.fg_muted),
+                );
             } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
                 row = row.child(
                     Icon::new(IconName::TriangleAlert)
@@ -653,7 +659,11 @@ fn render_work_step(
                 );
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+                row = row.child(
+                    AgentDotSpinner::new(SharedString::from(format!("{id}-edit-dots")))
+                        .size(px(12.0))
+                        .color(theme.fg_muted),
+                );
             } else {
                 row = row.child(render_rotating_chevron(
                     SharedString::from(format!("{id}-edit-chevron")),
@@ -773,7 +783,11 @@ fn render_work_step(
                 );
 
             if matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
-                row = row.child(Spinner::new().size(px(12.0)).color(theme.fg_muted));
+                row = row.child(
+                    AgentDotSpinner::new(SharedString::from(format!("{id}-tool-dots")))
+                        .size(px(12.0))
+                        .color(theme.fg_muted),
+                );
             } else if matches!(status, ToolCallStatus::Failed | ToolCallStatus::Cancelled) {
                 row = row.child(
                     Icon::new(IconName::TriangleAlert)

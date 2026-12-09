@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, ParentElement, SharedString, SpringAnimation, StatefulInteractiveElement, Styled,
     StyledText, Window, div, px, relative, svg,
 };
-use nmd_ui::{ActiveTheme, IconName, tooltip_text, tr};
+use nmd_ui::{ActiveTheme, IconName, SurfaceRim, tooltip_text, tr};
 
 use crate::diff_summary::{ACTION_FADE_SPRING, format_exact_timestamp};
 use crate::grouper::UserRow;
@@ -125,6 +125,7 @@ pub fn render_user_bubble(
     }
 
     let bubble = div()
+        .relative()
         .max_w_full()
         .min_w_0()
         .px(px(16.0))
@@ -133,7 +134,11 @@ pub fn render_user_bubble(
         .border_1()
         .border_color(theme.border_subtle)
         .bg(surface)
-        .shadow(theme.shadow_card.clone())
+        .shadow(theme.shadow_glass.clone())
+        .child(SurfaceRim::specular_top(
+            px(20.0),
+            theme.surface_specular_top,
+        ))
         .child(bubble_body);
 
     let mut column = div()

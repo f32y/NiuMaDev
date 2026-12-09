@@ -4,15 +4,23 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 use gpui_tokio::Tokio;
+use nmd_chat_ui::{
+    ArtifactCardVariant, FeedBlockerPreview, FeedCardData, FeedCardStatus, FeedPlanPreview,
+    FeedTaskCard, FeedWorkingProgress, PlanArtifactCard, PlanArtifactCardData,
+};
+use nmd_protocol::chat::{ArtifactKind, ArtifactStatus};
+use nmd_protocol::id::ChatId;
 use nmd_protocol::state::SendShortcut;
 use nmd_ui::{
-    ActiveTheme, AnimatedPresence, Badge, Banner, Button, Card, Checkbox, Chip, Collapsible,
-    ColorSwatchPill, ConfirmDialog, ContextMenu, ContextMenuItem, ContextUsageRing, Disableable,
-    IconButton, IconName, InsetCanvas, Kbd, MenuTrigger, ModalDialog, OverlayMotion, ProgressBar,
-    ProviderIcon, ProviderLogo, Radio, Scrollbar, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, Slider, Spinner, StatusDot,
-    SubmitShortcut, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue, ToastTone,
-    ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut, tr,
+    ActiveTheme, AgentDotSpinner, AgentStatusIcon, AgentVisualStatus, AnimatedPresence, Badge,
+    Banner, Button, Card, Checkbox, Chip, Collapsible, ColorSwatchPill, ConfirmDialog, ContextMenu,
+    ContextMenuItem, ContextUsageRing, Disableable, IconButton, IconName, InsetCanvas, Kbd,
+    MenuTrigger, ModalDialog, OverlayMotion, ProgressBar, ProviderIcon, ProviderLogo, Radio,
+    Scrollbar, SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SettingGroup,
+    SettingRow, ShimmerText, Slider, Spinner, StatusDot, SubmitShortcut, SurfaceRim,
+    TerminalCaretIndicator, TextAreaView, TextInputEvent, TextInputView, Theme, ToastQueue,
+    ToastTone, ToastViewport, ToggleSwitch, UiLocale, UiTone, tooltip_text, tooltip_with_shortcut,
+    tr,
 };
 
 use super::INSET_MARGIN;
@@ -526,6 +534,182 @@ impl ContentView {
                                     .tooltip(tooltip_with_shortcut("Send", "Enter")),
                             )
                             .child(Spinner::new().size(px(16.0)).color(theme.accent)),
+                    ),
+            )
+            .child(
+                Card::new()
+                    .glass()
+                    .hairline()
+                    .padding(16.0)
+                    .child(section_heading(
+                        "Onyx Agent Status, Shadows, Plan Artifact & Feed Cards",
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(14.0))
+                            .pt(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(AgentDotSpinner::new("gal-dots-12").size(px(12.0)).color(theme.accent))
+                                    .child(AgentDotSpinner::new("gal-dots-16").size(px(16.0)).color(theme.accent))
+                                    .child(
+                                        ShimmerText::new("gal-shimmer-sync", "2x2 Dot Chase (1400ms synced)")
+                                            .active(true)
+                                            .font_size(px(12.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(TerminalCaretIndicator::new("gal-caret").size(px(16.0)).color(theme.accent))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.fg_secondary)
+                                            .child("Background Caret (2800ms)"),
+                                    ),
+                            )
+                            .child(
+                                AgentStatusIcon::new(
+                                    "gal-status-pending",
+                                    AgentVisualStatus::PendingInteraction {
+                                        icon: IconName::Shield,
+                                    },
+                                )
+                                .size(px(15.0)),
+                            )
+                            .child(
+                                AgentStatusIcon::new("gal-status-unread", AgentVisualStatus::Unread)
+                                    .size(px(15.0)),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .bg(theme.bg_panel)
+                                    .shadow(theme.shadow_chip.clone())
+                                    .text_size(px(11.5))
+                                    .text_color(theme.fg_primary)
+                                    .child(SurfaceRim::specular_top(
+                                        px(12.0),
+                                        theme.surface_specular_top,
+                                    ))
+                                    .child("Onyx Chip Shadow"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .pt(px(12.0))
+                            .child(
+                                PlanArtifactCard::new(
+                                    "gal-artifact-card",
+                                    PlanArtifactCardData {
+                                        artifact_id: SharedString::new_static("plan-demo"),
+                                        artifact_kind: ArtifactKind::Plan,
+                                        title: SharedString::new_static("implementation_plan.md"),
+                                        summary: Some(SharedString::new_static(
+                                            "Port Onyx multi-layer shadows, 2x2 clockwise dot chase, terminal caret, Plan Artifact cards, and Feed overview.",
+                                        )),
+                                        path: Some(SharedString::new_static("implementation_plan.md")),
+                                        request_feedback: true,
+                                        status: ArtifactStatus::AwaitingReview,
+                                    },
+                                )
+                                .variant(ArtifactCardVariant::Card),
+                            )
+                            .child(
+                                PlanArtifactCard::new(
+                                    "gal-artifact-bubble",
+                                    PlanArtifactCardData {
+                                        artifact_id: SharedString::new_static("plan-bubble-demo"),
+                                        artifact_kind: ArtifactKind::Plan,
+                                        title: SharedString::new_static("architecture_notes.md"),
+                                        summary: Some(SharedString::new_static(
+                                            "Compact horizontal bubble variant for inline plan approvals.",
+                                        )),
+                                        path: Some(SharedString::new_static("architecture_notes.md")),
+                                        request_feedback: true,
+                                        status: ArtifactStatus::AwaitingReview,
+                                    },
+                                )
+                                .variant(ArtifactCardVariant::Bubble),
+                            )
+                            .child(FeedTaskCard::new(
+                                "gal-feed-working",
+                                FeedCardData {
+                                    chat_id: ChatId::from("demo-working"),
+                                    title: SharedString::new_static("Refactor GPUI theme shadows"),
+                                    workspace_name: SharedString::new_static("NiuMaDev"),
+                                    provider_logo: Some(ProviderLogo::Antigravity),
+                                    status: FeedCardStatus::Working,
+                                    active_subagents: 2,
+                                    active_background_tasks: 1,
+                                    changed_files: 6,
+                                    relative_time: SharedString::new_static("2m"),
+                                    latest_preview: Some(SharedString::new_static(
+                                        "Updating Onyx shadow tokens, specular top highlights, and synchronized animations.",
+                                    )),
+                                    working: Some(FeedWorkingProgress {
+                                        completed: 4,
+                                        total: 7,
+                                        current_step: SharedString::new_static(
+                                            "Running cargo test across workspace crates",
+                                        ),
+                                    }),
+                                    plan: Some(FeedPlanPreview {
+                                        title: SharedString::new_static("implementation_plan.md"),
+                                        summary: Some(SharedString::new_static(
+                                            "Phased migration of Onyx UI patterns into Rust GPUI",
+                                        )),
+                                        path: Some(SharedString::new_static("implementation_plan.md")),
+                                        awaiting_review: false,
+                                    }),
+                                    blocker: None,
+                                    completing_remaining: None,
+                                },
+                            ))
+                            .child(FeedTaskCard::new(
+                                "gal-feed-needs-you",
+                                FeedCardData {
+                                    chat_id: ChatId::from("demo-needs-you"),
+                                    title: SharedString::new_static("Deploy release artifacts"),
+                                    workspace_name: SharedString::new_static("NiuMaDev"),
+                                    provider_logo: Some(ProviderLogo::ClaudeCode),
+                                    status: FeedCardStatus::NeedsYou,
+                                    active_subagents: 1,
+                                    active_background_tasks: 0,
+                                    changed_files: 2,
+                                    relative_time: SharedString::new_static("just now"),
+                                    latest_preview: None,
+                                    working: None,
+                                    plan: None,
+                                    blocker: Some(FeedBlockerPreview {
+                                        title: SharedString::new_static("Run shell command"),
+                                        detail: Some(SharedString::new_static(
+                                            "cargo test --workspace",
+                                        )),
+                                        approve_label: None,
+                                        deny_label: None,
+                                    }),
+                                    completing_remaining: None,
+                                },
+                            )),
                     ),
             )
             .child(

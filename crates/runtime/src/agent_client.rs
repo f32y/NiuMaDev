@@ -4,10 +4,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use nmd_protocol::chat::{
-    BackgroundTask, ChatConfigOption, ContextUsage, FileReference, NoticeLevel, PermissionPrompt,
-    PlanStep, QuestionPrompt, RewindCapabilities, RewindScope, SlashCommand, SteeringMode,
-    SubagentOperation, SubagentStatus, SubagentStopOutcome, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolLocation, UrlPrompt,
+    ArtifactKind, ArtifactStatus, BackgroundTask, ChatConfigOption, ContextUsage, FileReference,
+    NoticeLevel, PermissionPrompt, PlanStep, QuestionPrompt, RewindCapabilities, RewindScope,
+    SlashCommand, SteeringMode, SubagentOperation, SubagentStatus, SubagentStopOutcome,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
 };
 use nmd_protocol::id::{BackgroundTaskId, ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::McpServerConfig;
@@ -464,6 +464,18 @@ pub struct LoadedSubagentHistory {
     pub refresh_on_reopen: bool,
 }
 
+/// Payload for upserting an inline Plan/Document artifact card into the chat transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactUpsertData {
+    pub artifact_id: String,
+    pub artifact_kind: ArtifactKind,
+    pub title: String,
+    pub summary: Option<String>,
+    pub path: Option<String>,
+    pub request_feedback: bool,
+    pub status: ArtifactStatus,
+}
+
 /// Normalized runtime event stream emitted by every `AgentClient` implementation.
 pub enum ClientEvent {
     AssistantTextDelta {
@@ -486,6 +498,7 @@ pub enum ClientEvent {
     },
     ToolCallUpdated(ToolCallUpdateData),
     PlanUpdated(Vec<PlanStep>),
+    ArtifactUpserted(ArtifactUpsertData),
     CommandsUpdated(Vec<SlashCommand>),
     ConfigOptionsUpdated(Vec<ChatConfigOption>),
     ModeChanged {
@@ -611,6 +624,14 @@ pub trait AgentClient: Send + Sync {
         &self,
         _external_chat_id: ExternalChatId,
         _subagent_id: SubagentId,
+    ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
+        Box::pin(async move { Ok(SubagentStopOutcome::Unsupported) })
+    }
+
+    fn stop_background_task(
+        &self,
+        _external_chat_id: ExternalChatId,
+        _task_id: BackgroundTaskId,
     ) -> BoxFuture<'_, Result<SubagentStopOutcome, RuntimeError>> {
         Box::pin(async move { Ok(SubagentStopOutcome::Unsupported) })
     }

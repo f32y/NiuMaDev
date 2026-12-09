@@ -13,14 +13,16 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmd_protocol::chat::{
-    BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot,
-    ConversationOutline, FileReference, RewindCapabilities, RewindScope, SlashCommand,
-    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, ViewCursor, ViewSlots,
-    derive_last_model_activity_at_ms, has_active_plan,
+    BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
+    BackgroundTaskOutputSnapshot, BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatConfigOption,
+    ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, RewindCapabilities,
+    RewindScope, SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
+    ViewCursor, ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
-    ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId, ThemeId, WorkspaceId,
+    BackgroundTaskId, ChatId, ExternalChatId, McpServerId, ProviderId, SubagentId, TerminalId,
+    ThemeId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
 use nmd_protocol::provider::{
@@ -42,6 +44,7 @@ use nmd_protocol::workspace::{
     ExternalChatCandidate, ExternalChatImportOutcome, ExternalChatPreview, ExternalChatSource,
     ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
 };
+use nmd_runtime::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
 use nmd_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
 use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmd_runtime::app_runtime::{
@@ -2502,6 +2505,69 @@ impl RuntimeBridge {
         .detach();
     }
 
+    pub fn stop_background_task(
+        &self,
+        chat_id: ChatId,
+        task_id: BackgroundTaskId,
+        cx: &mut App,
+        on_result: impl FnOnce(Result<SubagentStopOutcome, String>, &mut AsyncApp) + 'static,
+    ) {
+        let runtime = self.runtime();
+
+        let tokio_task = Tokio::spawn(cx, async move {
+            let Some(runtime) = runtime else {
+                return Ok(SubagentStopOutcome::NotRunning);
+            };
+
+            runtime
+                .stop_background_task(&chat_id, task_id)
+                .await
+                .map_err(|err| err.to_string())
+        });
+
+        cx.spawn(async move |cx| {
+            let outcome = match tokio_task.await {
+                Ok(result) => result,
+                Err(err) => Err(format!("Stop background task failed: {err}")),
+            };
+
+            on_result(outcome, cx);
+        })
+        .detach();
+    }
+
+    /// Reads the tail of a background task's `output_file` (bounded to 256 KiB), resolving
+    /// absolute paths, `file:///` URIs, cwd-relative paths, and Antigravity brain task logs, or
+    /// falls back to `output_preview` / `summary` / `error` on a background executor.
+    pub fn read_background_task_output(
+        &self,
+        chat_id: ChatId,
+        task: BackgroundTask,
+        cx: &mut App,
+        on_loaded: impl FnOnce(BackgroundTaskOutputSnapshot, &mut AsyncApp) + 'static,
+    ) {
+        let bg = cx.background_executor().clone();
+        let db = Arc::clone(&self.inner.db);
+
+        cx.spawn(async move |cx| {
+            let snapshot = bg
+                .spawn(async move {
+                    let external_chat_id = db
+                        .lock()
+                        .get_chat(&chat_id)
+                        .ok()
+                        .flatten()
+                        .map(|chat| chat.external_chat_id.as_str().to_string());
+
+                    load_background_task_output_blocking(chat_id, task, external_chat_id.as_deref())
+                })
+                .await;
+
+            on_loaded(snapshot, cx);
+        })
+        .detach();
+    }
+
     pub fn respond_question(
         &self,
         chat_id: &ChatId,
@@ -3221,6 +3287,227 @@ impl RuntimeBridge {
             total_items,
             items: combined,
         })
+    }
+}
+
+const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;
+
+fn normalize_local_log_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if let Some(rest) = trimmed
+        .strip_prefix("file:///")
+        .or_else(|| trimmed.strip_prefix("FILE:///"))
+    {
+        let decoded = rest.replace("%20", " ");
+
+        // On Unix `file:///tmp/x` maps to `/tmp/x`; on Windows `file:///C:/...` maps to `C:/...`.
+        if cfg!(windows) {
+            return decoded;
+        }
+
+        return format!("/{decoded}");
+    }
+
+    trimmed.to_string()
+}
+
+fn resolve_background_task_log_path(
+    task: &BackgroundTask,
+    external_chat_id: Option<&str>,
+) -> Option<PathBuf> {
+    let mut conv_candidates: Vec<&str> = Vec::new();
+
+    if let Some((prefix, _)) = task.task_id.as_str().split_once('/')
+        && is_valid_antigravity_id(prefix)
+    {
+        conv_candidates.push(prefix);
+    }
+
+    if let Some(ext) = external_chat_id
+        && is_valid_antigravity_id(ext)
+        && !conv_candidates.contains(&ext)
+    {
+        conv_candidates.push(ext);
+    }
+
+    if let Some(raw_file) = task
+        .output_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let normalized = normalize_local_log_path(raw_file);
+        let direct = PathBuf::from(&normalized);
+
+        if direct.is_file() {
+            return Some(direct);
+        }
+
+        if let Some(cwd) = task.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let joined = Path::new(cwd).join(&normalized);
+
+            if joined.is_file() {
+                return Some(joined);
+            }
+        }
+
+        if !normalized.contains(['/', '\\']) && !conv_candidates.is_empty() {
+            let roots = resolve_antigravity_roots(&BTreeMap::new());
+
+            for root in &roots {
+                for conv_id in &conv_candidates {
+                    let candidate = root
+                        .join("brain")
+                        .join(conv_id)
+                        .join(".system_generated")
+                        .join("tasks")
+                        .join(&normalized);
+
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: Antigravity task IDs follow `<conv-id>/task-<N>` with logs at `tasks/task-<N>.log`.
+    if let Some((_, suffix)) = task.task_id.as_str().split_once('/')
+        && !suffix.is_empty()
+        && !suffix.contains(['/', '\\'])
+        && !conv_candidates.is_empty()
+    {
+        let file_name = if suffix.ends_with(".log") {
+            suffix.to_string()
+        } else {
+            format!("{suffix}.log")
+        };
+
+        let roots = resolve_antigravity_roots(&BTreeMap::new());
+
+        for root in &roots {
+            for conv_id in &conv_candidates {
+                let candidate = root
+                    .join("brain")
+                    .join(conv_id)
+                    .join(".system_generated")
+                    .join("tasks")
+                    .join(&file_name);
+
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn load_background_task_output_blocking(
+    chat_id: ChatId,
+    task: BackgroundTask,
+    external_chat_id: Option<&str>,
+) -> BackgroundTaskOutputSnapshot {
+    let streaming = matches!(
+        task.status,
+        BackgroundTaskStatus::Pending
+            | BackgroundTaskStatus::Running
+            | BackgroundTaskStatus::Stopping
+    );
+
+    let mut truncated = false;
+    let mut chunks = Vec::new();
+
+    if let Some(path) = resolve_background_task_log_path(&task, external_chat_id)
+        && let Ok(raw_bytes) = fs::read(&path)
+    {
+        let slice = if raw_bytes.len() > MAX_BG_TASK_LOG_BYTES {
+            truncated = true;
+
+            let start = raw_bytes.len() - MAX_BG_TASK_LOG_BYTES;
+
+            let mut offset = start;
+
+            while offset < raw_bytes.len() && raw_bytes[offset] != b'\n' {
+                offset += 1;
+            }
+
+            if offset < raw_bytes.len() {
+                &raw_bytes[offset + 1..]
+            } else {
+                &raw_bytes[start..]
+            }
+        } else {
+            raw_bytes.as_slice()
+        };
+
+        let text = String::from_utf8_lossy(slice).into_owned();
+
+        if !text.is_empty() {
+            chunks.push(BackgroundTaskOutputChunk {
+                text,
+                channel: Some(BackgroundTaskOutputChannel::Stdout),
+                at_ms: None,
+                gap_before: truncated.then_some(true),
+            });
+        }
+    }
+
+    if chunks.is_empty()
+        && let Some(preview) = task
+            .output_preview
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        chunks.push(BackgroundTaskOutputChunk {
+            text: preview.to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Log),
+            at_ms: None,
+            gap_before: None,
+        });
+    }
+
+    if chunks.is_empty()
+        && let Some(summary) = task
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        chunks.push(BackgroundTaskOutputChunk {
+            text: summary.to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Log),
+            at_ms: None,
+            gap_before: None,
+        });
+    }
+
+    if chunks.is_empty()
+        && let Some(err) = task
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        chunks.push(BackgroundTaskOutputChunk {
+            text: err.to_string(),
+            channel: Some(BackgroundTaskOutputChannel::Stderr),
+            at_ms: None,
+            gap_before: None,
+        });
+    }
+
+    BackgroundTaskOutputSnapshot {
+        chat_id,
+        task_id: task.task_id.clone(),
+        summary: task,
+        chunks,
+        truncated,
+        streaming,
+        can_refresh: Some(streaming),
     }
 }
 
@@ -4015,5 +4302,73 @@ mod tests {
             resolve_startup_mode_target(&antigravity, &full_access, &live).as_deref(),
             Some("full-access")
         );
+    }
+
+    #[test]
+    fn background_task_output_loader_reads_direct_file_uri_and_preview_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("task-101.log");
+
+        fs::write(&log_path, "line 1\nline 2\n").expect("write log");
+
+        use nmd_protocol::chat::BackgroundTaskKind;
+
+        let direct_task = BackgroundTask {
+            task_id: BackgroundTaskId::from("conv-1/task-101"),
+            group_id: "default".to_string(),
+            turn: 1,
+            task_kind: BackgroundTaskKind::Command,
+            label: "Run tests".to_string(),
+            command: Some("cargo test".to_string()),
+            cwd: Some(dir.path().to_string_lossy().to_string()),
+            status: BackgroundTaskStatus::Completed,
+            started_at_ms: 100,
+            settled_at_ms: Some(200),
+            duration_ms: Some(100),
+            exit_code: Some(0),
+            progress: None,
+            summary: None,
+            error: None,
+            output_preview: Some("fallback preview".to_string()),
+            output_file: Some(log_path.to_string_lossy().to_string()),
+            resource_links: None,
+            parent_tool_call_id: None,
+            parent_subagent_id: None,
+            can_stop: Some(false),
+            has_output: Some(true),
+            is_daemon: Some(false),
+        };
+
+        let snap = load_background_task_output_blocking(ChatId::from("c-1"), direct_task, None);
+
+        assert_eq!(snap.chunks.len(), 1);
+        assert!(snap.chunks[0].text.contains("line 1\nline 2"));
+
+        let uri = format!(
+            "file:///{}",
+            log_path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+
+        let mut uri_task = snap.summary.clone();
+
+        uri_task.output_file = Some(uri);
+
+        let uri_snap = load_background_task_output_blocking(ChatId::from("c-1"), uri_task, None);
+
+        assert_eq!(uri_snap.chunks.len(), 1);
+        assert!(uri_snap.chunks[0].text.contains("line 2"));
+
+        let mut fallback_task = uri_snap.summary.clone();
+
+        fallback_task.output_file = Some("missing-file.log".to_string());
+
+        let fallback_snap =
+            load_background_task_output_blocking(ChatId::from("c-1"), fallback_task, None);
+
+        assert_eq!(fallback_snap.chunks.len(), 1);
+        assert_eq!(fallback_snap.chunks[0].text, "fallback preview");
     }
 }

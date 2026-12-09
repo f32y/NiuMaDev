@@ -1,7 +1,9 @@
 pub use crate::assets::{APP_ICON_ASSET_PATH, IconName, ProviderLogo, UiAssets};
 pub use crate::badge::{Badge, Chip, Kbd, StatusDot};
 pub use crate::button::{Button, ButtonVariant, IconButton};
-pub use crate::card::{Banner, Card, Divider, EmptyState, InsetCanvas};
+pub use crate::card::{
+    Banner, Card, Divider, EdgeFadeDirection, EdgeFadeMask, EmptyState, InsetCanvas, SurfaceRim,
+};
 pub use crate::checkbox::Checkbox;
 pub use crate::choice_card::ChoiceCard;
 pub use crate::collapsible::{
@@ -41,6 +43,12 @@ pub use crate::select::{Select, SelectAlign, SelectOption};
 pub use crate::setting_group::{SettingFooterLink, SettingGroup, SettingRow};
 pub use crate::shimmer::ShimmerText;
 pub use crate::slider::Slider;
+pub use crate::status_indicator::{
+    AgentDotSpinner, AgentStatusIcon, AgentVisualStatus, AnimationClock, DOT_SPINNER_PERIOD_MS,
+    PING_DOT_PERIOD_MS, STATUS_INDICATOR_MAX_FPS, TERMINAL_CARET_PERIOD_MS, TerminalCaretIndicator,
+    UnreadPingDot, compute_dot_spinner_opacities, compute_terminal_caret_opacity,
+    dot_spinner_geometry, render_status_dot_ring, resolve_agent_visual_status,
+};
 pub use crate::styled_ext::{Disableable, Selectable, UiSize, UiTone};
 pub use crate::text_area::{TextAreaEvent, TextAreaSnapshot, TextAreaView};
 pub use crate::text_buffer::{
@@ -86,6 +94,7 @@ pub mod select;
 pub mod setting_group;
 pub mod shimmer;
 pub mod slider;
+pub mod status_indicator;
 pub mod styled_ext;
 pub mod text_area;
 pub mod text_buffer;
