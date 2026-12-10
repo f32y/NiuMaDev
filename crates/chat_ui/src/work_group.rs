@@ -23,6 +23,7 @@ use crate::image_cache::{
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 
+const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
 
 pub type WorkToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -342,6 +343,7 @@ fn render_work_step(
             summary,
             status,
             exit_code,
+            input,
             output,
             images,
         } => {
@@ -448,10 +450,13 @@ fn render_work_step(
 
                 let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
-                if output.is_some() || images.is_empty() {
-                    body = body.child(render_command_output_box(
+                if input.is_some() || output.is_some() || images.is_empty() {
+                    body = body.child(render_tool_io_box(
                         id,
+                        input.as_ref(),
+                        tr!(cx, "chat.command_label"),
                         output.as_ref(),
+                        images.is_empty(),
                         ctx,
                         theme,
                         cx,
@@ -800,6 +805,7 @@ fn render_work_step(
             kind,
             label,
             status,
+            input,
             output,
             images,
             local_image_paths,
@@ -817,7 +823,7 @@ fn render_work_step(
                     .collect()
             };
 
-            let has_detail = output.is_some() || !gallery_items.is_empty();
+            let has_detail = input.is_some() || output.is_some() || !gallery_items.is_empty();
             let is_open = has_detail && ctx.expanded_steps.is_open(id);
             let is_mounted = has_detail && ctx.expanded_steps.is_mounted(id);
             let initial_open = ctx.expanded_steps.initial_open(id);
@@ -908,10 +914,13 @@ fn render_work_step(
 
                 let mut body = div().flex().flex_col().gap(px(6.0)).w_full().pt(px(4.0));
 
-                if output.is_some() {
-                    body = body.child(render_command_output_box(
+                if input.is_some() || output.is_some() {
+                    body = body.child(render_tool_io_box(
                         id,
+                        input.as_ref(),
+                        tr!(cx, "chat.input_label"),
                         output.as_ref(),
+                        false,
                         ctx,
                         theme,
                         cx,
@@ -949,16 +958,25 @@ fn render_work_step(
     }
 }
 
+/// Formats truncated tool input identically for rendering and selection extraction.
+pub fn format_tool_input_display(text: &SharedString) -> SharedString {
+    format_preview_lines(text, INITIAL_INPUT_PREVIEW_LINES)
+}
+
 /// Formats truncated command output identically for rendering and selection extraction.
 pub fn format_command_output_display(text: &SharedString) -> SharedString {
+    format_preview_lines(text, INITIAL_OUTPUT_PREVIEW_LINES)
+}
+
+fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
     let all_lines: Vec<&str> = text.lines().collect();
 
-    if all_lines.len() > INITIAL_OUTPUT_PREVIEW_LINES {
-        let mut head = all_lines[..INITIAL_OUTPUT_PREVIEW_LINES].join("\n");
+    if all_lines.len() > max_lines {
+        let mut head = all_lines[..max_lines].join("\n");
 
         head.push_str(&format!(
             "\n... ({} more lines)",
-            all_lines.len() - INITIAL_OUTPUT_PREVIEW_LINES
+            all_lines.len() - max_lines
         ));
 
         SharedString::from(head)
@@ -967,50 +985,17 @@ pub fn format_command_output_display(text: &SharedString) -> SharedString {
     }
 }
 
-fn render_command_output_box(
-    id: &SharedString,
-    output: Option<&SharedString>,
+fn render_io_copy_button(
+    button_id: SharedString,
+    copy_payload: SharedString,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let Some(text) = output else {
-        return div()
-            .w_full()
-            .px(px(10.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_code)
-            .text_size(px(12.0))
-            .text_color(theme.fg_muted)
-            .child(tr!(cx, "chat.no_output"))
-            .into_any_element();
-    };
-
-    let display_text = format_command_output_display(text);
-
-    let output_el: AnyElement = if !display_text.is_empty()
-        && let Some(sel_ctx) = ctx.selection
-    {
-        sel_ctx
-            .wrap_text(
-                StyledText::new(display_text.clone()),
-                display_text,
-                Vec::new(),
-                None,
-            )
-            .into_any_element()
-    } else {
-        display_text.into_any_element()
-    };
-
     let hover_bg = theme.bg_control_hover;
-    let copy_payload = text.clone();
 
     let mut copy_btn = div()
-        .id(SharedString::from(format!("{id}-out-copy")))
+        .id(button_id)
         .flex()
         .items_center()
         .gap(px(4.0))
@@ -1034,7 +1019,56 @@ fn render_command_output_box(
         });
     }
 
-    div()
+    copy_btn.into_any_element()
+}
+
+fn render_selectable_mono_text(
+    display_text: SharedString,
+    ctx: &WorkGroupRenderContext<'_>,
+) -> AnyElement {
+    if !display_text.is_empty()
+        && let Some(sel_ctx) = ctx.selection
+    {
+        sel_ctx
+            .wrap_text(
+                StyledText::new(display_text.clone()),
+                display_text,
+                Vec::new(),
+                None,
+            )
+            .into_any_element()
+    } else {
+        display_text.into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_io_box(
+    id: &SharedString,
+    input: Option<&SharedString>,
+    input_label: SharedString,
+    output: Option<&SharedString>,
+    show_no_output_placeholder: bool,
+    ctx: &WorkGroupRenderContext<'_>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    if input.is_none() && output.is_none() {
+        return div()
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border_subtle)
+            .bg(theme.bg_code)
+            .text_size(px(12.0))
+            .text_color(theme.fg_muted)
+            .child(tr!(cx, "chat.no_output"))
+            .into_any_element();
+    }
+
+    let mut card = div()
         .flex()
         .flex_col()
         .w_full()
@@ -1042,19 +1076,89 @@ fn render_command_output_box(
         .border_1()
         .border_color(theme.border_subtle)
         .bg(theme.bg_code)
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .h(px(26.0))
-                .px(px(8.0))
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .child(copy_btn),
-        )
-        .child(
+        .overflow_hidden();
+
+    if let Some(input_text) = input {
+        let display_input = format_tool_input_display(input_text);
+        let input_el = render_selectable_mono_text(display_input, ctx);
+
+        let copy_btn = render_io_copy_button(
+            SharedString::from(format!("{id}-in-copy")),
+            input_text.clone(),
+            ctx,
+            theme,
+            cx,
+        );
+
+        card = card
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(26.0))
+                    .px(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.fg_muted)
+                            .child(input_label),
+                    )
+                    .child(copy_btn),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(px(11.5))
+                    .line_height(px(17.0))
+                    .text_color(theme.fg_primary)
+                    .child(input_el),
+            );
+    }
+
+    if let Some(output_text) = output {
+        let display_output = format_command_output_display(output_text);
+        let output_el = render_selectable_mono_text(display_output, ctx);
+
+        let copy_btn = render_io_copy_button(
+            SharedString::from(format!("{id}-out-copy")),
+            output_text.clone(),
+            ctx,
+            theme,
+            cx,
+        );
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .h(px(26.0))
+            .px(px(10.0))
+            .border_b_1()
+            .border_color(theme.border_subtle);
+
+        if input.is_some() {
+            header = header
+                .border_t_1()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_muted)
+                        .child(tr!(cx, "chat.output_label")),
+                )
+                .child(copy_btn);
+        } else {
+            header = header.justify_end().child(copy_btn);
+        }
+
+        card = card.child(header).child(
             div()
                 .w_full()
                 .px(px(10.0))
@@ -1064,6 +1168,20 @@ fn render_command_output_box(
                 .line_height(px(17.0))
                 .text_color(theme.fg_secondary)
                 .child(output_el),
-        )
-        .into_any_element()
+        );
+    } else if show_no_output_placeholder {
+        card = card.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .text_size(px(12.0))
+                .text_color(theme.fg_muted)
+                .child(tr!(cx, "chat.no_output")),
+        );
+    }
+
+    card.into_any_element()
 }

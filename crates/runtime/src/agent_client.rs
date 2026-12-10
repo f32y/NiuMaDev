@@ -421,6 +421,7 @@ pub struct ToolCallUpdateData {
     pub locations: Vec<ToolLocation>,
     pub diffs: Vec<ToolDiff>,
     pub images: Vec<InlineImageSource>,
+    pub input_text: Option<String>,
     pub output_text: Option<String>,
     pub exit_code: Option<i32>,
 }
@@ -501,6 +502,7 @@ pub enum TranscriptEvent {
         tool_kind: ToolCallKind,
         status: ToolCallStatus,
         locations: Vec<ToolLocation>,
+        input_text: Option<String>,
     },
     ToolCallUpdated(ToolCallUpdateData),
     Notice {
@@ -548,6 +550,7 @@ pub enum ClientEvent {
         tool_kind: ToolCallKind,
         status: ToolCallStatus,
         locations: Vec<ToolLocation>,
+        input_text: Option<String>,
     },
     ToolCallUpdated(ToolCallUpdateData),
     PlanUpdated(Vec<PlanStep>),

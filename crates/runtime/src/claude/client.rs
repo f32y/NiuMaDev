@@ -33,12 +33,12 @@ use crate::claude::normalize::{
     build_claude_permission_response_payload, build_claude_question_elicitation_response,
     build_claude_url_elicitation_response, build_claude_user_message, build_control_response_error,
     build_control_response_success, classify_claude_tool_kind, extract_claude_context_usage,
-    extract_claude_plan_steps, extract_claude_tool_locations, extract_claude_tool_output,
-    extract_claude_turn_usage_metrics, format_claude_tool_title, is_claude_auth_error,
-    is_claude_subagent_tool_name, is_valid_effort_level, map_claude_mode_to_ui,
-    map_ui_mode_to_claude, merge_claude_commands, parse_ask_user_question_prompt,
-    parse_claude_elicitation_request, parse_commands_list, parse_commands_list_with_kind,
-    parse_discovered_models, replace_claude_commands,
+    extract_claude_plan_steps, extract_claude_tool_input_text, extract_claude_tool_locations,
+    extract_claude_tool_output, extract_claude_turn_usage_metrics, format_claude_tool_title,
+    is_claude_auth_error, is_claude_subagent_tool_name, is_valid_effort_level,
+    map_claude_mode_to_ui, map_ui_mode_to_claude, merge_claude_commands,
+    parse_ask_user_question_prompt, parse_claude_elicitation_request, parse_commands_list,
+    parse_commands_list_with_kind, parse_discovered_models, replace_claude_commands,
 };
 use crate::claude::subagent_tracker::{
     ClaudeSubagentTracker, ParentRoute, TaskSystemDecision, is_provisional_subagent_id,
@@ -1922,6 +1922,7 @@ fn handle_system_message(
                     locations: Vec::new(),
                     diffs: Vec::new(),
                     images: Vec::new(),
+                    input_text: None,
                     output_text: message
                         .get("message")
                         .and_then(Value::as_str)
@@ -2212,6 +2213,7 @@ fn handle_stream_event(
                             tool_kind: classify_claude_tool_kind(tool_name),
                             status: ToolCallStatus::InProgress,
                             locations: Vec::new(),
+                            input_text: None,
                         });
                     }
                     _ => {}
@@ -2394,6 +2396,7 @@ fn handle_subagent_stream_event(
                             tool_kind: classify_claude_tool_kind(tool_name),
                             status: ToolCallStatus::InProgress,
                             locations: Vec::new(),
+                            input_text: None,
                         },
                     });
                 }
@@ -2626,6 +2629,7 @@ fn handle_assistant_message(
                 }
 
                 let title = format_claude_tool_title(tool_name, input);
+                let input_text = extract_claude_tool_input_text(tool_name, input);
                 let locations = extract_claude_tool_locations(input);
                 let tool_kind = classify_claude_tool_kind(tool_name);
 
@@ -2653,6 +2657,7 @@ fn handle_assistant_message(
                         locations,
                         diffs: Vec::new(),
                         images: Vec::new(),
+                        input_text,
                         output_text: None,
                         exit_code: None,
                     }));
@@ -2664,6 +2669,7 @@ fn handle_assistant_message(
                         tool_kind,
                         status: ToolCallStatus::InProgress,
                         locations,
+                        input_text,
                     });
                 }
             }
@@ -2786,6 +2792,7 @@ fn handle_subagent_assistant_message(
                 }
 
                 let title = format_claude_tool_title(tool_name, input);
+                let input_text = extract_claude_tool_input_text(tool_name, input);
                 let locations = extract_claude_tool_locations(input);
                 let tool_kind = classify_claude_tool_kind(tool_name);
 
@@ -2818,6 +2825,7 @@ fn handle_subagent_assistant_message(
                             locations,
                             diffs: Vec::new(),
                             images: Vec::new(),
+                            input_text,
                             output_text: None,
                             exit_code: None,
                         }),
@@ -2833,6 +2841,7 @@ fn handle_subagent_assistant_message(
                             tool_kind,
                             status: ToolCallStatus::InProgress,
                             locations,
+                            input_text,
                         },
                     });
                 }
@@ -2960,6 +2969,7 @@ fn handle_user_message(
             locations: Vec::new(),
             diffs: extracted.diffs,
             images: extracted.images,
+            input_text: None,
             output_text: extracted.output_text,
             exit_code: extracted.exit_code,
         }));
@@ -3043,6 +3053,7 @@ fn handle_subagent_user_message(
                 locations: Vec::new(),
                 diffs: extracted.diffs,
                 images: extracted.images,
+                input_text: None,
                 output_text: extracted.output_text,
                 exit_code: extracted.exit_code,
             }),

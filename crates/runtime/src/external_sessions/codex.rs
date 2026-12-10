@@ -22,8 +22,8 @@ use super::jsonl::{
     watermark_from_metadata,
 };
 use super::paths::{
-    ParsedExternalSummary, extract_tool_locations, file_stem_lossy, infer_tool_kind_and_title,
-    parse_timestamp_ms, single_line_truncate, truncate_chars,
+    ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_stem_lossy,
+    infer_tool_kind_and_title, parse_timestamp_ms, single_line_truncate, truncate_chars,
 };
 
 const MAX_SCAN_DEPTH: usize = 4;
@@ -710,6 +710,7 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                         let (tool_kind, title) =
                             infer_tool_kind_and_title(&name, parsed_args.as_ref());
 
+                        let input_text = extract_tool_input_text(&name, parsed_args.as_ref());
                         let locations = extract_tool_locations(parsed_args.as_ref());
                         let item_idx = response_items.len();
                         let item_id = next_id("tool");
@@ -732,6 +733,7 @@ pub fn hydrate_codex_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem>
                             diffs: None,
                             images: None,
                             html_render: None,
+                            input_text,
                             output_text: None,
                             exit_code: None,
                             created_at_ms,

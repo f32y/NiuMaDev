@@ -24,7 +24,7 @@ use crate::markdown::{INITIAL_VISIBLE_CODE_LINES, ListItemBlock, MarkdownBlock};
 use crate::stream_fade::{
     StreamFadeConfig, StreamFadeElementState, StreamFadeSpec, apply_stream_fade_to_highlights,
 };
-use crate::work_group::format_command_output_display;
+use crate::work_group::{format_command_output_display, format_tool_input_display};
 
 const MAX_DETECTION_CANDIDATE_CHARS: usize = 512;
 
@@ -1073,22 +1073,31 @@ fn collect_row_text_pieces(
                                 }
                             }
                             WorkStep::Command {
-                                id,
-                                output: Some(output),
-                                ..
+                                id, input, output, ..
                             }
                             | WorkStep::GenericTool {
-                                id,
-                                output: Some(output),
-                                ..
+                                id, input, output, ..
                             } if expanded_tool_steps.is_mounted(id) => {
-                                let display = format_command_output_display(output);
+                                if let Some(input_text) = input {
+                                    let display = format_tool_input_display(input_text);
 
-                                if !display.is_empty() {
-                                    pieces.push(RowTextPiece {
-                                        text: display,
-                                        join_before: "\n\n",
-                                    });
+                                    if !display.is_empty() {
+                                        pieces.push(RowTextPiece {
+                                            text: display,
+                                            join_before: "\n\n",
+                                        });
+                                    }
+                                }
+
+                                if let Some(output_text) = output {
+                                    let display = format_command_output_display(output_text);
+
+                                    if !display.is_empty() {
+                                        pieces.push(RowTextPiece {
+                                            text: display,
+                                            join_before: "\n\n",
+                                        });
+                                    }
                                 }
                             }
                             _ => {}

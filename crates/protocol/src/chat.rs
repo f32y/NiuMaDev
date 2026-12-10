@@ -561,6 +561,8 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_render: Option<HtmlRenderRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,

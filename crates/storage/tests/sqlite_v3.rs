@@ -422,6 +422,7 @@ fn transcript_media_refs_sparse_cursor_pagination_and_rewind_truncation() {
                 height: 300,
                 byte_length: 400,
             }),
+            input_text: None,
             output_text: None,
             exit_code: Some(0),
             created_at_ms: 15,

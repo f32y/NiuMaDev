@@ -17,7 +17,9 @@ use crate::agent_client::{
     TurnUsageMetricsSample, TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 use crate::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
-use crate::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use crate::mcp_approvals::{
+    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
@@ -539,6 +541,15 @@ pub fn classify_claude_tool_kind(tool_name: &str) -> ToolCallKind {
 }
 
 pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> String {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(tool_name, input) {
+        let formatted =
+            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
+
+        if !formatted.title.is_empty() {
+            return formatted.title;
+        }
+    }
+
     let Some(obj) = input.and_then(Value::as_object) else {
         return tool_name.to_string();
     };
@@ -569,6 +580,19 @@ pub fn format_claude_tool_title(tool_name: &str, input: Option<&Value>) -> Strin
             .unwrap_or_else(|| tool_name.to_string()),
         _ => tool_name.to_string(),
     }
+}
+
+pub fn extract_claude_tool_input_text(tool_name: &str, input: Option<&Value>) -> Option<String> {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(tool_name, input) {
+        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
+            .input_text;
+    }
+
+    if tool_name.eq_ignore_ascii_case("bash") {
+        return extract_shell_command_input(input);
+    }
+
+    None
 }
 
 pub fn extract_claude_tool_locations(input: Option<&Value>) -> Vec<ToolLocation> {

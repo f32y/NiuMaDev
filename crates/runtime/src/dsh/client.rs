@@ -2061,6 +2061,7 @@ fn handle_session_event(
                     tool_kind: parsed.tool_kind,
                     status: ToolCallStatus::InProgress,
                     locations: parsed.locations,
+                    input_text: parsed.input_text,
                 });
 
                 return is_subagent_tool;
@@ -2099,6 +2100,7 @@ fn handle_session_event(
                     locations: Vec::new(),
                     diffs: patch.diffs,
                     images: patch.images,
+                    input_text: None,
                     output_text: patch.output_text,
                     exit_code: patch.exit_code,
                 }));
@@ -2818,6 +2820,7 @@ fn handle_child_session_event(
                         tool_kind: parsed.tool_kind,
                         status: ToolCallStatus::InProgress,
                         locations: parsed.locations,
+                        input_text: parsed.input_text,
                     },
                 });
 
@@ -2857,6 +2860,7 @@ fn handle_child_session_event(
                         locations: Vec::new(),
                         diffs: patch.diffs,
                         images: patch.images,
+                        input_text: None,
                         output_text: patch.output_text,
                         exit_code: patch.exit_code,
                     }),
@@ -2989,6 +2993,7 @@ fn normalize_dsh_subagent_history(
                         tool_kind: parsed.tool_kind,
                         status: ToolCallStatus::InProgress,
                         locations: parsed.locations,
+                        input_text: parsed.input_text,
                     });
                 }
             }
@@ -3011,6 +3016,7 @@ fn normalize_dsh_subagent_history(
                         locations: Vec::new(),
                         diffs: patch.diffs,
                         images: patch.images,
+                        input_text: None,
                         output_text: patch.output_text,
                         exit_code: patch.exit_code,
                     }));

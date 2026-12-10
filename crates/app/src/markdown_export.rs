@@ -358,6 +358,15 @@ fn append_tool_call_markdown(out: &mut String, tool: &ToolCallItem) {
         let _ = writeln!(out, "Exit code: `{code}`\n");
     }
 
+    if let Some(input) = tool
+        .input_text
+        .as_deref()
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+    {
+        append_fenced_block(out, "", input);
+    }
+
     if let Some(output) = tool
         .output_text
         .as_deref()
@@ -612,6 +621,7 @@ mod tests {
                 }]),
                 images: None,
                 html_render: None,
+                input_text: None,
                 output_text: Some("example:\n```rust\nfn main() {}\n```".to_string()),
                 exit_code: Some(0),
                 created_at_ms: 1_200,

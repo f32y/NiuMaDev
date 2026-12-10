@@ -405,6 +405,360 @@ impl McpApprovalStore {
     }
 }
 
+const MAX_TOOL_TITLE_DETAIL_CHARS: usize = 100;
+const MAX_TOOL_INPUT_TEXT_CHARS: usize = 4_096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormattedMcpToolDisplay {
+    pub title: String,
+    pub input_text: Option<String>,
+}
+
+/// Formats a concise `server/tool: <summary>` title and full expandable `input_text` for an MCP
+/// tool invocation.
+pub fn format_mcp_tool_display(
+    server_name: &str,
+    tool_name: Option<&str>,
+    raw_input: Option<&Value>,
+) -> FormattedMcpToolDisplay {
+    let server = server_name.trim();
+
+    let prefix = match tool_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(tool) if !server.is_empty() => format!("{server}/{tool}"),
+        Some(tool) => tool.to_string(),
+        None => server.to_string(),
+    };
+
+    let (summary, input_text) = extract_mcp_input_summary_and_text(raw_input);
+
+    let title = match summary {
+        Some(detail) if !detail.is_empty() && !prefix.is_empty() => format!("{prefix}: {detail}"),
+        Some(detail) if !detail.is_empty() => detail,
+        _ => prefix,
+    };
+
+    FormattedMcpToolDisplay { title, input_text }
+}
+
+/// Extracts a concise single-line summary and full display text from an MCP tool's raw input,
+/// unwrapping nested `Arguments` / `ArgumentsJson` / `args` objects or JSON strings when present.
+pub fn extract_mcp_input_summary_and_text(
+    raw_input: Option<&Value>,
+) -> (Option<String>, Option<String>) {
+    let Some(unwrapped) = unwrap_mcp_arguments_value(raw_input) else {
+        return (None, None);
+    };
+
+    match &unwrapped {
+        Value::Object(args) => {
+            if args.is_empty() {
+                return (None, None);
+            }
+
+            if let Some(cmd) =
+                extract_str_from_keys(args, &["cmd", "command", "CommandLine", "commandLine"])
+            {
+                let action = extract_str_from_keys(args, &["action"]);
+
+                let summary = match action {
+                    Some(act) => format!(
+                        "{act}: {}",
+                        single_line_truncate(
+                            cmd,
+                            MAX_TOOL_TITLE_DETAIL_CHARS.saturating_sub(act.len() + 2)
+                        )
+                    ),
+                    None => single_line_truncate(cmd, MAX_TOOL_TITLE_DETAIL_CHARS),
+                };
+
+                let input_text = if action.is_some() {
+                    format_pretty_json_bounded(&unwrapped)
+                } else {
+                    Some(truncate_chars_bounded(cmd, MAX_TOOL_INPUT_TEXT_CHARS))
+                };
+
+                return (Some(summary), input_text);
+            }
+
+            if let Some((summary, input_text)) = extract_batch_commands(args) {
+                return (Some(summary), Some(input_text));
+            }
+
+            if let Some(primary) = extract_str_from_keys(
+                args,
+                &[
+                    "query",
+                    "Query",
+                    "pattern",
+                    "path",
+                    "Path",
+                    "file_path",
+                    "AbsolutePath",
+                    "TargetFile",
+                    "uri",
+                    "Uri",
+                    "url",
+                    "Url",
+                    "action",
+                    "Prompt",
+                    "prompt",
+                    "message",
+                    "Message",
+                    "title",
+                    "name",
+                    "id",
+                ],
+            ) {
+                let summary = single_line_truncate(primary, MAX_TOOL_TITLE_DETAIL_CHARS);
+                let input_text = format_pretty_json_bounded(&unwrapped);
+
+                return (Some(summary), input_text);
+            }
+
+            let summary = format_compact_object_summary(args).or_else(|| {
+                serde_json::to_string(&unwrapped)
+                    .ok()
+                    .map(|raw| single_line_truncate(&raw, MAX_TOOL_TITLE_DETAIL_CHARS))
+            });
+
+            let input_text = format_pretty_json_bounded(&unwrapped);
+
+            (summary, input_text)
+        }
+        Value::String(text) => {
+            let trimmed = text.trim();
+
+            if trimmed.is_empty() {
+                (None, None)
+            } else {
+                (
+                    Some(single_line_truncate(trimmed, MAX_TOOL_TITLE_DETAIL_CHARS)),
+                    Some(truncate_chars_bounded(trimmed, MAX_TOOL_INPUT_TEXT_CHARS)),
+                )
+            }
+        }
+        Value::Null => (None, None),
+        other => {
+            let compact = serde_json::to_string(other)
+                .ok()
+                .map(|raw| single_line_truncate(&raw, MAX_TOOL_TITLE_DETAIL_CHARS));
+
+            let input_text = format_pretty_json_bounded(other);
+
+            (compact, input_text)
+        }
+    }
+}
+
+/// Extracts a shell command string from a tool's raw JSON input object.
+pub fn extract_shell_command_input(raw_input: Option<&Value>) -> Option<String> {
+    let obj = raw_input?.as_object()?;
+    let cmd = extract_str_from_keys(obj, &["CommandLine", "commandLine", "command", "cmd"])?;
+
+    Some(truncate_chars_bounded(cmd, MAX_TOOL_INPUT_TEXT_CHARS))
+}
+
+fn unwrap_mcp_arguments_value(raw_input: Option<&Value>) -> Option<Value> {
+    let raw = raw_input?;
+
+    match raw {
+        Value::Object(obj) => {
+            for key in [
+                "Arguments",
+                "arguments",
+                "ArgumentsJson",
+                "argumentsJson",
+                "args",
+                "input",
+            ] {
+                if let Some(val) = obj.get(key)
+                    && !val.is_null()
+                {
+                    return parse_maybe_json_value(val);
+                }
+            }
+
+            let mut filtered = Map::new();
+
+            for (key, value) in obj {
+                if matches!(
+                    key.as_str(),
+                    "ServerName"
+                        | "serverName"
+                        | "server_name"
+                        | "mcpServer"
+                        | "mcp_server"
+                        | "ToolName"
+                        | "toolName"
+                        | "tool_name"
+                ) {
+                    continue;
+                }
+
+                filtered.insert(key.clone(), value.clone());
+            }
+
+            (!filtered.is_empty()).then_some(Value::Object(filtered))
+        }
+        Value::String(_) => parse_maybe_json_value(raw),
+        Value::Null => None,
+        other => Some(other.clone()),
+    }
+}
+
+fn parse_maybe_json_value(val: &Value) -> Option<Value> {
+    match val {
+        Value::String(text) => {
+            let trimmed = text.trim();
+
+            if trimmed.is_empty() {
+                return None;
+            }
+
+            if (trimmed.starts_with('{') || trimmed.starts_with('['))
+                && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+            {
+                return Some(parsed);
+            }
+
+            Some(Value::String(trimmed.to_string()))
+        }
+        Value::Null => None,
+        other => Some(other.clone()),
+    }
+}
+
+fn extract_str_from_keys<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        obj.get(*key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|val| !val.is_empty())
+    })
+}
+
+fn extract_batch_commands(args: &Map<String, Value>) -> Option<(String, String)> {
+    let mut entries: Vec<(Option<&str>, &str)> = Vec::new();
+
+    if let Some(cmds) = args.get("cmds").and_then(Value::as_array) {
+        for item in cmds {
+            if let Some(cmd) = item.as_str().map(str::trim).filter(|val| !val.is_empty()) {
+                entries.push((None, cmd));
+            }
+        }
+    } else if let Some(jobs) = args.get("jobs").and_then(Value::as_array) {
+        for job in jobs {
+            if let Some(obj) = job.as_object()
+                && let Some(cmd) =
+                    extract_str_from_keys(obj, &["cmd", "command", "CommandLine", "commandLine"])
+            {
+                let id = extract_str_from_keys(obj, &["id"]);
+
+                entries.push((id, cmd));
+            }
+        }
+    }
+
+    let first = entries.first()?.1;
+
+    let summary = if entries.len() == 1 {
+        single_line_truncate(first, MAX_TOOL_TITLE_DETAIL_CHARS)
+    } else {
+        format!(
+            "{} (+{} more)",
+            single_line_truncate(first, 76),
+            entries.len() - 1
+        )
+    };
+
+    let input_text = if entries.len() == 1 {
+        truncate_chars_bounded(first, MAX_TOOL_INPUT_TEXT_CHARS)
+    } else {
+        let joined = entries
+            .iter()
+            .enumerate()
+            .map(|(idx, (id, cmd))| match id {
+                Some(label) => format!("[{label}] {cmd}"),
+                None => format!("{}. {cmd}", idx + 1),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        truncate_chars_bounded(&joined, MAX_TOOL_INPUT_TEXT_CHARS)
+    };
+
+    Some((summary, input_text))
+}
+
+fn format_compact_object_summary(args: &Map<String, Value>) -> Option<String> {
+    let mut parts = Vec::new();
+
+    for (key, value) in args {
+        let rendered = match value {
+            Value::String(s) => {
+                let trimmed = s.trim();
+
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                single_line_truncate(trimmed, 36)
+            }
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => continue,
+        };
+
+        parts.push(format!("{key}={rendered}"));
+
+        if parts.len() >= 3 {
+            break;
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    Some(single_line_truncate(
+        &parts.join(", "),
+        MAX_TOOL_TITLE_DETAIL_CHARS,
+    ))
+}
+
+fn format_pretty_json_bounded(value: &Value) -> Option<String> {
+    let pretty = serde_json::to_string_pretty(value).ok()?;
+    let trimmed = pretty.trim();
+
+    if trimmed.is_empty() || trimmed == "{}" || trimmed == "[]" {
+        return None;
+    }
+
+    Some(truncate_chars_bounded(trimmed, MAX_TOOL_INPUT_TEXT_CHARS))
+}
+
+fn single_line_truncate(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    truncate_chars_bounded(&collapsed, max_chars)
+}
+
+fn truncate_chars_bounded(raw: &str, max_chars: usize) -> String {
+    let char_count = raw.chars().count();
+
+    if char_count <= max_chars {
+        return raw.to_string();
+    }
+
+    let keep = max_chars.saturating_sub(1);
+
+    let mut out: String = raw.chars().take(keep).collect();
+
+    out.push('…');
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -562,5 +916,82 @@ mod tests {
         assert!(reloaded.is_always_allowed("fastsh"));
         assert_eq!(reloaded.list_approvals().len(), 1);
         assert_eq!(reloaded.list_approvals()[0].server_name, "FastSh");
+    }
+
+    #[test]
+    fn formats_mcp_shell_batch_and_generic_tool_displays() {
+        let single_cmd = format_mcp_tool_display(
+            "fastsh",
+            Some("run"),
+            Some(&json!({
+                "ServerName": "fastsh",
+                "ToolName": "run",
+                "Arguments": { "cmd": "git status -s && git commit -m \"fix\"", "cwd": "C:\\Repo" }
+            })),
+        );
+
+        assert_eq!(
+            single_cmd.title,
+            "fastsh/run: git status -s && git commit -m \"fix\""
+        );
+        assert_eq!(
+            single_cmd.input_text.as_deref(),
+            Some("git status -s && git commit -m \"fix\"")
+        );
+
+        let stringified_args = format_mcp_tool_display(
+            "fastsh",
+            Some("run"),
+            Some(&json!({
+                "ServerName": "fastsh",
+                "ToolName": "run",
+                "ArgumentsJson": "{\"cmd\":\"cargo test -p nmd_runtime\"}"
+            })),
+        );
+
+        assert_eq!(
+            stringified_args.title,
+            "fastsh/run: cargo test -p nmd_runtime"
+        );
+        assert_eq!(
+            stringified_args.input_text.as_deref(),
+            Some("cargo test -p nmd_runtime")
+        );
+
+        let batch = format_mcp_tool_display(
+            "fastsh",
+            Some("run_batch"),
+            Some(&json!({
+                "cmds": ["rg -n foo crates/", "git diff --stat"]
+            })),
+        );
+
+        assert_eq!(batch.title, "fastsh/run_batch: rg -n foo crates/ (+1 more)");
+        assert_eq!(
+            batch.input_text.as_deref(),
+            Some("1. rg -n foo crates/\n2. git diff --stat")
+        );
+
+        let generic = format_mcp_tool_display(
+            "renderdoc",
+            Some("pick_pixel"),
+            Some(&json!({ "event_id": 142, "x": 512, "y": 384 })),
+        );
+
+        assert_eq!(
+            generic.title,
+            "renderdoc/pick_pixel: event_id=142, x=512, y=384"
+        );
+        assert!(
+            generic
+                .input_text
+                .as_deref()
+                .is_some_and(|text| text.contains("\"event_id\": 142"))
+        );
+
+        let empty = format_mcp_tool_display("fastsh", Some("run"), Some(&json!({})));
+
+        assert_eq!(empty.title, "fastsh/run");
+        assert_eq!(empty.input_text, None);
     }
 }

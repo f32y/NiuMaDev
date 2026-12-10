@@ -1562,6 +1562,7 @@ impl AgentClient for MockStreamingClient {
                     path: "src/lib.rs".to_string(),
                     line: Some(1),
                 }],
+                input_text: None,
             });
 
             let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -1580,6 +1581,7 @@ impl AgentClient for MockStreamingClient {
                     precomputed: None,
                 }],
                 images: Vec::new(),
+                input_text: None,
                 output_text: Some("Applied edit".to_string()),
                 exit_code: Some(0),
             }));
@@ -2029,6 +2031,7 @@ impl AgentClient for MockInteractiveClient {
                 tool_kind: ToolCallKind::Execute,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
+                input_text: None,
             });
 
             // 1. Permission approval roundtrip.
@@ -2143,6 +2146,7 @@ impl AgentClient for MockInteractiveClient {
                 locations: Vec::new(),
                 diffs: Vec::new(),
                 images: Vec::new(),
+                input_text: None,
                 output_text: Some("ok".to_string()),
                 exit_code: Some(0),
             }));
@@ -5659,6 +5663,7 @@ async fn transcript_images_render_across_all_four_sources_and_open_lightbox(
                 title: "Capture screenshot".to_string(),
                 tool_kind: ToolCallKind::Other,
                 status: ToolCallStatus::Completed,
+                input_text: None,
                 output_text: None,
                 exit_code: None,
                 locations: Vec::new(),

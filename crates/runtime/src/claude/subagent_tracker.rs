@@ -11,8 +11,8 @@ use crate::agent_client::{
     extract_inline_image_from_block,
 };
 use crate::claude::normalize::{
-    classify_claude_tool_kind, extract_claude_tool_locations, extract_claude_tool_output,
-    format_claude_tool_title, is_claude_subagent_tool_name,
+    classify_claude_tool_kind, extract_claude_tool_input_text, extract_claude_tool_locations,
+    extract_claude_tool_output, format_claude_tool_title, is_claude_subagent_tool_name,
 };
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{default_home_dir, parse_timestamp_ms};
@@ -1018,6 +1018,7 @@ pub fn parse_claude_subagent_jsonl(
                                                 locations: Vec::new(),
                                                 diffs: extracted.diffs,
                                                 images: extracted.images,
+                                                input_text: None,
                                                 output_text: extracted.output_text,
                                                 exit_code: extracted.exit_code,
                                             },
@@ -1125,6 +1126,7 @@ pub fn parse_claude_subagent_jsonl(
                                 tool_kind: classify_claude_tool_kind(tool_name),
                                 status: ToolCallStatus::InProgress,
                                 locations: extract_claude_tool_locations(input),
+                                input_text: extract_claude_tool_input_text(tool_name, input),
                             });
                         }
                         _ => {}

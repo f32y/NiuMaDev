@@ -14,6 +14,9 @@ use nmd_protocol::workspace::{ExternalChatSource, WorkspaceConfig};
 use serde_json::Value;
 
 use super::jsonl::FileWatermark;
+use crate::mcp_approvals::{
+    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
 
 /// Summary extracted from a local external session file for caching and listing.
 #[derive(Clone, Debug)]
@@ -596,6 +599,19 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
         ToolCallKind::Other
     };
 
+    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
+        let formatted =
+            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input);
+
+        let title = if formatted.title.is_empty() {
+            name.to_string()
+        } else {
+            formatted.title
+        };
+
+        return (kind, single_line_truncate(&title, 120));
+    }
+
     let detail = input.and_then(extract_tool_title_detail);
 
     let title = match detail {
@@ -604,6 +620,25 @@ pub fn infer_tool_kind_and_title(name: &str, input: Option<&Value>) -> (ToolCall
     };
 
     (kind, single_line_truncate(&title, 120))
+}
+
+/// Extracts expandable command or MCP argument text from structured tool call input JSON.
+pub fn extract_tool_input_text(name: &str, input: Option<&Value>) -> Option<String> {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(name, input) {
+        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), input)
+            .input_text;
+    }
+
+    let lower = name.trim().to_ascii_lowercase();
+
+    if matches!(
+        lower.as_str(),
+        "bash" | "shell" | "shell_command" | "exec_command" | "run_command" | "execute" | "pwsh"
+    ) {
+        return extract_shell_command_input(input);
+    }
+
+    None
 }
 
 fn extract_tool_title_detail(input: &Value) -> Option<String> {

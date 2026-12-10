@@ -26,7 +26,10 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_tool_diff;
 use crate::external_sessions::paths::parse_timestamp_ms;
-use crate::mcp_approvals::extract_mcp_target_from_acp_fields;
+use crate::mcp_approvals::{
+    extract_mcp_input_summary_and_text, extract_mcp_target_from_acp_fields,
+    extract_shell_command_input, format_mcp_tool_display,
+};
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
 const MAX_RAW_INPUT_PREVIEW_CHARS: usize = 4_000;
@@ -563,13 +566,16 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
         return vec![ClientEvent::PlanUpdated(steps)];
     }
 
-    let title = if name.eq_ignore_ascii_case("update_focus") {
-        extract_focus_input(update.get("rawInput")).unwrap_or(raw_title)
-    } else {
-        raw_title
-    };
-
     let tool_kind = normalize_tool_kind(update.get("kind").and_then(Value::as_str));
+
+    let (resolved_title, input_text) = resolve_acp_tool_title_and_input(
+        update,
+        Some(name.as_str()),
+        Some(raw_title.as_str()),
+        Some(tool_kind),
+    );
+
+    let title = resolved_title.unwrap_or(raw_title);
     let status = normalize_tool_status(update.get("status").and_then(Value::as_str));
     let locations = normalize_tool_locations(update.get("locations"));
 
@@ -580,6 +586,7 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
         tool_kind,
         status,
         locations: locations.clone(),
+        input_text: input_text.clone(),
     }];
 
     let extracted = extract_tool_output(update.get("content"), update.get("rawOutput"));
@@ -601,6 +608,7 @@ fn normalize_tool_call_started(update: &Map<String, Value>) -> Vec<ClientEvent> 
             locations,
             diffs: extracted.diffs,
             images: extracted.images,
+            input_text,
             output_text: extracted.output_text,
             exit_code: extracted.exit_code,
         }));
@@ -857,31 +865,21 @@ fn normalize_tool_call_update(update: &Map<String, Value>) -> Option<ToolCallUpd
 
     let name = extract_tool_name(update);
 
-    let title = if name
-        .as_deref()
-        .is_some_and(|n| n.eq_ignore_ascii_case("update_focus"))
-    {
-        extract_focus_input(update.get("rawInput")).or_else(|| {
-            update
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-    } else {
-        update
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
+    let tool_kind = update
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(|raw| normalize_tool_kind(Some(raw)));
+
+    let raw_title = update.get("title").and_then(Value::as_str);
+
+    let (title, input_text) =
+        resolve_acp_tool_title_and_input(update, name.as_deref(), raw_title, tool_kind);
 
     Some(ToolCallUpdateData {
         tool_call_id: ToolCallId::from(tool_call_id),
         name,
         title,
-        tool_kind: update
-            .get("kind")
-            .and_then(Value::as_str)
-            .map(|raw| normalize_tool_kind(Some(raw))),
+        tool_kind,
         status: update
             .get("status")
             .and_then(Value::as_str)
@@ -889,9 +887,94 @@ fn normalize_tool_call_update(update: &Map<String, Value>) -> Option<ToolCallUpd
         locations: normalize_tool_locations(update.get("locations")),
         diffs: extracted.diffs,
         images: extracted.images,
+        input_text,
         output_text: extracted.output_text,
         exit_code: extracted.exit_code,
     })
+}
+
+fn is_generic_acp_command_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+
+    lower.is_empty()
+        || lower == "tool call"
+        || lower == "run_command"
+        || lower == "run command"
+        || lower == "execute"
+}
+
+fn resolve_acp_tool_title_and_input(
+    update: &Map<String, Value>,
+    name: Option<&str>,
+    raw_title: Option<&str>,
+    tool_kind: Option<ToolCallKind>,
+) -> (Option<String>, Option<String>) {
+    if name.is_some_and(|n| n.eq_ignore_ascii_case("update_focus")) {
+        let title =
+            extract_focus_input(update.get("rawInput")).or_else(|| raw_title.map(str::to_string));
+
+        return (title, None);
+    }
+
+    let raw_input = update.get("rawInput").or_else(|| update.get("args"));
+
+    if let Some(target) = extract_mcp_target_from_acp_fields(Some(update), None) {
+        let formatted =
+            format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), raw_input);
+
+        let title = if formatted.title.is_empty() {
+            raw_title.map(str::to_string)
+        } else {
+            Some(formatted.title)
+        };
+
+        return (title, formatted.input_text);
+    }
+
+    if let Some(title_str) = raw_title
+        && title_str
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("mcp tool")
+    {
+        let (summary, input_text) = extract_mcp_input_summary_and_text(raw_input);
+
+        let title = match summary {
+            Some(detail) if !detail.is_empty() => format!("{}: {detail}", title_str.trim()),
+            _ => title_str.to_string(),
+        };
+
+        return (Some(title), input_text);
+    }
+
+    let is_execute = tool_kind == Some(ToolCallKind::Execute)
+        || name.is_some_and(|n| {
+            matches!(
+                n.to_ascii_lowercase().as_str(),
+                "run_command" | "bash" | "shell" | "pwsh" | "exec"
+            )
+        });
+
+    if is_execute && let Some(cmd) = extract_shell_command_input(raw_input) {
+        let title = match raw_title {
+            Some(existing) if !is_generic_acp_command_title(existing) => Some(existing.to_string()),
+            _ => {
+                let compact = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+
+                let shortened = if compact.chars().count() > 100 {
+                    format!("{}…", compact.chars().take(99).collect::<String>())
+                } else {
+                    compact
+                };
+
+                Some(shortened)
+            }
+        };
+
+        return (title, Some(cmd));
+    }
+
+    (raw_title.map(str::to_string), None)
 }
 
 fn extract_tool_name(update: &Map<String, Value>) -> Option<String> {
@@ -2273,6 +2356,67 @@ mod tests {
         assert!(matches!(
             &completed[0],
             ClientEvent::ContextCompacted { message: None }
+        ));
+    }
+
+    #[test]
+    fn normalize_acp_mcp_tool_call_enriches_title_and_input_text() {
+        let events = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-mcp-1",
+                "name": "call_mcp_tool",
+                "title": "MCP Tool run",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {
+                    "ServerName": "fastsh",
+                    "ToolName": "run",
+                    "Arguments": {
+                        "cmd": "git status -s && git log -1 --oneline",
+                        "cwd": "C:\\Projects\\Demo"
+                    }
+                }
+            }
+        }));
+
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            ClientEvent::ToolCallStarted {
+                title,
+                input_text: Some(input),
+                ..
+            } if title == "fastsh/run: git status -s && git log -1 --oneline"
+                && input == "git status -s && git log -1 --oneline"
+        ));
+
+        let batch_events = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-mcp-2",
+                "title": "MCP Tool run_batch",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {
+                    "ServerName": "fastsh",
+                    "ToolName": "run_batch",
+                    "Arguments": {
+                        "cmds": ["rg -n foo crates/", "git status -s"]
+                    }
+                }
+            }
+        }));
+
+        assert_eq!(batch_events.len(), 1);
+        assert!(matches!(
+            &batch_events[0],
+            ClientEvent::ToolCallStarted {
+                title,
+                input_text: Some(input),
+                ..
+            } if title == "fastsh/run_batch: rg -n foo crates/ (+1 more)"
+                && input == "1. rg -n foo crates/\n2. git status -s"
         ));
     }
 }

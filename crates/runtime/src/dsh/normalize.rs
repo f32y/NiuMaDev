@@ -21,7 +21,9 @@ use crate::agent_client::{
     TurnUsageMetricsSample, TurnUsageMetricsScope, extract_inline_image_from_block,
 };
 use crate::diff_builder::build_precomputed_tool_diff;
-use crate::mcp_approvals::extract_mcp_target_from_tool_and_input;
+use crate::mcp_approvals::{
+    extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -122,6 +124,7 @@ pub struct ParsedDshToolCall {
     pub title: String,
     pub tool_kind: ToolCallKind,
     pub locations: Vec<ToolLocation>,
+    pub input_text: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1264,7 +1267,9 @@ pub fn normalize_dsh_tool_call(
         });
     }
 
+    let args_val = args.as_ref().map(|obj| Value::Object(obj.clone()));
     let title = format_dsh_tool_title(name, &lower, tool_kind, args.as_ref(), raw_path);
+    let input_text = extract_dsh_tool_input_text(name, &lower, args_val.as_ref());
 
     ParsedDshToolCall {
         call_id: call_id.to_string(),
@@ -1272,6 +1277,7 @@ pub fn normalize_dsh_tool_call(
         title,
         tool_kind,
         locations,
+        input_text,
     }
 }
 
@@ -2379,11 +2385,33 @@ fn format_dsh_tool_title(
         let segments: Vec<&str> = name.split("__").collect();
 
         if segments.len() >= 3 {
-            return format!("{}: {}", segments[1], segments[2..].join("__"));
+            let server = segments[1];
+            let tool = segments[2..].join("__");
+            let args_val = args.map(|obj| Value::Object(obj.clone()));
+            let formatted = format_mcp_tool_display(server, Some(&tool), args_val.as_ref());
+
+            if !formatted.title.is_empty() {
+                return formatted.title;
+            }
+
+            return format!("{server}/{tool}");
         }
     }
 
     name.to_string()
+}
+
+fn extract_dsh_tool_input_text(name: &str, lower: &str, args: Option<&Value>) -> Option<String> {
+    if let Some(target) = extract_mcp_target_from_tool_and_input(name, args) {
+        return format_mcp_tool_display(&target.server_name, target.tool_name.as_deref(), args)
+            .input_text;
+    }
+
+    if matches!(lower, "bash" | "pwsh" | "shell" | "exec") {
+        return extract_shell_command_input(args);
+    }
+
+    None
 }
 
 fn parse_bracketed_exit_code(output: &str) -> Option<i32> {

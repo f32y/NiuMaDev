@@ -24,7 +24,7 @@ use super::jsonl::{
     read_file_watermark, watermark_from_metadata,
 };
 use super::paths::{
-    ParsedExternalSummary, extract_tool_locations, file_uri_to_local_path,
+    ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_uri_to_local_path,
     infer_tool_kind_and_title, normalize_path_for_compare, parse_rfc3339_ms, parse_timestamp_ms,
     single_line_truncate, truncate_chars,
 };
@@ -947,6 +947,7 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
 
         for call in extract_ag_tool_calls(&record) {
             let (tool_kind, title) = infer_tool_kind_and_title(&call.name, call.args.as_ref());
+            let input_text = extract_tool_input_text(&call.name, call.args.as_ref());
             let locations = extract_tool_locations(call.args.as_ref());
             let item_idx = items.len();
             let item_id = next_id("tool");
@@ -969,6 +970,7 @@ pub fn hydrate_antigravity_file(path: &Path, blobs: &BlobStore) -> Vec<Transcrip
                 diffs: None,
                 images: None,
                 html_render: None,
+                input_text,
                 output_text: None,
                 exit_code: None,
                 created_at_ms,

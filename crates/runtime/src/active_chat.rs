@@ -3846,6 +3846,7 @@ impl ActiveChat {
                     tool_kind,
                     status,
                     locations,
+                    input_text,
                 } => {
                     let metrics_update = core.metrics_tracker.record_tool_call_activity(now);
 
@@ -3864,6 +3865,7 @@ impl ActiveChat {
                             tool_kind,
                             status,
                             locations,
+                            input_text,
                         },
                         Vec::new(),
                         now,
@@ -5705,6 +5707,7 @@ mod tests {
                         tool_kind: ToolCallKind::Read,
                         status: ToolCallStatus::InProgress,
                         locations: Vec::new(),
+                        input_text: None,
                     });
 
                     let _ = tx.send(ClientEvent::ToolCallUpdated(ToolCallUpdateData {
@@ -5733,6 +5736,7 @@ mod tests {
                                     .encode(b"<svg><script>x</script></svg>"),
                             },
                         ],
+                        input_text: None,
                         output_text: None,
                         exit_code: None,
                     }));
@@ -6750,6 +6754,7 @@ mod tests {
                         tool_kind: ToolCallKind::Read,
                         status: ToolCallStatus::InProgress,
                         locations: Vec::new(),
+                        input_text: None,
                     });
 
                     // Tool execution wait (~20ms).
@@ -6764,6 +6769,7 @@ mod tests {
                         locations: Vec::new(),
                         diffs: Vec::new(),
                         images: Vec::new(),
+                        input_text: None,
                         output_text: Some("ok".to_string()),
                         exit_code: Some(0),
                     }));

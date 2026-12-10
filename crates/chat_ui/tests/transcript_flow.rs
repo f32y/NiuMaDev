@@ -83,6 +83,7 @@ fn tool_item(
         diffs,
         images: None,
         html_render: None,
+        input_text: None,
         output_text: Some("ok\n".to_string()),
         exit_code: Some(0),
         created_at_ms: ts,
@@ -1890,6 +1891,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         diffs: None,
         images: None,
         html_render: None,
+        input_text: None,
         output_text: None,
         exit_code: None,
         created_at_ms: 2100,
@@ -1907,6 +1909,7 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         diffs: None,
         images: None,
         html_render: None,
+        input_text: None,
         output_text: None,
         exit_code: None,
         created_at_ms: 2150,
@@ -3685,6 +3688,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             title: "Read files".to_string(),
             tool_kind: ToolCallKind::Read,
             status: ToolCallStatus::Completed,
+            input_text: None,
             output_text: None,
             exit_code: None,
             locations: vec![
@@ -3710,6 +3714,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             title: "Read missing image".to_string(),
             tool_kind: ToolCallKind::Read,
             status: ToolCallStatus::Failed,
+            input_text: None,
             output_text: None,
             exit_code: None,
             locations: vec![ToolLocation {
@@ -3729,6 +3734,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             title: "View mockup".to_string(),
             tool_kind: ToolCallKind::Other,
             status: ToolCallStatus::Completed,
+            input_text: None,
             output_text: None,
             exit_code: None,
             locations: vec![ToolLocation {
@@ -3748,6 +3754,7 @@ async fn work_group_read_and_image_view_tools_render_local_image_fallback_previe
             title: "View inline blob".to_string(),
             tool_kind: ToolCallKind::Other,
             status: ToolCallStatus::Completed,
+            input_text: None,
             output_text: None,
             exit_code: None,
             locations: vec![ToolLocation {

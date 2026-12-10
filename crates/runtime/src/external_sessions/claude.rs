@@ -22,8 +22,8 @@ use super::jsonl::{
     watermark_from_metadata,
 };
 use super::paths::{
-    ParsedExternalSummary, extract_tool_locations, file_stem_lossy, infer_tool_kind_and_title,
-    parse_timestamp_ms, single_line_truncate, truncate_chars,
+    ParsedExternalSummary, extract_tool_input_text, extract_tool_locations, file_stem_lossy,
+    infer_tool_kind_and_title, parse_timestamp_ms, single_line_truncate, truncate_chars,
 };
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 8_000;
@@ -706,6 +706,7 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
 
                                 let input = block.get("input");
                                 let (tool_kind, title) = infer_tool_kind_and_title(&name, input);
+                                let input_text = extract_tool_input_text(&name, input);
                                 let locations = extract_tool_locations(input);
 
                                 let item_idx = items.len();
@@ -729,6 +730,7 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                                     diffs: None,
                                     images: None,
                                     html_render: None,
+                                    input_text,
                                     output_text: None,
                                     exit_code: None,
                                     created_at_ms,

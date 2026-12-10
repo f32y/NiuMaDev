@@ -357,6 +357,7 @@ pub fn client_event_to_transcript_event(event: ClientEvent) -> Option<Transcript
             tool_kind,
             status,
             locations,
+            input_text,
         } => Some(TranscriptEvent::ToolCallStarted {
             tool_call_id,
             name,
@@ -364,6 +365,7 @@ pub fn client_event_to_transcript_event(event: ClientEvent) -> Option<Transcript
             tool_kind,
             status,
             locations,
+            input_text,
         }),
         ClientEvent::ToolCallUpdated(data) => Some(TranscriptEvent::ToolCallUpdated(data)),
         _ => None,

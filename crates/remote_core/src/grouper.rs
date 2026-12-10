@@ -791,6 +791,7 @@ mod tests {
                 }]),
                 images: None,
                 html_render: None,
+                input_text: None,
                 output_text: None,
                 exit_code: None,
                 created_at_ms: 20,

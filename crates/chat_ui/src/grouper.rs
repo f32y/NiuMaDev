@@ -68,6 +68,7 @@ pub enum WorkStep {
         summary: SharedString,
         status: ToolCallStatus,
         exit_code: Option<i32>,
+        input: Option<SharedString>,
         output: Option<SharedString>,
         images: Vec<BlobRef>,
     },
@@ -89,6 +90,7 @@ pub enum WorkStep {
         kind: ToolCallKind,
         label: SharedString,
         status: ToolCallStatus,
+        input: Option<SharedString>,
         output: Option<SharedString>,
         images: Vec<BlobRef>,
         local_image_paths: Vec<SharedString>,
@@ -1301,6 +1303,7 @@ fn build_or_reuse_work_group(
 
                 tool.status.hash(&mut hasher);
                 tool.exit_code.hash(&mut hasher);
+                tool.input_text.hash(&mut hasher);
                 tool.output_text.hash(&mut hasher);
                 tool.locations.len().hash(&mut hasher);
 
@@ -1577,7 +1580,7 @@ fn compact_tool_label(tool: &ToolCallItem) -> String {
     let title = tool.title.trim();
 
     if !title.is_empty() {
-        return title.chars().take(80).collect();
+        return title.chars().take(120).collect();
     }
 
     if let Some(loc) = tool.locations.first() {
@@ -1676,6 +1679,18 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
 
     let tool_images = tool.images.clone().unwrap_or_default();
 
+    let tool_input = tool
+        .input_text
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| SharedString::from(text.clone()));
+
+    let tool_output = tool
+        .output_text
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| SharedString::from(text.clone()));
+
     match tool.tool_kind {
         ToolCallKind::Execute => {
             out.push(WorkStep::Command {
@@ -1683,11 +1698,8 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 summary: SharedString::from(compact_tool_label(tool)),
                 status: tool.status,
                 exit_code: tool.exit_code,
-                output: tool
-                    .output_text
-                    .as_ref()
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| SharedString::from(text.clone())),
+                input: tool_input,
+                output: tool_output,
                 images: tool_images,
             });
         }
@@ -1698,11 +1710,8 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                     kind: tool.tool_kind,
                     label: SharedString::from(compact_tool_label(tool)),
                     status: tool.status,
-                    output: tool
-                        .output_text
-                        .as_ref()
-                        .filter(|text| !text.trim().is_empty())
-                        .map(|text| SharedString::from(text.clone())),
+                    input: tool_input,
+                    output: tool_output,
                     images: tool_images,
                     local_image_paths: Vec::new(),
                 });
@@ -1731,11 +1740,8 @@ fn push_tool_steps(group_key: &str, tool: &ToolCallItem, out: &mut Vec<WorkStep>
                 kind: tool.tool_kind,
                 label: SharedString::from(compact_tool_label(tool)),
                 status: tool.status,
-                output: tool
-                    .output_text
-                    .as_ref()
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| SharedString::from(text.clone())),
+                input: tool_input,
+                output: tool_output,
                 images: tool_images,
                 local_image_paths,
             });

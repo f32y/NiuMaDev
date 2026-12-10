@@ -20,6 +20,7 @@ use crate::agent_client::{
     TurnUsageMetricsScope, UrlDecision, extract_inline_images_from_value,
 };
 use crate::diff_builder::build_precomputed_unified_diff;
+use crate::mcp_approvals::format_mcp_tool_display;
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CODEX_DEFAULT_MODE_ID: &str = "auto";
@@ -982,12 +983,13 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
 
     match item_type {
         "commandExecution" => {
-            let command = item
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("shell command");
+            let raw_command = item.get("command").and_then(Value::as_str).map(str::trim);
+            let command = raw_command.filter(|val| !val.is_empty());
 
-            let title = format!("Run {}", truncate_chars(command.trim(), 80));
+            let title = format!(
+                "Run {}",
+                truncate_chars(command.unwrap_or("shell command"), 80)
+            );
 
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
@@ -996,6 +998,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_kind: ToolCallKind::Execute,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations: Vec::new(),
+                input_text: command.map(|cmd| truncate_chars(cmd, 4_096)),
             })
         }
         "fileChange" => {
@@ -1013,20 +1016,29 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_kind: ToolCallKind::Edit,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations,
+                input_text: None,
             })
         }
         "mcpToolCall" => {
             let server = item.get("server").and_then(Value::as_str).unwrap_or("mcp");
             let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
             let qualified = format!("{server}__{tool}");
+            let formatted = format_mcp_tool_display(server, Some(tool), item.get("arguments"));
+
+            let title = if formatted.title.is_empty() {
+                qualified.clone()
+            } else {
+                formatted.title
+            };
 
             Some(TranscriptEvent::ToolCallStarted {
                 tool_call_id: ToolCallId::from(item_id),
-                name: qualified.clone(),
-                title: qualified,
+                name: qualified,
+                title,
                 tool_kind: ToolCallKind::Other,
                 status: map_codex_item_status(item.get("status").and_then(Value::as_str)),
                 locations: Vec::new(),
+                input_text: formatted.input_text,
             })
         }
         "webSearch" => {
@@ -1045,6 +1057,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                 tool_kind: ToolCallKind::Fetch,
                 status: ToolCallStatus::InProgress,
                 locations: Vec::new(),
+                input_text: None,
             })
         }
         "imageView" => {
@@ -1064,6 +1077,7 @@ pub fn normalize_codex_item_started_event(item: &Map<String, Value>) -> Option<T
                         line: None,
                     }]
                 },
+                input_text: None,
             })
         }
         _ => None,
@@ -1102,6 +1116,7 @@ pub fn normalize_codex_item_completed_event(
                 locations: Vec::new(),
                 diffs: Vec::new(),
                 images: Vec::new(),
+                input_text: None,
                 output_text: output,
                 exit_code,
             }))
@@ -1120,6 +1135,7 @@ pub fn normalize_codex_item_completed_event(
                 locations,
                 diffs,
                 images: Vec::new(),
+                input_text: None,
                 output_text: None,
                 exit_code: None,
             }))
@@ -1129,6 +1145,7 @@ pub fn normalize_codex_item_completed_event(
             let tool = item.get("tool").and_then(Value::as_str).unwrap_or("tool");
             let qualified = format!("{server}__{tool}");
             let status = map_codex_item_status(item.get("status").and_then(Value::as_str));
+            let formatted = format_mcp_tool_display(server, Some(tool), item.get("arguments"));
             let output_text = extract_mcp_tool_result_text(item.get("result"), item.get("error"));
 
             let images = extract_inline_images_from_value(
@@ -1140,12 +1157,13 @@ pub fn normalize_codex_item_completed_event(
             Some(TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
                 tool_call_id: ToolCallId::from(item_id),
                 name: Some(qualified),
-                title: None,
+                title: (!formatted.title.is_empty()).then_some(formatted.title),
                 tool_kind: Some(ToolCallKind::Other),
                 status: Some(status),
                 locations: Vec::new(),
                 diffs: Vec::new(),
                 images,
+                input_text: formatted.input_text,
                 output_text,
                 exit_code: None,
             }))
@@ -1159,6 +1177,7 @@ pub fn normalize_codex_item_completed_event(
             locations: Vec::new(),
             diffs: Vec::new(),
             images: Vec::new(),
+            input_text: None,
             output_text: None,
             exit_code: None,
         })),
@@ -1195,6 +1214,7 @@ pub fn normalize_codex_item_completed_event(
                 locations,
                 diffs: Vec::new(),
                 images,
+                input_text: None,
                 output_text: None,
                 exit_code: None,
             }))

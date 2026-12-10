@@ -493,6 +493,7 @@ impl TranscriptReducer {
                 tool_kind,
                 status,
                 locations,
+                input_text,
             } => {
                 self.finish_streaming_blocks();
 
@@ -518,7 +519,9 @@ impl TranscriptReducer {
                 {
                     let mut updated = existing;
 
-                    if !title.is_empty() {
+                    if !title.is_empty()
+                        && !should_preserve_existing_tool_title(&updated.title, &title)
+                    {
                         updated.title = title;
                     }
 
@@ -526,6 +529,12 @@ impl TranscriptReducer {
 
                     if !locations.is_empty() {
                         updated.locations = locations;
+                    }
+
+                    if let Some(input) = input_text
+                        && !input.trim().is_empty()
+                    {
+                        updated.input_text = Some(input);
                     }
 
                     self.publisher
@@ -543,6 +552,7 @@ impl TranscriptReducer {
                         diffs: None,
                         images: None,
                         html_render: None,
+                        input_text: input_text.filter(|text| !text.trim().is_empty()),
                         output_text: None,
                         exit_code: None,
                         created_at_ms: now,
@@ -642,6 +652,7 @@ impl TranscriptReducer {
 
             if let Some(title) = update.title
                 && !title.is_empty()
+                && !should_preserve_existing_tool_title(&updated.title, &title)
             {
                 updated.title = title;
             }
@@ -664,6 +675,12 @@ impl TranscriptReducer {
 
             if !stored_images.is_empty() {
                 append_unique_blob_refs(&mut updated.images, stored_images);
+            }
+
+            if let Some(input) = update.input_text
+                && !input.trim().is_empty()
+            {
+                updated.input_text = Some(input);
             }
 
             if let Some(output) = update.output_text {
@@ -715,6 +732,7 @@ impl TranscriptReducer {
             diffs: (!update.diffs.is_empty()).then_some(update.diffs),
             images: (!stored_images.is_empty()).then_some(stored_images),
             html_render,
+            input_text: update.input_text.filter(|text| !text.trim().is_empty()),
             output_text: update.output_text,
             exit_code: update.exit_code,
             created_at_ms: now,
@@ -759,5 +777,86 @@ pub fn append_unique_blob_refs(target: &mut Option<Vec<BlobRef>>, incoming: Vec<
         if !list.iter().any(|existing| existing.blob_id == blob.blob_id) {
             list.push(blob);
         }
+    }
+}
+
+fn is_generic_tool_title(title: &str) -> bool {
+    let trimmed = title.trim();
+
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    lower == "tool call"
+        || lower == "call_mcp_tool"
+        || lower == "mcp_call"
+        || lower == "run_command"
+        || lower == "run command"
+        || (lower.starts_with("mcp tool") && !trimmed.contains(": "))
+}
+
+fn should_preserve_existing_tool_title(existing: &str, incoming: &str) -> bool {
+    !existing.trim().is_empty()
+        && !is_generic_tool_title(existing)
+        && is_generic_tool_title(incoming)
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::id::ChatId;
+
+    use super::*;
+    use crate::view_publisher::ViewPublisherConfig;
+
+    #[test]
+    fn generic_mcp_update_title_does_not_clobber_enriched_started_title_or_input() {
+        let mut reducer = TranscriptReducer::new(
+            ChatId::from("chat-mcp-title"),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        reducer.apply_event(
+            TranscriptEvent::ToolCallStarted {
+                tool_call_id: ToolCallId::from("tc-mcp-1"),
+                name: "call_mcp_tool".to_string(),
+                title: "fastsh/run: git status -s".to_string(),
+                tool_kind: ToolCallKind::Execute,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+                input_text: Some("git status -s".to_string()),
+            },
+            Vec::new(),
+            100,
+        );
+
+        reducer.apply_event(
+            TranscriptEvent::ToolCallUpdated(ToolCallUpdateData {
+                tool_call_id: ToolCallId::from("tc-mcp-1"),
+                name: Some("call_mcp_tool".to_string()),
+                title: Some("MCP Tool run".to_string()),
+                tool_kind: Some(ToolCallKind::Execute),
+                status: Some(ToolCallStatus::Completed),
+                locations: Vec::new(),
+                diffs: Vec::new(),
+                images: Vec::new(),
+                input_text: None,
+                output_text: Some("M foo.rs".to_string()),
+                exit_code: Some(0),
+            }),
+            Vec::new(),
+            200,
+        );
+
+        assert!(matches!(
+            reducer.items().first(),
+            Some(TranscriptItem::ToolCall(tool))
+                if tool.title == "fastsh/run: git status -s"
+                    && tool.input_text.as_deref() == Some("git status -s")
+                    && tool.output_text.as_deref() == Some("M foo.rs")
+        ));
     }
 }

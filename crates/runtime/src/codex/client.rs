@@ -1515,6 +1515,7 @@ fn emit_main_transcript_event(
             tool_kind,
             status,
             locations,
+            input_text,
         } => ClientEvent::ToolCallStarted {
             tool_call_id,
             name,
@@ -1522,6 +1523,7 @@ fn emit_main_transcript_event(
             tool_kind,
             status,
             locations,
+            input_text,
         },
         TranscriptEvent::ToolCallUpdated(update) => ClientEvent::ToolCallUpdated(update),
         TranscriptEvent::UserMessage { .. } | TranscriptEvent::Notice { .. } => return,
@@ -1643,6 +1645,7 @@ fn handle_notification(
                     locations: Vec::new(),
                     diffs: Vec::new(),
                     images: Vec::new(),
+                    input_text: None,
                     output_text: Some(updated_tail),
                     exit_code: None,
                 }));
@@ -2249,6 +2252,7 @@ fn handle_child_thread_notification(
                         locations: Vec::new(),
                         diffs: Vec::new(),
                         images: Vec::new(),
+                        input_text: None,
                         output_text: Some(updated_tail),
                         exit_code: None,
                     }),

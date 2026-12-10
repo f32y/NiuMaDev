@@ -15,7 +15,8 @@ use crate::agent_client::{
 };
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{
-    default_home_dir, extract_tool_locations, infer_tool_kind_and_title, parse_timestamp_ms,
+    default_home_dir, extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
+    parse_timestamp_ms,
 };
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
@@ -629,6 +630,7 @@ pub fn load_antigravity_subagent_history(
                         locations: Vec::new(),
                         diffs: Vec::new(),
                         images: Vec::new(),
+                        input_text: None,
                         output_text,
                         exit_code: None,
                     }));
@@ -695,6 +697,7 @@ pub fn load_antigravity_subagent_history(
                             tool_kind,
                             status: ToolCallStatus::InProgress,
                             locations,
+                            input_text: extract_tool_input_text(name, args_ref),
                         });
                     }
                 }
