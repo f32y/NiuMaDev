@@ -21565,3 +21565,88 @@ async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut 
         "reduce_motion must snap add workspace button fade-out without frames"
     );
 }
+
+#[gpui::test]
+async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestAppContext) {
+    use nmd_protocol::id::DeviceId;
+    use nmd_protocol::remote::{RemoteHostStatus, RemoteRelayConfigSummary, RemoteRelayStatus};
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |v, _| {
+        (v.overlays().clone(), v.settings_dialog().clone())
+    });
+
+    overlays.update(visual_cx, |o, cx| o.open_settings(cx));
+
+    let remote_panel = settings_dialog.update(visual_cx, |dialog, cx| {
+        dialog.set_section_for_test(SettingsSection::Remote, cx);
+
+        dialog.remote_panel_for_test().clone()
+    });
+
+    remote_panel.update(visual_cx, |panel, cx| {
+        panel.set_status_for_test(
+            RemoteHostStatus {
+                enabled: false,
+                host_id: DeviceId::from("HOST-1234-5678"),
+                device_name: "Dev Machine".to_string(),
+                lan_enabled: true,
+                lan_port: 8765,
+                lan_announce: true,
+                lan_addresses: Vec::new(),
+                relay: RemoteRelayConfigSummary {
+                    status: RemoteRelayStatus::Disabled,
+                    url: None,
+                    has_access_key: false,
+                    last_error: None,
+                },
+                paired_devices: Vec::new(),
+                active_pairing: None,
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let modal_bounds = visual_cx
+        .debug_bounds("modal-card:settings-modal")
+        .expect("settings modal card bounds");
+
+    let row_bounds = visual_cx
+        .debug_bounds("remote-pair-idle-row")
+        .expect("remote-pair-idle-row bounds");
+
+    let button_bounds = visual_cx
+        .debug_bounds("remote-show-qr-slot")
+        .expect("remote-show-qr-slot bounds");
+
+    assert!(
+        row_bounds.right() <= modal_bounds.right() - px(23.0),
+        "Pair iOS Device row right {:?} must fit inside modal content right {:?}",
+        row_bounds.right(),
+        modal_bounds.right() - px(24.0)
+    );
+    assert!(
+        button_bounds.left() >= row_bounds.left(),
+        "Show Pairing QR Code button left {:?} must stay inside row left {:?}",
+        button_bounds.left(),
+        row_bounds.left()
+    );
+    assert!(
+        button_bounds.right() <= row_bounds.right() - px(15.0),
+        "Show Pairing QR Code button right {:?} must stay inside row right {:?} with padding",
+        button_bounds.right(),
+        row_bounds.right()
+    );
+}

@@ -495,6 +495,11 @@ impl SettingsDialog {
     }
 
     #[cfg(test)]
+    pub(crate) fn remote_panel_for_test(&self) -> &Entity<RemoteSettingsPanel> {
+        &self.remote_panel
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_frame_rate_select_open_for_test(&self) -> bool {
         self.frame_rate_select_open
     }
@@ -1330,6 +1335,7 @@ impl Render for SettingsDialog {
             div()
                 .relative()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .child(
                     div()

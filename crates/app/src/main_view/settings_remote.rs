@@ -4,9 +4,9 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext, Bounds, ClipboardItem, Context, Entity, FontWeight, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, canvas, div,
-    fill, hsla, point, px, size,
+    App, AppContext, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
+    canvas, div, fill, hsla, point, px, size,
 };
 use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
@@ -312,6 +312,13 @@ impl RemoteSettingsPanel {
             );
         });
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&mut self, status: RemoteHostStatus, cx: &mut Context<Self>) {
+        self.status = Some(status);
+
+        cx.notify();
+    }
 }
 
 impl Render for RemoteSettingsPanel {
@@ -527,6 +534,8 @@ impl Render for RemoteSettingsPanel {
         if let Some(err) = status.relay.last_error {
             relay_group = relay_group.row(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .px(px(16.0))
                     .py(px(8.0))
                     .text_size(px(12.0))
@@ -548,6 +557,8 @@ impl Render for RemoteSettingsPanel {
             div()
                 .flex()
                 .items_center()
+                .w_full()
+                .min_w_0()
                 .gap(px(20.0))
                 .px(px(16.0))
                 .py(px(16.0))
@@ -558,6 +569,7 @@ impl Render for RemoteSettingsPanel {
                         .flex_col()
                         .gap(px(10.0))
                         .flex_1()
+                        .min_w_0()
                         .child(
                             div()
                                 .text_size(px(13.0))
@@ -572,6 +584,7 @@ impl Render for RemoteSettingsPanel {
                         )
                         .child(
                             div()
+                                .min_w_0()
                                 .text_size(px(12.0))
                                 .text_color(theme.fg_muted)
                                 .child(tr!(cx, "settings.remote_pair_desc")),
@@ -579,6 +592,7 @@ impl Render for RemoteSettingsPanel {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
@@ -612,27 +626,36 @@ impl Render for RemoteSettingsPanel {
                 )
         } else {
             div()
+                .debug_selector(|| "remote-pair-idle-row".to_string())
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .w_full()
+                .min_w_0()
+                .gap(px(16.0))
                 .px(px(16.0))
                 .py(px(12.0))
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(px(12.5))
                         .text_color(theme.fg_muted)
                         .child(tr!(cx, "settings.remote_pair_desc")),
                 )
                 .child(
-                    Button::new("remote-show-qr", tr!(cx, "settings.remote_pair_show_qr"))
-                        .size(UiSize::Sm)
-                        .primary()
-                        .disabled(!can_pair)
-                        .on_click(cx.listener(|this, _event, _window, cx| {
-                            this.start_pairing(cx);
-                        })),
+                    div()
+                        .debug_selector(|| "remote-show-qr-slot".to_string())
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("remote-show-qr", tr!(cx, "settings.remote_pair_show_qr"))
+                                .size(UiSize::Sm)
+                                .primary()
+                                .disabled(!can_pair)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.start_pairing(cx);
+                                })),
+                        ),
                 )
         };
 
@@ -646,6 +669,8 @@ impl Render for RemoteSettingsPanel {
         if status.paired_devices.is_empty() {
             devices_group = devices_group.row(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .px(px(16.0))
                     .py(px(12.0))
                     .text_size(px(12.5))
@@ -673,6 +698,7 @@ impl Render for RemoteSettingsPanel {
                 let mut badges = div()
                     .flex()
                     .items_center()
+                    .flex_shrink_0()
                     .gap(px(6.0))
                     .child(Badge::new(path_label).tone(path_tone));
 
@@ -701,6 +727,8 @@ impl Render for RemoteSettingsPanel {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .w_full()
+                        .min_w_0()
                         .gap(px(12.0))
                         .px(px(16.0))
                         .py(px(10.0))
@@ -708,6 +736,8 @@ impl Render for RemoteSettingsPanel {
                             div()
                                 .flex()
                                 .items_center()
+                                .flex_1()
+                                .min_w_0()
                                 .gap(px(10.0))
                                 .child(
                                     Icon::new(IconName::Monitor)
@@ -718,6 +748,8 @@ impl Render for RemoteSettingsPanel {
                                     div()
                                         .flex()
                                         .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
                                         .gap(px(2.0))
                                         .child(
                                             div()
@@ -742,6 +774,8 @@ impl Render for RemoteSettingsPanel {
         div()
             .flex()
             .flex_col()
+            .w_full()
+            .min_w_0()
             .gap(px(16.0))
             .child(host_group)
             .child(lan_group)

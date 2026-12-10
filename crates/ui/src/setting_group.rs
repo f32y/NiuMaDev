@@ -61,13 +61,14 @@ impl RenderOnce for SettingGroup {
             .flex()
             .flex_col()
             .w_full()
+            .min_w_0()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_panel);
 
         for (index, row) in self.rows.into_iter().enumerate() {
-            let mut wrapper = div().w_full();
+            let mut wrapper = div().w_full().min_w_0();
 
             if index + 1 < row_count {
                 wrapper = wrapper.border_b_1().border_color(theme.border_subtle);
@@ -80,7 +81,7 @@ impl RenderOnce for SettingGroup {
             return card;
         }
 
-        let mut section = div().flex().flex_col().w_full().gap(px(10.0));
+        let mut section = div().flex().flex_col().w_full().min_w_0().gap(px(10.0));
         let mut header = div().flex().flex_col().gap(px(3.0));
 
         if let Some(title) = self.title {
