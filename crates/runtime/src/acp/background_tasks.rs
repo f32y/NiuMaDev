@@ -13,9 +13,11 @@ use crate::acp::subagent_loader::is_valid_antigravity_id;
 use crate::active_chat::now_ms;
 use crate::agent_client::ClientEvent;
 use crate::external_sessions::jsonl::parse_jsonl_bytes;
+use crate::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
 
 const MAX_TRACKED_BG_TOOLS: usize = 128;
 const MAX_IGNORED_CALL_IDS: usize = 512;
+const MAX_ANNOUNCEMENT_LINES: usize = 24;
 const SESSION_LOG_TAIL_BYTES: u64 = 128 * 1024;
 
 #[derive(Clone, Debug)]
@@ -310,6 +312,7 @@ impl AntigravityBackgroundTaskObserver {
         if !is_already_tracked {
             if is_non_background_tool_kind(norm_kind)
                 || is_known_non_background_tool_name(&lower_name)
+                || is_mcp_tool_call(update, &lower_name, raw_input)
             {
                 if !is_terminal_tool {
                     self.record_ignored_call(tool_call_id);
@@ -339,7 +342,7 @@ impl AntigravityBackgroundTaskObserver {
 
         self.ensure_tracked_tool(&tool_call_id, &lower_name, raw_input, norm_status);
 
-        let daemon_announced = contains_ascii_case_insensitive(announcement_text, "daemon started");
+        let daemon_announced = has_daemon_announcement_phrase(announcement_text);
 
         let (tracked_is_daemon, tracked_promoted, tracked_task_id, tracked_tool_name) = {
             let Some(tracked) = self.tools_by_call_id.get_mut(&tool_call_id) else {
@@ -892,9 +895,31 @@ fn is_known_non_background_tool_name(lower_name: &str) -> bool {
             | "swarm"
             | "ask_question"
             | "update_steps"
+            | "call_mcp_tool"
+            | "mcp_call"
             | "list_resources"
             | "read_resource"
     )
+}
+
+fn is_mcp_tool_call(
+    update: &Map<String, Value>,
+    lower_name: &str,
+    raw_input: Option<&Value>,
+) -> bool {
+    if parse_mcp_tool_name(lower_name).is_some() {
+        return true;
+    }
+
+    if extract_mcp_target_from_acp_fields(Some(update), None).is_some() {
+        return true;
+    }
+
+    raw_input.and_then(Value::as_object).is_some_and(|obj| {
+        obj.contains_key("ServerName")
+            || obj.contains_key("serverName")
+            || obj.contains_key("server_name")
+    })
 }
 
 fn is_manage_task_input(raw_input: Option<&Value>) -> bool {
@@ -902,7 +927,21 @@ fn is_manage_task_input(raw_input: Option<&Value>) -> bool {
         return false;
     };
 
-    non_empty_str(obj.get("Action").or_else(|| obj.get("action"))).is_some()
+    let Some(action) = non_empty_str(obj.get("Action").or_else(|| obj.get("action"))) else {
+        return false;
+    };
+
+    let lower_action = action.to_ascii_lowercase();
+
+    if lower_action == "list" {
+        return !obj.contains_key("CommandLine")
+            && !obj.contains_key("ScriptPath")
+            && !obj.contains_key("ServerName")
+            && !obj.contains_key("serverName")
+            && !obj.contains_key("server_name");
+    }
+
+    matches!(lower_action.as_str(), "kill" | "status" | "send_input")
         && non_empty_str(
             obj.get("TaskId")
                 .or_else(|| obj.get("taskId"))
@@ -1057,7 +1096,21 @@ fn stringify_payload_text(output_text: Option<&str>, raw_output: Option<&Value>)
             Value::String(s) if Some(s.as_str()) != output_text && !s.is_empty() => {
                 parts.push(s.clone());
             }
-            Value::Object(_) | Value::Array(_) => {
+            Value::Object(obj) => {
+                for key in ["message", "output", "text", "stdout", "stderr", "result"] {
+                    if let Some(text) = obj.get(key).and_then(Value::as_str)
+                        && !text.is_empty()
+                        && Some(text) != output_text
+                    {
+                        parts.push(text.to_string());
+                    }
+                }
+
+                if let Ok(serialized) = serde_json::to_string(raw) {
+                    parts.push(serialized);
+                }
+            }
+            Value::Array(_) => {
                 if let Ok(serialized) = serde_json::to_string(raw) {
                     parts.push(serialized);
                 }
@@ -1089,17 +1142,116 @@ fn announcement_prefix(text: &str) -> &str {
     text
 }
 
-fn has_background_announcement_phrase(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+const BG_ANNOUNCEMENT_PHRASES: &[&str] = &[
+    "running as a background task",
+    "running in the background",
+    "running in background",
+    "continuing in the background",
+    "continuing running in the background",
+    "continues in the background",
+    "continues running in the background",
+    "daemon started",
+];
 
-    lower.contains("running as a background task")
-        || lower.contains("running in the background")
-        || lower.contains("running in background")
-        || lower.contains("continuing in the background")
-        || lower.contains("continuing running in the background")
-        || lower.contains("continues in the background")
-        || lower.contains("continues running in the background")
-        || lower.contains("daemon started")
+// Real harness announcements begin with prose lines near the top of tool output,
+// not line-numbered slices, diffs, JSON fields, or source statements.
+fn is_announcement_prose_line(trimmed: &str) -> bool {
+    let Some(first) = trimmed.chars().next() else {
+        return false;
+    };
+
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    ![
+        "let ", "const ", "var ", "fn ", "pub ", "assert", "format!", "json!", "expect(", "return ",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_outside_quotes(prefix: &str) -> bool {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut in_backtick = false;
+    let mut escaped = false;
+    let mut prev_alnum = false;
+    let mut chars = prefix.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if escaped {
+            escaped = false;
+            prev_alnum = false;
+
+            continue;
+        }
+
+        if ch == '\\' && (in_double || in_single) {
+            escaped = true;
+            prev_alnum = false;
+
+            continue;
+        }
+
+        match ch {
+            '"' if !in_single && !in_backtick => in_double = !in_double,
+            '\'' if !in_double && !in_backtick => {
+                let next_alnum = chars.peek().is_some_and(char::is_ascii_alphanumeric);
+
+                if !(prev_alnum && next_alnum) {
+                    in_single = !in_single;
+                }
+            }
+            '`' if !in_double && !in_single => in_backtick = !in_backtick,
+            _ => {}
+        }
+
+        prev_alnum = ch.is_ascii_alphanumeric();
+    }
+
+    !in_double && !in_single && !in_backtick
+}
+
+fn announcement_prose_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(MAX_ANNOUNCEMENT_LINES)
+        .filter(|line| is_announcement_prose_line(line))
+}
+
+fn line_has_unquoted_phrase(trimmed: &str, phrase: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+
+    let mut offset = 0;
+
+    while let Some(pos) = lower[offset..].find(phrase) {
+        let abs = offset + pos;
+
+        if trimmed.is_char_boundary(abs) && is_outside_quotes(&trimmed[..abs]) {
+            return true;
+        }
+
+        offset = abs + phrase.len();
+    }
+
+    false
+}
+
+fn has_background_announcement_phrase(text: &str) -> bool {
+    announcement_prose_lines(text).any(|trimmed| {
+        BG_ANNOUNCEMENT_PHRASES
+            .iter()
+            .any(|phrase| line_has_unquoted_phrase(trimmed, phrase))
+    })
+}
+
+fn has_daemon_announcement_phrase(text: &str) -> bool {
+    announcement_prose_lines(text)
+        .any(|trimmed| line_has_unquoted_phrase(trimmed, "daemon started"))
 }
 
 fn is_valid_task_id_char(ch: char) -> bool {
@@ -1107,50 +1259,52 @@ fn is_valid_task_id_char(ch: char) -> bool {
 }
 
 fn extract_task_id_from_text(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    for trimmed in announcement_prose_lines(text) {
+        let lower = trimmed.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
 
-    let mut offset = 0;
+        let mut offset = 0;
 
-    while let Some(pos) = lower[offset..].find("task") {
-        let abs = offset + pos;
-        let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        while let Some(pos) = lower[offset..].find("task") {
+            let abs = offset + pos;
+            let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
 
-        if prev_ok {
-            let after_task = &text[abs + 4..];
+            if prev_ok && trimmed.is_char_boundary(abs) && is_outside_quotes(&trimmed[..abs]) {
+                let after_task = &trimmed[abs + 4..];
 
-            // CamelCase identifiers such as `taskId:e` in source code must not match.
-            let separated = after_task.strip_prefix('_').or_else(|| {
-                let trimmed = after_task.trim_start();
+                // CamelCase identifiers such as `taskId:e` in source code must not match.
+                let separated = after_task.strip_prefix('_').or_else(|| {
+                    let rest = after_task.trim_start();
 
-                (trimmed.len() < after_task.len()).then_some(trimmed)
-            });
+                    (rest.len() < after_task.len()).then_some(rest)
+                });
 
-            if let Some(trimmed) = separated
-                && trimmed.len() >= 2
-                && trimmed[..2].eq_ignore_ascii_case("id")
-            {
-                let after_id = trimmed[2..].trim_start();
-
-                if let Some(rest) = after_id
-                    .strip_prefix(':')
-                    .or_else(|| after_id.strip_prefix('='))
+                if let Some(rest) = separated
+                    && rest.len() >= 2
+                    && rest[..2].eq_ignore_ascii_case("id")
                 {
-                    let candidate: String = rest
-                        .trim_start()
-                        .chars()
-                        .take_while(|ch| is_valid_task_id_char(*ch))
-                        .take(160)
-                        .collect();
+                    let after_id = rest[2..].trim_start();
 
-                    if !candidate.is_empty() {
-                        return Some(candidate);
+                    if let Some(after_sep) = after_id
+                        .strip_prefix(':')
+                        .or_else(|| after_id.strip_prefix('='))
+                    {
+                        let candidate: String = after_sep
+                            .trim_start()
+                            .chars()
+                            .take_while(|ch| is_valid_task_id_char(*ch))
+                            .take(160)
+                            .collect();
+
+                        if !candidate.is_empty() {
+                            return Some(candidate);
+                        }
                     }
                 }
             }
-        }
 
-        offset = abs + 4;
+            offset = abs + 4;
+        }
     }
 
     None
@@ -1164,7 +1318,7 @@ fn extract_log_name_from_obj(obj: &Map<String, Value>) -> Option<String> {
         return Some(candidate);
     }
 
-    extract_validated_log_name(&candidate)
+    extract_log_name_from_path(&candidate)
 }
 
 fn is_valid_log_filename(name: &str) -> bool {
@@ -1177,7 +1331,7 @@ fn is_valid_log_filename(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-fn extract_validated_log_name(text: &str) -> Option<String> {
+fn extract_log_name_from_path(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
 
     for marker in [".system_generated/tasks/", ".system_generated\\tasks\\"] {
@@ -1192,6 +1346,24 @@ fn extract_validated_log_name(text: &str) -> Option<String> {
 
             if is_valid_log_filename(&candidate) {
                 return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_validated_log_name(text: &str) -> Option<String> {
+    for trimmed in announcement_prose_lines(text) {
+        let lower = trimmed.to_ascii_lowercase();
+
+        for marker in [".system_generated/tasks/", ".system_generated\\tasks\\"] {
+            if let Some(idx) = lower.find(marker)
+                && trimmed.is_char_boundary(idx)
+                && is_outside_quotes(&trimmed[..idx])
+                && let Some(name) = extract_log_name_from_path(&trimmed[idx..])
+            {
+                return Some(name);
             }
         }
     }
@@ -2330,5 +2502,220 @@ mod tests {
         }
 
         assert!(second_pass.is_empty());
+    }
+
+    #[test]
+    fn antigravity_observer_ignores_mcp_execute_tools_and_quoted_code_output() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        // 1. MCP tools reported with `kind: "execute"` (e.g. `call_mcp_tool` for `fastsh`)
+        // must never trigger in-turn handoff or explicit background promotion when slicing
+        // source code containing test background announcements.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-mcp-slice",
+                    "name": "call_mcp_tool",
+                    "title": "MCP Tool run_batch",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "ServerName": "fastsh",
+                        "ToolName": "run_batch",
+                        "Arguments": { "cmds": ["slice background_tasks.rs:1635-1655"] }
+                    }
+                }
+            }),
+            false,
+        );
+
+        let (before_chunk, _) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Checking files..." }
+                }
+            }),
+            false,
+        );
+
+        assert!(
+            before_chunk.is_empty(),
+            "in-flight MCP tool must not trigger in-turn background handoff"
+        );
+
+        let (_, mcp_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-mcp-slice",
+                    "status": "completed",
+                    "rawOutput": "==> background_tasks.rs:1635-1655 <==\n1642: \"rawOutput\": \"Tool is running as a background task with task id: conv-1/task-854\\nTask logs are available at: C:/tmp/conv-1/.system_generated/tasks/task-854.log\""
+                }
+            }),
+            false,
+        );
+
+        assert!(
+            mcp_after.is_empty(),
+            "MCP tool output slicing test fixtures must never promote a background task"
+        );
+        assert!(!observer.has_active_awaited_tasks());
+
+        // 2. Unnamed MCP tool_call with only `ServerName`/`ToolName` + `kind: "execute"`
+        // must also be ignored.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-mcp-unnamed",
+                    "title": "MCP Tool run",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "ServerName": "fastsh",
+                        "ToolName": "run",
+                        "Arguments": { "cmd": "rg task" }
+                    }
+                }
+            }),
+            false,
+        );
+
+        let (_, unnamed_mcp_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-mcp-unnamed",
+                    "status": "completed",
+                    "rawOutput": "Tool is running as a background task with task id: conv-1/task-999"
+                }
+            }),
+            false,
+        );
+
+        assert!(unnamed_mcp_after.is_empty());
+        assert!(!observer.has_active_awaited_tasks());
+
+        // 3. Even a real `run_command` printing diffs or quoted source lines without a sync
+        // exit footer must not be promoted into a phantom background task.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-cmd-diff",
+                    "name": "run_command",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": { "CommandLine": "git diff" }
+                }
+            }),
+            false,
+        );
+
+        let (_, diff_after) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-cmd-diff",
+                    "status": "completed",
+                    "rawOutput": "+    let line = \"Tool is running as a background task with task id: conv-1/task-700\";\n1642: \"rawOutput\": \"Tool is running as a background task with task id: conv-1/task-854\""
+                }
+            }),
+            false,
+        );
+
+        assert!(diff_after.is_empty());
+        assert!(!observer.has_active_awaited_tasks());
+    }
+
+    #[test]
+    fn antigravity_observer_recognizes_unnamed_manage_task_list_settlement() {
+        let mut observer = AntigravityBackgroundTaskObserver::default();
+
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-real-bg",
+                    "name": "run_command",
+                    "status": "in_progress",
+                    "rawInput": { "CommandLine": "cargo test" }
+                }
+            }),
+            false,
+        );
+
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-real-bg",
+                    "status": "completed",
+                    "rawOutput": "Tool is running as a background task with task id: conv-1/task-42"
+                }
+            }),
+            false,
+        );
+
+        assert!(observer.has_active_awaited_tasks());
+
+        // Split manage_task(list) without `name` and without `TaskId` must still settle tasks.
+        run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-list-unnamed",
+                    "title": "List background tasks",
+                    "status": "in_progress",
+                    "rawInput": { "Action": "list" }
+                }
+            }),
+            false,
+        );
+
+        let (_, settled) = run_update(
+            &mut observer,
+            json!({
+                "sessionId": "agy-1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-list-unnamed",
+                    "status": "completed",
+                    "rawOutput": "No background tasks are currently running."
+                }
+            }),
+            false,
+        );
+
+        assert_eq!(settled.len(), 1);
+        assert!(matches!(
+            &settled[0],
+            ClientEvent::BackgroundTaskUpserted(task)
+                if task.task_id.as_str() == "conv-1/task-42"
+                    && task.status == BackgroundTaskStatus::Completed
+        ));
+        assert!(!observer.has_active_awaited_tasks());
     }
 }
