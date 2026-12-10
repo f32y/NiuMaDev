@@ -9,8 +9,8 @@ use std::sync::Arc;
 use gpui::SharedString;
 use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, ArtifactStatus, AssistantMessageItem, BackgroundTaskItem,
-    BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference, NoticeItem, NoticeLevel,
-    PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
+    BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference, NoticeItem, NoticeKind,
+    NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
     normalize_question_receipt_entries,
@@ -141,6 +141,7 @@ pub struct TurnFooterRow {
 pub struct NoticeRow {
     pub key: SharedString,
     pub level: NoticeLevel,
+    pub notice_kind: NoticeKind,
     pub message: SharedString,
 }
 
@@ -1844,6 +1845,7 @@ fn build_or_reuse_notice(
 
     notice.id.hash(&mut hasher);
     notice.level.hash(&mut hasher);
+    notice.notice_kind.hash(&mut hasher);
     notice.message.hash(&mut hasher);
 
     let fp = hasher.finish();
@@ -1861,6 +1863,7 @@ fn build_or_reuse_notice(
     let row = Arc::new(PreparedRow::Notice(NoticeRow {
         key: key.clone(),
         level: notice.level,
+        notice_kind: notice.notice_kind,
         message: SharedString::from(notice.message.clone()),
     }));
 

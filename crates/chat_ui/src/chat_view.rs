@@ -16,9 +16,9 @@ use gpui::{
     px,
 };
 use nmd_protocol::chat::{
-    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeLevel,
-    OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem, UserMessageItem,
-    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, derive_last_chat_activity_at_ms,
+    BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeKind,
+    NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem,
+    UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, derive_last_chat_activity_at_ms,
     format_assistant_reply_preview, has_active_plan, transcript_item_activity_at_ms,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
@@ -4576,6 +4576,14 @@ fn render_notice_row(
     selection: Option<&SelectionRenderContext<'_>>,
     cx: &App,
 ) -> AnyElement {
+    if notice.notice_kind == NoticeKind::ContextCompacted {
+        return render_transcript_divider(
+            format!("context-compacted:{}", notice.key),
+            tr!(cx, "chat.context_compacted"),
+            cx,
+        );
+    }
+
     let theme = cx.theme();
 
     let (icon, fg, bg) = match notice.level {
@@ -4980,34 +4988,39 @@ fn render_fork_boundary(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement {
+fn render_transcript_divider(
+    debug_selector: String,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
 
     div()
-        .debug_selector({
-            let key = row.key.clone();
-
-            move || format!("turn-interrupted:{key}")
-        })
+        .debug_selector(move || debug_selector.clone())
         .flex()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(10.0))
         .w_full()
-        .my(px(4.0))
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_control)
-        .text_size(px(12.5))
-        .line_height(px(18.0))
-        .text_color(theme.fg_muted)
+        .my(px(10.0))
+        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
         .child(
-            Icon::new(IconName::Square)
-                .size(px(11.0))
-                .color(theme.fg_muted),
+            div()
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .line_height(px(16.0))
+                .text_color(theme.fg_muted)
+                .child(label.into()),
         )
-        .child(tr!(cx, "chat.interrupted"))
+        .child(div().flex_1().h(px(1.0)).bg(theme.border_subtle))
         .into_any_element()
+}
+
+fn render_turn_interrupted_row(row: &TurnInterruptedRow, cx: &App) -> AnyElement {
+    render_transcript_divider(
+        format!("turn-interrupted:{}", row.key),
+        tr!(cx, "chat.interrupted"),
+        cx,
+    )
 }
 
 fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {

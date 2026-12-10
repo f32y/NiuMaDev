@@ -16,11 +16,11 @@ use nmd_chat_ui::{
     resolve_syntax_theme,
 };
 use nmd_protocol::chat::{
-    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
-    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
-    QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem,
-    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
+    AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, NoticeItem, NoticeKind, NoticeLevel,
+    PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
+    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind,
+    ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome,
+    TurnStatusItem, UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::state::{ChatWidthPreference, ResolvedLocale};
@@ -4800,4 +4800,125 @@ async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &m
         "long answer must wrap to multiple lines, got height {:?}",
         a0.size.height
     );
+}
+
+#[gpui::test]
+fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking_selection(
+    cx: &mut TestAppContext,
+) {
+    use gpui::MouseButton;
+
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-dividers");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 5,
+                    total_items: 5,
+                },
+                items: vec![
+                    user_item("u1", 1, "First prompt", 1_000),
+                    assistant_item("a1", 1, "Reply before compaction", false, 1_100),
+                    TranscriptItem::Notice(Box::new(NoticeItem {
+                        id: TranscriptItemId::from("cmp-1"),
+                        turn: 1,
+                        level: NoticeLevel::Info,
+                        notice_kind: NoticeKind::ContextCompacted,
+                        message: "Conversation compacted".to_string(),
+                        created_at_ms: 1_200,
+                    })),
+                    assistant_item("a2", 1, "Reply after compaction", false, 1_300),
+                    TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                        id: TranscriptItemId::from("ts-1"),
+                        turn: 1,
+                        status: TurnOutcome::Cancelled,
+                        started_at_ms: 1_000,
+                        ended_at_ms: 1_400,
+                        duration_ms: 400,
+                        created_at_ms: 1_400,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    let compacted_bounds = visual_cx
+        .debug_bounds("context-compacted:notice-cmp-1")
+        .expect("context compacted divider bounds");
+
+    let interrupted_bounds = visual_cx
+        .debug_bounds("turn-interrupted:turn-interrupted-1")
+        .expect("interrupted divider bounds");
+
+    assert!(compacted_bounds.size.width > px(200.0));
+    assert!(interrupted_bounds.size.width > px(200.0));
+    assert_eq!(compacted_bounds.size.height, interrupted_bounds.size.height);
+
+    // Dragging selection from before the compacted divider to after it must select both replies
+    // cleanly without including divider text or misaligning row segment indices.
+    let (before_row, after_row) = pane.read_with(visual_cx, |pane, _| {
+        let mut before = None;
+        let mut after = None;
+
+        for (idx, row) in pane.rows().iter().enumerate() {
+            if let PreparedRow::AssistantMarkdown(md) = row.as_ref() {
+                if md.raw_text.contains("Reply before compaction") {
+                    before = Some(idx);
+                } else if md.raw_text.contains("Reply after compaction") {
+                    after = Some(idx);
+                }
+            }
+        }
+
+        (
+            before.expect("before assistant row"),
+            after.expect("after assistant row"),
+        )
+    });
+
+    let start_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(before_row, 0))
+        .expect("before segment bounds");
+
+    let end_bounds = pane
+        .read_with(visual_cx, |pane, _| pane.segment_bounds(after_row, 0))
+        .expect("after segment bounds");
+
+    let drag_start = point(start_bounds.left() + px(2.0), start_bounds.center().y);
+    let drag_end = point(end_bounds.right() - px(2.0), end_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(drag_start, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_move(drag_end, Some(MouseButton::Left), Modifiers::none());
+    visual_cx.simulate_mouse_up(drag_end, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let selected = pane.read_with(visual_cx, |pane, _| pane.selected_text());
+
+    assert!(selected.contains("Reply before compaction"));
+    assert!(selected.contains("Reply after compaction"));
+    assert!(!selected.contains("Conversation compacted"));
 }

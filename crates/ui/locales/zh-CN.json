@@ -87,6 +87,7 @@
     "stopped_after": "已中断 %{duration}",
     "failed_after": "执行失败 %{duration}",
     "interrupted": "已中断",
+    "context_compacted": "会话已压缩",
     "stopping": "正在停止...",
     "working": "处理中...",
     "starting_provider": "正在启动 %{provider}...",

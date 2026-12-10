@@ -14,7 +14,7 @@ use nmd_protocol::chat::{
     ArtifactItem, ArtifactKind, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference,
-    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeLevel,
+    MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeKind, NoticeLevel,
     PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField, QuestionPrompt,
     QueuePauseReason, QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand,
@@ -3431,6 +3431,7 @@ impl ActiveChat {
                                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                                 turn,
                                 level: NoticeLevel::Error,
+                                notice_kind: NoticeKind::General,
                                 message: error_message,
                                 created_at_ms: ended_at_ms,
                             }));
@@ -4183,6 +4184,40 @@ impl ActiveChat {
                         }
                     }
                 }
+                ClientEvent::ContextCompacted { message } => {
+                    core.finish_streaming_blocks();
+
+                    let turn = core.publisher.turn_counter().max(1);
+
+                    let already_trailing_compacted = matches!(
+                        core.publisher.items().last(),
+                        Some(TranscriptItem::Notice(notice))
+                            if notice.notice_kind == NoticeKind::ContextCompacted
+                                && notice.turn == turn
+                    );
+
+                    if !already_trailing_compacted {
+                        let text = message
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|val| !val.is_empty())
+                            .unwrap_or("Conversation compacted")
+                            .to_string();
+
+                        core.publisher
+                            .push_item(TranscriptItem::Notice(Box::new(NoticeItem {
+                                id: TranscriptItemId::from(Uuid::new_v4().to_string()),
+                                turn,
+                                level: NoticeLevel::Info,
+                                notice_kind: NoticeKind::ContextCompacted,
+                                message: text,
+                                created_at_ms: now,
+                            })));
+
+                        flush_immediately = true;
+                        checkpoint_needed = true;
+                    }
+                }
                 ClientEvent::Disconnected { reason } => {
                     core.turn_in_flight = false;
                     core.waiting_for_background_work = false;
@@ -4223,6 +4258,7 @@ impl ActiveChat {
                                 id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                                 turn: disconnect_turn,
                                 level: NoticeLevel::Error,
+                                notice_kind: NoticeKind::General,
                                 message: reason,
                                 created_at_ms: now_ms(),
                             })));
@@ -7269,6 +7305,7 @@ mod tests {
                 id: TranscriptItemId::from("n1"),
                 turn: 1,
                 level: NoticeLevel::Info,
+                notice_kind: NoticeKind::General,
                 message: "historical note".to_string(),
                 created_at_ms: 101,
             })),
@@ -8178,5 +8215,136 @@ mod tests {
             "Update CI, Update release workflows, Also update docs (write-in)"
         );
         assert_eq!(receipt.entries[1].skipped, None);
+    }
+
+    #[tokio::test]
+    async fn context_compacted_client_event_emits_deduplicated_notice() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let chat_id = ChatId::from("chat-compacted");
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: WorkspaceId::from("ws-cmp"),
+            provider_id: None,
+            provider_kind: ProviderKind::Claude,
+            external_chat_id: ExternalChatId::from("ext-cmp"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Compacted test".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: WorkspaceId::from("ws-cmp"),
+                        name: "WS".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("upsert workspace");
+
+            guard.upsert_chat(&record).expect("upsert chat");
+        }
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+            delta: "Before compaction".to_string(),
+        });
+
+        let _ = events_tx.send(ClientEvent::ContextCompacted { message: None });
+
+        let _ = events_tx.send(ClientEvent::ContextCompacted {
+            message: Some("Duplicate".to_string()),
+        });
+
+        let _ = events_tx.send(ClientEvent::AssistantTextDelta {
+            delta: "After compaction".to_string(),
+        });
+
+        let _ = events_tx.send(ClientEvent::ContextCompacted { message: None });
+
+        active.drain_pending_events().await;
+
+        let (snapshot, _) = active.attach(None);
+
+        let compacted_count = snapshot
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    TranscriptItem::Notice(notice)
+                        if notice.notice_kind == NoticeKind::ContextCompacted
+                )
+            })
+            .count();
+
+        assert_eq!(compacted_count, 2);
+        assert!(matches!(
+            &snapshot.items[0],
+            TranscriptItem::AssistantMessage(msg) if msg.text == "Before compaction" && !msg.streaming
+        ));
+        assert!(matches!(
+            &snapshot.items[1],
+            TranscriptItem::Notice(notice)
+                if notice.notice_kind == NoticeKind::ContextCompacted
+                    && notice.message == "Conversation compacted"
+        ));
+        assert!(matches!(
+            &snapshot.items[2],
+            TranscriptItem::AssistantMessage(msg) if msg.text == "After compaction" && !msg.streaming
+        ));
+        assert!(matches!(
+            &snapshot.items[3],
+            TranscriptItem::Notice(notice)
+                if notice.notice_kind == NoticeKind::ContextCompacted
+        ));
     }
 }

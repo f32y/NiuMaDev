@@ -1,12 +1,12 @@
 use nmd_protocol::chat::{
-    BackgroundTaskKind, BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, NoticeLevel,
-    PrecomputedToolDiff, QuestionAnswerOutcome, QuestionAnswerRequestKind, SubagentStatus,
-    ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolDiffHunk, TranscriptItem,
-    TurnOutcome, ViewOp, ViewSlotPatch, build_conversation_outline_entries,
+    BackgroundTaskKind, BackgroundTaskStatus, ChatPatch, ChatPhase, ChatSnapshot, NoticeItem,
+    NoticeKind, NoticeLevel, PrecomputedToolDiff, QuestionAnswerOutcome, QuestionAnswerRequestKind,
+    SubagentStatus, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolDiffHunk,
+    TranscriptItem, TurnOutcome, ViewOp, ViewSlotPatch, build_conversation_outline_entries,
     derive_last_model_activity_at_ms, extract_html_render_ref_from_tool_output,
     format_assistant_reply_preview,
 };
-use nmd_protocol::id::{ChatId, McpServerId, ProviderId, WorkspaceId};
+use nmd_protocol::id::{ChatId, McpServerId, ProviderId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpServerTransport, McpTransportConfig};
 use nmd_protocol::provider::{
     ClaudeProviderOptions, PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
@@ -228,9 +228,11 @@ fn all_nine_transcript_item_variants_decode_v2_json() {
             if qa.request_kind == QuestionAnswerRequestKind::Form
                 && qa.outcome == QuestionAnswerOutcome::Answered
     ));
-    assert!(
-        matches!(&decoded[5], TranscriptItem::Notice(notice) if notice.level == NoticeLevel::Warning)
-    );
+    assert!(matches!(
+        &decoded[5],
+        TranscriptItem::Notice(notice)
+            if notice.level == NoticeLevel::Warning && notice.notice_kind == NoticeKind::General
+    ));
     assert!(
         matches!(&decoded[6], TranscriptItem::TurnStatus(status) if status.status == TurnOutcome::Completed)
     );
@@ -464,4 +466,39 @@ fn tool_diff_legacy_and_precomputed_round_trip() {
     let decoded: ToolDiff = serde_json::from_value(encoded).unwrap();
 
     assert_eq!(decoded, precomputed);
+}
+
+#[test]
+fn notice_kind_serializes_without_colliding_with_transcript_tag() {
+    let general = TranscriptItem::Notice(Box::new(NoticeItem {
+        id: TranscriptItemId::from("n-gen"),
+        turn: 1,
+        level: NoticeLevel::Info,
+        notice_kind: NoticeKind::General,
+        message: "General note".to_string(),
+        created_at_ms: 100,
+    }));
+
+    let general_json = serde_json::to_value(&general).unwrap();
+
+    assert_eq!(general_json["kind"], "notice");
+    assert!(general_json.get("noticeKind").is_none());
+
+    let compacted = TranscriptItem::Notice(Box::new(NoticeItem {
+        id: TranscriptItemId::from("n-cmp"),
+        turn: 2,
+        level: NoticeLevel::Info,
+        notice_kind: NoticeKind::ContextCompacted,
+        message: "Conversation compacted".to_string(),
+        created_at_ms: 200,
+    }));
+
+    let compacted_json = serde_json::to_value(&compacted).unwrap();
+
+    assert_eq!(compacted_json["kind"], "notice");
+    assert_eq!(compacted_json["noticeKind"], "context_compacted");
+
+    let round_trip: TranscriptItem = serde_json::from_value(compacted_json).unwrap();
+
+    assert_eq!(round_trip, compacted);
 }

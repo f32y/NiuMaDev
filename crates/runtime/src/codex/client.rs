@@ -50,6 +50,12 @@ struct ActiveCodexTurn {
     done_tx: Option<oneshot::Sender<Result<PromptOutcome, RuntimeError>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodexCompactionSource {
+    ItemCompleted,
+    ThreadCompacted,
+}
+
 struct CodexClientState {
     initialized: bool,
     closed: bool,
@@ -59,6 +65,7 @@ struct CodexClientState {
     config: CodexConfigSnapshot,
     active_turn: Option<ActiveCodexTurn>,
     last_turn_usage: Option<ContextUsage>,
+    last_compaction: Option<(Option<String>, CodexCompactionSource)>,
     streamed_agent_items: HashSet<String>,
     streamed_reasoning_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
@@ -105,6 +112,7 @@ impl CodexClient {
             },
             active_turn: None,
             last_turn_usage: None,
+            last_compaction: None,
             streamed_agent_items: HashSet::new(),
             streamed_reasoning_items: HashSet::new(),
             command_output_tails: HashMap::new(),
@@ -174,6 +182,7 @@ impl CodexClient {
         guard.active_thread_id = Some(thread_id.to_string());
         guard.active_cwd = cwd;
         guard.active_workspace_roots = workspace_roots;
+        guard.last_compaction = None;
 
         if let Some(model) = response
             .get("model")
@@ -1562,12 +1571,15 @@ fn handle_notification(
             if let Some(delta) = params.get("delta").and_then(Value::as_str)
                 && !delta.is_empty()
             {
+                let mut guard = state.lock();
+
+                guard.last_compaction = None;
+
                 if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    state
-                        .lock()
-                        .streamed_agent_items
-                        .insert(item_id.to_string());
+                    guard.streamed_agent_items.insert(item_id.to_string());
                 }
+
+                drop(guard);
 
                 let _ = events_tx.send(ClientEvent::AssistantTextDelta {
                     delta: delta.to_string(),
@@ -1578,12 +1590,15 @@ fn handle_notification(
             if let Some(delta) = params.get("delta").and_then(Value::as_str)
                 && !delta.is_empty()
             {
+                let mut guard = state.lock();
+
+                guard.last_compaction = None;
+
                 if let Some(item_id) = params.get("itemId").and_then(Value::as_str) {
-                    state
-                        .lock()
-                        .streamed_reasoning_items
-                        .insert(item_id.to_string());
+                    guard.streamed_reasoning_items.insert(item_id.to_string());
                 }
+
+                drop(guard);
 
                 let _ = events_tx.send(ClientEvent::ThoughtTextDelta {
                     delta: delta.to_string(),
@@ -1655,6 +1670,8 @@ fn handle_notification(
             }
 
             if let Some(event) = normalize_codex_item_started_event(item) {
+                state.lock().last_compaction = None;
+
                 emit_main_transcript_event(events_tx, event);
             }
         }
@@ -1681,8 +1698,26 @@ fn handle_notification(
             }
 
             match item_type {
+                "contextCompaction" | "context_compaction" | "compaction" => {
+                    let turn_id = extract_codex_compaction_turn_id(params);
+                    let message = extract_codex_compaction_message(item);
+
+                    emit_codex_compaction_once(
+                        state,
+                        events_tx,
+                        turn_id,
+                        CodexCompactionSource::ItemCompleted,
+                        message,
+                    );
+                }
                 "agentMessage" => {
-                    let already_streamed = state.lock().streamed_agent_items.contains(item_id);
+                    let already_streamed = {
+                        let mut guard = state.lock();
+
+                        guard.last_compaction = None;
+
+                        guard.streamed_agent_items.contains(item_id)
+                    };
 
                     if !already_streamed
                         && let Some(text) = item.get("text").and_then(Value::as_str)
@@ -1698,7 +1733,13 @@ fn handle_notification(
                     }
                 }
                 "reasoning" => {
-                    let already_streamed = state.lock().streamed_reasoning_items.contains(item_id);
+                    let already_streamed = {
+                        let mut guard = state.lock();
+
+                        guard.last_compaction = None;
+
+                        guard.streamed_reasoning_items.contains(item_id)
+                    };
 
                     if !already_streamed {
                         let text = extract_reasoning_item_text(item);
@@ -1709,13 +1750,34 @@ fn handle_notification(
                     }
                 }
                 _ => {
-                    let buffered = state.lock().command_output_tails.remove(item_id);
+                    let buffered = {
+                        let mut guard = state.lock();
+
+                        guard.last_compaction = None;
+
+                        guard.command_output_tails.remove(item_id)
+                    };
 
                     if let Some(event) = normalize_codex_item_completed_event(item, buffered) {
                         emit_main_transcript_event(events_tx, event);
                     }
                 }
             }
+        }
+        "thread/compacted" => {
+            let turn_id = extract_codex_compaction_turn_id(params);
+
+            let message = params
+                .as_object()
+                .and_then(extract_codex_compaction_message);
+
+            emit_codex_compaction_once(
+                state,
+                events_tx,
+                turn_id,
+                CodexCompactionSource::ThreadCompacted,
+                message,
+            );
         }
         "turn/started" => {
             let turn_id = params
@@ -1733,6 +1795,8 @@ fn handle_notification(
 
             let interrupt_target = {
                 let mut guard = state.lock();
+
+                guard.last_compaction = None;
 
                 if let Some(turn) = guard.active_turn.as_mut() {
                     if turn.turn_id.is_none() {
@@ -1833,6 +1897,71 @@ fn handle_notification(
             }
         }
         _ => {}
+    }
+}
+
+fn extract_codex_compaction_turn_id(params: &Value) -> Option<String> {
+    params
+        .get("turnId")
+        .or_else(|| params.get("turn_id"))
+        .or_else(|| params.get("turn").and_then(|turn| turn.get("id")))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_codex_compaction_message(obj: &Map<String, Value>) -> Option<String> {
+    obj.get("message")
+        .or_else(|| obj.get("summary"))
+        .or_else(|| obj.get("text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+}
+
+fn emit_codex_compaction_once(
+    state: &Arc<Mutex<CodexClientState>>,
+    events_tx: &mpsc::UnboundedSender<ClientEvent>,
+    turn_id: Option<String>,
+    source: CodexCompactionSource,
+    message: Option<String>,
+) {
+    let should_emit = {
+        let mut guard = state.lock();
+
+        let effective_turn = turn_id.or_else(|| {
+            guard
+                .active_turn
+                .as_ref()
+                .and_then(|turn| turn.turn_id.clone())
+        });
+
+        let duplicate = guard
+            .last_compaction
+            .as_ref()
+            .is_some_and(|(prev_turn, prev_source)| {
+                *prev_source != source
+                    && match (prev_turn.as_deref(), effective_turn.as_deref()) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => true,
+                    }
+            });
+
+        if duplicate {
+            guard.last_compaction = None;
+
+            false
+        } else {
+            guard.last_compaction = Some((effective_turn, source));
+
+            true
+        }
+    };
+
+    if should_emit {
+        let _ = events_tx.send(ClientEvent::ContextCompacted { message });
     }
 }
 
@@ -2606,4 +2735,91 @@ fn map_codex_resume_error(thread_id: &str, error: RuntimeError) -> RuntimeError 
     }
 
     map_codex_error(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> Arc<Mutex<CodexClientState>> {
+        Arc::new(Mutex::new(CodexClientState {
+            initialized: true,
+            closed: false,
+            active_thread_id: Some("thread-1".to_string()),
+            active_cwd: String::new(),
+            active_workspace_roots: Vec::new(),
+            config: CodexConfigSnapshot {
+                mode_id: CODEX_DEFAULT_MODE_ID.to_string(),
+                models: Vec::new(),
+                current_model: None,
+                current_effort: None,
+                allow_bypass_permissions: false,
+            },
+            active_turn: None,
+            last_turn_usage: None,
+            last_compaction: None,
+            streamed_agent_items: HashSet::new(),
+            streamed_reasoning_items: HashSet::new(),
+            command_output_tails: HashMap::new(),
+            skills_by_name: HashMap::new(),
+            pending_server_requests: HashMap::new(),
+            child_parent_threads: HashMap::new(),
+            child_active_turn_ids: HashMap::new(),
+            child_streamed_agent_items: HashMap::new(),
+            child_streamed_reasoning_items: HashMap::new(),
+            child_command_output_tails: HashMap::new(),
+        }))
+    }
+
+    #[test]
+    fn codex_compaction_deduplicates_item_and_thread_notifications_for_same_turn() {
+        let state = test_state();
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        emit_codex_compaction_once(
+            &state,
+            &events_tx,
+            Some("turn-1".to_string()),
+            CodexCompactionSource::ItemCompleted,
+            None,
+        );
+
+        emit_codex_compaction_once(
+            &state,
+            &events_tx,
+            Some("turn-1".to_string()),
+            CodexCompactionSource::ThreadCompacted,
+            None,
+        );
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompacted { message: None })
+        ));
+        assert!(events_rx.try_recv().is_err());
+
+        // Reverse order on the next turn also deduplicates.
+        emit_codex_compaction_once(
+            &state,
+            &events_tx,
+            Some("turn-2".to_string()),
+            CodexCompactionSource::ThreadCompacted,
+            Some("Compacted".to_string()),
+        );
+
+        emit_codex_compaction_once(
+            &state,
+            &events_tx,
+            Some("turn-2".to_string()),
+            CodexCompactionSource::ItemCompleted,
+            None,
+        );
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompacted { message: Some(ref msg) }) if msg == "Compacted"
+        ));
+        assert!(events_rx.try_recv().is_err());
+    }
 }

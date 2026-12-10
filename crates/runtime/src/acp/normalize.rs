@@ -164,6 +164,20 @@ pub fn normalize_session_update_params(params: &Value) -> Vec<ClientEvent> {
         "usage_update" => normalize_usage_update(update)
             .map(|usage| vec![ClientEvent::UsageUpdated(usage)])
             .unwrap_or_default(),
+        "context_compacted" | "compaction_completed" | "compact_boundary" | "session_compacted" => {
+            vec![ClientEvent::ContextCompacted {
+                message: extract_compaction_message(update),
+            }]
+        }
+        "compaction" | "context_compaction" => {
+            if is_compaction_update_completed(update) {
+                vec![ClientEvent::ContextCompacted {
+                    message: extract_compaction_message(update),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
         other if is_generic_acp_subagent_update_kind(other) => {
             normalize_generic_acp_subagent_update(other, update)
                 .map(|delta| vec![ClientEvent::SubagentUpserted(delta)])
@@ -220,6 +234,40 @@ pub fn normalize_session_setup_config(
     }
 
     normalized
+}
+
+fn extract_compaction_message(update: &Map<String, Value>) -> Option<String> {
+    update
+        .get("message")
+        .or_else(|| update.get("summary"))
+        .or_else(|| update.get("text"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let content = extract_content_block_text(update.get("content"));
+            let trimmed = content.trim();
+
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+}
+
+fn is_compaction_update_completed(update: &Map<String, Value>) -> bool {
+    let Some(status) = update
+        .get("status")
+        .or_else(|| update.get("state"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+    else {
+        return true;
+    };
+
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "completed" | "done" | "finished" | "succeeded" | "ok"
+    )
 }
 
 fn normalize_session_info_update(update: &Map<String, Value>) -> Option<ClientEvent> {
@@ -2188,5 +2236,43 @@ mod tests {
         .expect("deserialize non-MCP RequestPermissionRequest");
 
         assert_eq!(normalize_permission_request(&non_mcp).mcp_target, None);
+    }
+
+    #[test]
+    fn normalize_session_update_handles_compaction_variants() {
+        let compacted = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "context_compacted",
+                "summary": "Trimmed older turns"
+            }
+        }));
+
+        assert_eq!(compacted.len(), 1);
+        assert!(matches!(
+            &compacted[0],
+            ClientEvent::ContextCompacted { message: Some(msg) } if msg == "Trimmed older turns"
+        ));
+
+        let in_progress = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "compaction",
+                "status": "in_progress"
+            }
+        }));
+
+        assert!(in_progress.is_empty());
+
+        let completed = normalize_session_update_params(&json!({
+            "update": {
+                "sessionUpdate": "compaction",
+                "status": "completed"
+            }
+        }));
+
+        assert_eq!(completed.len(), 1);
+        assert!(matches!(
+            &completed[0],
+            ClientEvent::ContextCompacted { message: None }
+        ));
     }
 }

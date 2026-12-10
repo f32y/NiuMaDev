@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use nmd_chat_ui::{compute_tool_diff_summary, format_compact_tokens, format_elapsed_duration};
 use nmd_protocol::chat::{
-    NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem, ToolCallStatus,
-    TranscriptItem,
+    NoticeKind, NoticeLevel, QuestionAnswerOutcome, SubagentItem, SubagentStatus, ToolCallItem,
+    ToolCallStatus, TranscriptItem,
 };
 
 const MAX_FILENAME_CHARS: usize = 80;
@@ -253,6 +253,15 @@ pub fn format_chat_as_markdown(meta: &ChatExportMetadata, items: &[TranscriptIte
                 }
             }
             TranscriptItem::Notice(notice) => {
+                if notice.notice_kind == NoticeKind::ContextCompacted {
+                    current_turn = Some(notice.turn);
+                    wrote_any_item = true;
+
+                    let _ = writeln!(out, "---\n\n*Conversation compacted*\n\n---\n");
+
+                    continue;
+                }
+
                 let body = notice.message.trim();
 
                 if body.is_empty() {
@@ -520,8 +529,8 @@ fn append_subagent_markdown(out: &mut String, sub: &SubagentItem) {
 #[cfg(test)]
 mod tests {
     use nmd_protocol::chat::{
-        AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeLevel,
-        QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+        AssistantMessageItem, BlobRef, FileReference, FileReferenceKind, NoticeItem, NoticeKind,
+        NoticeLevel, QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
         QuestionAnswerRequestKind, SubagentItem, SubagentStatus, SubagentSummary, ThoughtItem,
         ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind, ToolLocation,
         TranscriptItem, UserMessageItem,
@@ -636,6 +645,7 @@ mod tests {
                 id: TranscriptItemId::from("n1"),
                 turn: 2,
                 level: NoticeLevel::Warning,
+                notice_kind: NoticeKind::General,
                 message: "Rate limit approaching".to_string(),
                 created_at_ms: 1_500,
             })),

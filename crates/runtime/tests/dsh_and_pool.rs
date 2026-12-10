@@ -5,8 +5,8 @@ use std::time::Duration;
 use std::{fs, io};
 
 use nmd_protocol::chat::{
-    BackgroundTaskStatus, ChatPhase, QueuePauseReason, SlashCommandKind, ToolCallStatus,
-    TranscriptItem, TurnOutcome,
+    BackgroundTaskStatus, ChatPhase, NoticeKind, QueuePauseReason, SlashCommandKind,
+    ToolCallStatus, TranscriptItem, TurnOutcome,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{ExternalChatId, McpServerId, ProviderId, WorkspaceId};
@@ -523,7 +523,8 @@ async fn handle_fake_unary_rpc(
         "commands/list" => json!({
             "ok": true,
             "value": [
-                { "name": "compact", "description": "Compact conversation history" }
+                { "name": "compact", "description": "Compact conversation history" },
+                { "name": "status", "description": "Show session status" }
             ]
         }),
         "skills/list" => {
@@ -2121,7 +2122,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
             .contains_key("wf-cancelled-1")
     );
 
-    // 2. Registered slash command executes via commands/execute and emits its output text.
+    // 2. Registered /compact slash command executes via commands/execute and emits ContextCompacted.
     runtime
         .submit_prompt(&chat_id, "/compact".to_string(), Vec::new(), Vec::new())
         .expect("submit slash command");
@@ -2141,7 +2142,29 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
 
     assert!(after_cmd.items.iter().any(|item| matches!(
         item,
-        TranscriptItem::AssistantMessage(msg) if msg.turn == 2 && msg.text == "ok"
+        TranscriptItem::Notice(notice)
+            if notice.turn == 2
+                && notice.notice_kind == NoticeKind::ContextCompacted
+                && notice.message == "ok"
+    )));
+    assert!(!after_cmd.items.iter().any(|item| matches!(
+        item,
+        TranscriptItem::AssistantMessage(msg) if msg.turn == 2
+    )));
+
+    // 2a. Non-compact registered slash commands still emit their output as assistant text.
+    runtime
+        .submit_prompt(&chat_id, "/status".to_string(), Vec::new(), Vec::new())
+        .expect("submit non-compact slash command");
+
+    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
+    wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
+
+    let (after_status, _) = chat.attach(None);
+
+    assert!(after_status.items.iter().any(|item| matches!(
+        item,
+        TranscriptItem::AssistantMessage(msg) if msg.turn == 3 && msg.text == "ok"
     )));
 
     // 2b. DSH skills must route through session/prompt instead of commands/execute.
@@ -2154,7 +2177,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
         )
         .expect("submit skill prompt");
 
-    wait_for_turns(&chat, 3, Duration::from_secs(5)).await;
+    wait_for_turns(&chat, 4, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
     assert!(
@@ -2196,7 +2219,7 @@ async fn dsh_waterfall_approvals_questions_cancel_slash_cmd_and_auth_error() {
 
     runtime.cancel_turn(&chat_id).await.expect("cancel turn");
 
-    wait_for_turns(&chat, 4, Duration::from_secs(5)).await;
+    wait_for_turns(&chat, 5, Duration::from_secs(5)).await;
     wait_for_phase(&chat, ChatPhase::Ready, Duration::from_secs(5)).await;
 
     assert!(!state.cancelled_sessions.lock().is_empty());

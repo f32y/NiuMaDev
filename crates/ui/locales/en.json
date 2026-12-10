@@ -87,6 +87,7 @@
     "stopped_after": "Stopped after %{duration}",
     "failed_after": "Failed after %{duration}",
     "interrupted": "Interrupted",
+    "context_compacted": "Conversation compacted",
     "stopping": "Stopping...",
     "working": "Working...",
     "starting_provider": "Starting %{provider}...",

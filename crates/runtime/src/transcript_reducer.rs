@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, SubagentItem,
+    AssistantMessageItem, BlobRef, ChatPatch, ChatSnapshot, NoticeItem, NoticeKind, SubagentItem,
     SubagentOperation, SubagentSummary, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus,
     TranscriptItem, UserMessageItem, ViewSlots, extract_html_render_ref_from_tool_output,
     is_builtin_html_render_tool_name,
@@ -606,6 +606,7 @@ impl TranscriptReducer {
                     id: TranscriptItemId::from(Uuid::new_v4().to_string()),
                     turn: self.turn_counter.max(1),
                     level,
+                    notice_kind: NoticeKind::General,
                     message,
                     created_at_ms: now,
                 };

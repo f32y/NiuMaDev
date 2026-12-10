@@ -226,6 +226,20 @@ pub enum NoticeLevel {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    #[default]
+    General,
+    ContextCompacted,
+}
+
+impl NoticeKind {
+    pub fn is_general(&self) -> bool {
+        matches!(self, Self::General)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TurnOutcome {
@@ -581,6 +595,8 @@ pub struct NoticeItem {
     pub id: TranscriptItemId,
     pub turn: u32,
     pub level: NoticeLevel,
+    #[serde(default, skip_serializing_if = "NoticeKind::is_general")]
+    pub notice_kind: NoticeKind,
     pub message: String,
     pub created_at_ms: u64,
 }

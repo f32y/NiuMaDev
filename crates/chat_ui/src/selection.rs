@@ -13,6 +13,7 @@ use gpui::{
     HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, Point, SharedString, Size,
     StyledText, TextLayout, Window, fill, point, px,
 };
+use nmd_protocol::chat::NoticeKind;
 use nmd_protocol::path::{
     parse_file_uri_to_local_path, starts_with_ignore_ascii_case, strip_windows_drive_leading_slash,
 };
@@ -1097,7 +1098,7 @@ fn collect_row_text_pieces(
             }
         }
         PreparedRow::Notice(notice) => {
-            if !notice.message.is_empty() {
+            if notice.notice_kind != NoticeKind::ContextCompacted && !notice.message.is_empty() {
                 pieces.push(RowTextPiece {
                     text: notice.message.clone(),
                     join_before: "\n\n",

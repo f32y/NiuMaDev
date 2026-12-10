@@ -597,6 +597,9 @@ pub enum ClientEvent {
         kind: TurnCheckpointKind,
         id: String,
     },
+    ContextCompacted {
+        message: Option<String>,
+    },
     Disconnected {
         reason: String,
     },

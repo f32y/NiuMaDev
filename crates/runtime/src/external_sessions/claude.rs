@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::{fs, mem};
 
 use nmd_protocol::chat::{
-    AssistantMessageItem, BlobRef, ThoughtItem, ToolCallItem, ToolCallStatus, TranscriptItem,
-    UserMessageItem,
+    AssistantMessageItem, BlobRef, NoticeItem, NoticeKind, NoticeLevel, ThoughtItem, ToolCallItem,
+    ToolCallStatus, TranscriptItem, UserMessageItem,
 };
 use nmd_protocol::id::{ExternalChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::provider::ProviderKind;
@@ -775,6 +775,27 @@ pub fn hydrate_claude_file(path: &Path, blobs: &BlobStore) -> Vec<TranscriptItem
                         )));
                     }
                 }
+            }
+            "system"
+                if record.get("subtype").and_then(Value::as_str) == Some("compact_boundary") =>
+            {
+                let message = record
+                    .get("content")
+                    .or_else(|| record.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .unwrap_or("Conversation compacted")
+                    .to_string();
+
+                items.push(TranscriptItem::Notice(Box::new(NoticeItem {
+                    id: next_id("notice"),
+                    turn: current_turn.max(1),
+                    level: NoticeLevel::Info,
+                    notice_kind: NoticeKind::ContextCompacted,
+                    message,
+                    created_at_ms,
+                })));
             }
             _ => {}
         }

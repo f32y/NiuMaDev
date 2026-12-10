@@ -1941,6 +1941,17 @@ fn handle_system_message(
                 });
             }
         }
+        "compact_boundary" => {
+            let summary = message
+                .get("content")
+                .or_else(|| message.get("message"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(str::to_string);
+
+            let _ = events_tx.send(ClientEvent::ContextCompacted { message: summary });
+        }
         "task_started" | "task_progress" | "task_updated" | "task_notification" => {
             handle_task_system_event(core, events_tx, subtype, message);
         }
@@ -3630,6 +3641,33 @@ mod error_dedup_tests {
                 assert_eq!(delta, "{\"path\":\"Cargo.toml\"}");
             }
             _ => panic!("expected ToolInputDelta"),
+        }
+    }
+
+    #[test]
+    fn compact_boundary_system_message_emits_context_compacted() {
+        let core = test_core("claude-compact-boundary");
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        handle_system_message(
+            &core,
+            &events_tx,
+            &json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "compact_metadata": {
+                    "trigger": "auto",
+                    "pre_tokens": 120000
+                }
+            }),
+        );
+
+        match events_rx.try_recv().expect("context compacted event") {
+            ClientEvent::ContextCompacted { message } => {
+                assert_eq!(message, None);
+            }
+            _ => panic!("expected ContextCompacted"),
         }
     }
 }

@@ -906,9 +906,13 @@ impl AgentClient for DshClient {
                     let is_registered = self.state.lock().registered_commands.contains(&lower);
 
                     if is_registered {
-                        if let Some(output_text) =
-                            self.execute_slash_command(&session_id, trimmed).await?
-                        {
+                        let output_text = self.execute_slash_command(&session_id, trimmed).await?;
+
+                        if lower == "compact" {
+                            let _ = self.events_tx.send(ClientEvent::ContextCompacted {
+                                message: output_text,
+                            });
+                        } else if let Some(output_text) = output_text {
                             let _ = self
                                 .events_tx
                                 .send(ClientEvent::AssistantTextDelta { delta: output_text });
@@ -2167,6 +2171,37 @@ fn handle_session_event(
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(task));
             }
         }
+        "context/compacted"
+        | "context/compact"
+        | "session/compacted"
+        | "compaction/completed"
+        | "compaction" => {
+            let status_completed = data
+                .and_then(|d| d.get("status"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_none_or(|status| {
+                    matches!(
+                        status.to_ascii_lowercase().as_str(),
+                        "completed" | "done" | "finished" | "succeeded" | "ok"
+                    )
+                });
+
+            if status_completed {
+                let message = data
+                    .and_then(|d| {
+                        d.get("message")
+                            .or_else(|| d.get("summary"))
+                            .or_else(|| d.get("text"))
+                    })
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|val| !val.is_empty())
+                    .map(str::to_string);
+
+                let _ = events_tx.send(ClientEvent::ContextCompacted { message });
+            }
+        }
         _ => {}
     }
 
@@ -3242,5 +3277,67 @@ mod subagent_tests {
                 .and_then(|p| p.last_message.as_deref()),
             Some("Found 3 handlers.")
         );
+    }
+
+    #[test]
+    fn session_event_context_compacted_emits_only_for_completed_status() {
+        let state = Arc::new(Mutex::new(DshClientState {
+            initialized: true,
+            closed: false,
+            active_session_id: Some("sess-1".to_string()),
+            config: DshConfigSnapshot {
+                catalog: None,
+                permission_catalog: None,
+                permissions: None,
+                plan: DshPlanProjection::default(),
+                fallback_mode_id: DSH_DEFAULT_MODE_ID.to_string(),
+                current_model_slug: None,
+                current_effort: None,
+                allow_bypass_permissions: false,
+            },
+            registered_commands: HashSet::new(),
+            active_turn: None,
+            last_turn_usage: None,
+            streamed_message_seqs: VecDeque::new(),
+            tool_calls_by_id: HashMap::new(),
+            pending_waterfalls: HashMap::new(),
+            child_parent_sessions: HashMap::new(),
+            known_child_sessions: HashSet::new(),
+            child_follows: HashMap::new(),
+            discovery_task: None,
+        }));
+
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+
+        let in_progress = json!({
+            "type": "context/compacted",
+            "seq": 1,
+            "data": { "status": "in_progress" }
+        });
+
+        handle_session_event(
+            &state,
+            &events_tx,
+            in_progress.as_object().expect("event obj"),
+        );
+
+        assert!(events_rx.try_recv().is_err());
+
+        let completed = json!({
+            "type": "context/compacted",
+            "seq": 2,
+            "data": { "status": "completed", "summary": "Context trimmed" }
+        });
+
+        handle_session_event(
+            &state,
+            &events_tx,
+            completed.as_object().expect("event obj"),
+        );
+
+        assert!(matches!(
+            events_rx.try_recv(),
+            Ok(ClientEvent::ContextCompacted { message: Some(ref msg) }) if msg == "Context trimmed"
+        ));
     }
 }
