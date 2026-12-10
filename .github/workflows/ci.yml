@@ -19,8 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Run Python script unit tests
-        run: python3 -m unittest discover -s scripts -p "test_*.py" -v
+      - name: Run Python script and hook unit tests
+        run: |
+          python3 -m unittest discover -s scripts -p "test_*.py" -v
+          python3 -m unittest discover -s tools/hooks -p "test_*.py" -v
 
   rust:
     name: Rust check and test (${{ matrix.os }})

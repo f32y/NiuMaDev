@@ -50,6 +50,14 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+      - id: sensitive-info
+        name: Block sensitive information in staged changes
+        entry: python3 tools/hooks/sensitive_info.py --staged
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
       - id: readability
         name: Check Rust and Swift readability
         entry: python3 tools/hooks/pre_commit.py readability
@@ -76,6 +84,13 @@ repos:
       - id: commit-msg
         name: Validate commit message format
         entry: python3 tools/hooks/commit_msg.py
+        language: system
+        always_run: true
+        stages: [commit-msg]
+
+      - id: commit-msg-sensitive
+        name: Block sensitive information in commit message
+        entry: python3 tools/hooks/sensitive_info.py --commit-msg
         language: system
         always_run: true
         stages: [commit-msg]
