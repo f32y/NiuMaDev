@@ -11,7 +11,9 @@ pub use crate::collapsible::{
     render_rotating_chevron,
 };
 pub use crate::color_swatch::ColorSwatchPill;
-pub use crate::context_menu::{ContextMenu, ContextMenuIcon, ContextMenuItem};
+pub use crate::context_menu::{
+    ContextMenu, ContextMenuIcon, ContextMenuItem, primary_shortcut_label,
+};
 pub use crate::font_select::{
     FontSelect, FontSelectEvent, FontSelectPreset, SystemFontCatalog, SystemFontCatalogStore,
     SystemFontEntry, ensure_system_fonts_loaded, set_system_font_catalog,

@@ -63,7 +63,7 @@ use crate::selection::{
 };
 use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuCallbacks, render_link_menu,
-    render_selection_menu,
+    render_selection_context_menu, render_selection_menu,
 };
 use crate::stream_fade::{STREAM_FADE_SETTLE_GRACE_MS, StreamFadeItemState, StreamFadeLookup};
 use crate::subagent_card::{SubagentCardRenderContext, render_subagent_group_row};
@@ -237,6 +237,8 @@ pub struct ChatView {
     dragging_selection: bool,
     drag_origin: Option<Point<Pixels>>,
     selection_menu_open: bool,
+    selection_context_menu: Option<Point<Pixels>>,
+    selection_context_menu_epoch: u64,
     link_menu: Option<LinkMenuState>,
     link_menu_epoch: u64,
     selection_registry: Rc<RefCell<SelectionRegistry>>,
@@ -406,6 +408,8 @@ impl ChatView {
             dragging_selection: false,
             drag_origin: None,
             selection_menu_open: false,
+            selection_context_menu: None,
+            selection_context_menu_epoch: 0,
             link_menu: None,
             link_menu_epoch: 0,
             selection_registry: Rc::new(RefCell::new(SelectionRegistry::default())),
@@ -806,6 +810,10 @@ impl ChatView {
         self.selection_menu_open
     }
 
+    pub fn is_selection_context_menu_open(&self) -> bool {
+        self.selection_context_menu.is_some()
+    }
+
     pub fn active_link_menu(&self) -> Option<&LinkMenuState> {
         self.link_menu.as_ref()
     }
@@ -840,6 +848,7 @@ impl ChatView {
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         let changed = self.selection.take().is_some()
             || self.selection_menu_open
+            || self.selection_context_menu.take().is_some()
             || self.link_menu.take().is_some()
             || self.dragging_selection;
 
@@ -857,7 +866,9 @@ impl ChatView {
     }
 
     pub fn dismiss_floating_menus(&mut self, cx: &mut Context<Self>) {
-        let changed = self.selection_menu_open || self.link_menu.take().is_some();
+        let changed = self.selection_menu_open
+            || self.selection_context_menu.take().is_some()
+            || self.link_menu.take().is_some();
 
         self.selection_menu_open = false;
 
@@ -912,7 +923,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_overlay = self.link_menu.take().is_some() || self.selection_menu_open;
+        let had_overlay = self.link_menu.take().is_some()
+            || self.selection_context_menu.take().is_some()
+            || self.selection_menu_open;
 
         self.selection_menu_open = false;
 
@@ -992,6 +1005,7 @@ impl ChatView {
             window.focus(&self.focus_handle, cx);
 
             self.selection_menu_open = false;
+            self.selection_context_menu = None;
 
             self.open_link_menu(target, anchor_bounds);
 
@@ -1002,7 +1016,7 @@ impl ChatView {
 
         let had_link_menu = self.link_menu.take().is_some();
 
-        let keep_selection_menu = self.selection.as_ref().is_some_and(|sel| {
+        let in_active_selection = self.selection.as_ref().is_some_and(|sel| {
             !sel.is_collapsed()
                 && self
                     .selection_registry
@@ -1011,23 +1025,34 @@ impl ChatView {
                     .is_some_and(|bounds| bounds.contains(&event.position))
         });
 
-        if keep_selection_menu {
+        if in_active_selection && !self.selected_text().trim().is_empty() {
             cx.stop_propagation();
 
             window.focus(&self.focus_handle, cx);
 
-            let has_text = !self.selected_text().trim().is_empty();
+            self.selection_menu_open = false;
+            self.selection_context_menu_epoch = self.selection_context_menu_epoch.wrapping_add(1);
+            self.selection_context_menu = Some(event.position);
 
-            if had_link_menu || self.selection_menu_open != has_text {
-                self.selection_menu_open = has_text;
-
-                cx.notify();
-            }
+            cx.notify();
 
             return;
         }
 
-        if had_link_menu {
+        let had_context_menu = self.selection_context_menu.take().is_some();
+        let had_selection_menu = self.selection_menu_open;
+
+        self.selection_menu_open = false;
+
+        if had_link_menu || had_context_menu || had_selection_menu {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_selection_context_menu_if_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if self.selection_context_menu_epoch == epoch
+            && self.selection_context_menu.take().is_some()
+        {
             cx.notify();
         }
     }
@@ -1109,6 +1134,7 @@ impl ChatView {
         {
             selection.focus = next_focus;
             self.selection_menu_open = false;
+            self.selection_context_menu = None;
 
             cx.notify();
         }
@@ -1211,6 +1237,7 @@ impl ChatView {
         if drag_distance <= DRAG_SELECTION_THRESHOLD_PX {
             self.selection = None;
             self.selection_menu_open = false;
+            self.selection_context_menu = None;
 
             let link_hit = self.selection_registry.borrow().hit_test_link(pos);
 
@@ -1250,16 +1277,135 @@ impl ChatView {
             && !text.trim().is_empty()
         {
             self.selection_menu_open = true;
+            self.selection_context_menu = None;
 
             window.focus(&self.focus_handle, cx);
         } else {
             self.selection = None;
             self.selection_menu_open = false;
+            self.selection_context_menu = None;
 
             cx.emit(ChatViewEvent::FocusComposer);
         }
 
         cx.notify();
+    }
+
+    fn build_selection_menu_payload(
+        &self,
+        selection: &TranscriptSelection,
+        selected_text: String,
+        cx: &Context<Self>,
+    ) -> (Option<DetectedTarget>, SelectionMenuCallbacks) {
+        let detected = detect_target_from_selection(&selected_text);
+
+        let in_shell_block = self
+            .selection_registry
+            .borrow()
+            .selection_in_shell_code_block(selection);
+
+        let copy_text = SharedString::from(selected_text.clone());
+        let quote_text = SharedString::from(selected_text.clone());
+        let terminal_text = SharedString::from(selected_text);
+
+        let entity_copy = cx.entity().clone();
+        let entity_quote = cx.entity().clone();
+
+        let on_send_to_terminal = in_shell_block.then(|| {
+            let entity_term = cx.entity().clone();
+            let text = terminal_text;
+
+            Rc::new(move |_window: &mut Window, cx: &mut App| {
+                let text = text.clone();
+
+                entity_term.update(cx, |this, cx| {
+                    this.clear_selection(cx);
+
+                    cx.emit(ChatViewEvent::SendToTerminal(text));
+                });
+            }) as Rc<dyn Fn(&mut Window, &mut App)>
+        });
+
+        let on_open_file = match &detected {
+            Some(DetectedTarget::LocalFile { file_path, .. }) => {
+                let entity_open = cx.entity().clone();
+                let path = file_path.clone();
+
+                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    let path = path.clone();
+
+                    entity_open.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::OpenFile(path));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>)
+            }
+            _ => None,
+        };
+
+        let on_add_reference = match &detected {
+            Some(DetectedTarget::LocalFile { file_path, .. }) => {
+                let entity_ref = cx.entity().clone();
+                let path = file_path.clone();
+
+                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    let path = path.clone();
+
+                    entity_ref.update(cx, |this, cx| {
+                        this.clear_selection(cx);
+
+                        cx.emit(ChatViewEvent::AddFileReference(path));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>)
+            }
+            _ => None,
+        };
+
+        let on_open_url = match &detected {
+            Some(DetectedTarget::ExternalUrl { url, .. }) => {
+                let entity_url = cx.entity().clone();
+                let url = url.clone();
+
+                Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    let url = url.clone();
+
+                    entity_url.update(cx, |this, cx| {
+                        this.dismiss_floating_menus(cx);
+
+                        cx.emit(ChatViewEvent::OpenUrl(url));
+                    });
+                }) as Rc<dyn Fn(&mut Window, &mut App)>)
+            }
+            _ => None,
+        };
+
+        let callbacks = SelectionMenuCallbacks {
+            on_copy: Rc::new(move |_window, cx| {
+                let text = copy_text.clone();
+
+                entity_copy.update(cx, |this, cx| {
+                    this.dismiss_floating_menus(cx);
+
+                    cx.emit(ChatViewEvent::CopyText(text));
+                });
+            }),
+            on_quote: Rc::new(move |_window, cx| {
+                let text = quote_text.clone();
+
+                entity_quote.update(cx, |this, cx| {
+                    this.clear_selection(cx);
+
+                    cx.emit(ChatViewEvent::QuoteSelection(text));
+                });
+            }),
+            on_send_to_terminal,
+            on_open_file,
+            on_add_reference,
+            on_open_url,
+        };
+
+        (detected, callbacks)
     }
 
     fn open_detected_target(&self, target: &DetectedTarget, cx: &mut Context<Self>) {
@@ -1277,6 +1423,14 @@ impl ChatView {
         let key = event.keystroke.key.as_str();
 
         if key == "escape" {
+            if self.selection_context_menu.take().is_some() {
+                cx.stop_propagation();
+
+                cx.notify();
+
+                return;
+            }
+
             if self.link_menu.take().is_some() {
                 cx.stop_propagation();
 
@@ -1317,6 +1471,7 @@ impl ChatView {
                 cx.stop_propagation();
 
                 self.selection_menu_open = false;
+                self.selection_context_menu = None;
 
                 cx.emit(ChatViewEvent::CopyText(SharedString::from(text)));
                 cx.notify();
@@ -1330,6 +1485,7 @@ impl ChatView {
         {
             self.selection = None;
             self.selection_menu_open = false;
+            self.selection_context_menu = None;
         }
     }
 
@@ -1943,6 +2099,7 @@ impl ChatView {
 
         self.selection = None;
         self.selection_menu_open = false;
+        self.selection_context_menu = None;
         self.link_menu = None;
 
         self.list_state.set_follow_mode(FollowMode::Tail);
@@ -4295,7 +4452,35 @@ impl Render for ChatView {
             );
         }
 
-        if self.selection_menu_open
+        if let Some(menu_pos) = self.selection_context_menu
+            && let Some(selection) = &self.selection
+            && !selection.is_collapsed()
+        {
+            let selected_text = self.selected_text();
+
+            if !selected_text.trim().is_empty() {
+                let (detected, callbacks) =
+                    self.build_selection_menu_payload(selection, selected_text, cx);
+
+                let expected_epoch = self.selection_context_menu_epoch;
+                let entity_dismiss = cx.entity().clone();
+
+                let on_dismiss = Rc::new(move |_window: &mut Window, cx: &mut App| {
+                    entity_dismiss.update(cx, |this, cx| {
+                        this.dismiss_selection_context_menu_if_epoch(expected_epoch, cx);
+                    });
+                });
+
+                container = container.child(render_selection_context_menu(
+                    menu_pos,
+                    expected_epoch,
+                    detected.as_ref(),
+                    callbacks,
+                    on_dismiss,
+                    cx,
+                ));
+            }
+        } else if self.selection_menu_open
             && let Some(selection) = &self.selection
             && !selection.is_collapsed()
         {
@@ -4307,116 +4492,8 @@ impl Render for ChatView {
                     .borrow()
                     .selection_anchor_bounds(selection)
             {
-                let detected = detect_target_from_selection(&selected_text);
-
-                let in_shell_block = self
-                    .selection_registry
-                    .borrow()
-                    .selection_in_shell_code_block(selection);
-
-                let copy_text = SharedString::from(selected_text.clone());
-                let quote_text = SharedString::from(selected_text.clone());
-                let terminal_text = SharedString::from(selected_text);
-
-                let entity_copy = cx.entity().clone();
-                let entity_quote = cx.entity().clone();
-
-                let on_send_to_terminal = in_shell_block.then(|| {
-                    let entity_term = cx.entity().clone();
-                    let text = terminal_text;
-
-                    Rc::new(move |_window: &mut Window, cx: &mut App| {
-                        let text = text.clone();
-
-                        entity_term.update(cx, |this, cx| {
-                            this.clear_selection(cx);
-
-                            cx.emit(ChatViewEvent::SendToTerminal(text));
-                        });
-                    }) as Rc<dyn Fn(&mut Window, &mut App)>
-                });
-
-                let on_open_file = match &detected {
-                    Some(DetectedTarget::LocalFile { file_path, .. }) => {
-                        let entity_open = cx.entity().clone();
-                        let path = file_path.clone();
-
-                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                            let path = path.clone();
-
-                            entity_open.update(cx, |this, cx| {
-                                this.dismiss_floating_menus(cx);
-
-                                cx.emit(ChatViewEvent::OpenFile(path));
-                            });
-                        })
-                            as Rc<dyn Fn(&mut Window, &mut App)>)
-                    }
-                    _ => None,
-                };
-
-                let on_add_reference = match &detected {
-                    Some(DetectedTarget::LocalFile { file_path, .. }) => {
-                        let entity_ref = cx.entity().clone();
-                        let path = file_path.clone();
-
-                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                            let path = path.clone();
-
-                            entity_ref.update(cx, |this, cx| {
-                                this.clear_selection(cx);
-
-                                cx.emit(ChatViewEvent::AddFileReference(path));
-                            });
-                        })
-                            as Rc<dyn Fn(&mut Window, &mut App)>)
-                    }
-                    _ => None,
-                };
-
-                let on_open_url = match &detected {
-                    Some(DetectedTarget::ExternalUrl { url, .. }) => {
-                        let entity_url = cx.entity().clone();
-                        let url = url.clone();
-
-                        Some(Rc::new(move |_window: &mut Window, cx: &mut App| {
-                            let url = url.clone();
-
-                            entity_url.update(cx, |this, cx| {
-                                this.dismiss_floating_menus(cx);
-
-                                cx.emit(ChatViewEvent::OpenUrl(url));
-                            });
-                        })
-                            as Rc<dyn Fn(&mut Window, &mut App)>)
-                    }
-                    _ => None,
-                };
-
-                let callbacks = SelectionMenuCallbacks {
-                    on_copy: Rc::new(move |_window, cx| {
-                        let text = copy_text.clone();
-
-                        entity_copy.update(cx, |this, cx| {
-                            this.dismiss_floating_menus(cx);
-
-                            cx.emit(ChatViewEvent::CopyText(text));
-                        });
-                    }),
-                    on_quote: Rc::new(move |_window, cx| {
-                        let text = quote_text.clone();
-
-                        entity_quote.update(cx, |this, cx| {
-                            this.clear_selection(cx);
-
-                            cx.emit(ChatViewEvent::QuoteSelection(text));
-                        });
-                    }),
-                    on_send_to_terminal,
-                    on_open_file,
-                    on_add_reference,
-                    on_open_url,
-                };
+                let (detected, callbacks) =
+                    self.build_selection_menu_payload(selection, selected_text, cx);
 
                 container = container.child(render_selection_menu(
                     anchor_bounds,

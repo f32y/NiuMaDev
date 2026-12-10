@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::panic::Location;
+use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -11,6 +12,7 @@ use gpui::{
 };
 
 use crate::assets::IconName;
+use crate::context_menu::{TextEditContextMenuParams, build_text_edit_context_menu};
 use crate::icon::Icon;
 use crate::text_buffer::{
     Backspace, Copy, Cut, Delete, End, EnterKey, EscapeKey, Home, Left, Paste, Redo, Right,
@@ -36,6 +38,8 @@ pub struct TextInputView {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    context_menu_position: Option<Point<Pixels>>,
+    context_menu_epoch: u64,
 }
 
 impl EventEmitter<TextInputEvent> for TextInputView {}
@@ -63,6 +67,8 @@ impl TextInputView {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            context_menu_position: None,
+            context_menu_epoch: 0,
         }
     }
 
@@ -148,6 +154,10 @@ impl TextInputView {
         if self.disabled != disabled {
             self.disabled = disabled;
 
+            if disabled {
+                self.context_menu_position = None;
+            }
+
             cx.notify();
         }
     }
@@ -186,6 +196,8 @@ impl TextInputView {
     }
 
     pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let closed_menu = self.context_menu_position.take().is_some();
+
         if self.buffer.clear() {
             self.scroll_offset_x = px(0.0);
 
@@ -194,10 +206,14 @@ impl TextInputView {
             cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
 
             cx.notify();
+        } else if closed_menu {
+            cx.notify();
         }
     }
 
     fn emit_change(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         window.notify_text_input_changed(&self.focus_handle);
 
         cx.emit(TextInputEvent::Changed(self.buffer.shared_text()));
@@ -205,7 +221,15 @@ impl TextInputView {
         cx.notify();
     }
 
+    fn dismiss_context_menu_if_epoch(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if self.context_menu_epoch == epoch && self.context_menu_position.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         if self.buffer.selected_range().is_empty() {
             let prev = self.buffer.previous_boundary(self.buffer.cursor_offset());
 
@@ -220,6 +244,8 @@ impl TextInputView {
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         if self.buffer.selected_range().is_empty() {
             let next = self.buffer.next_boundary(self.buffer.cursor_offset());
 
@@ -234,6 +260,8 @@ impl TextInputView {
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         let prev = self.buffer.previous_boundary(self.buffer.cursor_offset());
 
         self.buffer.select_to(prev);
@@ -243,6 +271,8 @@ impl TextInputView {
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         let next = self.buffer.next_boundary(self.buffer.cursor_offset());
 
         self.buffer.select_to(next);
@@ -252,6 +282,8 @@ impl TextInputView {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         self.buffer.select_all();
         window.notify_text_selection_changed(&self.focus_handle);
 
@@ -259,6 +291,8 @@ impl TextInputView {
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         self.buffer.move_to(0);
         window.notify_text_selection_changed(&self.focus_handle);
 
@@ -266,6 +300,8 @@ impl TextInputView {
     }
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
         self.buffer.move_to(self.buffer.len());
         window.notify_text_selection_changed(&self.focus_handle);
 
@@ -304,7 +340,7 @@ impl TextInputView {
         }
     }
 
-    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
         if self.masked {
             return;
         }
@@ -314,7 +350,7 @@ impl TextInputView {
         }
     }
 
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+    fn cut_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled || self.masked {
             return;
         }
@@ -328,7 +364,7 @@ impl TextInputView {
         }
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
         }
@@ -340,15 +376,41 @@ impl TextInputView {
         }
     }
 
+    fn copy(&mut self, _: &Copy, _window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.copy_selection(cx);
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.cut_selection(window, cx);
+    }
+
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu_position = None;
+
+        self.paste_from_clipboard(window, cx);
+    }
+
     fn submit(&mut self, _: &EnterKey, _window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
         }
 
+        self.context_menu_position = None;
+
         cx.emit(TextInputEvent::Submit(self.buffer.shared_text()));
     }
 
     fn escape(&mut self, _: &EscapeKey, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu_position.take().is_some() {
+            cx.notify();
+
+            return;
+        }
+
         cx.emit(TextInputEvent::Escape);
     }
 
@@ -371,6 +433,7 @@ impl TextInputView {
             return;
         }
 
+        self.context_menu_position = None;
         self.is_selecting = true;
 
         window.focus(&self.focus_handle, cx);
@@ -389,6 +452,35 @@ impl TextInputView {
         }
 
         window.notify_text_selection_changed(&self.focus_handle);
+
+        cx.notify();
+    }
+
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled {
+            return;
+        }
+
+        cx.stop_propagation();
+
+        self.is_selecting = false;
+
+        window.focus(&self.focus_handle, cx);
+
+        if self.buffer.selected_range().is_empty() && self.last_bounds.is_some() {
+            let index = self.index_for_mouse_position(event.position);
+
+            self.buffer.move_to(index);
+            window.notify_text_selection_changed(&self.focus_handle);
+        }
+
+        self.context_menu_epoch = self.context_menu_epoch.wrapping_add(1);
+        self.context_menu_position = Some(event.position);
 
         cx.notify();
     }
@@ -937,6 +1029,7 @@ impl Render for TextInputView {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move));
@@ -1017,6 +1110,63 @@ impl Render for TextInputView {
                     )
                     .child(Icon::new(IconName::X).size(px(12.0)).color(theme.fg_muted)),
             );
+        }
+
+        if let Some(menu_pos) = self.context_menu_position {
+            let has_selection = self.buffer.selected_text().is_some();
+
+            let can_paste = !self.disabled
+                && cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .is_some_and(|text| !text.is_empty());
+
+            let expected_epoch = self.context_menu_epoch;
+            let entity_cut = cx.entity().clone();
+            let entity_copy = cx.entity().clone();
+            let entity_paste = cx.entity().clone();
+            let entity_select_all = cx.entity().clone();
+            let entity_dismiss = cx.entity().clone();
+
+            container = container.child(build_text_edit_context_menu(
+                TextEditContextMenuParams {
+                    menu_id: "text-input-context-menu",
+                    item_id_prefix: "text-input-menu",
+                    position: menu_pos,
+                    transition_key: expected_epoch,
+                    can_cut: !self.disabled && !self.masked && has_selection,
+                    can_copy: !self.masked && has_selection,
+                    can_paste,
+                    can_select_all: has_content,
+                    on_cut: Rc::new(move |window, cx| {
+                        entity_cut.update(cx, |this, cx| {
+                            this.cut_selection(window, cx);
+                        });
+                    }),
+                    on_copy: Rc::new(move |_window, cx| {
+                        entity_copy.update(cx, |this, cx| {
+                            this.copy_selection(cx);
+                        });
+                    }),
+                    on_paste: Rc::new(move |window, cx| {
+                        entity_paste.update(cx, |this, cx| {
+                            this.paste_from_clipboard(window, cx);
+                        });
+                    }),
+                    on_select_all: Rc::new(move |window, cx| {
+                        entity_select_all.update(cx, |this, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.select_all_text(window, cx);
+                        });
+                    }),
+                    on_dismiss: Rc::new(move |_window, cx| {
+                        entity_dismiss.update(cx, |this, cx| {
+                            this.dismiss_context_menu_if_epoch(expected_epoch, cx);
+                        });
+                    }),
+                },
+                cx,
+            ));
         }
 
         container

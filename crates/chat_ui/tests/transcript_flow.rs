@@ -4146,7 +4146,20 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
 
     assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
 
-    // 4. Right-clicking an active text selection keeps the selection and selection toolbar visible.
+    // 4. Right-clicking an active text selection keeps the selection, hides the horizontal
+    // floating bar, and opens the vertical selection context menu at the cursor.
+    let copied_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let copied_sink = Arc::clone(&copied_events);
+
+    visual_cx.update(|_window, cx| {
+        cx.subscribe(&pane, move |_pane, event, _cx| {
+            if let ChatViewEvent::CopyText(text) = event {
+                copied_sink.lock().push(text.to_string());
+            }
+        })
+        .detach();
+    });
+
     let plain_bounds = pane
         .read_with(visual_cx, |pane, _| pane.segment_bounds(1, 0))
         .expect("plain text bounds");
@@ -4164,13 +4177,20 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
             .debug_bounds("transcript-selection-menu")
             .is_some()
     );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-context-menu")
+            .is_none()
+    );
 
     let selected_before = pane.read_with(visual_cx, |pane, _| pane.selected_text());
 
     assert!(!selected_before.trim().is_empty());
 
-    visual_cx.simulate_mouse_down(plain_bounds.center(), MouseButton::Right, Modifiers::none());
-    visual_cx.simulate_mouse_up(plain_bounds.center(), MouseButton::Right, Modifiers::none());
+    let selected_pos = point(plain_bounds.left() + px(36.0), plain_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(selected_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(selected_pos, MouseButton::Right, Modifiers::none());
     visual_cx.run_until_parked();
 
     assert_eq!(
@@ -4180,7 +4200,60 @@ async fn right_clicking_transcript_links_opens_and_switches_link_menu(cx: &mut T
     assert!(
         visual_cx
             .debug_bounds("transcript-selection-menu")
+            .is_none(),
+        "horizontal floating toolbar must hide while right-click selection context menu is open"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-context-menu")
             .is_some()
+    );
+    assert!(visual_cx.debug_bounds("selection-context-copy").is_some());
+    assert!(visual_cx.debug_bounds("selection-context-quote").is_some());
+
+    // 5. Right-clicking a second spot inside the same selection keeps the context menu open.
+    let second_pos = point(plain_bounds.left() + px(16.0), plain_bounds.center().y);
+
+    visual_cx.simulate_mouse_down(second_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(second_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-context-menu")
+            .is_some()
+    );
+
+    // 6. Clicking Copy in the selection context menu emits CopyText and dismisses the menu.
+    let copy_bounds = visual_cx
+        .debug_bounds("selection-context-copy")
+        .expect("selection context copy bounds");
+
+    visual_cx.simulate_mouse_down(copy_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(copy_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-context-menu")
+            .is_none()
+    );
+    assert_eq!(copied_events.lock().as_slice(), &[selected_before]);
+
+    // 7. Right-clicking unselected plain text opens neither LinkMenu nor selection ContextMenu.
+    visual_cx.simulate_mouse_down(empty_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(empty_pos, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_down(selected_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(selected_pos, MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("transcript-link-menu").is_none());
+    assert!(
+        visual_cx
+            .debug_bounds("transcript-selection-context-menu")
+            .is_none()
     );
 }
 

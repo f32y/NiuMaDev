@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::assets::{IconName, ProviderLogo};
+use crate::i18n::translate_in_app;
 use crate::icon::{Icon, ProviderIcon};
 use crate::overlay_host::OVERLAY_PRIORITY_CONTEXT_MENU;
 use crate::overlay_transition::{OverlayMotion, overlay_surface_transition};
@@ -13,6 +14,86 @@ use crate::popover_menu::popover_motion_params;
 use crate::theme::ActiveTheme;
 
 type ActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Formats a primary-modifier shortcut label for the active platform
+/// (for example `⌘C` on macOS, `Ctrl+C` on Windows and Linux).
+pub fn primary_shortcut_label(key: &str) -> SharedString {
+    #[cfg(target_os = "macos")]
+    {
+        SharedString::from(format!("⌘{key}"))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        SharedString::from(format!("Ctrl+{key}"))
+    }
+}
+
+pub(crate) struct TextEditContextMenuParams {
+    pub menu_id: &'static str,
+    pub item_id_prefix: &'static str,
+    pub position: Point<Pixels>,
+    pub transition_key: u64,
+    pub can_cut: bool,
+    pub can_copy: bool,
+    pub can_paste: bool,
+    pub can_select_all: bool,
+    pub on_cut: ActionHandler,
+    pub on_copy: ActionHandler,
+    pub on_paste: ActionHandler,
+    pub on_select_all: ActionHandler,
+    pub on_dismiss: ActionHandler,
+}
+
+pub(crate) fn build_text_edit_context_menu(
+    params: TextEditContextMenuParams,
+    cx: &App,
+) -> ContextMenu {
+    let prefix = params.item_id_prefix;
+    let on_cut = params.on_cut;
+    let on_copy = params.on_copy;
+    let on_paste = params.on_paste;
+    let on_select_all = params.on_select_all;
+    let on_dismiss = params.on_dismiss;
+
+    let items = vec![
+        ContextMenuItem::action(translate_in_app(cx, "menu.cut"), move |window, cx| {
+            on_cut(window, cx);
+        })
+        .with_shortcut(primary_shortcut_label("X"))
+        .with_debug_selector(format!("{prefix}-cut"))
+        .disabled(!params.can_cut),
+        ContextMenuItem::action(translate_in_app(cx, "menu.copy"), move |window, cx| {
+            on_copy(window, cx);
+        })
+        .with_shortcut(primary_shortcut_label("C"))
+        .with_debug_selector(format!("{prefix}-copy"))
+        .disabled(!params.can_copy),
+        ContextMenuItem::action(translate_in_app(cx, "menu.paste"), move |window, cx| {
+            on_paste(window, cx);
+        })
+        .with_shortcut(primary_shortcut_label("V"))
+        .with_debug_selector(format!("{prefix}-paste"))
+        .disabled(!params.can_paste),
+        ContextMenuItem::Separator,
+        ContextMenuItem::action(
+            translate_in_app(cx, "menu.select_all"),
+            move |window, cx| {
+                on_select_all(window, cx);
+            },
+        )
+        .with_shortcut(primary_shortcut_label("A"))
+        .with_debug_selector(format!("{prefix}-select-all"))
+        .disabled(!params.can_select_all),
+    ];
+
+    ContextMenu::new(params.menu_id, params.position, items)
+        .min_width(px(176.0))
+        .transition_key(params.transition_key)
+        .on_dismiss(move |window, cx| {
+            on_dismiss(window, cx);
+        })
+}
 
 #[derive(Clone, Debug)]
 pub enum ContextMenuIcon {
@@ -234,9 +315,15 @@ impl RenderOnce for ContextMenu {
             .shadow(theme.shadow_popover.clone());
 
         if self.open {
+            let debug_id = self.id.clone();
+
             menu = menu
+                .debug_selector(move || debug_id.to_string())
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+                    cx.stop_propagation();
+                })
+                .on_mouse_down(MouseButton::Right, |_event, _window, cx| {
                     cx.stop_propagation();
                 });
 

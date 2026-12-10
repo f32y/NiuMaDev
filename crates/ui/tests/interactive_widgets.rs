@@ -3,16 +3,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext, Context, Entity, EntityInputHandler, FocusHandle, InteractiveElement, IntoElement,
-    Modifiers, MouseButton, MouseExitEvent, OperatingSystem, ParentElement, Render, ScrollDelta,
-    ScrollEvent, ScrollHandle, ScrollSource, SharedString, StatefulInteractiveElement, Styled,
-    TestAppContext, TouchPhase, VisualTestContext, Window, WindowAppearance, div, point, px, size,
+    AppContext, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle,
+    Image, ImageFormat, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseExitEvent,
+    OperatingSystem, ParentElement, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource,
+    SharedString, StatefulInteractiveElement, Styled, TestAppContext, TouchPhase,
+    VisualTestContext, Window, WindowAppearance, div, point, px, size,
 };
 use nmd_protocol::state::ResolvedLocale;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
     ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    Radio, Scrollbar, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaView,
+    Radio, Scrollbar, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaEvent, TextAreaView,
     TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
     render_rotating_chevron,
 };
@@ -1863,5 +1864,333 @@ fn auto_hide_scrollbar_fades_on_scroll_and_hover_with_timeout(cx: &mut TestAppCo
     assert_eq!(
         visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
         0
+    );
+}
+
+struct InputContextMenuHost {
+    input: Entity<TextInputView>,
+    masked_input: Entity<TextInputView>,
+    area: Entity<TextAreaView>,
+}
+
+impl Render for InputContextMenuHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .p(px(24.0))
+            .size_full()
+            .child(
+                div()
+                    .debug_selector(|| "host-text-input".to_string())
+                    .w(px(320.0))
+                    .child(self.input.clone()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "host-masked-input".to_string())
+                    .w(px(320.0))
+                    .child(self.masked_input.clone()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "host-text-area".to_string())
+                    .w(px(320.0))
+                    .child(self.area.clone()),
+            )
+    }
+}
+
+#[gpui::test]
+fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    let pasted_media_count = Rc::new(Cell::new(0usize));
+    let media_counter = Rc::clone(&pasted_media_count);
+
+    let (host, visual_cx) = cx.add_window_view(|_window, cx| {
+        let input = cx.new(|cx| TextInputView::new(cx).value("hello world"));
+        let masked_input = cx.new(|cx| TextInputView::new(cx).value("secret").masked(true));
+
+        let area = cx.new(|cx| {
+            TextAreaView::new(cx)
+                .value("line one\nline two")
+                .intercept_clipboard_media(true)
+        });
+
+        cx.subscribe(&area, move |_this, _area, event: &TextAreaEvent, _cx| {
+            if matches!(event, TextAreaEvent::PasteClipboard(_)) {
+                media_counter.set(media_counter.get() + 1);
+            }
+        })
+        .detach();
+
+        InputContextMenuHost {
+            input,
+            masked_input,
+            area,
+        }
+    });
+
+    visual_cx.run_until_parked();
+
+    let input_entity = host.read_with(visual_cx, |h, _| h.input.clone());
+    let masked_entity = host.read_with(visual_cx, |h, _| h.masked_input.clone());
+    let area_entity = host.read_with(visual_cx, |h, _| h.area.clone());
+
+    let input_bounds = visual_cx
+        .debug_bounds("host-text-input")
+        .expect("input bounds");
+
+    // 1. Select "hello" in TextInputView, right-click preserves selection, Copy puts it in clipboard.
+    input_entity.update_in(visual_cx, |input, window, cx| {
+        input.set_selected_text_range(0..5, window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("text-input-context-menu").is_some(),
+        "right-click must open TextInputView context menu"
+    );
+    assert_eq!(
+        input_entity.read_with(visual_cx, |input, _| input
+            .selected_text()
+            .map(str::to_string)),
+        Some("hello".to_string()),
+        "right-click must keep existing selection intact"
+    );
+
+    let copy_bounds = visual_cx
+        .debug_bounds("text-input-menu-copy")
+        .expect("copy item bounds");
+
+    visual_cx.simulate_mouse_down(copy_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(copy_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("hello".to_string())
+    );
+
+    // 2. Right-click again, Cut removes selected text, then Select All + Paste replaces content.
+    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let cut_bounds = visual_cx
+        .debug_bounds("text-input-menu-cut")
+        .expect("cut item bounds");
+
+    visual_cx.simulate_mouse_down(cut_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(cut_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        input_entity.read_with(visual_cx, |input, _| input.text().to_string()),
+        " world"
+    );
+
+    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let select_all_bounds = visual_cx
+        .debug_bounds("text-input-menu-select-all")
+        .expect("select all item bounds");
+
+    visual_cx.simulate_mouse_down(
+        select_all_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        select_all_bounds.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        input_entity.read_with(visual_cx, |input, _| input
+            .selected_text()
+            .map(str::to_string)),
+        Some(" world".to_string())
+    );
+
+    visual_cx.update(|_window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("replaced".to_string()));
+    });
+
+    visual_cx.simulate_mouse_down(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(input_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let paste_bounds = visual_cx
+        .debug_bounds("text-input-menu-paste")
+        .expect("paste item bounds");
+
+    visual_cx.simulate_mouse_down(paste_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(paste_bounds.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        input_entity.read_with(visual_cx, |input, _| input.text().to_string()),
+        "replaced"
+    );
+
+    // 3. Masked password TextInputView disables Cut and Copy so secret text cannot be copied.
+    masked_entity.update_in(visual_cx, |input, window, cx| {
+        input.select_all_text(window, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let masked_bounds = visual_cx
+        .debug_bounds("host-masked-input")
+        .expect("masked bounds");
+
+    visual_cx.simulate_mouse_down(
+        masked_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        masked_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let masked_copy = visual_cx
+        .debug_bounds("text-input-menu-copy")
+        .expect("masked copy bounds");
+
+    let masked_cut = visual_cx
+        .debug_bounds("text-input-menu-cut")
+        .expect("masked cut bounds");
+
+    visual_cx.simulate_mouse_down(masked_copy.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(masked_copy.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_down(masked_cut.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(masked_cut.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("replaced".to_string()),
+        "masked copy must remain disabled"
+    );
+    assert_eq!(
+        masked_entity.read_with(visual_cx, |input, _| input.text().to_string()),
+        "secret",
+        "masked cut must remain disabled"
+    );
+
+    // Clicking outside closes the masked input menu.
+    visual_cx.simulate_mouse_down(
+        point(px(4.0), px(4.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        point(px(4.0), px(4.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("text-input-context-menu").is_none());
+
+    // 4. TextAreaView context menu supports Select All, Copy, and image Paste media interception.
+    let area_bounds = visual_cx
+        .debug_bounds("host-text-area")
+        .expect("text area bounds");
+
+    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("text-area-context-menu").is_some());
+
+    let area_select_all = visual_cx
+        .debug_bounds("text-area-menu-select-all")
+        .expect("area select all bounds");
+
+    visual_cx.simulate_mouse_down(
+        area_select_all.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.simulate_mouse_up(
+        area_select_all.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let area_copy = visual_cx
+        .debug_bounds("text-area-menu-copy")
+        .expect("area copy bounds");
+
+    visual_cx.simulate_mouse_down(area_copy.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(area_copy.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("line one\nline two".to_string())
+    );
+
+    visual_cx.update(|_window, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image::from_bytes(
+                ImageFormat::Png,
+                vec![1, 2, 3, 4],
+            ))],
+        });
+    });
+
+    visual_cx.simulate_mouse_down(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.simulate_mouse_up(area_bounds.center(), MouseButton::Right, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let area_paste = visual_cx
+        .debug_bounds("text-area-menu-paste")
+        .expect("area paste bounds");
+
+    visual_cx.simulate_mouse_down(area_paste.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(area_paste.center(), MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        pasted_media_count.get(),
+        1,
+        "TextAreaView context menu Paste must route clipboard images through PasteClipboard"
+    );
+    assert_eq!(
+        area_entity.read_with(visual_cx, |area, _| area.text().to_string()),
+        "line one\nline two"
     );
 }

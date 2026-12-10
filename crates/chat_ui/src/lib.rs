@@ -93,7 +93,7 @@ pub use crate::selection::{
 };
 pub use crate::selection_menu::{
     LinkMenuCallbacks, LinkMenuState, SelectionMenuAction, SelectionMenuCallbacks,
-    render_link_menu, render_selection_menu,
+    render_link_menu, render_selection_context_menu, render_selection_menu,
 };
 pub use crate::stream_fade::{
     INITIAL_FADE_MAX_BYTES, MAX_STREAM_FADE_CHUNKS, STREAM_FADE_SETTLE_GRACE_MS, StreamFadeConfig,

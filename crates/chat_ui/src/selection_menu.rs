@@ -4,12 +4,12 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, ElementId, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, SharedString, StatefulInteractiveElement,
-    Styled, Window, anchored, deferred, div, point, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, point, px,
 };
 use nmd_ui::{
-    ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_POPOVER, OverlayMotion,
-    overlay_surface_transition, tr,
+    ActiveTheme, ContextMenu, ContextMenuItem, Icon, IconName, OVERLAY_PRIORITY_POPOVER,
+    OverlayMotion, overlay_surface_transition, primary_shortcut_label, tr,
 };
 
 use crate::selection::DetectedTarget;
@@ -259,6 +259,100 @@ fn selection_toolbar_button(
         })
         .child(Icon::new(icon).size(px(13.0)).color(icon_color))
         .child(label)
+        .into_any_element()
+}
+
+/// Renders the vertical right-click `ContextMenu` anchored at the pointer for an active
+/// transcript selection, mirroring the contextual actions from `SelectionMenu`.
+pub fn render_selection_context_menu(
+    position: Point<Pixels>,
+    transition_key: u64,
+    detected: Option<&DetectedTarget>,
+    callbacks: SelectionMenuCallbacks,
+    on_dismiss: SelectionMenuAction,
+    cx: &App,
+) -> AnyElement {
+    let on_copy = callbacks.on_copy;
+    let on_quote = callbacks.on_quote;
+
+    let mut items = vec![
+        ContextMenuItem::action(tr!(cx, "chat.copy"), move |window, cx| {
+            on_copy(window, cx);
+        })
+        .with_icon(IconName::Copy)
+        .with_shortcut(primary_shortcut_label("C"))
+        .with_debug_selector("selection-context-copy"),
+        ContextMenuItem::action(tr!(cx, "chat.quote"), move |window, cx| {
+            on_quote(window, cx);
+        })
+        .with_icon(IconName::Quote)
+        .with_debug_selector("selection-context-quote"),
+    ];
+
+    if let Some(on_send_to_terminal) = callbacks.on_send_to_terminal {
+        items.push(
+            ContextMenuItem::action(tr!(cx, "chat.send_to_terminal"), move |window, cx| {
+                on_send_to_terminal(window, cx);
+            })
+            .with_icon(IconName::Terminal)
+            .with_debug_selector("selection-context-send-to-terminal"),
+        );
+    }
+
+    match detected {
+        Some(DetectedTarget::LocalFile { .. }) => {
+            if callbacks.on_open_file.is_some() || callbacks.on_add_reference.is_some() {
+                items.push(ContextMenuItem::Separator);
+            }
+
+            if let Some(on_open_file) = callbacks.on_open_file {
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "chat.open_file"), move |window, cx| {
+                        on_open_file(window, cx);
+                    })
+                    .with_icon(IconName::FileCode)
+                    .with_debug_selector("selection-context-open-file"),
+                );
+            }
+
+            if let Some(on_add_ref) = callbacks.on_add_reference {
+                items.push(
+                    ContextMenuItem::action(tr!(cx, "chat.add_reference"), move |window, cx| {
+                        on_add_ref(window, cx);
+                    })
+                    .with_icon(IconName::AtSign)
+                    .with_debug_selector("selection-context-add-ref"),
+                );
+            }
+        }
+        Some(DetectedTarget::ExternalUrl { is_mailto, .. }) => {
+            if let Some(on_open_url) = callbacks.on_open_url {
+                items.push(ContextMenuItem::Separator);
+
+                let (icon, label) = if *is_mailto {
+                    (IconName::Mail, tr!(cx, "chat.open_mail"))
+                } else {
+                    (IconName::ExternalLink, tr!(cx, "chat.open_link"))
+                };
+
+                items.push(
+                    ContextMenuItem::action(label, move |window, cx| {
+                        on_open_url(window, cx);
+                    })
+                    .with_icon(icon)
+                    .with_debug_selector("selection-context-open-link"),
+                );
+            }
+        }
+        None => {}
+    }
+
+    ContextMenu::new("transcript-selection-context-menu", position, items)
+        .min_width(px(188.0))
+        .transition_key(transition_key)
+        .on_dismiss(move |window, cx| {
+            on_dismiss(window, cx);
+        })
         .into_any_element()
 }
 
