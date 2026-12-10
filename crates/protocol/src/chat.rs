@@ -154,6 +154,54 @@ pub struct QuestionAnswerReceiptEntry {
     pub skipped: Option<bool>,
 }
 
+const OPTIONAL_FREEFORM_PREFIX: &str = "Optional free-form answer to:";
+
+/// Collapses companion optional free-form elicitation fields (`Optional free-form answer to: <q>`)
+/// into their parent question entry and strips whitespace-only answers so answered question cards
+/// match AGY's compact Q&A presentation for both new and previously persisted receipts.
+pub fn normalize_question_receipt_entries(
+    entries: &[QuestionAnswerReceiptEntry],
+) -> Vec<QuestionAnswerReceiptEntry> {
+    let mut normalized: Vec<QuestionAnswerReceiptEntry> = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let trimmed_answer = entry.answer.trim();
+
+        if let Some(target_question) = entry
+            .question
+            .strip_prefix(OPTIONAL_FREEFORM_PREFIX)
+            .map(str::trim)
+            && !target_question.is_empty()
+            && let Some(parent) = normalized
+                .iter_mut()
+                .rev()
+                .find(|existing| existing.question.trim() == target_question)
+        {
+            if !trimmed_answer.is_empty() {
+                let write_in = format!("{trimmed_answer} (write-in)");
+
+                if parent.answer.is_empty() {
+                    parent.answer = write_in;
+                } else {
+                    parent.answer = format!("{}, {write_in}", parent.answer);
+                }
+
+                parent.skipped = None;
+            }
+
+            continue;
+        }
+
+        normalized.push(QuestionAnswerReceiptEntry {
+            question: entry.question.clone(),
+            answer: trimmed_answer.to_string(),
+            skipped: entry.skipped,
+        });
+    }
+
+    normalized
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionAnswerRequestKind {

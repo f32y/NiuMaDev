@@ -4627,90 +4627,196 @@ fn render_question_answer_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let chat_size = theme.typography.chat_font_size;
+    let chat_line_height = px(chat_size * theme.typography.chat_line_height);
+    let has_entries = !qa.entries.is_empty();
 
-    let outcome_label = match qa.outcome {
-        QuestionAnswerOutcome::Answered => "Answered",
-        QuestionAnswerOutcome::Accepted => "Accepted",
-        QuestionAnswerOutcome::Declined => "Declined",
-        QuestionAnswerOutcome::Cancelled => "Cancelled",
+    let header_title: SharedString = if has_entries {
+        if qa.entries.len() == 1 {
+            tr!(cx, "prompt.questions_count_one")
+        } else {
+            tr!(cx, "prompt.questions_count", count = qa.entries.len())
+        }
+    } else {
+        qa.title
+            .clone()
+            .unwrap_or_else(|| tr!(cx, "prompt.question_title"))
     };
 
-    let mut body = div()
+    let outcome_label = match qa.outcome {
+        QuestionAnswerOutcome::Answered => tr!(cx, "prompt.outcome_answered"),
+        QuestionAnswerOutcome::Accepted => tr!(cx, "prompt.outcome_accepted"),
+        QuestionAnswerOutcome::Declined => tr!(cx, "prompt.outcome_declined"),
+        QuestionAnswerOutcome::Cancelled => tr!(cx, "prompt.outcome_cancelled"),
+    };
+
+    let show_outcome = !has_entries || qa.outcome != QuestionAnswerOutcome::Answered;
+
+    let mut header = div()
+        .debug_selector({
+            let key = qa.key.clone();
+
+            move || format!("question-answer-header:{key}")
+        })
         .flex()
-        .flex_col()
-        .gap(px(4.0))
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
         .w_full()
-        .my(px(6.0))
-        .px(px(12.0))
-        .py(px(8.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(theme.border_subtle)
-        .bg(theme.bg_panel)
+        .min_w_0()
+        .px(px(8.0))
+        .py(px(6.0))
+        .text_size(px(12.0))
+        .line_height(px(16.0))
+        .text_color(theme.fg_secondary)
         .child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_secondary)
+                .gap(px(6.0))
+                .min_w_0()
+                .flex_1()
                 .child(
-                    qa.title
-                        .clone()
-                        .unwrap_or_else(|| SharedString::from("Response")),
+                    Icon::new(IconName::LiveHelp)
+                        .size(px(14.0))
+                        .color(theme.fg_secondary.opacity(0.70)),
                 )
-                .child(div().text_color(theme.fg_muted).child(outcome_label)),
+                .child(div().min_w_0().flex_1().child(header_title)),
         );
 
-    for entry in &qa.entries {
-        let q_el: AnyElement = if !entry.question.is_empty()
-            && let Some(sel_ctx) = selection
-        {
-            sel_ctx
-                .wrap_text(
-                    StyledText::new(entry.question.clone()),
-                    SharedString::from(entry.question.clone()),
-                    Vec::new(),
-                    None,
-                )
-                .into_any_element()
-        } else {
-            entry.question.clone().into_any_element()
-        };
-
-        let a_el: AnyElement = if !entry.answer.is_empty()
-            && let Some(sel_ctx) = selection
-        {
-            sel_ctx
-                .wrap_text(
-                    StyledText::new(entry.answer.clone()),
-                    SharedString::from(entry.answer.clone()),
-                    Vec::new(),
-                    None,
-                )
-                .into_any_element()
-        } else {
-            entry.answer.clone().into_any_element()
-        };
-
-        body = body.child(
+    if show_outcome {
+        header = header.child(
             div()
-                .flex()
-                .items_baseline()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .child(div().text_color(theme.fg_muted).child(q_el))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(a_el),
-                ),
+                .flex_shrink_0()
+                .text_color(theme.fg_muted)
+                .child(outcome_label),
         );
     }
 
-    body.into_any_element()
+    if has_entries {
+        header = header.border_b_1().border_color(theme.border_subtle);
+    }
+
+    let mut card = div()
+        .debug_selector({
+            let key = qa.key.clone();
+
+            move || format!("question-answer-card:{key}")
+        })
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .mt(px(2.0))
+        .mb(px(6.0))
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .bg(theme.bg_panel)
+        .child(header);
+
+    if has_entries {
+        let mut list = div().flex().flex_col().w_full().min_w_0();
+
+        for (idx, entry) in qa.entries.iter().enumerate() {
+            let mut row = div()
+                .debug_selector({
+                    let key = qa.key.clone();
+
+                    move || format!("question-answer-entry:{key}:{idx}")
+                })
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .gap(px(2.0))
+                .p(px(8.0));
+
+            if idx > 0 {
+                row = row.border_t_1().border_color(theme.border_subtle);
+            }
+
+            if !entry.question.is_empty() {
+                let q_el: AnyElement = if let Some(sel_ctx) = selection {
+                    sel_ctx
+                        .wrap_text(
+                            StyledText::new(entry.question.clone()),
+                            SharedString::from(entry.question.clone()),
+                            Vec::new(),
+                            None,
+                        )
+                        .into_any_element()
+                } else {
+                    entry.question.clone().into_any_element()
+                };
+
+                row = row.child(
+                    div()
+                        .debug_selector({
+                            let key = qa.key.clone();
+
+                            move || format!("question-answer-q:{key}:{idx}")
+                        })
+                        .w_full()
+                        .min_w_0()
+                        .text_size(px(chat_size))
+                        .line_height(chat_line_height)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_primary)
+                        .child(q_el),
+                );
+            }
+
+            let (answer_fg, answer_el): (_, AnyElement) = if !entry.answer.is_empty() {
+                let a_el: AnyElement = if let Some(sel_ctx) = selection {
+                    sel_ctx
+                        .wrap_text(
+                            StyledText::new(entry.answer.clone()),
+                            SharedString::from(entry.answer.clone()),
+                            Vec::new(),
+                            None,
+                        )
+                        .into_any_element()
+                } else {
+                    entry.answer.clone().into_any_element()
+                };
+
+                (theme.fg_secondary, a_el)
+            } else if entry.skipped == Some(true) {
+                (
+                    theme.fg_muted,
+                    tr!(cx, "prompt.answer_skipped").into_any_element(),
+                )
+            } else {
+                (
+                    theme.fg_muted,
+                    tr!(cx, "prompt.no_answer_provided").into_any_element(),
+                )
+            };
+
+            row = row.child(
+                div()
+                    .debug_selector({
+                        let key = qa.key.clone();
+
+                        move || format!("question-answer-a:{key}:{idx}")
+                    })
+                    .w_full()
+                    .min_w_0()
+                    .text_size(px(chat_size))
+                    .line_height(chat_line_height)
+                    .text_color(answer_fg)
+                    .child(answer_el),
+            );
+
+            list = list.child(row);
+        }
+
+        card = card.child(list);
+    }
+
+    card.into_any_element()
 }
 
 fn render_fork_banner(info: &ForkBannerInfo, entity: Entity<ChatView>, cx: &App) -> AnyElement {

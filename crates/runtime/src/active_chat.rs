@@ -16,11 +16,12 @@ use nmd_protocol::chat::{
     ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference,
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeLevel,
     PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
-    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand, SubagentStatus,
-    SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
+    QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField, QuestionPrompt,
+    QueuePauseReason, QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand,
+    SubagentStatus, SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
     ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
+    normalize_question_receipt_entries,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -4812,13 +4813,13 @@ fn build_question_receipt(
 
     let (outcome, entries) = match decision {
         QuestionDecision::Accepted { answers } => {
-            let mapped = prompt
+            let mapped: Vec<QuestionAnswerReceiptEntry> = prompt
                 .questions
                 .iter()
                 .map(|field| {
                     let answer_text = answers
                         .get(&field.id)
-                        .map(format_answer_value)
+                        .map(|value| format_field_answer(field, value))
                         .unwrap_or_default();
 
                     QuestionAnswerReceiptEntry {
@@ -4829,7 +4830,10 @@ fn build_question_receipt(
                 })
                 .collect();
 
-            (QuestionAnswerOutcome::Answered, mapped)
+            (
+                QuestionAnswerOutcome::Answered,
+                normalize_question_receipt_entries(&mapped),
+            )
         }
         QuestionDecision::Declined => (QuestionAnswerOutcome::Declined, Vec::new()),
         QuestionDecision::Cancelled => (QuestionAnswerOutcome::Cancelled, Vec::new()),
@@ -4850,12 +4854,21 @@ fn build_question_receipt(
     }
 }
 
-fn format_answer_value(value: &Value) -> String {
+fn resolve_option_label<'a>(field: &'a QuestionField, raw: &'a str) -> &'a str {
+    field
+        .options
+        .iter()
+        .find(|option| option.id == raw)
+        .map(|option| option.label.as_str())
+        .unwrap_or(raw)
+}
+
+fn format_field_answer(field: &QuestionField, value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::String(text) => resolve_option_label(field, text).to_string(),
         Value::Array(items) => items
             .iter()
-            .map(format_answer_value)
+            .map(|item| format_field_answer(field, item))
             .collect::<Vec<_>>()
             .join(", "),
         other => other.to_string(),
@@ -8030,5 +8043,140 @@ mod tests {
         );
 
         active.close().await;
+    }
+
+    #[test]
+    fn build_question_receipt_resolves_option_labels_and_folds_optional_freeform() {
+        use nmd_protocol::chat::{QuestionFieldKind, QuestionOption, QuestionPromptSource};
+
+        let q1_prompt = "How should gpui_tokio be handled?";
+        let q2_prompt = "Switch CI workflows to the standalone repo?";
+
+        let prompt = QuestionPrompt {
+            question_request_id: "req-1".to_string(),
+            source: QuestionPromptSource::ElicitationForm,
+            tool_call_id: None,
+            message: Some("The agent has 2 questions.".to_string()),
+            questions: vec![
+                QuestionField {
+                    id: "q1".to_string(),
+                    header: None,
+                    prompt: q1_prompt.to_string(),
+                    input_kind: QuestionFieldKind::SingleSelect,
+                    options: vec![
+                        QuestionOption {
+                            id: "1".to_string(),
+                            label: "Keep local third_party/gpui_tokio".to_string(),
+                            description: None,
+                            recommended: Some(true),
+                        },
+                        QuestionOption {
+                            id: "2".to_string(),
+                            label: "Move into gpui repo".to_string(),
+                            description: None,
+                            recommended: None,
+                        },
+                    ],
+                    required: true,
+                    allow_other: false,
+                    other_placeholder: None,
+                    default_value: None,
+                    min_length: None,
+                    min_items: None,
+                    max_items: None,
+                },
+                QuestionField {
+                    id: "q1_freeform".to_string(),
+                    header: None,
+                    prompt: format!("Optional free-form answer to: {q1_prompt}"),
+                    input_kind: QuestionFieldKind::Text,
+                    options: Vec::new(),
+                    required: false,
+                    allow_other: false,
+                    other_placeholder: None,
+                    default_value: None,
+                    min_length: None,
+                    min_items: None,
+                    max_items: None,
+                },
+                QuestionField {
+                    id: "q2".to_string(),
+                    header: None,
+                    prompt: q2_prompt.to_string(),
+                    input_kind: QuestionFieldKind::MultiSelect,
+                    options: vec![
+                        QuestionOption {
+                            id: "ci".to_string(),
+                            label: "Update CI".to_string(),
+                            description: None,
+                            recommended: None,
+                        },
+                        QuestionOption {
+                            id: "release".to_string(),
+                            label: "Update release workflows".to_string(),
+                            description: None,
+                            recommended: None,
+                        },
+                    ],
+                    required: false,
+                    allow_other: false,
+                    other_placeholder: None,
+                    default_value: None,
+                    min_length: None,
+                    min_items: None,
+                    max_items: None,
+                },
+                QuestionField {
+                    id: "q2_freeform".to_string(),
+                    header: None,
+                    prompt: format!("Optional free-form answer to: {q2_prompt}"),
+                    input_kind: QuestionFieldKind::Text,
+                    options: Vec::new(),
+                    required: false,
+                    allow_other: false,
+                    other_placeholder: None,
+                    default_value: None,
+                    min_length: None,
+                    min_items: None,
+                    max_items: None,
+                },
+            ],
+            subagent_id: None,
+            subagent_label: None,
+        };
+
+        let mut answers = BTreeMap::new();
+
+        answers.insert("q1".to_string(), Value::String("1".to_string()));
+
+        answers.insert(
+            "q2".to_string(),
+            Value::Array(vec![
+                Value::String("ci".to_string()),
+                Value::String("release".to_string()),
+            ]),
+        );
+
+        answers.insert(
+            "q2_freeform".to_string(),
+            Value::String("Also update docs".to_string()),
+        );
+
+        let receipt = build_question_receipt(&prompt, &QuestionDecision::Accepted { answers }, 1);
+
+        assert_eq!(receipt.outcome, QuestionAnswerOutcome::Answered);
+        assert_eq!(receipt.entries.len(), 2);
+        assert_eq!(receipt.entries[0].question, q1_prompt);
+        assert_eq!(
+            receipt.entries[0].answer,
+            "Keep local third_party/gpui_tokio"
+        );
+        assert_eq!(receipt.entries[0].skipped, None);
+        assert_eq!(receipt.entries[1].question, q2_prompt);
+        assert_eq!(
+            receipt.entries[1].answer,
+            "Update CI, Update release workflows, Also update docs (write-in)"
+        );
+        assert_eq!(receipt.entries[1].skipped, None);
     }
 }

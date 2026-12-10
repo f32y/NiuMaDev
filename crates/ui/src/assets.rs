@@ -77,6 +77,7 @@ define_svg_enum!(
     KeyRound => "key-round",
     Keyboard => "keyboard",
     Layers => "layers",
+    LiveHelp => "live-help",
     LoaderCircle => "loader-circle",
     Lock => "lock",
     Mail => "mail",

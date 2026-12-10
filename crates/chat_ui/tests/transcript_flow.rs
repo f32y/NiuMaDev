@@ -17,9 +17,10 @@ use nmd_chat_ui::{
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, PlanStep, PlanStepStatus,
-    ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff, ToolDiffChangeKind,
-    ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem, ViewCursor, ViewOp,
-    ViewSlotPatch, ViewSlots,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, ThoughtItem, ToolCallItem, ToolCallKind, ToolCallStatus, ToolDiff,
+    ToolDiffChangeKind, ToolLocation, TranscriptItem, TurnOutcome, TurnStatusItem, UserMessageItem,
+    ViewCursor, ViewOp, ViewSlotPatch, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, ToolCallId, TranscriptItemId};
 use nmd_protocol::state::{ChatWidthPreference, ResolvedLocale};
@@ -4622,4 +4623,181 @@ async fn chat_view_optimistic_ready_chat_transitions_to_prompting_and_rolls_back
             vec![("u1", "First message"), ("u2", "Third message")]
         );
     });
+}
+
+#[gpui::test]
+async fn question_answer_card_wraps_long_text_and_folds_optional_freeform(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En);
+    });
+
+    let chat_id = ChatId::from("chat-question-answer-card");
+
+    let (pane, visual_cx) = cx.add_window_view(|_window, cx| {
+        ChatView::new(
+            chat_id.clone(),
+            "NiuMaDev",
+            ChatWidthPreference::Comfortable,
+            cx,
+        )
+    });
+
+    let long_q1 = "独立的 gpui 仓库不再包含 gpui_tokio（仅约 100 行 Tokio 桥接代码），希望如何处理 gpui_tokio 以及工作区依赖路径和 CI 缓存配置？";
+    let long_q2 = "NiuMaDev 的 3 个 GitHub Actions workflow（ci / macos-package / windows-package）目前写死了检测 ../zed/ 并检出 f32y/zed，是否一并切换到新仓库并同步更新构建脚本？";
+    let long_a1 = "保留 third_party/gpui_tokio 并在 workspace Cargo.toml 中显式指向独立 gpui 仓库的 nmd 分支，确保离线构建和 CI 均保持稳定";
+
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_snapshot(
+            ChatSnapshot {
+                chat_id: chat_id.clone(),
+                cursor: ViewCursor {
+                    revision: 1,
+                    start_index: 0,
+                    end_index: 2,
+                    total_items: 2,
+                },
+                items: vec![
+                    user_item("u1", 1, "Update gpui fork", 1_750_000_000_000),
+                    TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
+                        id: TranscriptItemId::from("qa-1"),
+                        turn: 1,
+                        request_kind: QuestionAnswerRequestKind::Form,
+                        title: Some("The agent has 2 questions.".to_string()),
+                        entries: vec![
+                            QuestionAnswerReceiptEntry {
+                                question: long_q1.to_string(),
+                                answer: long_a1.to_string(),
+                                skipped: None,
+                            },
+                            QuestionAnswerReceiptEntry {
+                                question: format!("Optional free-form answer to: {long_q1}"),
+                                answer: String::new(),
+                                skipped: Some(true),
+                            },
+                            QuestionAnswerReceiptEntry {
+                                question: long_q2.to_string(),
+                                answer: "Yes, switch all workflows".to_string(),
+                                skipped: None,
+                            },
+                            QuestionAnswerReceiptEntry {
+                                question: format!("Optional free-form answer to: {long_q2}"),
+                                answer: "Update release scripts too".to_string(),
+                                skipped: None,
+                            },
+                        ],
+                        outcome: QuestionAnswerOutcome::Answered,
+                        url: None,
+                        display_host: None,
+                        elicitation_id: None,
+                        completed_at_ms: Some(1_750_000_001_000),
+                        created_at_ms: 1_750_000_001_000,
+                    })),
+                ],
+                slots: ViewSlots {
+                    phase: ChatPhase::Ready,
+                    title: "Question Receipt".to_string(),
+                    ..ViewSlots::default()
+                },
+            },
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    pane.read_with(visual_cx, |pane, _| {
+        let qa = pane
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::QuestionAnswer(qa) => Some(qa),
+                _ => None,
+            })
+            .expect("QuestionAnswerRow rendered");
+
+        assert_eq!(
+            qa.entries.len(),
+            2,
+            "companion optional free-form fields must fold into their parent questions"
+        );
+        assert_eq!(qa.entries[0].answer, long_a1);
+        assert_eq!(
+            qa.entries[1].answer,
+            "Yes, switch all workflows, Update release scripts too (write-in)"
+        );
+    });
+
+    let card = visual_cx
+        .debug_bounds("question-answer-card:qa-qa-1")
+        .expect("question answer card bounds");
+
+    let header = visual_cx
+        .debug_bounds("question-answer-header:qa-qa-1")
+        .expect("question answer header bounds");
+
+    let entry0 = visual_cx
+        .debug_bounds("question-answer-entry:qa-qa-1:0")
+        .expect("first question entry bounds");
+
+    let entry1 = visual_cx
+        .debug_bounds("question-answer-entry:qa-qa-1:1")
+        .expect("second question entry bounds");
+
+    let q0 = visual_cx
+        .debug_bounds("question-answer-q:qa-qa-1:0")
+        .expect("first question text bounds");
+
+    let a0 = visual_cx
+        .debug_bounds("question-answer-a:qa-qa-1:0")
+        .expect("first answer text bounds");
+
+    let q1 = visual_cx
+        .debug_bounds("question-answer-q:qa-qa-1:1")
+        .expect("second question text bounds");
+
+    let a1 = visual_cx
+        .debug_bounds("question-answer-a:qa-qa-1:1")
+        .expect("second answer text bounds");
+
+    assert!(
+        visual_cx
+            .debug_bounds("question-answer-entry:qa-qa-1:2")
+            .is_none(),
+        "folded companion entries must not render extra rows"
+    );
+
+    // Header sits above entry 0, and entry 1 stacks vertically below entry 0.
+    assert!(header.bottom() <= entry0.top() + px(1.0));
+    assert!(entry0.bottom() <= entry1.top() + px(1.0));
+
+    // Question and answer stack vertically inside each entry and stay strictly inside card bounds.
+    assert!(q0.bottom() <= a0.top() + px(1.0));
+    assert!(q1.bottom() <= a1.top() + px(1.0));
+
+    for (label, bounds) in [("q0", q0), ("a0", a0), ("q1", q1), ("a1", a1)] {
+        assert!(
+            bounds.left() >= card.left(),
+            "{label} left {:?} must stay inside card left {:?}",
+            bounds.left(),
+            card.left()
+        );
+        assert!(
+            bounds.right() <= card.right(),
+            "{label} right {:?} must not overflow card right {:?}",
+            bounds.right(),
+            card.right()
+        );
+    }
+
+    // Long question and answer must wrap across multiple lines inside the card.
+    assert!(
+        q1.size.height > px(30.0),
+        "long question must wrap to multiple lines, got height {:?}",
+        q1.size.height
+    );
+    assert!(
+        a0.size.height > px(30.0),
+        "long answer must wrap to multiple lines, got height {:?}",
+        a0.size.height
+    );
 }

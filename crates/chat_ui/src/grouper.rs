@@ -13,6 +13,7 @@ use nmd_protocol::chat::{
     PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
+    normalize_question_receipt_entries,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 
@@ -1883,6 +1884,12 @@ fn build_or_reuse_question_answer(
     qa.outcome.hash(&mut hasher);
     qa.entries.len().hash(&mut hasher);
 
+    for entry in &qa.entries {
+        entry.question.hash(&mut hasher);
+        entry.answer.hash(&mut hasher);
+        entry.skipped.hash(&mut hasher);
+    }
+
     let fp = hasher.finish();
 
     if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
@@ -1899,7 +1906,7 @@ fn build_or_reuse_question_answer(
         key: key.clone(),
         title: qa.title.clone().map(SharedString::from),
         outcome: qa.outcome,
-        entries: qa.entries.clone(),
+        entries: normalize_question_receipt_entries(&qa.entries),
     }));
 
     CachedRow {
