@@ -89,8 +89,15 @@ impl HostEventBus {
 
 /// Spawns a background observer for an `ActiveChat` that translates live `ChatPatch` transitions
 /// into `HostEvent::ChatSummaryChanged` and `HostEvent::Attention` events.
-pub(crate) fn spawn_chat_event_observer(active: Arc<ActiveChat>, bus: HostEventBus) {
-    let Ok(handle) = Handle::try_current() else {
+///
+/// Accepts an explicit Tokio `Handle` captured by `AppRuntime::start` so synchronous UI calls
+/// (such as `AppRuntime::attach_chat` from the GPUI main thread) still attach the observer.
+pub(crate) fn spawn_chat_event_observer(
+    active: Arc<ActiveChat>,
+    bus: HostEventBus,
+    runtime_handle: Option<Handle>,
+) {
+    let Some(handle) = runtime_handle.or_else(|| Handle::try_current().ok()) else {
         return;
     };
 
@@ -413,4 +420,109 @@ fn extract_latest_assistant_text_opt(items: &[TranscriptItem]) -> Option<String>
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use nmd_protocol::chat::ChatPatch;
+    use tokio::task::yield_now;
+    use tokio::time::timeout;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn observer_emits_turn_finished_when_spawned_from_non_tokio_thread() {
+        let handle = Handle::current();
+        let bus = HostEventBus::new();
+
+        let mut rx = bus.subscribe();
+
+        let chat_id = ChatId::from("chat-bg-thread");
+        let workspace_id = WorkspaceId::from("ws-1");
+
+        let (patch_tx, mut patch_rx) = broadcast::channel::<ChatPatch>(8);
+
+        let bus_clone = bus.clone();
+        let chat_id_clone = chat_id.clone();
+        let workspace_id_clone = workspace_id.clone();
+
+        // Simulate GPUI main thread where `Handle::try_current()` is `Err`.
+        thread::spawn(move || {
+            assert!(Handle::try_current().is_err());
+
+            handle.spawn(async move {
+                let mut phase = ChatPhase::Idle;
+                let mut title = "Demo".to_string();
+                let mut seen_permissions = HashSet::new();
+                let mut seen_questions = HashSet::new();
+                let mut seen_urls = HashSet::new();
+                let mut seen_review_artifact = None;
+                let mut last_error = None;
+                let mut latest_assistant_text = String::new();
+
+                while let Ok(patch) = patch_rx.recv().await {
+                    process_patch(
+                        &patch,
+                        &chat_id_clone,
+                        &workspace_id_clone,
+                        &bus_clone,
+                        &mut ObserverState {
+                            phase: &mut phase,
+                            title: &mut title,
+                            seen_permissions: &mut seen_permissions,
+                            seen_questions: &mut seen_questions,
+                            seen_urls: &mut seen_urls,
+                            seen_review_artifact: &mut seen_review_artifact,
+                            last_error: &mut last_error,
+                            latest_assistant_text: &mut latest_assistant_text,
+                        },
+                    );
+                }
+            });
+        })
+        .join()
+        .expect("join thread");
+
+        yield_now().await;
+
+        let _ = patch_tx.send(ChatPatch {
+            chat_id: chat_id.clone(),
+            from_revision: 0,
+            to_revision: 1,
+            ops: vec![ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Prompting),
+            }],
+        });
+
+        let _ = patch_tx.send(ChatPatch {
+            chat_id: chat_id.clone(),
+            from_revision: 1,
+            to_revision: 2,
+            ops: vec![ViewOp::ReplaceSlot {
+                slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+            }],
+        });
+
+        let mut got_turn_finished = false;
+
+        for _ in 0..4 {
+            let Ok(Ok(ev)) = timeout(Duration::from_secs(2), rx.recv()).await else {
+                break;
+            };
+
+            if let HostEvent::Attention(att) = ev
+                && att.kind == HostAttentionKind::TurnFinished
+                && att.chat_id == chat_id
+            {
+                got_turn_finished = true;
+
+                break;
+            }
+        }
+
+        assert!(got_turn_finished);
+    }
 }

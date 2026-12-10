@@ -40,6 +40,7 @@ use nmd_storage::secret_cipher::{
     SecretCipher, SecretScope, prepare_env_vars_for_storage, redact_env_vars_for_client,
 };
 use parking_lot::Mutex;
+use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
@@ -491,6 +492,7 @@ pub struct AppRuntime {
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     host_events: HostEventBus,
+    tokio_handle: Option<TokioHandle>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -536,6 +538,7 @@ impl AppRuntime {
             thought_level_memory,
             mcp_approvals,
             host_events: HostEventBus::new(),
+            tokio_handle: TokioHandle::try_current().ok(),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
@@ -604,7 +607,11 @@ impl AppRuntime {
     }
 
     fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
-        spawn_chat_event_observer(Arc::clone(&active), self.host_events.clone());
+        spawn_chat_event_observer(
+            Arc::clone(&active),
+            self.host_events.clone(),
+            self.tokio_handle.clone(),
+        );
 
         self.active_chats.lock().insert(chat_id.clone(), active);
 
