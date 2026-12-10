@@ -17,6 +17,7 @@ pub const REMOTE_PROTOCOL_MAJOR: u32 = 3;
 pub const REMOTE_PAIRING_MAJOR: u32 = 3;
 pub const REMOTE_PUSH_PAYLOAD_VERSION: u8 = 3;
 pub const REMOTE_DEFAULT_LAN_PORT: u16 = 47470;
+pub const REMOTE_DEFAULT_WEB_APP_URL: &str = "https://nmd.f32.io";
 pub const REMOTE_PAIRING_SCHEME: &str = "nmd";
 pub const REMOTE_MDNS_SERVICE_TYPE: &str = "_niumadev._tcp.local.";
 
@@ -38,6 +39,7 @@ pub enum RemoteDevicePlatform {
     Macos,
     Windows,
     Linux,
+    Web,
     #[default]
     Other,
 }
@@ -50,6 +52,7 @@ impl RemoteDevicePlatform {
             Self::Macos => "macos",
             Self::Windows => "windows",
             Self::Linux => "linux",
+            Self::Web => "web",
             Self::Other => "other",
         }
     }
@@ -61,6 +64,7 @@ impl RemoteDevicePlatform {
             "macos" => Self::Macos,
             "windows" => Self::Windows,
             "linux" => Self::Linux,
+            "web" => Self::Web,
             _ => Self::Other,
         }
     }
@@ -144,6 +148,10 @@ pub struct RemoteHostHello {
     pub app_version: String,
     pub protocol_version: u32,
     pub lan_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wt_cert_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wss_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RemoteRelayHint>,
 }
@@ -198,6 +206,8 @@ pub struct RemotePairedDeviceSummary {
     pub paired_at_ms: u64,
     pub last_seen_at_ms: u64,
     pub connection_path: RemoteConnectionPath,
+    #[serde(default)]
+    pub active_connections: u32,
     pub push_enabled: bool,
     pub push_kinds: Vec<RemotePushKind>,
 }
@@ -206,6 +216,8 @@ pub struct RemotePairedDeviceSummary {
 #[serde(rename_all = "camelCase")]
 pub struct RemoteActivePairing {
     pub pairing_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_pairing_url: Option<String>,
     pub expires_at_ms: u64,
     pub remaining_attempts: u32,
 }
@@ -231,6 +243,14 @@ pub struct RemoteHostStatus {
     pub lan_port: u16,
     pub lan_announce: bool,
     pub lan_addresses: Vec<String>,
+    #[serde(default)]
+    pub lan_wt_active: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wt_cert_hashes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_wss_urls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_app_url: Option<String>,
     pub relay: RemoteRelayConfigSummary,
     pub paired_devices: Vec<RemotePairedDeviceSummary>,
     pub active_pairing: Option<RemoteActivePairing>,
@@ -249,6 +269,10 @@ pub struct RemoteHostConfigPatch {
     pub lan_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_announce: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_wss_urls: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_app_url: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

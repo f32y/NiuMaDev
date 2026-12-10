@@ -12,7 +12,10 @@ use nmd_storage::records::RemoteDevicePushUpdate;
 use reqwest::Client;
 use serde::Serialize;
 use tokio::sync::{Semaphore, broadcast, watch};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
+use url::Url;
+
+use crate::host_service::RELAY_ACCESS_KEY_AAD;
 
 const PUSH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_INFLIGHT_PUSHES: usize = 32;
@@ -95,14 +98,13 @@ fn dispatch_attention(
 ) {
     let push_kind: RemotePushKind = event.kind.into();
 
-    let (enabled, notify_mobile, devices) = {
+    let cipher = runtime.cipher();
+
+    let (enabled, notify_mobile, relay_auth, devices) = {
         let db = runtime.db().lock();
 
-        let host_enabled = db
-            .get_remote_host_config()
-            .ok()
-            .flatten()
-            .is_some_and(|cfg| cfg.enabled);
+        let host_cfg = db.get_remote_host_config().ok().flatten();
+        let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
 
         let mobile_pref = db
             .get_persisted_app_state()
@@ -113,9 +115,21 @@ fn dispatch_attention(
             return;
         }
 
+        let relay_auth = host_cfg.and_then(|cfg| {
+            let url = cfg.relay_url?;
+            let enc = cfg.relay_access_key_enc?;
+            let key = cipher.decrypt_with_aad(&enc, RELAY_ACCESS_KEY_AAD)?;
+
+            if url.trim().is_empty() || key.trim().is_empty() {
+                return None;
+            }
+
+            Some((url, key))
+        });
+
         let devices = db.list_remote_paired_devices().unwrap_or_default();
 
-        (host_enabled, mobile_pref, devices)
+        (host_enabled, mobile_pref, relay_auth, devices)
     };
 
     if !enabled || !notify_mobile {
@@ -132,7 +146,6 @@ fn dispatch_attention(
     );
 
     let collapse = derive_collapse_id(&event.chat_id);
-    let cipher = runtime.cipher();
 
     for device in devices {
         if !device.push_kinds.contains(&push_kind) {
@@ -186,29 +199,61 @@ fn dispatch_attention(
         let runtime_clone = Arc::clone(runtime);
         let device_id = device.device_id;
 
+        let bearer = relay_auth.as_ref().and_then(|(relay_url, key)| {
+            should_attach_relay_bearer(&endpoint, relay_url).then(|| key.clone())
+        });
+
         tokio::spawn(async move {
             let _permit = permit;
 
-            match http_clone
+            let mut req = http_clone
                 .post(&endpoint)
                 .header("content-type", "application/json")
-                .body(json)
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {}
+                .body(json);
+
+            if let Some(access_key) = bearer {
+                req = req.header("authorization", format!("Bearer {access_key}"));
+            }
+
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    info!(
+                        device = %device_id.as_str(),
+                        endpoint = %endpoint,
+                        status = resp.status().as_u16(),
+                        "push notification delivered"
+                    );
+                }
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let text = resp.text().await.unwrap_or_default();
 
                     if is_invalid_token_response(status, &text) {
+                        warn!(
+                            %status,
+                            body = %text,
+                            device = %device_id.as_str(),
+                            "push registration expired; clearing"
+                        );
+
                         clear_invalid_push_registration(&runtime_clone, &device_id);
                     } else {
-                        debug!(%status, device = %device_id.as_str(), "push gateway rejected push");
+                        warn!(
+                            %status,
+                            body = %text,
+                            endpoint = %endpoint,
+                            device = %device_id.as_str(),
+                            "push gateway rejected push"
+                        );
                     }
                 }
                 Err(err) => {
-                    debug!(error = %err, device = %device_id.as_str(), "push HTTP request failed");
+                    warn!(
+                        error = %err,
+                        endpoint = %endpoint,
+                        device = %device_id.as_str(),
+                        "push HTTP request failed"
+                    );
                 }
             }
         });
@@ -219,8 +264,35 @@ pub fn push_key_aad(device_id: &DeviceId) -> String {
     format!("remote:push_key:{}", device_id.as_str())
 }
 
+fn normalize_http_origin(raw: &str) -> Option<(String, String, Option<u16>)> {
+    let parsed = Url::parse(raw.trim()).ok()?;
+
+    let scheme = match parsed.scheme() {
+        "http" | "ws" => "http",
+        "https" | "wss" => "https",
+        _ => return None,
+    };
+
+    let host = parsed.host_str()?.to_ascii_lowercase();
+
+    Some((scheme.to_string(), host, parsed.port_or_known_default()))
+}
+
+fn should_attach_relay_bearer(endpoint: &str, relay_url: &str) -> bool {
+    let Some(ep) = normalize_http_origin(endpoint) else {
+        return false;
+    };
+
+    let Some(relay) = normalize_http_origin(relay_url) else {
+        return false;
+    };
+
+    ep == relay
+}
+
 fn is_invalid_token_response(status: u16, body: &str) -> bool {
-    status == 410
+    status == 404
+        || status == 410
         || (status == 400
             && (body.contains("BadDeviceToken")
                 || body.contains("DeviceTokenNotForTopic")
@@ -244,4 +316,37 @@ fn clear_invalid_push_registration(runtime: &AppRuntime, device_id: &DeviceId) {
 #[allow(dead_code)]
 fn _assert_env_str(env: RemotePushEnvironment) -> &'static str {
     env.as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attaches_relay_bearer_only_for_matching_origin() {
+        assert!(should_attach_relay_bearer(
+            "https://nmd-relay.f32.io/v3/webpush",
+            "https://nmd-relay.f32.io",
+        ));
+        assert!(should_attach_relay_bearer(
+            "https://nmd-relay.f32.io/v3/webpush",
+            "wss://nmd-relay.f32.io/",
+        ));
+        assert!(!should_attach_relay_bearer(
+            "https://evil.example/v3/webpush",
+            "https://nmd-relay.f32.io",
+        ));
+        assert!(!should_attach_relay_bearer(
+            "http://nmd-relay.f32.io/v3/webpush",
+            "https://nmd-relay.f32.io",
+        ));
+    }
+
+    #[test]
+    fn recognizes_expired_webpush_and_apns_statuses() {
+        assert!(is_invalid_token_response(404, ""));
+        assert!(is_invalid_token_response(410, ""));
+        assert!(is_invalid_token_response(400, "BadDeviceToken"));
+        assert!(!is_invalid_token_response(500, "internal error"));
+    }
 }

@@ -31,7 +31,7 @@ use nmd_storage::migrations::CURRENT_SCHEMA_VERSION;
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, ExternalChatCacheRecord,
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, RepoScriptTrustRecord,
-    StoredRemoteHostConfig, StoredRemotePairedDevice,
+    StoredRemoteHostConfig, StoredRemotePairedDevice, StoredWebTransportCert,
 };
 use nmd_storage::secret_cipher::{
     SecretCipher, SecretScope, prepare_env_vars_for_storage, resolve_stored_env_vars,
@@ -887,17 +887,51 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
         lan_enabled: true,
         lan_port: 47470,
         lan_announce: true,
+        lan_wss_urls: vec!["wss://devbox.example.ts.net/v3".to_string()],
+        web_app_url: Some("https://nmd.f32.io".to_string()),
         relay_url: Some("https://relay.example.com".to_string()),
         relay_access_key_enc: Some(vec![1, 2, 3]),
         relay_host_token_enc: None,
         device_private_key_enc: vec![4, 5, 6],
         device_public_key_b64: "pub-host".to_string(),
+        wt_cert_current: Some(StoredWebTransportCert {
+            cert_der: vec![0x30, 0x82],
+            key_der_enc: vec![7, 8, 9],
+            expires_at_ms: 999_999,
+        }),
+        wt_cert_next: None,
         updated_at_ms: 100,
     };
 
     db.upsert_remote_host_config(&host).unwrap();
 
     assert_eq!(db.get_remote_host_config().unwrap(), Some(host));
+
+    let web_device = StoredRemotePairedDevice {
+        device_id: DeviceId::from("fedcba9876543210"),
+        public_key_b64: "pub-web".to_string(),
+        name: "Chrome on macOS".to_string(),
+        platform: RemoteDevicePlatform::Web,
+        app_version: "3.0.0-web".to_string(),
+        paired_at_ms: 150,
+        last_seen_at_ms: 150,
+        last_hello_ms: 150,
+        push_endpoint: None,
+        push_token: None,
+        push_environment: None,
+        push_key_enc: None,
+        push_kinds: Vec::new(),
+    };
+
+    db.upsert_remote_paired_device(&web_device).unwrap();
+
+    assert_eq!(
+        db.get_remote_paired_device(&web_device.device_id)
+            .unwrap()
+            .unwrap()
+            .platform,
+        RemoteDevicePlatform::Web
+    );
 
     let device = StoredRemotePairedDevice {
         device_id: DeviceId::from("0123456789abcdef"),

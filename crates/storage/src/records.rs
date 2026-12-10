@@ -177,17 +177,28 @@ pub struct RepoScriptTrustRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredWebTransportCert {
+    pub cert_der: Vec<u8>,
+    pub key_der_enc: Vec<u8>,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredRemoteHostConfig {
     pub enabled: bool,
     pub device_name: String,
     pub lan_enabled: bool,
     pub lan_port: u16,
     pub lan_announce: bool,
+    pub lan_wss_urls: Vec<String>,
+    pub web_app_url: Option<String>,
     pub relay_url: Option<String>,
     pub relay_access_key_enc: Option<Vec<u8>>,
     pub relay_host_token_enc: Option<Vec<u8>>,
     pub device_private_key_enc: Vec<u8>,
     pub device_public_key_b64: String,
+    pub wt_cert_current: Option<StoredWebTransportCert>,
+    pub wt_cert_next: Option<StoredWebTransportCert>,
     pub updated_at_ms: u64,
 }
 

@@ -6,7 +6,7 @@ use nmd_protocol::id::DeviceId;
 use nmd_protocol::remote::{
     REMOTE_PAIRING_MAJOR, REMOTE_PAIRING_SCHEME, RemoteRelayHint, is_valid_remote_device_id,
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use url::Url;
 use zeroize::Zeroize;
 
@@ -23,6 +23,8 @@ pub struct PairingUri {
     pub psk: [u8; PAIRING_PSK_LEN],
     pub host_name: String,
     pub lan_addresses: Vec<String>,
+    pub lan_wt_cert_hashes: Vec<String>,
+    pub lan_wss_urls: Vec<String>,
     pub relay: Option<RemoteRelayHint>,
 }
 
@@ -44,9 +46,10 @@ impl PairingUri {
 
     /// Serializes into a canonical `nmd://pair?v=3&...` URI.
     pub fn to_uri(&self) -> Result<String, RemoteCoreError> {
-        if self.lan_addresses.is_empty() && self.relay.is_none() {
+        if self.lan_addresses.is_empty() && self.lan_wss_urls.is_empty() && self.relay.is_none() {
             return Err(RemoteCoreError::PairingUri(
-                "pairing URI requires at least one LAN address or relay endpoint".to_string(),
+                "pairing URI requires at least one LAN address, LAN WSS URL, or relay endpoint"
+                    .to_string(),
             ));
         }
 
@@ -73,6 +76,30 @@ impl PairingUri {
             uri.push_str(&encoded_lan.to_string());
         }
 
+        if !self.lan_wt_cert_hashes.is_empty() {
+            for hash in &self.lan_wt_cert_hashes {
+                decode_b64url_32(hash, "WebTransport certificate hash")?;
+            }
+
+            let joined = self.lan_wt_cert_hashes.join(",");
+            let encoded_wt = utf8_percent_encode(&joined, NON_ALPHANUMERIC);
+
+            uri.push_str("&wt=");
+            uri.push_str(&encoded_wt.to_string());
+        }
+
+        if !self.lan_wss_urls.is_empty() {
+            for entry in &self.lan_wss_urls {
+                validate_lan_wss_url(entry)?;
+            }
+
+            let joined = self.lan_wss_urls.join(",");
+            let encoded_wss = utf8_percent_encode(&joined, NON_ALPHANUMERIC);
+
+            uri.push_str("&lanwss=");
+            uri.push_str(&encoded_wss.to_string());
+        }
+
         if let Some(relay) = &self.relay {
             let encoded_url = utf8_percent_encode(relay.url.trim(), NON_ALPHANUMERIC);
             let encoded_key = utf8_percent_encode(relay.access_key.trim(), NON_ALPHANUMERIC);
@@ -86,9 +113,29 @@ impl PairingUri {
         Ok(uri)
     }
 
-    /// Parses and validates a `nmd://pair?v=3&...` URI.
+    /// Serializes into a Web Remote pairing link placing sensitive secrets in the URL fragment
+    /// (`https://<origin>/#pair=...`) so Cloudflare Pages and proxies never receive them.
+    pub fn to_web_url(&self, web_origin: &str) -> Result<String, RemoteCoreError> {
+        let origin = Url::parse(web_origin.trim())
+            .map_err(|err| RemoteCoreError::PairingUri(format!("invalid web app URL: {err}")))?;
+
+        if !matches!(origin.scheme(), "https" | "http") || origin.host_str().is_none() {
+            return Err(RemoteCoreError::PairingUri(
+                "web app URL must be a valid http(s) origin".into(),
+            ));
+        }
+
+        let uri = self.to_uri()?;
+        let encoded = utf8_percent_encode(&uri, NON_ALPHANUMERIC);
+        let base = origin.as_str().trim_end_matches('/');
+
+        Ok(format!("{base}/#pair={encoded}"))
+    }
+
+    /// Parses and validates either a `nmd://pair?v=3&...` URI or a Web `#pair=...` link.
     pub fn parse(raw: &str) -> Result<Self, RemoteCoreError> {
-        let trimmed = raw.trim();
+        let normalized = unwrap_web_pair_fragment(raw.trim())?;
+        let trimmed = normalized.trim();
 
         let parsed = Url::parse(trimmed)
             .map_err(|err| RemoteCoreError::PairingUri(format!("invalid URL: {err}")))?;
@@ -112,6 +159,8 @@ impl PairingUri {
         let mut psk_raw: Option<String> = None;
         let mut host_name: Option<String> = None;
         let mut lan_raw: Option<String> = None;
+        let mut wt_raw: Option<String> = None;
+        let mut lan_wss_raw: Option<String> = None;
         let mut relay_url: Option<String> = None;
         let mut relay_key: Option<String> = None;
 
@@ -129,6 +178,8 @@ impl PairingUri {
                 "psk" => psk_raw = Some(value.into_owned()),
                 "n" => host_name = Some(value.into_owned()),
                 "lan" => lan_raw = Some(value.into_owned()),
+                "wt" => wt_raw = Some(value.into_owned()),
+                "lanwss" => lan_wss_raw = Some(value.into_owned()),
                 "r" => relay_url = Some(value.into_owned()),
                 "rk" => relay_key = Some(value.into_owned()),
                 _ => {}
@@ -181,6 +232,30 @@ impl PairingUri {
             })
             .collect::<Result<Vec<_>, RemoteCoreError>>()?;
 
+        let lan_wt_cert_hashes: Vec<String> = wt_raw
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                decode_b64url_32(entry, "WebTransport certificate hash")?;
+
+                Ok(entry.to_string())
+            })
+            .collect::<Result<Vec<_>, RemoteCoreError>>()?;
+
+        let lan_wss_urls: Vec<String> = lan_wss_raw
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                validate_lan_wss_url(entry)?;
+
+                Ok(entry.to_string())
+            })
+            .collect::<Result<Vec<_>, RemoteCoreError>>()?;
+
         let relay = match (relay_url, relay_key) {
             (Some(url), Some(access_key))
                 if !url.trim().is_empty() && !access_key.trim().is_empty() =>
@@ -200,7 +275,7 @@ impl PairingUri {
             }
         };
 
-        if lan_addresses.is_empty() && relay.is_none() {
+        if lan_addresses.is_empty() && lan_wss_urls.is_empty() && relay.is_none() {
             return Err(RemoteCoreError::PairingUri(
                 "pairing URI has neither LAN addresses nor relay endpoint".into(),
             ));
@@ -217,9 +292,53 @@ impl PairingUri {
             psk,
             host_name: name,
             lan_addresses,
+            lan_wt_cert_hashes,
+            lan_wss_urls,
             relay,
         })
     }
+}
+
+fn unwrap_web_pair_fragment(raw: &str) -> Result<String, RemoteCoreError> {
+    if let Some(rest) = raw.strip_prefix("#pair=") {
+        return percent_decode_str(rest)
+            .decode_utf8()
+            .map(|v| v.into_owned())
+            .map_err(|_| RemoteCoreError::PairingUri("invalid UTF-8 in #pair fragment".into()));
+    }
+
+    if (raw.starts_with("https://") || raw.starts_with("http://"))
+        && let Ok(parsed) = Url::parse(raw)
+        && let Some(fragment) = parsed.fragment()
+        && let Some(rest) = fragment.strip_prefix("pair=")
+    {
+        return percent_decode_str(rest)
+            .decode_utf8()
+            .map(|v| v.into_owned())
+            .map_err(|_| RemoteCoreError::PairingUri("invalid UTF-8 in #pair fragment".into()));
+    }
+
+    Ok(raw.to_string())
+}
+
+fn validate_lan_wss_url(raw: &str) -> Result<(), RemoteCoreError> {
+    let parsed = Url::parse(raw.trim())
+        .map_err(|err| RemoteCoreError::PairingUri(format!("invalid LAN WSS URL: {err}")))?;
+
+    if !matches!(parsed.scheme(), "wss" | "https") {
+        return Err(RemoteCoreError::PairingUri(format!(
+            "LAN WSS URL must use wss:// or https://, got `{}`",
+            parsed.scheme()
+        )));
+    }
+
+    if parsed.host_str().is_none() {
+        return Err(RemoteCoreError::PairingUri(
+            "LAN WSS URL missing host".into(),
+        ));
+    }
+
+    Ok(())
 }
 
 fn decode_b64url_32(raw: &str, label: &str) -> Result<[u8; 32], RemoteCoreError> {
@@ -267,12 +386,16 @@ mod tests {
         let host = DeviceKey::generate().unwrap();
         let psk = PairingUri::generate_psk().unwrap();
 
+        let wt_hash = URL_SAFE_NO_PAD.encode([0x5au8; 32]);
+
         let original = PairingUri {
             host_id: host.device_id(),
             host_public_key: *host.public_bytes(),
             psk,
             host_name: "Yu's Mac Studio".to_string(),
             lan_addresses: vec!["192.168.1.20:47470".to_string()],
+            lan_wt_cert_hashes: vec![wt_hash],
+            lan_wss_urls: vec!["wss://studio.example.ts.net/v3".to_string()],
             relay: Some(RemoteRelayHint {
                 url: "https://relay.example.com".to_string(),
                 access_key: "secret-key-123".to_string(),
@@ -286,6 +409,11 @@ mod tests {
         let parsed = PairingUri::parse(&uri).unwrap();
 
         assert_eq!(parsed, original);
+
+        let web_url = original.to_web_url("https://nmd.f32.io").unwrap();
+
+        assert!(web_url.starts_with("https://nmd.f32.io/#pair="));
+        assert_eq!(PairingUri::parse(&web_url).unwrap(), original);
 
         let tampered = uri.replace(original.host_id.as_str(), "0000000000000000");
 

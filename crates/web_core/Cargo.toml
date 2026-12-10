@@ -1,0 +1,23 @@
+[package]
+name = "nmd_web_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "nmd_web_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64.workspace = true
+js-sys.workspace = true
+nmd_protocol.workspace = true
+nmd_remote_core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+wasm-bindgen.workspace = true

@@ -14,6 +14,7 @@ members = [
     "crates/terminal_ui",
     "crates/ui",
     "crates/updater",
+    "crates/web_core",
     "third_party/gpui_tokio",
     "third_party/libghostty-vt-sys",
     "tools/readability",
@@ -81,6 +82,7 @@ image = { version = "0.25.1", default-features = false, features = [
     "webp",
 ] }
 imara-diff = "0.2"
+js-sys = "0.3.107"
 libc = "0.2"
 libghostty-vt-sys = { path = "third_party/libghostty-vt-sys" }
 mach2 = "0.6"
@@ -143,7 +145,13 @@ serde_json = "1.0"
 sha2 = "0.10"
 smallvec = "1.16"
 smol_str = { version = "0.3", features = ["serde"] }
-snow = "0.10.0"
+snow = { version = "0.10.0", default-features = false, features = [
+    "default-resolver",
+    "use-curve25519",
+    "use-chacha20poly1305",
+    "use-blake2",
+    "use-getrandom",
+] }
 subtle = "2.6.1"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 tempfile = "3.27"
@@ -159,10 +167,12 @@ uniffi_bindgen = "0.32.2"
 unicode-segmentation = "1.13"
 url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
+wasm-bindgen = "0.2.130"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
+wtransport = "0.7.2"
 zeroize = { version = "1.9.2", features = ["derive"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
@@ -177,3 +187,10 @@ merman-core = { opt-level = 3 }
 merman-render = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

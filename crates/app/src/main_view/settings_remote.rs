@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
@@ -15,7 +16,7 @@ use nmd_protocol::remote::{
 };
 use nmd_remote_core::format_grouped_device_id;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, Icon, IconName, SettingGroup, SettingRow,
+    ActiveTheme, Badge, Button, Disableable, Icon, IconName, Selectable, SettingGroup, SettingRow,
     TextInputView, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone, tr,
 };
 use qrcode::{Color, QrCode};
@@ -30,8 +31,11 @@ pub(crate) struct RemoteSettingsPanel {
     overlays: Entity<ShellOverlayState>,
     device_name_input: Entity<TextInputView>,
     lan_port_input: Entity<TextInputView>,
+    lan_wss_input: Entity<TextInputView>,
+    web_app_url_input: Entity<TextInputView>,
     relay_url_input: Entity<TextInputView>,
     relay_key_input: Entity<TextInputView>,
+    show_web_qr: bool,
     status: Option<RemoteHostStatus>,
     busy: bool,
     inputs_hydrated: bool,
@@ -47,6 +51,18 @@ impl RemoteSettingsPanel {
     ) -> Self {
         let device_name_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
         let lan_port_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
+
+        let lan_wss_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(tr!(cx, "settings.remote_lan_wss_urls_placeholder"))
+        });
+
+        let web_app_url_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(tr!(cx, "settings.remote_web_app_url_placeholder"))
+        });
 
         let relay_url_input = cx.new(|cx| {
             TextInputView::new(cx)
@@ -73,8 +89,11 @@ impl RemoteSettingsPanel {
             overlays,
             device_name_input,
             lan_port_input,
+            lan_wss_input,
+            web_app_url_input,
             relay_url_input,
             relay_key_input,
+            show_web_qr: false,
             status: None,
             busy: false,
             inputs_hydrated: false,
@@ -122,6 +141,8 @@ impl RemoteSettingsPanel {
 
             let name = status.device_name.clone();
             let port = status.lan_port.to_string();
+            let lan_wss = status.lan_wss_urls.join(", ");
+            let web_app_url = status.web_app_url.clone().unwrap_or_default();
             let relay_url = status.relay.url.clone().unwrap_or_default();
             let has_key = status.relay.has_access_key;
 
@@ -130,6 +151,12 @@ impl RemoteSettingsPanel {
 
             self.lan_port_input
                 .update(cx, |input, cx| input.set_value(&port, cx));
+
+            self.lan_wss_input
+                .update(cx, |input, cx| input.set_value(&lan_wss, cx));
+
+            self.web_app_url_input
+                .update(cx, |input, cx| input.set_value(&web_app_url, cx));
 
             self.relay_url_input
                 .update(cx, |input, cx| input.set_value(&relay_url, cx));
@@ -234,6 +261,38 @@ impl RemoteSettingsPanel {
         self.apply_patch(
             RemoteHostConfigPatch {
                 lan_port: Some(port),
+                ..RemoteHostConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    fn save_lan_wss_urls(&mut self, cx: &mut Context<Self>) {
+        let urls: Vec<String> = self
+            .lan_wss_input
+            .read(cx)
+            .text()
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        self.apply_patch(
+            RemoteHostConfigPatch {
+                lan_wss_urls: Some(urls),
+                ..RemoteHostConfigPatch::default()
+            },
+            cx,
+        );
+    }
+
+    fn save_web_app_url(&mut self, cx: &mut Context<Self>) {
+        let raw = self.web_app_url_input.read(cx).text().trim().to_string();
+
+        self.apply_patch(
+            RemoteHostConfigPatch {
+                web_app_url: Some((!raw.is_empty()).then_some(raw)),
                 ..RemoteHostConfigPatch::default()
             },
             cx,
@@ -463,7 +522,58 @@ impl Render for RemoteSettingsPanel {
                         ),
                     ),
             )
-            .row(SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(lan_chips));
+            .row(
+                SettingRow::new(tr!(cx, "settings.remote_lan_addresses")).control(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(lan_chips)
+                        .when(status.lan_wt_active, |el| {
+                            el.child(
+                                Badge::new(tr!(cx, "settings.remote_lan_wt_active"))
+                                    .tone(UiTone::Ok),
+                            )
+                        }),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.remote_lan_wss_urls")).control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().w(px(260.0)).child(self.lan_wss_input.clone()))
+                        .child(
+                            Button::new("remote-save-lan-wss", tr!(cx, "settings.remote_save"))
+                                .size(UiSize::Xs)
+                                .secondary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.save_lan_wss_urls(cx);
+                                })),
+                        ),
+                ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.remote_web_app_url")).control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().w(px(220.0)).child(self.web_app_url_input.clone()))
+                        .child(
+                            Button::new("remote-save-web-url", tr!(cx, "settings.remote_save"))
+                                .size(UiSize::Xs)
+                                .secondary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.save_web_app_url(cx);
+                                })),
+                        ),
+                ),
+            );
 
         // 3. Cloudflare Relay group
         let (relay_label, relay_tone) = match status.relay.status {
@@ -545,12 +655,22 @@ impl Render for RemoteSettingsPanel {
         // 4. Pairing QR Code group
         let can_pair = status.enabled
             && (!status.lan_addresses.is_empty()
+                || !status.lan_wss_urls.is_empty()
                 || (status.relay.url.is_some() && status.relay.has_access_key));
 
         let pair_body = if let Some(pairing) = status.active_pairing {
             let remaining_secs = pairing.expires_at_ms.saturating_sub(now_ms()) / 1000;
             let uri = pairing.pairing_uri.clone();
+            let web_url = pairing.web_pairing_url.clone();
+
+            let qr_payload = if self.show_web_qr {
+                web_url.as_deref().unwrap_or(&uri)
+            } else {
+                &uri
+            };
+
             let uri_copy = uri.clone();
+            let web_url_copy = web_url.clone();
 
             div()
                 .flex()
@@ -560,7 +680,7 @@ impl Render for RemoteSettingsPanel {
                 .gap(px(20.0))
                 .px(px(16.0))
                 .py(px(16.0))
-                .child(render_qr_code(&uri, px(188.0)))
+                .child(render_qr_code(qr_payload, px(188.0)))
                 .child(
                     div()
                         .flex()
@@ -592,6 +712,45 @@ impl Render for RemoteSettingsPanel {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    Button::new(
+                                        "remote-qr-mode-app",
+                                        tr!(cx, "settings.remote_pair_mode_app"),
+                                    )
+                                    .size(UiSize::Xs)
+                                    .selected(!self.show_web_qr)
+                                    .on_click(cx.listener(
+                                        |this, _event, _window, cx| {
+                                            this.show_web_qr = false;
+
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .when(web_url.is_some(), |el| {
+                                    el.child(
+                                        Button::new(
+                                            "remote-qr-mode-web",
+                                            tr!(cx, "settings.remote_pair_mode_web"),
+                                        )
+                                        .size(UiSize::Xs)
+                                        .selected(self.show_web_qr)
+                                        .on_click(
+                                            cx.listener(|this, _event, _window, cx| {
+                                                this.show_web_qr = true;
+
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
                                 .gap(px(8.0))
                                 .child(
                                     Button::new(
@@ -607,6 +766,22 @@ impl Render for RemoteSettingsPanel {
                                         },
                                     )),
                                 )
+                                .when_some(web_url_copy, |el, url| {
+                                    el.child(
+                                        Button::new(
+                                            "remote-copy-web-pair-link",
+                                            tr!(cx, "settings.remote_pair_copy_web_link"),
+                                        )
+                                        .size(UiSize::Sm)
+                                        .primary()
+                                        .icon(IconName::Copy)
+                                        .on_click(
+                                            cx.listener(move |this, _event, _window, cx| {
+                                                this.copy_text(url.clone(), cx);
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(
                                     Button::new(
                                         "remote-cancel-pair",
@@ -693,12 +868,18 @@ impl Render for RemoteSettingsPanel {
                 let platform_label = platform_display(device.platform);
                 let subtitle = format!("{platform_label} · {grouped_id}");
 
+                let path_badge_text: SharedString = if device.active_connections > 1 {
+                    format!("{path_label} · {}", device.active_connections).into()
+                } else {
+                    path_label
+                };
+
                 let mut badges = div()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
                     .gap(px(6.0))
-                    .child(Badge::new(path_label).tone(path_tone));
+                    .child(Badge::new(path_badge_text).tone(path_tone));
 
                 if device.push_enabled {
                     badges = badges.child(
@@ -858,6 +1039,7 @@ fn platform_display(platform: RemoteDevicePlatform) -> &'static str {
         RemoteDevicePlatform::Macos => "macOS",
         RemoteDevicePlatform::Windows => "Windows",
         RemoteDevicePlatform::Linux => "Linux",
+        RemoteDevicePlatform::Web => "Web",
         RemoteDevicePlatform::Other => "Device",
     }
 }

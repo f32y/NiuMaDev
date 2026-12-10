@@ -15,6 +15,7 @@ const PAIRING_MAX_ATTEMPTS: u32 = 3;
 struct ActivePairingState {
     psk: [u8; PAIRING_PSK_LEN],
     pairing_uri: String,
+    web_pairing_url: Option<String>,
     expires_at_ms: u64,
     remaining_attempts: u32,
 }
@@ -32,30 +33,39 @@ pub struct PairingSessionManager {
 }
 
 impl PairingSessionManager {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         host_id: DeviceId,
         host_public_key: [u8; 32],
         host_name: String,
         lan_addresses: Vec<String>,
+        lan_wt_cert_hashes: Vec<String>,
+        lan_wss_urls: Vec<String>,
         relay: Option<RemoteRelayHint>,
+        web_app_origin: &str,
     ) -> Result<RemoteActivePairing, RemoteTransportError> {
         let psk = PairingUri::generate_psk()?;
 
-        let uri = PairingUri {
+        let payload = PairingUri {
             host_id,
             host_public_key,
             psk,
             host_name,
             lan_addresses,
+            lan_wt_cert_hashes,
+            lan_wss_urls,
             relay,
-        }
-        .to_uri()?;
+        };
+
+        let uri = payload.to_uri()?;
+        let web_pairing_url = payload.to_web_url(web_app_origin).ok();
 
         let expires_at_ms = now_ms().saturating_add(PAIRING_TTL_MS);
 
         let summary = RemoteActivePairing {
             pairing_uri: uri.clone(),
+            web_pairing_url: web_pairing_url.clone(),
             expires_at_ms,
             remaining_attempts: PAIRING_MAX_ATTEMPTS,
         };
@@ -63,6 +73,7 @@ impl PairingSessionManager {
         self.active = Some(ActivePairingState {
             psk,
             pairing_uri: uri,
+            web_pairing_url,
             expires_at_ms,
             remaining_attempts: PAIRING_MAX_ATTEMPTS,
         });
@@ -79,6 +90,7 @@ impl PairingSessionManager {
 
         self.active.as_ref().map(|state| RemoteActivePairing {
             pairing_uri: state.pairing_uri.clone(),
+            web_pairing_url: state.web_pairing_url.clone(),
             expires_at_ms: state.expires_at_ms,
             remaining_attempts: state.remaining_attempts,
         })

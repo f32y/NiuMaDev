@@ -215,3 +215,261 @@ async fn end_to_end_v3_pairing_rpc_blobs_html_and_revocation() {
     client.shutdown();
     host.shutdown();
 }
+
+async fn wt_send_msg(send: &mut wtransport::SendStream, payload: &[u8]) {
+    let len = (payload.len() as u32).to_le_bytes();
+
+    send.write_all(&len).await.unwrap();
+    send.write_all(payload).await.unwrap();
+}
+
+async fn wt_recv_msg(recv: &mut wtransport::RecvStream) -> Vec<u8> {
+    let mut len_buf = [0u8; 4];
+
+    recv.read_exact(&mut len_buf).await.unwrap();
+
+    let len = u32::from_le_bytes(len_buf) as usize;
+
+    let mut buf = vec![0u8; len];
+
+    recv.read_exact(&mut buf).await.unwrap();
+
+    buf
+}
+
+#[tokio::test]
+async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use nmd_protocol::remote::{
+        REMOTE_PROTOCOL_MAJOR, RemoteClientHello, RemoteControlMessage, RemoteEvent,
+        RemoteHostHello, RemoteResponseResult,
+    };
+    use nmd_remote_core::{
+        DeviceKey, FrameKind, FrameReassembler, NoiseHandshake, PairingUri, Preface,
+        build_noise_prologue, decode_frame, encode_frames,
+    };
+    use wtransport::tls::Sha256Digest;
+    use wtransport::{ClientConfig, Endpoint};
+
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+        Arc::clone(&db),
+        Arc::clone(&blobs),
+        Arc::clone(&html_renders),
+    ))
+    .await
+    .unwrap();
+
+    let host = RemoteHostService::start_with_options(
+        Arc::clone(&runtime),
+        "3.0.0-test".to_string(),
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let status = host
+        .update_config(RemoteHostConfigPatch {
+            enabled: Some(true),
+            device_name: Some("WT Host".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(47471),
+            ..RemoteHostConfigPatch::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(status.lan_wt_active);
+    assert_eq!(status.lan_wt_cert_hashes.len(), 1);
+
+    let wt_addr = host.bound_lan_wt_addr().expect("WebTransport UDP bound");
+    let pairing = host.start_pairing().unwrap();
+
+    let web_url = pairing
+        .web_pairing_url
+        .as_deref()
+        .expect("web pairing link present");
+
+    assert!(web_url.starts_with("https://nmd.f32.io/#pair="));
+
+    let parsed = PairingUri::parse(web_url).unwrap();
+
+    assert_eq!(parsed.lan_wt_cert_hashes.len(), 1);
+
+    let hash_bytes: [u8; 32] = URL_SAFE_NO_PAD
+        .decode(&parsed.lan_wt_cert_hashes[0])
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    let client_cfg = ClientConfig::builder()
+        .with_bind_default()
+        .with_server_certificate_hashes([Sha256Digest::new(hash_bytes)])
+        .build();
+
+    let wt_client = Endpoint::client(client_cfg).unwrap();
+    let url = format!("https://127.0.0.1:{}/v3", wt_addr.port());
+    let web_key = DeviceKey::generate().unwrap();
+
+    // 1. Pair over WebTransport using Noise IKpsk1 + RemoteDevicePlatform::Web.
+    {
+        let conn = wt_client.connect(&url).await.unwrap();
+
+        let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
+
+        let offer = Preface::pairing_offer().encode();
+
+        wt_send_msg(&mut send, &offer).await;
+
+        let answer_raw = wt_recv_msg(&mut recv).await;
+        let answer = Preface::decode(&answer_raw).unwrap().encode();
+
+        let prologue =
+            build_noise_prologue(nmd_remote_core::PrefaceKind::Pairing, &offer, &answer).unwrap();
+
+        let mut hs = NoiseHandshake::initiator_ikpsk1(
+            &web_key,
+            &parsed.host_public_key,
+            &parsed.psk,
+            &prologue,
+        )
+        .unwrap();
+
+        let client_hello = RemoteClientHello {
+            device_name: "Chrome on Windows".to_string(),
+            platform: RemoteDevicePlatform::Web,
+            app_version: "3.0.0-web".to_string(),
+            protocol_version: REMOTE_PROTOCOL_MAJOR,
+            hello_ms: 1000,
+        };
+
+        let msg1 = hs
+            .write_message(&serde_json::to_vec(&client_hello).unwrap())
+            .unwrap();
+
+        wt_send_msg(&mut send, &msg1).await;
+
+        let msg2 = wt_recv_msg(&mut recv).await;
+
+        let host_hello: RemoteHostHello =
+            serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
+
+        assert_eq!(host_hello.host_id, parsed.host_id);
+        assert_eq!(host_hello.lan_wt_cert_hashes, parsed.lan_wt_cert_hashes);
+    }
+
+    // 2. Open an authenticated channel over WebTransport using Noise IK and send Ping RPC.
+    {
+        let conn = wt_client.connect(&url).await.unwrap();
+
+        let (mut send, mut recv) = conn.open_bi().await.unwrap().await.unwrap();
+
+        let offer = Preface::channel_offer().encode();
+
+        wt_send_msg(&mut send, &offer).await;
+
+        let answer_raw = wt_recv_msg(&mut recv).await;
+        let answer = Preface::decode(&answer_raw).unwrap().encode();
+
+        let prologue =
+            build_noise_prologue(nmd_remote_core::PrefaceKind::Channel, &offer, &answer).unwrap();
+
+        let mut hs =
+            NoiseHandshake::initiator_ik(&web_key, &parsed.host_public_key, &prologue).unwrap();
+
+        let client_hello = RemoteClientHello {
+            device_name: "Chrome on Windows".to_string(),
+            platform: RemoteDevicePlatform::Web,
+            app_version: "3.0.0-web".to_string(),
+            protocol_version: REMOTE_PROTOCOL_MAJOR,
+            hello_ms: 2000,
+        };
+
+        let msg1 = hs
+            .write_message(&serde_json::to_vec(&client_hello).unwrap())
+            .unwrap();
+
+        wt_send_msg(&mut send, &msg1).await;
+
+        let msg2 = wt_recv_msg(&mut recv).await;
+
+        let _host_hello: RemoteHostHello =
+            serde_json::from_slice(&hs.read_message(&msg2).unwrap()).unwrap();
+
+        let mut transport = hs.into_transport().unwrap();
+        let mut reassembler = FrameReassembler::new();
+
+        // First inbound message is HostReady event.
+        let ready_ct = wt_recv_msg(&mut recv).await;
+        let ready_pt = transport.decrypt(&ready_ct).unwrap();
+
+        let (_, _, ready_payload) = reassembler
+            .push_at_ms(decode_frame(&ready_pt).unwrap(), 100)
+            .unwrap()
+            .unwrap();
+
+        let ready_msg: RemoteControlMessage = serde_json::from_slice(&ready_payload).unwrap();
+
+        assert!(matches!(
+            ready_msg,
+            RemoteControlMessage::Event { event } if matches!(*event, RemoteEvent::HostReady { .. })
+        ));
+
+        // Verify host status reports Web platform and 1 active connection.
+        let live_status = host.status();
+
+        let web_entry = live_status
+            .paired_devices
+            .iter()
+            .find(|d| d.device_id == web_key.device_id())
+            .expect("web device recorded");
+
+        assert_eq!(web_entry.platform, RemoteDevicePlatform::Web);
+        assert_eq!(web_entry.connection_path, RemoteConnectionPath::Lan);
+        assert_eq!(web_entry.active_connections, 1);
+
+        // Send Ping RPC and verify Ok response.
+        let ping_req = RemoteControlMessage::Request {
+            id: "wt-1".to_string(),
+            command: Box::new(RemoteCommand::Ping),
+        };
+
+        for frame in encode_frames(
+            0,
+            FrameKind::ControlJson,
+            &serde_json::to_vec(&ping_req).unwrap(),
+        )
+        .unwrap()
+        {
+            let ct = transport.encrypt(&frame).unwrap();
+
+            wt_send_msg(&mut send, &ct).await;
+        }
+
+        let resp_ct = wt_recv_msg(&mut recv).await;
+        let resp_pt = transport.decrypt(&resp_ct).unwrap();
+
+        let (_, _, resp_payload) = reassembler
+            .push_at_ms(decode_frame(&resp_pt).unwrap(), 200)
+            .unwrap()
+            .unwrap();
+
+        let resp_msg: RemoteControlMessage = serde_json::from_slice(&resp_payload).unwrap();
+
+        assert!(matches!(
+            resp_msg,
+            RemoteControlMessage::Response {
+                id,
+                result: RemoteResponseResult::Ok { .. }
+            } if id == "wt-1"
+        ));
+    }
+
+    host.shutdown();
+}

@@ -6,12 +6,24 @@ use super::{SqliteDatabase, i64_to_u64, parse_validated_array_json, u64_to_i64};
 use crate::error::StorageError;
 use crate::records::{
     RemoteDeviceHandshakeUpdate, RemoteDevicePushUpdate, StoredRemoteHostConfig,
-    StoredRemotePairedDevice,
+    StoredRemotePairedDevice, StoredWebTransportCert,
 };
 
 const REMOTE_PAIRED_DEVICE_COLUMNS: &str = "device_id, public_key_b64, name, platform, app_version,
   paired_at_ms, last_seen_at_ms, last_hello_ms,
   push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json";
+
+fn map_wt_cert(
+    der: Option<Vec<u8>>,
+    key_enc: Option<Vec<u8>>,
+    expires_ms: Option<i64>,
+) -> Option<StoredWebTransportCert> {
+    Some(StoredWebTransportCert {
+        cert_der: der?,
+        key_der_enc: key_enc?,
+        expires_at_ms: i64_to_u64(expires_ms?),
+    })
+}
 
 fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostConfig> {
     let enabled: i64 = row.get(0)?;
@@ -19,12 +31,20 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
     let lan_enabled: i64 = row.get(2)?;
     let lan_port: i64 = row.get(3)?;
     let lan_announce: i64 = row.get(4)?;
-    let relay_url: Option<String> = row.get(5)?;
-    let relay_access_key_enc: Option<Vec<u8>> = row.get(6)?;
-    let relay_host_token_enc: Option<Vec<u8>> = row.get(7)?;
-    let device_private_key_enc: Vec<u8> = row.get(8)?;
-    let device_public_key_b64: String = row.get(9)?;
-    let updated_at_ms: i64 = row.get(10)?;
+    let lan_wss_urls_json: Option<String> = row.get(5)?;
+    let web_app_url: Option<String> = row.get(6)?;
+    let relay_url: Option<String> = row.get(7)?;
+    let relay_access_key_enc: Option<Vec<u8>> = row.get(8)?;
+    let relay_host_token_enc: Option<Vec<u8>> = row.get(9)?;
+    let device_private_key_enc: Vec<u8> = row.get(10)?;
+    let device_public_key_b64: String = row.get(11)?;
+    let wt_current_der: Option<Vec<u8>> = row.get(12)?;
+    let wt_current_key_enc: Option<Vec<u8>> = row.get(13)?;
+    let wt_current_expires_ms: Option<i64> = row.get(14)?;
+    let wt_next_der: Option<Vec<u8>> = row.get(15)?;
+    let wt_next_key_enc: Option<Vec<u8>> = row.get(16)?;
+    let wt_next_expires_ms: Option<i64> = row.get(17)?;
+    let updated_at_ms: i64 = row.get(18)?;
 
     Ok(StoredRemoteHostConfig {
         enabled: enabled == 1,
@@ -32,11 +52,18 @@ fn map_remote_host_config_row(row: &Row<'_>) -> SqliteResult<StoredRemoteHostCon
         lan_enabled: lan_enabled == 1,
         lan_port: u16::try_from(lan_port).unwrap_or(47470),
         lan_announce: lan_announce == 1,
+        lan_wss_urls: parse_validated_array_json::<String>(
+            lan_wss_urls_json.as_deref(),
+            "remote_host_config.lan_wss_urls_json",
+        ),
+        web_app_url,
         relay_url,
         relay_access_key_enc,
         relay_host_token_enc,
         device_private_key_enc,
         device_public_key_b64,
+        wt_cert_current: map_wt_cert(wt_current_der, wt_current_key_enc, wt_current_expires_ms),
+        wt_cert_next: map_wt_cert(wt_next_der, wt_next_key_enc, wt_next_expires_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
 }
@@ -81,9 +108,13 @@ fn map_remote_paired_device_row(row: &Row<'_>) -> SqliteResult<StoredRemotePaire
 impl SqliteDatabase {
     pub fn get_remote_host_config(&self) -> Result<Option<StoredRemoteHostConfig>, StorageError> {
         let mut statement = self.conn.prepare_cached(
-            "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce, relay_url,
+            "SELECT enabled, device_name, lan_enabled, lan_port, lan_announce,
+                    lan_wss_urls_json, web_app_url, relay_url,
                     relay_access_key_enc, relay_host_token_enc,
-                    device_private_key_enc, device_public_key_b64, updated_at_ms
+                    device_private_key_enc, device_public_key_b64,
+                    wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
+                    wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
+                    updated_at_ms
              FROM remote_host_config
              WHERE id = 1",
         )?;
@@ -98,24 +129,38 @@ impl SqliteDatabase {
         &self,
         config: &StoredRemoteHostConfig,
     ) -> Result<(), StorageError> {
+        let lan_wss_urls_json = serde_json::to_string(&config.lan_wss_urls)?;
+
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO remote_host_config (
-               id, enabled, device_name, lan_enabled, lan_port, lan_announce, relay_url,
+               id, enabled, device_name, lan_enabled, lan_port, lan_announce,
+               lan_wss_urls_json, web_app_url, relay_url,
                relay_access_key_enc, relay_host_token_enc,
-               device_private_key_enc, device_public_key_b64, updated_at_ms
+               device_private_key_enc, device_public_key_b64,
+               wt_cert_current_der, wt_cert_current_key_enc, wt_cert_current_expires_ms,
+               wt_cert_next_der, wt_cert_next_key_enc, wt_cert_next_expires_ms,
+               updated_at_ms
              )
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(id) DO UPDATE SET
                enabled = excluded.enabled,
                device_name = excluded.device_name,
                lan_enabled = excluded.lan_enabled,
                lan_port = excluded.lan_port,
                lan_announce = excluded.lan_announce,
+               lan_wss_urls_json = excluded.lan_wss_urls_json,
+               web_app_url = excluded.web_app_url,
                relay_url = excluded.relay_url,
                relay_access_key_enc = excluded.relay_access_key_enc,
                relay_host_token_enc = excluded.relay_host_token_enc,
                device_private_key_enc = excluded.device_private_key_enc,
                device_public_key_b64 = excluded.device_public_key_b64,
+               wt_cert_current_der = excluded.wt_cert_current_der,
+               wt_cert_current_key_enc = excluded.wt_cert_current_key_enc,
+               wt_cert_current_expires_ms = excluded.wt_cert_current_expires_ms,
+               wt_cert_next_der = excluded.wt_cert_next_der,
+               wt_cert_next_key_enc = excluded.wt_cert_next_key_enc,
+               wt_cert_next_expires_ms = excluded.wt_cert_next_expires_ms,
                updated_at_ms = excluded.updated_at_ms",
         )?;
 
@@ -125,11 +170,34 @@ impl SqliteDatabase {
             i64::from(config.lan_enabled),
             i64::from(config.lan_port),
             i64::from(config.lan_announce),
+            lan_wss_urls_json,
+            config.web_app_url.as_deref(),
             config.relay_url.as_deref(),
             config.relay_access_key_enc.as_deref(),
             config.relay_host_token_enc.as_deref(),
             config.device_private_key_enc.as_slice(),
             config.device_public_key_b64,
+            config
+                .wt_cert_current
+                .as_ref()
+                .map(|c| c.cert_der.as_slice()),
+            config
+                .wt_cert_current
+                .as_ref()
+                .map(|c| c.key_der_enc.as_slice()),
+            config
+                .wt_cert_current
+                .as_ref()
+                .map(|c| u64_to_i64(c.expires_at_ms)),
+            config.wt_cert_next.as_ref().map(|c| c.cert_der.as_slice()),
+            config
+                .wt_cert_next
+                .as_ref()
+                .map(|c| c.key_der_enc.as_slice()),
+            config
+                .wt_cert_next
+                .as_ref()
+                .map(|c| u64_to_i64(c.expires_at_ms)),
             u64_to_i64(config.updated_at_ms),
         ])?;
 

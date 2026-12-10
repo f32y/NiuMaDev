@@ -17,6 +17,10 @@ AGENTS.local.md
 _ReSharper.Caches/
 *.DotSettings.user
 
+# Web & Node artifacts
+node_modules/
+web/src/wasm/nmd_web_core*
+
 # Build & packaging artifacts
 dist/
 release/
@@ -24,9 +28,12 @@ result/
 /result
 .direnv/
 
-# Local secrets & Cloudflare wrangler dev state
+# Local secrets & Cloudflare CLI build/dev state
+.cloudflare/
 .wrangler/
 .dev.vars
+.env
+.env.local
 .secrets/
 
 __pycache__/

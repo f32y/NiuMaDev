@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -338,25 +338,33 @@ CREATE INDEX idx_external_cache_external
   ON external_chat_cache(provider_kind, external_chat_id);
 
 CREATE TABLE remote_host_config (
-  id                     INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled                INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
-  device_name            TEXT NOT NULL,
-  lan_enabled            INTEGER NOT NULL DEFAULT 1 CHECK (lan_enabled IN (0, 1)),
-  lan_port               INTEGER NOT NULL DEFAULT 47470 CHECK (lan_port BETWEEN 1 AND 65535),
-  lan_announce           INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1)),
-  relay_url              TEXT,
-  relay_access_key_enc   BLOB,
-  relay_host_token_enc   BLOB,
-  device_private_key_enc BLOB NOT NULL,
-  device_public_key_b64  TEXT NOT NULL,
-  updated_at_ms          INTEGER NOT NULL
+  id                         INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled                    INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  device_name                TEXT NOT NULL,
+  lan_enabled                INTEGER NOT NULL DEFAULT 1 CHECK (lan_enabled IN (0, 1)),
+  lan_port                   INTEGER NOT NULL DEFAULT 47470 CHECK (lan_port BETWEEN 1 AND 65535),
+  lan_announce               INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1)),
+  lan_wss_urls_json          TEXT NOT NULL DEFAULT '[]',
+  web_app_url                TEXT,
+  relay_url                  TEXT,
+  relay_access_key_enc       BLOB,
+  relay_host_token_enc       BLOB,
+  device_private_key_enc     BLOB NOT NULL,
+  device_public_key_b64      TEXT NOT NULL,
+  wt_cert_current_der        BLOB,
+  wt_cert_current_key_enc    BLOB,
+  wt_cert_current_expires_ms INTEGER,
+  wt_cert_next_der           BLOB,
+  wt_cert_next_key_enc       BLOB,
+  wt_cert_next_expires_ms    INTEGER,
+  updated_at_ms              INTEGER NOT NULL
 );
 
 CREATE TABLE remote_paired_devices (
   device_id        TEXT PRIMARY KEY,
   public_key_b64   TEXT NOT NULL UNIQUE,
   name             TEXT NOT NULL,
-  platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'other')),
+  platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
   app_version      TEXT NOT NULL DEFAULT '',
   paired_at_ms     INTEGER NOT NULL,
   last_seen_at_ms  INTEGER NOT NULL,
@@ -456,8 +464,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v1_to_v2_migration(conn)?;
             apply_v2_to_v3_migration(conn)?;
             apply_v3_to_v4_migration(conn)?;
+            apply_v4_to_v5_migration(conn)?;
 
-            apply_v4_to_v5_migration(conn)
+            apply_v5_to_v6_migration(conn)
         });
     }
 
@@ -465,21 +474,31 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return run_transaction(conn, |conn| {
             apply_v2_to_v3_migration(conn)?;
             apply_v3_to_v4_migration(conn)?;
+            apply_v4_to_v5_migration(conn)?;
 
-            apply_v4_to_v5_migration(conn)
+            apply_v5_to_v6_migration(conn)
         });
     }
 
     if current == 3 {
         return run_transaction(conn, |conn| {
             apply_v3_to_v4_migration(conn)?;
+            apply_v4_to_v5_migration(conn)?;
 
-            apply_v4_to_v5_migration(conn)
+            apply_v5_to_v6_migration(conn)
         });
     }
 
     if current == 4 {
-        return run_transaction(conn, apply_v4_to_v5_migration);
+        return run_transaction(conn, |conn| {
+            apply_v4_to_v5_migration(conn)?;
+
+            apply_v5_to_v6_migration(conn)
+        });
+    }
+
+    if current == 5 {
+        return run_transaction(conn, apply_v5_to_v6_migration);
     }
 
     if current != 0 {
@@ -602,6 +621,65 @@ fn apply_v4_to_v5_migration(conn: &Connection) -> Result<(), StorageError> {
             "ALTER TABLE remote_host_config ADD COLUMN lan_announce INTEGER NOT NULL DEFAULT 1 CHECK (lan_announce IN (0, 1));",
         )?;
     }
+
+    conn.pragma_update(None, "user_version", 5_i64)?;
+
+    Ok(())
+}
+
+fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
+    // Extend remote_host_config with Web Remote settings and persisted WebTransport ECDSA certs.
+    let new_columns = [
+        ("lan_wss_urls_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ("web_app_url", "TEXT"),
+        ("wt_cert_current_der", "BLOB"),
+        ("wt_cert_current_key_enc", "BLOB"),
+        ("wt_cert_current_expires_ms", "INTEGER"),
+        ("wt_cert_next_der", "BLOB"),
+        ("wt_cert_next_key_enc", "BLOB"),
+        ("wt_cert_next_expires_ms", "INTEGER"),
+    ];
+
+    for (col, def) in new_columns {
+        if !has_column(conn, "remote_host_config", col)? {
+            conn.execute_batch(&format!(
+                "ALTER TABLE remote_host_config ADD COLUMN {col} {def};"
+            ))?;
+        }
+    }
+
+    // Rebuild remote_paired_devices to expand the platform CHECK constraint with 'web'.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         CREATE TABLE remote_paired_devices_v6 (
+           device_id        TEXT PRIMARY KEY,
+           public_key_b64   TEXT NOT NULL UNIQUE,
+           name             TEXT NOT NULL,
+           platform         TEXT NOT NULL CHECK (platform IN ('ios', 'ipados', 'macos', 'windows', 'linux', 'web', 'other')),
+           app_version      TEXT NOT NULL DEFAULT '',
+           paired_at_ms     INTEGER NOT NULL,
+           last_seen_at_ms  INTEGER NOT NULL,
+           last_hello_ms    INTEGER NOT NULL DEFAULT 0,
+           push_endpoint    TEXT,
+           push_token       TEXT,
+           push_environment TEXT CHECK (push_environment IS NULL OR push_environment IN ('sandbox', 'production')),
+           push_key_enc     BLOB,
+           push_kinds_json  TEXT NOT NULL DEFAULT '[]'
+         );
+         INSERT INTO remote_paired_devices_v6 (
+           device_id, public_key_b64, name, platform, app_version,
+           paired_at_ms, last_seen_at_ms, last_hello_ms,
+           push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json
+         )
+         SELECT
+           device_id, public_key_b64, name, platform, app_version,
+           paired_at_ms, last_seen_at_ms, last_hello_ms,
+           push_endpoint, push_token, push_environment, push_key_enc, push_kinds_json
+         FROM remote_paired_devices;
+         DROP TABLE remote_paired_devices;
+         ALTER TABLE remote_paired_devices_v6 RENAME TO remote_paired_devices;
+         PRAGMA foreign_keys = ON;",
+    )?;
 
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 

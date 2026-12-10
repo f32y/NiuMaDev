@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures::SinkExt;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTaskOutputDelta, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
     ChatSnapshot, PlanStepStatus, StoredComposerDraft, SubagentStreamEvent, TranscriptItem,
@@ -20,9 +19,9 @@ use nmd_protocol::id::{
 };
 use nmd_protocol::provider::ProviderConfig;
 use nmd_protocol::remote::{
-    ArtifactReviewAction, PromptSubmitIntent, REMOTE_DEFAULT_LAN_PORT, REMOTE_PROTOCOL_MAJOR,
-    RemoteActivePairing, RemoteAttachResult, RemoteBinaryTransferMeta, RemoteBlobPutResult,
-    RemoteChatSummary, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
+    ArtifactReviewAction, PromptSubmitIntent, REMOTE_DEFAULT_LAN_PORT, REMOTE_DEFAULT_WEB_APP_URL,
+    REMOTE_PROTOCOL_MAJOR, RemoteActivePairing, RemoteAttachResult, RemoteBinaryTransferMeta,
+    RemoteBlobPutResult, RemoteChatSummary, RemoteClientHello, RemoteCommand, RemoteConnectionPath,
     RemoteControlMessage, RemoteDevicePlatform, RemoteError, RemoteErrorCode, RemoteEvent,
     RemoteFeedBlocker, RemoteFeedBucket, RemoteFeedEntry, RemoteHostConfigPatch, RemoteHostHello,
     RemoteHostInfo, RemoteHostStatus, RemotePairedDeviceSummary, RemoteProviderSummary,
@@ -47,30 +46,32 @@ use nmd_storage::records::{
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
-use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
 use crate::discovery::LanAnnouncer;
 use crate::error::RemoteTransportError;
 use crate::lan::{IncomingLanSocket, LanWebSocketServer, enumerate_lan_addresses};
+use crate::lan_wt::{
+    IncomingWebTransportStream, LanWebTransportServer, advertised_cert_hashes, generate_wt_cert,
+    reconcile_wt_cert_rotation, seal_wt_cert, unseal_wt_identity,
+};
 use crate::pairing::PairingSessionManager;
 use crate::push_sender::{PushDispatcher, push_key_aad};
 use crate::relay_host::{IncomingRelaySocket, RelayHostClient, RelayRuntimeStatus};
 use crate::ws_channel::{
-    ChannelInbound, EncryptedChannel, WS_CLOSE_DEVICE_REVOKED, host_negotiate_preface,
-    read_binary_msg, send_ws_close, spawn_encrypted_channel,
+    ChannelInbound, EncryptedChannel, HostSocket, WS_CLOSE_DEVICE_REVOKED,
+    spawn_host_encrypted_channel,
 };
 
 const HOST_PRIVKEY_AAD: &[u8] = b"remote:host_private_key";
-const RELAY_ACCESS_KEY_AAD: &[u8] = b"remote:relay_access_key";
+pub(crate) const RELAY_ACCESS_KEY_AAD: &[u8] = b"remote:relay_access_key";
 const RELAY_HOST_TOKEN_AAD: &[u8] = b"remote:relay_host_token";
 const DEFAULT_CHAT_PAGE_SIZE: usize = 80;
 const STATUS_BROADCAST_CAP: usize = 64;
+const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 struct ConnectedClient {
     conn_id: u64,
@@ -86,10 +87,12 @@ struct PendingBlobUpload {
 
 struct ActiveHostTransport {
     lan_server: Option<LanWebSocketServer>,
+    lan_wt_server: Option<LanWebTransportServer>,
     announcer: Option<LanAnnouncer>,
     relay_client: Option<RelayHostClient>,
     relay_status_rx: watch::Receiver<RelayRuntimeStatus>,
     bound_lan_addr: Option<SocketAddr>,
+    bound_lan_wt_addr: Option<SocketAddr>,
 }
 
 struct HostInner {
@@ -106,6 +109,7 @@ struct HostInner {
     next_transfer_id: AtomicU64,
     status_tx: broadcast::Sender<RemoteHostStatus>,
     lan_incoming_tx: mpsc::Sender<IncomingLanSocket>,
+    lan_wt_incoming_tx: mpsc::Sender<IncomingWebTransportStream>,
     relay_incoming_tx: mpsc::Sender<IncomingRelaySocket>,
     _push_dispatcher: PushDispatcher,
     shutdown_tx: watch::Sender<bool>,
@@ -137,6 +141,10 @@ impl RemoteHostService {
         let host_id = host_key.device_id();
 
         let (lan_incoming_tx, mut lan_incoming_rx) = mpsc::channel::<IncomingLanSocket>(64);
+
+        let (lan_wt_incoming_tx, mut lan_wt_incoming_rx) =
+            mpsc::channel::<IncomingWebTransportStream>(64);
+
         let (relay_incoming_tx, mut relay_incoming_rx) = mpsc::channel::<IncomingRelaySocket>(64);
 
         let (status_tx, _) = broadcast::channel(STATUS_BROADCAST_CAP);
@@ -160,16 +168,19 @@ impl RemoteHostService {
             clients: Mutex::new(HashMap::new()),
             transport: Mutex::new(ActiveHostTransport {
                 lan_server: None,
+                lan_wt_server: None,
                 announcer: None,
                 relay_client: None,
                 relay_status_rx,
                 bound_lan_addr: None,
+                bound_lan_wt_addr: None,
             }),
             unread_chats: Mutex::new(HashSet::new()),
             next_conn_id: AtomicU64::new(1),
             next_transfer_id: AtomicU64::new(1),
             status_tx,
             lan_incoming_tx,
+            lan_wt_incoming_tx,
             relay_incoming_tx,
             _push_dispatcher: push_dispatcher,
             shutdown_tx,
@@ -179,7 +190,7 @@ impl RemoteHostService {
 
         service.reconcile_transports().await?;
 
-        // Incoming LAN and Relay socket dispatcher.
+        // Incoming LAN (WS + WebTransport) and Relay socket dispatcher.
         let accept_service = service.clone();
 
         tokio::spawn(async move {
@@ -197,7 +208,25 @@ impl RemoteHostService {
                         let svc = accept_service.clone();
 
                         tokio::spawn(async move {
-                            svc.handle_incoming_socket(sock.stream, RemoteConnectionPath::Lan).await;
+                            svc.handle_incoming_socket(
+                                HostSocket::LanWs(Box::new(sock.stream)),
+                                RemoteConnectionPath::Lan,
+                            )
+                            .await;
+                        });
+                    }
+
+                    wt_sock = lan_wt_incoming_rx.recv() => {
+                        let Some(sock) = wt_sock else { break };
+
+                        let svc = accept_service.clone();
+
+                        tokio::spawn(async move {
+                            svc.handle_incoming_socket(
+                                HostSocket::LanWt(sock),
+                                RemoteConnectionPath::Lan,
+                            )
+                            .await;
                         });
                     }
 
@@ -207,8 +236,33 @@ impl RemoteHostService {
                         let svc = accept_service.clone();
 
                         tokio::spawn(async move {
-                            svc.handle_incoming_socket(sock.stream, RemoteConnectionPath::Relay).await;
+                            svc.handle_incoming_socket(
+                                HostSocket::RelayWs(Box::new(sock.stream)),
+                                RemoteConnectionPath::Relay,
+                            )
+                            .await;
                         });
+                    }
+                }
+            }
+        });
+
+        // Periodic check for overlapping Day-7 pre-generation and Day-12 WebTransport cert cutover.
+        let wt_rot_service = service.clone();
+
+        let mut wt_rot_shutdown = service.inner.shutdown_tx.subscribe();
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    changed = wt_rot_shutdown.changed() => {
+                        if changed.is_err() || *wt_rot_shutdown.borrow() {
+                            break;
+                        }
+                    }
+
+                    _ = sleep(WT_ROTATION_CHECK_INTERVAL) => {
+                        wt_rot_service.check_wt_cert_rotation();
                     }
                 }
             }
@@ -247,9 +301,14 @@ impl RemoteHostService {
         self.inner.host_key.device_id()
     }
 
-    /// Returns the actual bound LAN socket address if the LAN listener is active.
+    /// Returns the actual bound LAN TCP socket address if the LAN listener is active.
     pub fn bound_lan_addr(&self) -> Option<SocketAddr> {
         self.inner.transport.lock().bound_lan_addr
+    }
+
+    /// Returns the actual bound LAN UDP WebTransport socket address if active.
+    pub fn bound_lan_wt_addr(&self) -> Option<SocketAddr> {
+        self.inner.transport.lock().bound_lan_wt_addr
     }
 
     pub fn subscribe_status(&self) -> broadcast::Receiver<RemoteHostStatus> {
@@ -268,15 +327,22 @@ impl RemoteHostService {
             .list_remote_paired_devices()
             .unwrap_or_default();
 
-        let (lan_addresses, relay_state) = {
+        let (lan_addresses, lan_wt_active, relay_state) = {
             let transport = self.inner.transport.lock();
             let addrs = self.resolve_advertised_lan_addresses(&cfg, transport.bound_lan_addr);
+            let wt_active = transport.bound_lan_wt_addr.is_some();
             let relay = transport.relay_status_rx.borrow().clone();
 
-            (addrs, relay)
+            (addrs, wt_active, relay)
         };
 
-        let active_paths: HashMap<DeviceId, RemoteConnectionPath> = {
+        let lan_wt_cert_hashes = if lan_wt_active {
+            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())
+        } else {
+            Vec::new()
+        };
+
+        let active_paths: HashMap<DeviceId, (RemoteConnectionPath, u32)> = {
             let clients = self.inner.clients.lock();
 
             clients
@@ -292,7 +358,7 @@ impl RemoteHostService {
                         RemoteConnectionPath::Relay
                     };
 
-                    Some((id.clone(), path))
+                    Some((id.clone(), (path, list.len() as u32)))
                 })
                 .collect()
         };
@@ -300,10 +366,10 @@ impl RemoteHostService {
         let paired_devices = paired_rows
             .into_iter()
             .map(|row| {
-                let connection_path = active_paths
+                let (connection_path, active_connections) = active_paths
                     .get(&row.device_id)
                     .copied()
-                    .unwrap_or(RemoteConnectionPath::Offline);
+                    .unwrap_or((RemoteConnectionPath::Offline, 0));
 
                 RemotePairedDeviceSummary {
                     device_id: row.device_id,
@@ -313,6 +379,7 @@ impl RemoteHostService {
                     paired_at_ms: row.paired_at_ms,
                     last_seen_at_ms: row.last_seen_at_ms,
                     connection_path,
+                    active_connections,
                     push_enabled: row.push_token.is_some() && !row.push_kinds.is_empty(),
                     push_kinds: row.push_kinds,
                 }
@@ -329,6 +396,10 @@ impl RemoteHostService {
             lan_port: cfg.lan_port,
             lan_announce: cfg.lan_announce,
             lan_addresses,
+            lan_wt_active,
+            lan_wt_cert_hashes,
+            lan_wss_urls: cfg.lan_wss_urls,
+            web_app_url: cfg.web_app_url,
             relay: RemoteRelayConfigSummary {
                 url: cfg.relay_url,
                 has_access_key: cfg.relay_access_key_enc.is_some(),
@@ -377,6 +448,20 @@ impl RemoteHostService {
 
         if let Some(lan_announce) = patch.lan_announce {
             cfg.lan_announce = lan_announce;
+        }
+
+        if let Some(lan_wss_urls) = patch.lan_wss_urls {
+            cfg.lan_wss_urls = lan_wss_urls
+                .into_iter()
+                .map(|raw| raw.trim().to_string())
+                .filter(|raw| !raw.is_empty())
+                .collect();
+        }
+
+        if let Some(web_app_url_opt) = patch.web_app_url {
+            cfg.web_app_url = web_app_url_opt
+                .map(|raw| raw.trim().trim_end_matches('/').to_string())
+                .filter(|raw| !raw.is_empty());
         }
 
         if let Some(relay_url_opt) = patch.relay_url {
@@ -451,7 +536,7 @@ impl RemoteHostService {
         Ok(status)
     }
 
-    /// Starts a new 5-minute single-use `nmd://pair?v=3&...` pairing session.
+    /// Starts a new 5-minute single-use `nmd://pair?v=3&...` (and Web `#pair=...`) pairing session.
     pub fn start_pairing(&self) -> Result<RemoteActivePairing, RemoteTransportError> {
         let cfg = self.load_stored_config();
 
@@ -461,22 +546,46 @@ impl RemoteHostService {
             ));
         }
 
-        let bound_addr = self.inner.transport.lock().bound_lan_addr;
+        let (bound_addr, lan_wt_active) = {
+            let transport = self.inner.transport.lock();
+
+            (
+                transport.bound_lan_addr,
+                transport.bound_lan_wt_addr.is_some(),
+            )
+        };
+
         let lan_addresses = self.resolve_advertised_lan_addresses(&cfg, bound_addr);
+
+        let lan_wt_cert_hashes = if lan_wt_active {
+            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())
+        } else {
+            Vec::new()
+        };
+
         let relay = self.decrypt_relay_hint(&cfg);
 
-        if lan_addresses.is_empty() && relay.is_none() {
+        if lan_addresses.is_empty() && cfg.lan_wss_urls.is_empty() && relay.is_none() {
             return Err(RemoteTransportError::Config(
                 "No LAN address or Cloudflare Relay configured".into(),
             ));
         }
+
+        let web_origin = cfg
+            .web_app_url
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(REMOTE_DEFAULT_WEB_APP_URL);
 
         let active = self.inner.pairing.lock().start(
             self.host_id(),
             *self.inner.host_key.public_bytes(),
             cfg.device_name,
             lan_addresses,
+            lan_wt_cert_hashes,
+            cfg.lan_wss_urls,
             relay,
+            web_origin,
         )?;
 
         self.publish_status(self.status());
@@ -522,21 +631,111 @@ impl RemoteHostService {
         let mut transport = self.inner.transport.lock();
 
         transport.lan_server = None;
+        transport.lan_wt_server = None;
         transport.announcer = None;
         transport.relay_client = None;
         transport.bound_lan_addr = None;
+        transport.bound_lan_wt_addr = None;
+    }
+
+    fn ensure_and_load_wt_identity(
+        &self,
+        cfg: &mut StoredRemoteHostConfig,
+    ) -> Result<(wtransport::Identity, bool), RemoteTransportError> {
+        let cipher = self.inner.runtime.cipher();
+        let now = now_ms();
+
+        let outcome = reconcile_wt_cert_rotation(
+            cfg.wt_cert_current.clone(),
+            cfg.wt_cert_next.clone(),
+            now,
+            |ts| seal_wt_cert(cipher, generate_wt_cert(ts)?),
+        )?;
+
+        let identity = match unseal_wt_identity(cipher, &outcome.current) {
+            Ok(id) => {
+                if outcome.changed {
+                    cfg.wt_cert_current = Some(outcome.current);
+                    cfg.wt_cert_next = outcome.next;
+                    cfg.updated_at_ms = now;
+
+                    let _ = self
+                        .inner
+                        .runtime
+                        .db()
+                        .lock()
+                        .upsert_remote_host_config(cfg);
+                }
+
+                (id, outcome.current_replaced)
+            }
+            Err(_) => {
+                // Regenerate cleanly if the persisted cert cannot be unsealed under the current cipher.
+                let fresh = seal_wt_cert(cipher, generate_wt_cert(now)?)?;
+                let id = unseal_wt_identity(cipher, &fresh)?;
+
+                cfg.wt_cert_current = Some(fresh);
+                cfg.wt_cert_next = None;
+                cfg.updated_at_ms = now;
+
+                let _ = self
+                    .inner
+                    .runtime
+                    .db()
+                    .lock()
+                    .upsert_remote_host_config(cfg);
+
+                (id, true)
+            }
+        };
+
+        Ok(identity)
+    }
+
+    fn check_wt_cert_rotation(&self) {
+        let mut cfg = self.load_stored_config();
+
+        if !cfg.enabled || !cfg.lan_enabled {
+            return;
+        }
+
+        let prev_hashes =
+            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref());
+
+        let Ok((identity, current_replaced)) = self.ensure_and_load_wt_identity(&mut cfg) else {
+            return;
+        };
+
+        if current_replaced {
+            let transport = self.inner.transport.lock();
+
+            if let Some(wt_server) = transport.lan_wt_server.as_ref()
+                && let Err(err) = wt_server.reload_identity(identity)
+            {
+                warn!(error = %err, "failed to hot-reload WebTransport LAN certificate");
+            }
+        }
+
+        let next_hashes =
+            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref());
+
+        if prev_hashes != next_hashes {
+            self.publish_status(self.status());
+        }
     }
 
     async fn reconcile_transports(&self) -> Result<(), RemoteTransportError> {
-        let cfg = self.load_stored_config();
+        let mut cfg = self.load_stored_config();
 
         {
             let mut transport = self.inner.transport.lock();
 
             transport.lan_server = None;
+            transport.lan_wt_server = None;
             transport.announcer = None;
             transport.relay_client = None;
             transport.bound_lan_addr = None;
+            transport.bound_lan_wt_addr = None;
         }
 
         if !cfg.enabled {
@@ -544,7 +743,9 @@ impl RemoteHostService {
         }
 
         let mut bound_lan_addr = None;
+        let mut bound_lan_wt_addr = None;
         let mut lan_server = None;
+        let mut lan_wt_server = None;
         let mut announcer = None;
 
         if cfg.lan_enabled {
@@ -578,6 +779,28 @@ impl RemoteHostService {
 
             bound_lan_addr = Some(actual_addr);
             lan_server = Some(server);
+
+            // Start LAN WebTransport (HTTP/3 QUIC) on the exact same UDP port as TCP WebSocket.
+            match self.ensure_and_load_wt_identity(&mut cfg) {
+                Ok((identity, _)) => {
+                    match LanWebTransportServer::bind(
+                        actual_addr,
+                        identity,
+                        self.inner.lan_wt_incoming_tx.clone(),
+                    ) {
+                        Ok(wt) => {
+                            bound_lan_wt_addr = Some(wt.local_addr());
+                            lan_wt_server = Some(wt);
+                        }
+                        Err(err) => {
+                            warn!(addr = %actual_addr, error = %err, "LAN WebTransport UDP listener unavailable; continuing with TCP WebSocket only");
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "failed to prepare LAN WebTransport certificate");
+                }
+            }
 
             if cfg.lan_announce && self.inner.allow_mdns {
                 announcer =
@@ -641,22 +864,18 @@ impl RemoteHostService {
         let mut transport = self.inner.transport.lock();
 
         transport.lan_server = lan_server;
+        transport.lan_wt_server = lan_wt_server;
         transport.announcer = announcer;
         transport.relay_client = relay_client;
         transport.relay_status_rx = relay_status_rx;
         transport.bound_lan_addr = bound_lan_addr;
+        transport.bound_lan_wt_addr = bound_lan_wt_addr;
 
         Ok(())
     }
 
-    async fn handle_incoming_socket<S>(
-        &self,
-        mut ws: WebSocketStream<S>,
-        path: RemoteConnectionPath,
-    ) where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    {
-        let negotiated = match host_negotiate_preface(&mut ws).await {
+    async fn handle_incoming_socket(&self, mut sock: HostSocket, path: RemoteConnectionPath) {
+        let negotiated = match sock.negotiate_preface().await {
             Ok(pref) => pref,
             Err(err) => {
                 debug!(error = %err, "host preface negotiation failed");
@@ -667,23 +886,20 @@ impl RemoteHostService {
 
         match negotiated.kind {
             PrefaceKind::Pairing => {
-                self.handle_pairing_handshake(ws, &negotiated.prologue)
+                self.handle_pairing_handshake(sock, &negotiated.prologue)
                     .await;
             }
             PrefaceKind::Channel => {
-                self.handle_channel_handshake(ws, &negotiated.prologue, path)
+                self.handle_channel_handshake(sock, &negotiated.prologue, path)
                     .await;
             }
             PrefaceKind::Rejected => {}
         }
     }
 
-    async fn handle_pairing_handshake<S>(&self, mut ws: WebSocketStream<S>, prologue: &[u8])
-    where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    {
+    async fn handle_pairing_handshake(&self, mut sock: HostSocket, prologue: &[u8]) {
         let Some(psk) = self.inner.pairing.lock().current_psk() else {
-            let _ = send_ws_close(&mut ws, 4401, "no active pairing").await;
+            let _ = sock.send_close(4401, "no active pairing").await;
 
             return;
         };
@@ -698,7 +914,7 @@ impl RemoteHostService {
                 }
             };
 
-        let msg1 = match timeout(Duration::from_secs(10), read_binary_msg(&mut ws, true)).await {
+        let msg1 = match timeout(Duration::from_secs(10), sock.read_binary_msg(true)).await {
             Ok(Ok(bytes)) => bytes,
             _ => return,
         };
@@ -709,7 +925,7 @@ impl RemoteHostService {
                 self.inner.pairing.lock().record_failure();
                 self.publish_status(self.status());
 
-                let _ = send_ws_close(&mut ws, 4401, "pairing failed").await;
+                let _ = sock.send_close(4401, "pairing failed").await;
 
                 return;
             }
@@ -770,33 +986,31 @@ impl RemoteHostService {
             return;
         };
 
-        if ws.send(Message::Binary(msg2.into())).await.is_err() {
+        if sock.send_binary(msg2).await.is_err() {
             return;
         }
 
         self.inner.pairing.lock().consume_success();
 
-        let _ = send_ws_close(&mut ws, 1000, "paired").await;
+        let _ = sock.send_close(1000, "paired").await;
 
-        info!(device = %device_id.as_str(), "paired remote mobile device");
+        info!(device = %device_id.as_str(), "paired remote device");
 
         self.publish_status(self.status());
     }
 
-    async fn handle_channel_handshake<S>(
+    async fn handle_channel_handshake(
         &self,
-        mut ws: WebSocketStream<S>,
+        mut sock: HostSocket,
         prologue: &[u8],
         path: RemoteConnectionPath,
-    ) where
-        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    {
+    ) {
         let mut handshake = match NoiseHandshake::responder_ik(&self.inner.host_key, prologue) {
             Ok(hs) => hs,
             Err(_) => return,
         };
 
-        let msg1 = match timeout(Duration::from_secs(10), read_binary_msg(&mut ws, true)).await {
+        let msg1 = match timeout(Duration::from_secs(10), sock.read_binary_msg(true)).await {
             Ok(Ok(bytes)) => bytes,
             _ => return,
         };
@@ -804,7 +1018,9 @@ impl RemoteHostService {
         let hello_raw = match handshake.read_message(&msg1) {
             Ok(raw) => raw,
             Err(_) => {
-                let _ = send_ws_close(&mut ws, WS_CLOSE_DEVICE_REVOKED, "unauthorized").await;
+                let _ = sock
+                    .send_close(WS_CLOSE_DEVICE_REVOKED, "unauthorized")
+                    .await;
 
                 return;
             }
@@ -826,7 +1042,9 @@ impl RemoteHostService {
             .flatten();
 
         let Some(paired) = paired else {
-            let _ = send_ws_close(&mut ws, WS_CLOSE_DEVICE_REVOKED, "device not paired").await;
+            let _ = sock
+                .send_close(WS_CLOSE_DEVICE_REVOKED, "device not paired")
+                .await;
 
             return;
         };
@@ -834,7 +1052,7 @@ impl RemoteHostService {
         let client_hello: RemoteClientHello = match serde_json::from_slice(&hello_raw) {
             Ok(hello) => hello,
             Err(_) => {
-                let _ = send_ws_close(&mut ws, 1002, "invalid client hello").await;
+                let _ = sock.send_close(1002, "invalid client hello").await;
 
                 return;
             }
@@ -848,7 +1066,7 @@ impl RemoteHostService {
                 "rejected replayed remote client hello"
             );
 
-            let _ = send_ws_close(&mut ws, 1002, "stale hello_ms").await;
+            let _ = sock.send_close(1002, "stale hello_ms").await;
 
             return;
         }
@@ -877,7 +1095,7 @@ impl RemoteHostService {
             return;
         };
 
-        if ws.send(Message::Binary(msg2.into())).await.is_err() {
+        if sock.send_binary(msg2).await.is_err() {
             return;
         }
 
@@ -885,7 +1103,7 @@ impl RemoteHostService {
             return;
         };
 
-        let (channel, mut rx) = spawn_encrypted_channel(ws, transport);
+        let (channel, mut rx) = spawn_host_encrypted_channel(sock, transport);
 
         let conn_id = self.inner.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let device_id = paired.device_id;
@@ -1769,6 +1987,25 @@ impl RemoteHostService {
                 to_json_value(meta)
             }
             RemoteCommand::PushRegister { registration } => {
+                let endpoint = registration.endpoint.trim().to_string();
+
+                let parsed_endpoint = url::Url::parse(&endpoint).map_err(|_| {
+                    RemoteError::new(RemoteErrorCode::BadRequest, "Invalid push endpoint URL")
+                })?;
+
+                let is_loopback_http = parsed_endpoint.scheme() == "http"
+                    && matches!(
+                        parsed_endpoint.host_str(),
+                        Some("127.0.0.1" | "localhost" | "[::1]")
+                    );
+
+                if parsed_endpoint.scheme() != "https" && !is_loopback_http {
+                    return Err(RemoteError::new(
+                        RemoteErrorCode::BadRequest,
+                        "Push endpoint must use HTTPS",
+                    ));
+                }
+
                 let raw_key = STANDARD
                     .decode(registration.key_base64.trim())
                     .map_err(|_| {
@@ -1793,7 +2030,7 @@ impl RemoteHostService {
                     .lock()
                     .update_remote_paired_device_push(&RemoteDevicePushUpdate {
                         device_id: device_id.clone(),
-                        push_endpoint: Some(registration.endpoint),
+                        push_endpoint: Some(endpoint),
                         push_token: Some(registration.token),
                         push_environment: Some(registration.environment),
                         push_key_enc: Some(enc_key),
@@ -1934,10 +2171,6 @@ impl RemoteHostService {
     }
 
     fn broadcast_event(&self, event: RemoteEvent) {
-        let message = RemoteControlMessage::Event {
-            event: Box::new(event),
-        };
-
         let channels: Vec<EncryptedChannel> = self
             .inner
             .clients
@@ -1946,8 +2179,22 @@ impl RemoteHostService {
             .flat_map(|list| list.iter().map(|entry| entry.channel.clone()))
             .collect();
 
+        if channels.is_empty() {
+            return;
+        }
+
+        let message = RemoteControlMessage::Event {
+            event: Box::new(event),
+        };
+
+        let Ok(encoded) = serde_json::to_vec(&message) else {
+            return;
+        };
+
+        let shared = Arc::new(encoded);
+
         for ch in channels {
-            let _ = ch.send_control(&message);
+            let _ = ch.send_control_preencoded(Arc::clone(&shared));
         }
     }
 
@@ -1983,11 +2230,15 @@ impl RemoteHostService {
                 lan_enabled: true,
                 lan_port: REMOTE_DEFAULT_LAN_PORT,
                 lan_announce: true,
+                lan_wss_urls: Vec::new(),
+                web_app_url: None,
                 relay_url: None,
                 relay_access_key_enc: None,
                 relay_host_token_enc: None,
                 device_private_key_enc: Vec::new(),
                 device_public_key_b64: self.inner.host_key.public_key_b64(),
+                wt_cert_current: None,
+                wt_cert_next: None,
                 updated_at_ms: now_ms(),
             })
     }
@@ -2043,7 +2294,21 @@ impl RemoteHostService {
 
     fn build_host_hello(&self) -> RemoteHostHello {
         let cfg = self.load_stored_config();
-        let bound = self.inner.transport.lock().bound_lan_addr;
+
+        let (bound, lan_wt_active) = {
+            let transport = self.inner.transport.lock();
+
+            (
+                transport.bound_lan_addr,
+                transport.bound_lan_wt_addr.is_some(),
+            )
+        };
+
+        let lan_wt_cert_hashes = if lan_wt_active {
+            advertised_cert_hashes(cfg.wt_cert_current.as_ref(), cfg.wt_cert_next.as_ref())
+        } else {
+            Vec::new()
+        };
 
         RemoteHostHello {
             host_id: self.host_id(),
@@ -2052,6 +2317,8 @@ impl RemoteHostService {
             app_version: self.inner.app_version.clone(),
             protocol_version: REMOTE_PROTOCOL_MAJOR,
             lan_addresses: self.resolve_advertised_lan_addresses(&cfg, bound),
+            lan_wt_cert_hashes,
+            lan_wss_urls: cfg.lan_wss_urls.clone(),
             relay: self.decrypt_relay_hint(&cfg),
         }
     }
@@ -2592,11 +2859,15 @@ fn load_or_create_host_identity(runtime: &AppRuntime) -> Result<DeviceKey, Remot
         lan_enabled: true,
         lan_port: REMOTE_DEFAULT_LAN_PORT,
         lan_announce: true,
+        lan_wss_urls: Vec::new(),
+        web_app_url: None,
         relay_url: None,
         relay_access_key_enc: None,
         relay_host_token_enc: None,
         device_private_key_enc: enc_priv,
         device_public_key_b64: key.public_key_b64(),
+        wt_cert_current: None,
+        wt_cert_next: None,
         updated_at_ms: now_ms(),
     };
 

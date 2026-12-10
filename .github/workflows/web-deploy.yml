@@ -1,0 +1,143 @@
+name: Web Remote Deploy (Cloudflare)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/web_core/**"
+      - "crates/remote_core/**"
+      - "crates/protocol/**"
+      - "scripts/build-web-core.sh"
+      - ".github/workflows/web-deploy.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "web/**"
+      - "crates/web_core/**"
+      - "crates/remote_core/**"
+      - "crates/protocol/**"
+      - "scripts/build-web-core.sh"
+      - ".github/workflows/web-deploy.yml"
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: web-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    name: Build WASM + Web PWA & Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CF_SEND_TELEMETRY: "false"
+    defaults:
+      run:
+        working-directory: NiuMaDev
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: NiuMaDev
+
+      - id: gpui-check
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: |
+          if grep -q '../gpui/' NiuMaDev/Cargo.toml; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout sibling gpui workspace
+        if: steps.gpui-check.outputs.needed == 'true'
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ vars.NMT_GPUI_REPO || 'f32y/gpui' }}
+          ref: ${{ vars.NMT_GPUI_REF || 'nmd' }}
+          token: ${{ secrets.NMT_GPUI_TOKEN || secrets.NMT_ZED_TOKEN || github.token }}
+          path: gpui
+
+      - name: Install wasm32 target and binaryen
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sudo apt-get update -y && sudo apt-get install -y binaryen
+
+      - name: Cache Cargo and wasm-bindgen-cli
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            ~/.cargo/bin/wasm-bindgen
+            NiuMaDev/target/
+          key: linux-wasm-0.2.130-${{ hashFiles('NiuMaDev/rust-toolchain.toml', 'NiuMaDev/Cargo.lock') }}
+          restore-keys: linux-wasm-0.2.130-
+
+      - name: Ensure wasm-bindgen-cli 0.2.130
+        shell: bash
+        run: |
+          if ! command -v wasm-bindgen >/dev/null 2>&1 || [ "$(wasm-bindgen --version)" != "wasm-bindgen 0.2.130" ]; then
+            cargo install --locked wasm-bindgen-cli --version 0.2.130
+          fi
+
+      - name: Build and optimize nmd_web_core WASM
+        shell: bash
+        run: bash scripts/build-web-core.sh
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: NiuMaDev/web/pnpm-lock.yaml
+
+      - name: Install web dependencies
+        shell: bash
+        working-directory: NiuMaDev/web
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, test, build, and dry-run Cloudflare deploy
+        shell: bash
+        working-directory: NiuMaDev/web
+        run: |
+          pnpm typecheck
+          pnpm test
+          pnpm build
+          pnpm run cf:check
+
+      - name: Deploy production Web PWA to Cloudflare (nmd.f32.io)
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          secrets.CLOUDFLARE_API_TOKEN != '' &&
+          secrets.CLOUDFLARE_ACCOUNT_ID != ''
+        shell: bash
+        working-directory: NiuMaDev/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm run cf:deploy
+
+      - name: Deploy PR preview to Cloudflare
+        if: >-
+          github.event_name == 'pull_request' &&
+          secrets.CLOUDFLARE_API_TOKEN != '' &&
+          secrets.CLOUDFLARE_ACCOUNT_ID != ''
+        shell: bash
+        working-directory: NiuMaDev/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm run cf:preview

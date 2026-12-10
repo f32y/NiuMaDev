@@ -21604,6 +21604,10 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
                 lan_port: 8765,
                 lan_announce: true,
                 lan_addresses: Vec::new(),
+                lan_wt_active: false,
+                lan_wt_cert_hashes: Vec::new(),
+                lan_wss_urls: Vec::new(),
+                web_app_url: None,
                 relay: RemoteRelayConfigSummary {
                     status: RemoteRelayStatus::Disabled,
                     url: None,

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <defs>
+    <linearGradient id="plate-bg" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EBF1FA"/>
+    </linearGradient>
+    <linearGradient id="plate-rim" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <radialGradient id="glass-backlight" cx="512" cy="512" r="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nm-base" x1="12%" y1="88%" x2="88%" y2="12%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="nm-hero" x1="16%" y1="10%" x2="94%" y2="90%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="48%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <clipPath id="nm-cb"><path d="M17.09 94.41 L17.09 44.57 A19.98 19.98 0 0 1 52.61 32.02 L86.29 73.72 A42.00 42.00 0 0 0 85.11 100.91 L38.61 43.33 A1.98 1.98 0 0 0 35.09 44.57 L35.09 94.41 A9.00 9.00 0 0 1 17.09 94.41 Z"/></clipPath>
+    <clipPath id="nm-ch"><path d="M68.73 40.78 L75.02 32.50 A19.98 19.98 0 0 1 110.91 44.57 L110.91 94.41 A9.00 9.00 0 0 1 92.91 94.41 L92.91 44.57 A1.98 1.98 0 0 0 89.36 43.37 L80.89 54.53 A42.00 42.00 0 0 0 68.73 40.78 Z"/></clipPath>
+    <linearGradient id="nm-sheen" x1="0%" y1="0%" x2="80%" y2="85%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="68%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#E0F2FE" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="nm-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#1D4ED8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.50"/>
+    </linearGradient>
+    <filter id="nm-sh" x="-16%" y="-16%" width="132%" height="132%">
+      <feDropShadow dx="0" dy="2.5" stdDeviation="2.6" flood-color="#040B1D" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#plate-bg)"/>
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#glass-backlight)"/>
+  <rect x="42" y="42" width="940" height="940" rx="210" stroke="url(#plate-rim)" stroke-width="4"/>
+  <g transform="translate(41.60 41.60) scale(7.350)">
+  <g filter="url(#nm-sh)">
+    <path d="M17.09 94.41 L17.09 44.57 A19.98 19.98 0 0 1 52.61 32.02 L86.29 73.72 A42.00 42.00 0 0 0 85.11 100.91 L38.61 43.33 A1.98 1.98 0 0 0 35.09 44.57 L35.09 94.41 A9.00 9.00 0 0 1 17.09 94.41 Z" fill="url(#nm-base)" fill-opacity="0.90"/>
+    <rect x="6" y="6" width="116" height="116" fill="url(#nm-sheen)" clip-path="url(#nm-cb)" opacity="0.78"/>
+    <path d="M17.09 94.41 L17.09 44.57 A19.98 19.98 0 0 1 52.61 32.02 L86.29 73.72 A42.00 42.00 0 0 0 85.11 100.91 L38.61 43.33 A1.98 1.98 0 0 0 35.09 44.57 L35.09 94.41 A9.00 9.00 0 0 1 17.09 94.41 Z" fill="none" stroke="url(#nm-rim)" stroke-width="1.05"/>
+
+    <path d="M68.73 40.78 L75.02 32.50 A19.98 19.98 0 0 1 110.91 44.57 L110.91 94.41 A9.00 9.00 0 0 1 92.91 94.41 L92.91 44.57 A1.98 1.98 0 0 0 89.36 43.37 L80.89 54.53 A42.00 42.00 0 0 0 68.73 40.78 Z" fill="url(#nm-hero)" fill-opacity="0.96"/>
+    <rect x="40" y="6" width="84" height="116" fill="url(#nm-sheen)" clip-path="url(#nm-ch)"/>
+    <path d="M68.73 40.78 L75.02 32.50 A19.98 19.98 0 0 1 110.91 44.57 L110.91 94.41 A9.00 9.00 0 0 1 92.91 94.41 L92.91 44.57 A1.98 1.98 0 0 0 89.36 43.37 L80.89 54.53 A42.00 42.00 0 0 0 68.73 40.78 Z" fill="none" stroke="url(#nm-rim)" stroke-width="1.15"/>
+  </g>
+  </g>
+</svg>

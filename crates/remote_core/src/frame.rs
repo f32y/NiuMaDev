@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::error::RemoteCoreError;
 use crate::noise::MAX_NOISE_PLAINTEXT;
@@ -12,6 +14,7 @@ pub const MAX_TOTAL_PENDING_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PENDING_STREAMS: usize = 16;
 pub const MAX_FRAGMENTS_PER_MESSAGE: usize = 1024;
 pub const PARTIAL_TIMEOUT: Duration = Duration::from_secs(60);
+pub const PARTIAL_TIMEOUT_MS: u64 = 60_000;
 
 pub const BINARY_CHUNK_HEADER_LEN: usize = 24;
 pub const MAX_BINARY_TRANSFER_BYTES: usize = 16 * 1024 * 1024;
@@ -130,13 +133,15 @@ struct PartialMessage {
     kind: FrameKind,
     bytes: Vec<u8>,
     fragments: usize,
-    started_at: Instant,
+    started_at_ms: u64,
 }
 
 /// Reassembles fragmented multiplexed frames while enforcing strict memory and timeout bounds.
 pub struct FrameReassembler {
     pending: HashMap<u32, PartialMessage>,
     total_pending_bytes: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    instant_origin: Option<Instant>,
 }
 
 impl Default for FrameReassembler {
@@ -150,15 +155,29 @@ impl FrameReassembler {
         Self {
             pending: HashMap::new(),
             total_pending_bytes: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            instant_origin: None,
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn push(
         &mut self,
         frame: RawFrame,
         now: Instant,
     ) -> Result<Option<(u32, FrameKind, Vec<u8>)>, RemoteCoreError> {
-        self.evict_expired(now);
+        let origin = *self.instant_origin.get_or_insert(now);
+        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
+
+        self.push_at_ms(frame, now_ms)
+    }
+
+    pub fn push_at_ms(
+        &mut self,
+        frame: RawFrame,
+        now_ms: u64,
+    ) -> Result<Option<(u32, FrameKind, Vec<u8>)>, RemoteCoreError> {
+        self.evict_expired_at_ms(now_ms);
 
         let has_more = (frame.flags & FLAG_MORE) != 0;
 
@@ -212,7 +231,7 @@ impl FrameReassembler {
                 kind: frame.kind,
                 bytes: Vec::with_capacity(frame.payload.len()),
                 fragments: 0,
-                started_at: now,
+                started_at_ms: now_ms,
             });
 
         entry.bytes.extend_from_slice(&frame.payload);
@@ -235,12 +254,20 @@ impl FrameReassembler {
         Ok(Some((frame.stream, completed.kind, completed.bytes)))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn evict_expired(&mut self, now: Instant) {
+        let origin = *self.instant_origin.get_or_insert(now);
+        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
+
+        self.evict_expired_at_ms(now_ms);
+    }
+
+    pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
         let expired: Vec<u32> = self
             .pending
             .iter()
             .filter_map(|(&stream, partial)| {
-                if now.saturating_duration_since(partial.started_at) >= PARTIAL_TIMEOUT {
+                if now_ms.saturating_sub(partial.started_at_ms) >= PARTIAL_TIMEOUT_MS {
                     Some(stream)
                 } else {
                     None
@@ -377,13 +404,15 @@ pub fn decode_binary_chunk(payload: &[u8]) -> Result<(BinaryChunkHeader, &[u8]),
 struct PendingBinaryTransfer {
     total: usize,
     bytes: Vec<u8>,
-    started_at: Instant,
+    started_at_ms: u64,
 }
 
 /// Reassembles sequential `BinaryChunk` transfers by `transfer_id`.
 pub struct BinaryTransferAssembler {
     pending: HashMap<u64, PendingBinaryTransfer>,
     total_pending_bytes: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    instant_origin: Option<Instant>,
 }
 
 impl Default for BinaryTransferAssembler {
@@ -397,15 +426,29 @@ impl BinaryTransferAssembler {
         Self {
             pending: HashMap::new(),
             total_pending_bytes: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            instant_origin: None,
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn push_chunk(
         &mut self,
         payload: &[u8],
         now: Instant,
     ) -> Result<Option<(u64, Vec<u8>)>, RemoteCoreError> {
-        self.evict_expired(now);
+        let origin = *self.instant_origin.get_or_insert(now);
+        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
+
+        self.push_chunk_at_ms(payload, now_ms)
+    }
+
+    pub fn push_chunk_at_ms(
+        &mut self,
+        payload: &[u8],
+        now_ms: u64,
+    ) -> Result<Option<(u64, Vec<u8>)>, RemoteCoreError> {
+        self.evict_expired_at_ms(now_ms);
 
         let (header, data) = decode_binary_chunk(payload)?;
         let total = header.total as usize;
@@ -457,7 +500,7 @@ impl BinaryTransferAssembler {
                 .or_insert_with(|| PendingBinaryTransfer {
                     total,
                     bytes: Vec::with_capacity(total.min(256 * 1024)),
-                    started_at: now,
+                    started_at_ms: now_ms,
                 });
 
         entry.bytes.extend_from_slice(data);
@@ -480,12 +523,20 @@ impl BinaryTransferAssembler {
         Ok(Some((header.transfer_id, completed.bytes)))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn evict_expired(&mut self, now: Instant) {
+        let origin = *self.instant_origin.get_or_insert(now);
+        let now_ms = now.saturating_duration_since(origin).as_millis() as u64;
+
+        self.evict_expired_at_ms(now_ms);
+    }
+
+    pub fn evict_expired_at_ms(&mut self, now_ms: u64) {
         let expired: Vec<u64> = self
             .pending
             .iter()
             .filter_map(|(&id, pending)| {
-                if now.saturating_duration_since(pending.started_at) >= PARTIAL_TIMEOUT {
+                if now_ms.saturating_sub(pending.started_at_ms) >= PARTIAL_TIMEOUT_MS {
                     Some(id)
                 } else {
                     None

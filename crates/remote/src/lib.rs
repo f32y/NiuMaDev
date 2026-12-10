@@ -26,6 +26,8 @@ pub mod host_service;
 #[cfg(feature = "host")]
 pub mod lan;
 #[cfg(feature = "host")]
+pub mod lan_wt;
+#[cfg(feature = "host")]
 pub mod pairing;
 #[cfg(feature = "host")]
 pub mod push_sender;
