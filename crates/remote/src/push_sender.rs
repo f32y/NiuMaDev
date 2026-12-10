@@ -100,16 +100,21 @@ fn dispatch_attention(
 
     let cipher = runtime.cipher();
 
-    let (enabled, notify_mobile, relay_auth, devices) = {
+    let (enabled, notify_mobile, show_output_preview, relay_auth, devices) = {
         let db = runtime.db().lock();
 
         let host_cfg = db.get_remote_host_config().ok().flatten();
         let host_enabled = host_cfg.as_ref().is_some_and(|cfg| cfg.enabled);
 
-        let mobile_pref = db
-            .get_persisted_app_state()
-            .ok()
-            .is_some_and(|state| state.preferences.notify_mobile_push);
+        let (mobile_pref, show_output_preview) =
+            db.get_persisted_app_state()
+                .ok()
+                .map_or((false, true), |state| {
+                    (
+                        state.preferences.notify_mobile_push,
+                        state.preferences.notify_show_output_preview,
+                    )
+                });
 
         if !host_enabled || !mobile_pref {
             return;
@@ -129,19 +134,27 @@ fn dispatch_attention(
 
         let devices = db.list_remote_paired_devices().unwrap_or_default();
 
-        (host_enabled, mobile_pref, relay_auth, devices)
+        (
+            host_enabled,
+            mobile_pref,
+            show_output_preview,
+            relay_auth,
+            devices,
+        )
     };
 
     if !enabled || !notify_mobile {
         return;
     }
 
+    let push_body = resolve_push_body(push_kind, &event.body, show_output_preview);
+
     let payload = build_bounded_push_payload(
         host_id.clone(),
         event.chat_id.clone(),
         push_kind,
         &event.title,
-        &event.body,
+        push_body,
         event.at_ms,
     );
 
@@ -260,6 +273,20 @@ fn dispatch_attention(
     }
 }
 
+fn resolve_push_body(kind: RemotePushKind, raw_body: &str, show_output_preview: bool) -> &str {
+    if show_output_preview {
+        return raw_body;
+    }
+
+    match kind {
+        RemotePushKind::TurnFinished => "Turn completed",
+        RemotePushKind::TurnFailed => "Turn failed",
+        RemotePushKind::ApprovalNeeded => "Approval needed",
+        RemotePushKind::QuestionAsked => "Question asked",
+        RemotePushKind::ArtifactReviewNeeded => "Review ready",
+    }
+}
+
 pub fn push_key_aad(device_id: &DeviceId) -> String {
     format!("remote:push_key:{}", device_id.as_str())
 }
@@ -348,5 +375,25 @@ mod tests {
         assert!(is_invalid_token_response(410, ""));
         assert!(is_invalid_token_response(400, "BadDeviceToken"));
         assert!(!is_invalid_token_response(500, "internal error"));
+    }
+
+    #[test]
+    fn resolve_push_body_hides_harness_output_when_preview_disabled() {
+        assert_eq!(
+            resolve_push_body(RemotePushKind::TurnFinished, "Secret output", true),
+            "Secret output"
+        );
+        assert_eq!(
+            resolve_push_body(RemotePushKind::TurnFinished, "Secret output", false),
+            "Turn completed"
+        );
+        assert_eq!(
+            resolve_push_body(RemotePushKind::ApprovalNeeded, "rm -rf /tmp/a", false),
+            "Approval needed"
+        );
+        assert_eq!(
+            resolve_push_body(RemotePushKind::QuestionAsked, "Deploy to prod?", false),
+            "Question asked"
+        );
     }
 }

@@ -472,6 +472,8 @@
     "notify_turn_complete_desc": "Notify when a background conversation finishes responding.",
     "notify_approval": "Approval request alerts",
     "notify_approval_desc": "Notify when an agent pauses to request permission.",
+    "notify_show_output_preview": "Show Harness output in notifications",
+    "notify_show_output_preview_desc": "Include the latest response or prompt summary in desktop and mobile push details.",
     "notify_mobile_push": "Mobile push notifications",
     "notify_mobile_push_desc": "Send end-to-end encrypted push notifications to paired iOS devices.",
     "notify_mobile_push_configure": "Configure Remote Access",

@@ -466,6 +466,8 @@ pub struct AppPreferences {
     pub monitor_external_session_changes: bool,
     pub notify_on_approval: bool,
     pub notify_on_turn_complete: bool,
+    #[serde(default = "default_true")]
+    pub notify_show_output_preview: bool,
     pub notify_mobile_push: bool,
     pub auto_check_updates: bool,
     pub update_channel: UpdateChannel,
@@ -512,12 +514,17 @@ pub fn create_default_preferences() -> AppPreferences {
         monitor_external_session_changes: false,
         notify_on_approval: true,
         notify_on_turn_complete: false,
+        notify_show_output_preview: true,
         notify_mobile_push: true,
         auto_check_updates: true,
         update_channel: UpdateChannel::Stable,
         keybindings: BTreeMap::new(),
         terminal: TerminalPreferences::default(),
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -611,6 +618,8 @@ pub struct AppPreferencesPatch {
     pub notify_on_approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_on_turn_complete: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_show_output_preview: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify_mobile_push: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -743,6 +752,10 @@ impl AppPreferences {
 
         if let Some(notify_on_turn_complete) = patch.notify_on_turn_complete {
             self.notify_on_turn_complete = notify_on_turn_complete;
+        }
+
+        if let Some(notify_show_output_preview) = patch.notify_show_output_preview {
+            self.notify_show_output_preview = notify_show_output_preview;
         }
 
         if let Some(notify_mobile_push) = patch.notify_mobile_push {
@@ -978,6 +991,33 @@ mod tests {
             serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
 
         assert!(!legacy.monitor_external_session_changes);
+    }
+
+    #[test]
+    fn notify_show_output_preview_defaults_true_and_patches() {
+        let mut prefs = AppPreferences::default();
+
+        assert!(prefs.notify_show_output_preview);
+
+        prefs.apply_patch(AppPreferencesPatch {
+            notify_show_output_preview: Some(false),
+            ..AppPreferencesPatch::default()
+        });
+
+        assert!(!prefs.notify_show_output_preview);
+
+        let mut legacy_json =
+            serde_json::to_value(AppPreferences::default()).expect("serialize default preferences");
+
+        legacy_json
+            .as_object_mut()
+            .expect("preferences object")
+            .remove("notifyShowOutputPreview");
+
+        let legacy: AppPreferences =
+            serde_json::from_value(legacy_json).expect("deserialize legacy preferences");
+
+        assert!(legacy.notify_show_output_preview);
     }
 
     #[test]

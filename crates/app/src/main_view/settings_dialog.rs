@@ -867,6 +867,7 @@ impl SettingsDialog {
         let prefs = store_ref.preferences();
         let notify_turn = prefs.notify_on_turn_complete;
         let notify_approval = prefs.notify_on_approval;
+        let notify_show_output = prefs.notify_show_output_preview;
         let notify_mobile_push = prefs.notify_mobile_push;
         let remote_status = store_ref.bridge().remote_host_status();
 
@@ -893,6 +894,7 @@ impl SettingsDialog {
 
         let store_turn = self.store.clone();
         let store_approval = self.store.clone();
+        let store_output = self.store.clone();
         let store_mobile = self.store.clone();
 
         SettingGroup::new()
@@ -920,6 +922,18 @@ impl SettingsDialog {
                                 });
                             },
                         ),
+                    ),
+            )
+            .row(
+                SettingRow::new(tr!(cx, "settings.notify_show_output_preview"))
+                    .description(tr!(cx, "settings.notify_show_output_preview_desc"))
+                    .control(
+                        ToggleSwitch::new("settings-notify-show-output", notify_show_output)
+                            .on_toggle(move |&checked, _window, cx| {
+                                store_output.update(cx, |store, cx| {
+                                    store.set_notify_show_output_preview(checked, cx);
+                                });
+                            }),
                     ),
             )
             .row(

@@ -3618,6 +3618,8 @@ impl AppStore {
 
         let prev_phase = chat.phase;
         let raw_title = chat.title.clone();
+        let latest_preview = chat.activity.latest_preview.clone();
+        let pending_blocker_title = chat.activity.pending_blocker_title.clone();
 
         chat.phase = phase;
 
@@ -3645,22 +3647,60 @@ impl AppStore {
             notify_on_approval: self.preferences.notify_on_approval,
         }) {
             let chat_title = display_chat_title(&raw_title, cx);
+            let show_output = self.preferences.notify_show_output_preview;
 
             let (title, body) = match kind {
-                DesktopNotificationKind::TurnComplete => (
-                    tr!(cx, "settings.notify_turn_complete_title").to_string(),
-                    tr!(cx, "settings.notify_turn_complete_body", chat = chat_title).to_string(),
-                ),
+                DesktopNotificationKind::TurnComplete => {
+                    let preview = show_output
+                        .then_some(latest_preview.as_deref())
+                        .flatten()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+
+                    if let Some(preview) = preview {
+                        (
+                            format!(
+                                "{chat_title} · {}",
+                                tr!(cx, "settings.notify_turn_complete_title")
+                            ),
+                            preview.to_string(),
+                        )
+                    } else {
+                        (
+                            tr!(cx, "settings.notify_turn_complete_title").to_string(),
+                            tr!(cx, "settings.notify_turn_complete_body", chat = chat_title)
+                                .to_string(),
+                        )
+                    }
+                }
                 DesktopNotificationKind::ApprovalNeeded => {
-                    let base_body =
-                        tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string();
+                    let detail = show_output
+                        .then_some(pending_blocker_title.as_deref())
+                        .flatten()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+
+                    let (title, base_body) = if let Some(detail) = detail {
+                        (
+                            format!(
+                                "{chat_title} · {}",
+                                tr!(cx, "settings.notify_approval_title")
+                            ),
+                            detail.to_string(),
+                        )
+                    } else {
+                        (
+                            tr!(cx, "settings.notify_approval_title").to_string(),
+                            tr!(cx, "settings.notify_approval_body", chat = chat_title).to_string(),
+                        )
+                    };
 
                     let body = approval_subagent_label
                         .map(str::trim)
                         .filter(|label| !label.is_empty())
                         .map_or(base_body.clone(), |label| format!("[{label}] {base_body}"));
 
-                    (tr!(cx, "settings.notify_approval_title").to_string(), body)
+                    (title, body)
                 }
             };
 
@@ -4023,6 +4063,21 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             notify_on_approval: Some(enabled),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_notify_show_output_preview(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preferences.notify_show_output_preview == enabled {
+            return;
+        }
+
+        self.preferences.notify_show_output_preview = enabled;
+
+        self.persist_preferences(AppPreferencesPatch {
+            notify_show_output_preview: Some(enabled),
             ..AppPreferencesPatch::default()
         });
 

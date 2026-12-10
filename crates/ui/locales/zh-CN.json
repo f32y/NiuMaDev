@@ -472,6 +472,8 @@
     "notify_turn_complete_desc": "后台对话完成一轮回复时发出系统通知。",
     "notify_approval": "权限审批通知",
     "notify_approval_desc": "Agent 暂停并等待命令授权时发出系统通知。",
+    "notify_show_output_preview": "推送详情显示 Harness 输出文本",
+    "notify_show_output_preview_desc": "在桌面通知与移动端推送的详情中显示最新回复或审批摘要。",
     "notify_mobile_push": "移动端加密推送",
     "notify_mobile_push_desc": "向已配对的 iOS 设备发送端到端加密的 APNs 推送通知。",
     "notify_mobile_push_configure": "前往远程访问设置",
