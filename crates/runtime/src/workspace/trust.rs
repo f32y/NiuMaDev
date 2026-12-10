@@ -1599,12 +1599,12 @@ mod path_normalization_tests {
     #[test]
     fn strips_windows_verbatim_and_unc_prefixes_cleanly() {
         assert_eq!(
-            strip_windows_verbatim_prefix(r"\\?\C:\Workspace\NiuMaDev"),
-            r"C:\Workspace\NiuMaDev"
+            strip_windows_verbatim_prefix(r"\\?\C:\Projects\Demo"),
+            r"C:\Projects\Demo"
         );
         assert_eq!(
-            strip_windows_verbatim_prefix("//?/C:/Workspace/NiuMaDev"),
-            "C:/Workspace/NiuMaDev"
+            strip_windows_verbatim_prefix("//?/C:/Projects/Demo"),
+            "C:/Projects/Demo"
         );
         assert_eq!(
             strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
@@ -1612,27 +1612,27 @@ mod path_normalization_tests {
         );
         assert!(is_unc_path(r"\\fileserver\share\repo"));
         assert!(is_unc_path("//fileserver/share/repo"));
-        assert!(!is_unc_path(r"C:\Workspace\NiuMaDev"));
+        assert!(!is_unc_path(r"C:\Projects\Demo"));
 
         assert_eq!(
-            normalize_comparison_key(r"\\?\C:\Workspace\NiuMaDev"),
-            normalize_comparison_key(r"C:\Workspace\NiuMaDev")
+            normalize_comparison_key(r"\\?\C:\Projects\Demo"),
+            normalize_comparison_key(r"C:\Projects\Demo")
         );
         assert_eq!(
             normalize_comparison_key(r"\\?\UNC\fileserver\share\repo"),
             normalize_comparison_key(r"\\fileserver\share\repo")
         );
 
-        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Workspace\NiuMaDev");
+        let initial = upsert_codex_project_trust_content("", r"\\?\C:\Projects\Demo");
 
-        assert!(initial.contains(r#"[projects."C:\\Workspace\\NiuMaDev"]"#));
+        assert!(initial.contains(r#"[projects."C:\\Projects\\Demo"]"#));
         assert!(!initial.contains(r"\\?\"));
         assert_eq!(
-            upsert_codex_project_trust_content(&initial, r"C:\Workspace\NiuMaDev"),
+            upsert_codex_project_trust_content(&initial, r"C:\Projects\Demo"),
             initial
         );
 
-        let forms = collect_path_forms(r"\\?\C:\Workspace\NonExistentRepo");
+        let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");
 
         assert!(forms.iter().all(|path| !path.contains("?")));
     }

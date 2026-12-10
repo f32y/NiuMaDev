@@ -3459,8 +3459,8 @@ fn split_display_file_path_strips_workspace_root_and_separates_dir() {
     assert_eq!(root_dir, None);
 
     let (win_base, win_dir) = split_display_file_path(
-        "C:\\Workspace\\NiuMaDev\\crates\\app\\src\\main.rs",
-        Some("c:\\workspace\\niumadev\\"),
+        "C:\\Projects\\Demo\\crates\\app\\src\\main.rs",
+        Some("c:\\projects\\demo\\"),
     );
 
     assert_eq!(win_base.as_ref(), "main.rs");

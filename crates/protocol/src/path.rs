@@ -249,28 +249,28 @@ mod tests {
     #[test]
     fn normalizes_windows_leading_slash_and_file_uris() {
         assert_eq!(
-            normalize_local_path("/C:/Workspace/NiuMaDev/src/lib.rs"),
-            "C:/Workspace/NiuMaDev/src/lib.rs"
+            normalize_local_path("/C:/Projects/Demo/src/lib.rs"),
+            "C:/Projects/Demo/src/lib.rs"
         );
         assert_eq!(
-            normalize_local_path("/c:\\Workspace\\foo.rs"),
-            "c:\\Workspace\\foo.rs"
+            normalize_local_path("/c:\\Projects\\foo.rs"),
+            "c:\\Projects\\foo.rs"
         );
         assert_eq!(
-            normalize_local_path("file:///C:/Workspace/NiuMaDev/src/lib.rs"),
-            "C:/Workspace/NiuMaDev/src/lib.rs"
+            normalize_local_path("file:///C:/Projects/Demo/src/lib.rs"),
+            "C:/Projects/Demo/src/lib.rs"
         );
         assert_eq!(
-            normalize_local_path("FILE://localhost/c%3A/Workspace/My%20Repo/a.rs"),
-            "c:/Workspace/My Repo/a.rs"
+            normalize_local_path("FILE://localhost/c%3A/Projects/My%20Repo/a.rs"),
+            "c:/Projects/My Repo/a.rs"
         );
         assert_eq!(
-            normalize_local_path("file://C:/Workspace/foo.rs"),
-            "C:/Workspace/foo.rs"
+            normalize_local_path("file://C:/Projects/foo.rs"),
+            "C:/Projects/foo.rs"
         );
         assert_eq!(
-            normalize_local_path("file://C%3A/Workspace/foo.rs"),
-            "C:/Workspace/foo.rs"
+            normalize_local_path("file://C%3A/Projects/foo.rs"),
+            "C:/Projects/foo.rs"
         );
         assert_eq!(
             normalize_local_path("file:///tmp/my%20file.rs"),
@@ -314,20 +314,20 @@ mod tests {
     fn strips_workspace_root_across_windows_slashes_and_uris() {
         assert_eq!(
             relative_path_within_root(
-                "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
-                "C:\\Workspace\\NiuMaDev"
+                "/C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+                "C:\\Projects\\Demo"
             ),
             Some("crates/chat_ui/src/diff_stats.rs".to_string())
         );
         assert_eq!(
             relative_path_within_root(
-                "file:///c%3A/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
-                "C:\\Workspace\\NiuMaDev\\"
+                "file:///c%3A/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+                "C:\\Projects\\Demo\\"
             ),
             Some("crates/chat_ui/src/diff_stats.rs".to_string())
         );
         assert_eq!(
-            relative_path_within_root("/C:/Workspace/NiuMaDev2/foo.rs", "C:\\Workspace\\NiuMaDev"),
+            relative_path_within_root("/C:/Projects/Demo2/foo.rs", "C:\\Projects\\Demo"),
             None
         );
         assert_eq!(
@@ -339,12 +339,12 @@ mod tests {
     #[test]
     fn formats_rfc8089_file_uris() {
         assert_eq!(
-            local_path_to_file_uri("C:\\Workspace\\NiuMaDev\\src\\lib.rs"),
-            "file:///C:/Workspace/NiuMaDev/src/lib.rs"
+            local_path_to_file_uri("C:\\Projects\\Demo\\src\\lib.rs"),
+            "file:///C:/Projects/Demo/src/lib.rs"
         );
         assert_eq!(
-            local_path_to_file_uri("/C:/Workspace/NiuMaDev/src/lib.rs"),
-            "file:///C:/Workspace/NiuMaDev/src/lib.rs"
+            local_path_to_file_uri("/C:/Projects/Demo/src/lib.rs"),
+            "file:///C:/Projects/Demo/src/lib.rs"
         );
         assert_eq!(
             local_path_to_file_uri("/Users/dev/repo/src/lib.rs"),

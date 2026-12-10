@@ -871,8 +871,8 @@ mod tests {
     fn split_display_file_path_strips_windows_leading_slash_and_file_uri() {
         assert_eq!(
             split_display_file_path(
-                "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
-                Some("C:\\Workspace\\NiuMaDev")
+                "/C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+                Some("C:\\Projects\\Demo")
             ),
             (
                 SharedString::from("diff_stats.rs"),
@@ -882,8 +882,8 @@ mod tests {
 
         assert_eq!(
             split_display_file_path(
-                "file:///c%3A/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
-                Some("C:\\Workspace\\NiuMaDev")
+                "file:///c%3A/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
+                Some("C:\\Projects\\Demo")
             ),
             (
                 SharedString::from("diff_stats.rs"),

@@ -61,7 +61,7 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
 
     let seq = format!(
         "\x1b]0;Build Tab\x07\
-         \x1b]7;file:///C:/workspace/demo\x07\
+         \x1b]7;file:///C:/projects/demo\x07\
          \x1b]52;c;{clip_b64}\x07\
          \x1b]9;4;1;65\x07\x07"
     );
@@ -71,7 +71,7 @@ fn ghostty_native_encoders_callbacks_and_paste_safety() {
     assert_eq!(term.take_title_change().as_deref(), Some("Build Tab"));
     assert_eq!(
         term.take_pwd_change().as_deref(),
-        Some("file:///C:/workspace/demo")
+        Some("file:///C:/projects/demo")
     );
     assert_eq!(
         term.take_clipboard_writes(),

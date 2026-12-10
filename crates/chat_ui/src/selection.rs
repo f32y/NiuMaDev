@@ -1765,17 +1765,15 @@ mod tests {
 
         assert_eq!(
             classify_markdown_href(
-                "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs#L41-L52"
+                "file:///C:/Projects/Demo/crates/chat_ui/src/diff_card.rs#L41-L52"
             ),
             Some(DetectedTarget::LocalFile {
                 raw: SharedString::from(
-                    "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs#L41-L52"
+                    "file:///C:/Projects/Demo/crates/chat_ui/src/diff_card.rs#L41-L52"
                 ),
-                file_path: SharedString::from(
-                    "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs"
-                ),
+                file_path: SharedString::from("C:/Projects/Demo/crates/chat_ui/src/diff_card.rs"),
                 display_path: SharedString::from(
-                    "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs:41"
+                    "C:/Projects/Demo/crates/chat_ui/src/diff_card.rs:41"
                 ),
                 line: Some(41),
                 column: None,
@@ -1783,22 +1781,22 @@ mod tests {
         );
 
         assert_eq!(
-            classify_markdown_href("file://localhost/c%3A/Workspace/My%20Repo/a.rs#L10"),
+            classify_markdown_href("file://localhost/c%3A/Projects/My%20Repo/a.rs#L10"),
             Some(DetectedTarget::LocalFile {
-                raw: SharedString::from("file://localhost/c%3A/Workspace/My%20Repo/a.rs#L10"),
-                file_path: SharedString::from("c:/Workspace/My Repo/a.rs"),
-                display_path: SharedString::from("c:/Workspace/My Repo/a.rs:10"),
+                raw: SharedString::from("file://localhost/c%3A/Projects/My%20Repo/a.rs#L10"),
+                file_path: SharedString::from("c:/Projects/My Repo/a.rs"),
+                display_path: SharedString::from("c:/Projects/My Repo/a.rs:10"),
                 line: Some(10),
                 column: None,
             })
         );
 
         assert_eq!(
-            detect_target_from_selection("/C:/Workspace/NiuMaDev/src/lib.rs:12"),
+            detect_target_from_selection("/C:/Projects/Demo/src/lib.rs:12"),
             Some(DetectedTarget::LocalFile {
-                raw: SharedString::from("/C:/Workspace/NiuMaDev/src/lib.rs:12"),
-                file_path: SharedString::from("C:/Workspace/NiuMaDev/src/lib.rs"),
-                display_path: SharedString::from("C:/Workspace/NiuMaDev/src/lib.rs:12"),
+                raw: SharedString::from("/C:/Projects/Demo/src/lib.rs:12"),
+                file_path: SharedString::from("C:/Projects/Demo/src/lib.rs"),
+                display_path: SharedString::from("C:/Projects/Demo/src/lib.rs:12"),
                 line: Some(12),
                 column: None,
             })

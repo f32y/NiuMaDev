@@ -1504,9 +1504,9 @@ mod tests {
         );
 
         assert_eq!(
-            classify_markdown_image_src("./docs/arch.png?v=2#dark", Some("C:\\Workspace\\App")),
+            classify_markdown_image_src("./docs/arch.png?v=2#dark", Some("C:\\Projects\\App")),
             Some(MarkdownImageTarget::Local(ImageSourceRef::LocalFile {
-                path: SharedString::from("C:\\Workspace\\App\\docs\\arch.png")
+                path: SharedString::from("C:\\Projects\\App\\docs\\arch.png")
             }))
         );
 

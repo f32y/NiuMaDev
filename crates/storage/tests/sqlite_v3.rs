@@ -856,7 +856,7 @@ fn repo_trust_external_cache_and_remote_tables_roundtrip() {
     );
 
     let cache = ExternalChatCacheRecord {
-        file_path: "/home/.claude/projects/chat.jsonl".to_string(),
+        file_path: "/home/dev/.claude/projects/chat.jsonl".to_string(),
         source: ExternalChatSource::Claude,
         provider_kind: ProviderKind::Claude,
         external_chat_id: ExternalChatId::from("ext-claude-1"),

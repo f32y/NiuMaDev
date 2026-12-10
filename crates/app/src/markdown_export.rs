@@ -552,7 +552,7 @@ mod tests {
         let meta = ChatExportMetadata {
             title: "Refactor Auth".to_string(),
             workspace_name: Some("NiuMaDev".to_string()),
-            cwd: Some("/Users/yu/Workspace/NiuMaDev".to_string()),
+            cwd: Some("/Users/dev/projects/demo".to_string()),
             provider_name: Some("Claude Code".to_string()),
             exported_at_ms: 1_765_000_000_000,
         };

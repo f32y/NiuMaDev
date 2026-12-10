@@ -715,16 +715,16 @@ enabled = true
 #[test]
 fn workspace_trust_strips_windows_verbatim_prefix_and_guards_unc_paths() {
     assert_eq!(
-        strip_windows_verbatim_prefix(r"\\?\C:\Workspace\repo"),
-        r"C:\Workspace\repo"
+        strip_windows_verbatim_prefix(r"\\?\C:\Projects\repo"),
+        r"C:\Projects\repo"
     );
     assert_eq!(
         strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\repo"),
         r"\\fileserver\share\repo"
     );
     assert_eq!(
-        strip_windows_verbatim_prefix("//?/C:/Workspace/repo"),
-        "C:/Workspace/repo"
+        strip_windows_verbatim_prefix("//?/C:/Projects/repo"),
+        "C:/Projects/repo"
     );
     assert_eq!(
         strip_windows_verbatim_prefix("//?/UNC/fileserver/share/repo"),
@@ -734,8 +734,8 @@ fn workspace_trust_strips_windows_verbatim_prefix_and_guards_unc_paths() {
     assert!(is_unc_path(r"\\fileserver\share\repo"));
     assert!(is_unc_path("//fileserver/share/repo"));
     assert!(is_unc_path(r"\\?\UNC\fileserver\share\repo"));
-    assert!(!is_unc_path(r"\\?\C:\Workspace\repo"));
-    assert!(!is_unc_path(r"C:\Workspace\repo"));
+    assert!(!is_unc_path(r"\\?\C:\Projects\repo"));
+    assert!(!is_unc_path(r"C:\Projects\repo"));
     assert!(!is_unc_path("/Users/dev/repo"));
 
     let home = PathBuf::from(r"C:\Users\dev");

@@ -1504,7 +1504,7 @@ mod tests {
                 },
                 "state": "SUBAGENT_STATE_ALIVE",
                 "spawnStepIndex": 20,
-                "workspaceUris": ["file:///C:/Workspace/NiuMaDev"]
+                "workspaceUris": ["file:///C:/Projects/Demo"]
             }))
             .unwrap(),
         )

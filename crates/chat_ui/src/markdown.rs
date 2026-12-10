@@ -3365,7 +3365,7 @@ mod tests {
         );
 
         let partial_code_link =
-            parse_markdown_blocks("Open [`markdown.rs`](file:///c:/Workspace", true);
+            parse_markdown_blocks("Open [`markdown.rs`](file:///c:/Projects", true);
 
         let MarkdownBlock::Paragraph(code_spans) = &partial_code_link[0] else {
             panic!("expected paragraph");

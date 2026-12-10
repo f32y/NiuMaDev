@@ -2103,7 +2103,7 @@ mod tests {
     #[test]
     fn acp_paths_normalize_windows_file_uris_and_leading_slashes() {
         let diff_raw = json!({
-            "path": "file:///C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs",
+            "path": "file:///C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs",
             "oldText": "old\n",
             "newText": "new\n"
         });
@@ -2112,11 +2112,11 @@ mod tests {
 
         assert_eq!(
             diff.path,
-            "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_stats.rs"
+            "C:/Projects/Demo/crates/chat_ui/src/diff_stats.rs"
         );
 
         let slash_diff_raw = json!({
-            "path": "/C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs",
+            "path": "/C:/Projects/Demo/crates/chat_ui/src/diff_card.rs",
             "oldText": "old\n",
             "newText": "new\n"
         });
@@ -2125,15 +2125,15 @@ mod tests {
 
         assert_eq!(
             slash_diff.path,
-            "C:/Workspace/NiuMaDev/crates/chat_ui/src/diff_card.rs"
+            "C:/Projects/Demo/crates/chat_ui/src/diff_card.rs"
         );
 
         let locs = normalize_tool_locations(Some(&json!([
-            { "path": "file:///c%3A/Workspace/My%20Repo/src/lib.rs", "line": 42 }
+            { "path": "file:///c%3A/Projects/My%20Repo/src/lib.rs", "line": 42 }
         ])));
 
         assert_eq!(locs.len(), 1);
-        assert_eq!(locs[0].path, "c:/Workspace/My Repo/src/lib.rs");
+        assert_eq!(locs[0].path, "c:/Projects/My Repo/src/lib.rs");
         assert_eq!(locs[0].line, Some(42));
     }
 
