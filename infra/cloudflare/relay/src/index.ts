@@ -1,33 +1,67 @@
-import { PushEnv, PushGateway } from "./push";
+import { type PushEnv, PushGateway } from "./push";
+import { type WebPushEnv, getVapidPublicKey, handleWebPushSend } from "./webpush";
 
 export { PushGateway };
 
-export interface Env extends PushEnv {
+export interface Env extends PushEnv, WebPushEnv {
   HOST_ROOM: DurableObjectNamespace;
-  USER_QUOTA: DurableObjectNamespace;
   PUSH_GATEWAY: DurableObjectNamespace;
   ACCESS_KEYS?: string;
+  TICKET_SECRET?: string;
+  CORS_ORIGINS?: string;
   PUSH_HOST?: string;
 }
 
 const HOST_ID_RE = /^[0-9a-hjkmnp-tv-z]{16}$/;
 const CONN_ID_RE = /^[0-9a-f]{16}$/;
 const MAX_RELAY_FRAME_BYTES = 128 * 1024;
-const MAX_CLIENTS_PER_USER = 8;
 const ACCEPT_TIMEOUT_MS = 15_000;
-const IP_RATE_LIMIT_PER_MIN = 30;
+const TICKET_TTL_MS = 30_000;
+const FAILED_AUTH_LIMIT_PER_MIN = 20;
+const AUTH_BURST_LIMIT_PER_MIN = 120;
 const CLOSE_HOST_OFFLINE = 4404;
-const CLOSE_RELAY_QUOTA = 4429;
+const DEFAULT_CORS_ORIGINS = ["https://nmd.f32.io"];
+const WS_SUBPROTOCOL_V3 = "nmd.v3";
+const WS_TICKET_PREFIX = "nmd-ticket.";
 
-const ipAttempts = new Map<string, number[]>();
+const failedAuthAttempts = new Map<string, number[]>();
+const authBurstAttempts = new Map<string, number[]>();
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
+    const cors = buildCorsHeaders(request, env.CORS_ORIGINS);
+
+    if (
+      request.method === "OPTIONS" &&
+      (path === "/health" ||
+        path === "/v3/ticket" ||
+        path === "/v3/webpush/vapid-key" ||
+        path === "/v3/webpush")
+    ) {
+      return new Response(null, { status: 204, headers: cors });
+    }
 
     if (path === "/health") {
-      return Response.json({ ok: true, version: 3 });
+      return Response.json({ ok: true, version: 3 }, { headers: cors });
+    }
+
+    if (path === "/v3/webpush/vapid-key") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405, headers: cors });
+      }
+
+      const publicKey = getVapidPublicKey(env);
+
+      if (!publicKey) {
+        return Response.json({ error: "webpush_not_configured" }, { status: 501, headers: cors });
+      }
+
+      const headers = new Headers(cors);
+      headers.set("cache-control", "public, max-age=300");
+
+      return Response.json({ publicKey }, { status: 200, headers });
     }
 
     if (path === "/v3/push") {
@@ -42,14 +76,87 @@ export default {
 
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
 
-    if (!allowIpAttempt(clientIp)) {
-      return new Response("too many requests", { status: 429 });
+    if (isRateLimited(failedAuthAttempts, clientIp, FAILED_AUTH_LIMIT_PER_MIN)) {
+      return new Response("too many requests", { status: 429, headers: cors });
     }
 
-    const user = await authenticateUser(request, env.ACCESS_KEYS);
+    if (path === "/v3/ticket") {
+      if (request.method !== "POST") {
+        return new Response("method not allowed", { status: 405, headers: cors });
+      }
+
+      const user = await authenticateBearerUser(request, env.ACCESS_KEYS);
+
+      if (!user) {
+        recordAttempt(failedAuthAttempts, clientIp);
+
+        return new Response("unauthorized", { status: 401, headers: cors });
+      }
+
+      if (!allowAttempt(authBurstAttempts, clientIp, AUTH_BURST_LIMIT_PER_MIN)) {
+        return new Response("too many requests", { status: 429, headers: cors });
+      }
+
+      const issued = await mintRelayTicket(user, env);
+
+      if (!issued) {
+        return new Response("relay not configured", { status: 503, headers: cors });
+      }
+
+      const headers = new Headers(cors);
+
+      headers.set("cache-control", "no-store");
+
+      return Response.json(issued, { status: 200, headers });
+    }
+
+    const clientMatch = path.match(/^\/v3\/client\/([0-9a-hjkmnp-tv-z]{16})$/);
+
+    if (clientMatch) {
+      const origin = request.headers.get("origin");
+
+      if (origin && !isAllowedOrigin(origin, env.CORS_ORIGINS)) {
+        return new Response("forbidden origin", { status: 403 });
+      }
+
+      const hostId = clientMatch[1];
+      const authResult = await authenticateClientSocket(request, env);
+
+      if (!authResult) {
+        recordAttempt(failedAuthAttempts, clientIp);
+
+        return new Response("unauthorized", { status: 401 });
+      }
+
+      if (!allowAttempt(authBurstAttempts, clientIp, AUTH_BURST_LIMIT_PER_MIN)) {
+        return new Response("too many requests", { status: 429 });
+      }
+
+      return forwardToHostRoom(
+        request,
+        env,
+        hostId,
+        "client",
+        authResult.user,
+        undefined,
+        authResult.subprotocol,
+      );
+    }
+
+    const user = await authenticateBearerUser(request, env.ACCESS_KEYS);
 
     if (!user) {
-      return new Response("unauthorized", { status: 401 });
+      recordAttempt(failedAuthAttempts, clientIp);
+
+      return new Response("unauthorized", { status: 401, headers: cors });
+    }
+
+    if (!allowAttempt(authBurstAttempts, clientIp, AUTH_BURST_LIMIT_PER_MIN)) {
+      return new Response("too many requests", { status: 429, headers: cors });
+    }
+
+    if (path === "/v3/webpush") {
+      return handleWebPushSend(request, env, cors);
     }
 
     const hostControlMatch = path.match(/^\/v3\/host\/([0-9a-hjkmnp-tv-z]{16})$/);
@@ -57,7 +164,7 @@ export default {
     if (hostControlMatch) {
       const hostId = hostControlMatch[1];
 
-      return forwardToHostRoom(request, env, hostId, "host-control", user, undefined);
+      return forwardToHostRoom(request, env, hostId, "host-control", user, undefined, undefined);
     }
 
     const hostAcceptMatch = path.match(/^\/v3\/host\/([0-9a-hjkmnp-tv-z]{16})\/accept\/([0-9a-f]{16})$/);
@@ -66,20 +173,53 @@ export default {
       const hostId = hostAcceptMatch[1];
       const connId = hostAcceptMatch[2];
 
-      return forwardToHostRoom(request, env, hostId, "host-accept", user, connId);
-    }
-
-    const clientMatch = path.match(/^\/v3\/client\/([0-9a-hjkmnp-tv-z]{16})$/);
-
-    if (clientMatch) {
-      const hostId = clientMatch[1];
-
-      return forwardToHostRoom(request, env, hostId, "client", user, undefined);
+      return forwardToHostRoom(request, env, hostId, "host-accept", user, connId, undefined);
     }
 
     return new Response("not found", { status: 404 });
   },
 };
+
+function parseAllowedOrigins(rawOrigins: string | undefined): string[] {
+  return rawOrigins
+    ? rawOrigins
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+    : DEFAULT_CORS_ORIGINS;
+}
+
+function isAllowedOrigin(origin: string, rawOrigins: string | undefined): boolean {
+  const allowed = parseAllowedOrigins(rawOrigins);
+
+  return allowed.includes("*") || allowed.includes(origin);
+}
+
+function buildCorsHeaders(request: Request, rawOrigins: string | undefined): Headers {
+  const headers = new Headers();
+  const origin = request.headers.get("origin");
+
+  if (!origin) {
+    return headers;
+  }
+
+  const allowed = parseAllowedOrigins(rawOrigins);
+
+  if (allowed.includes("*")) {
+    headers.set("access-control-allow-origin", "*");
+  } else if (allowed.includes(origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("vary", "Origin");
+  } else {
+    return headers;
+  }
+
+  headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+  headers.set("access-control-allow-headers", "Authorization, Content-Type");
+  headers.set("access-control-max-age", "86400");
+
+  return headers;
+}
 
 function forwardToHostRoom(
   request: Request,
@@ -88,6 +228,7 @@ function forwardToHostRoom(
   role: string,
   user: string,
   connId: string | undefined,
+  subprotocol: string | undefined,
 ): Promise<Response> {
   const headers = new Headers(request.headers);
 
@@ -99,46 +240,73 @@ function forwardToHostRoom(
     headers.set("x-relay-conn-id", connId);
   }
 
+  if (subprotocol) {
+    headers.set("x-relay-subprotocol", subprotocol);
+  }
+
   const stub = env.HOST_ROOM.get(env.HOST_ROOM.idFromName(hostId));
 
   return stub.fetch(new Request(request.url, { method: request.method, headers }));
 }
 
-function allowIpAttempt(ip: string): boolean {
-  const now = Date.now();
-  const cutoff = now - 60_000;
-  const list = (ipAttempts.get(ip) ?? []).filter((ts) => ts > cutoff);
+function isRateLimited(store: Map<string, number[]>, ip: string, limit: number): boolean {
+  const cutoff = Date.now() - 60_000;
+  const list = (store.get(ip) ?? []).filter((ts) => ts > cutoff);
 
-  if (list.length >= IP_RATE_LIMIT_PER_MIN) {
-    ipAttempts.set(ip, list);
+  if (list.length === 0) {
+    store.delete(ip);
 
     return false;
   }
 
-  list.push(now);
-  ipAttempts.set(ip, list);
+  store.set(ip, list);
 
-  if (ipAttempts.size > 4096) {
-    const oldest = ipAttempts.keys().next().value;
+  return list.length >= limit;
+}
+
+function recordAttempt(store: Map<string, number[]>, ip: string): void {
+  const now = Date.now();
+  const cutoff = now - 60_000;
+  const list = (store.get(ip) ?? []).filter((ts) => ts > cutoff);
+
+  list.push(now);
+  store.set(ip, list);
+
+  if (store.size > 4096) {
+    const oldest = store.keys().next().value;
 
     if (oldest !== undefined) {
-      ipAttempts.delete(oldest);
+      store.delete(oldest);
     }
   }
+}
+
+function allowAttempt(store: Map<string, number[]>, ip: string, limit: number): boolean {
+  if (isRateLimited(store, ip, limit)) {
+    return false;
+  }
+
+  recordAttempt(store, ip);
 
   return true;
 }
 
-async function authenticateUser(request: Request, rawKeys: string | undefined): Promise<string | null> {
+function parseAccessKeysTable(rawKeys: string | undefined): Record<string, string> | null {
   if (!rawKeys) {
     return null;
   }
 
-  let table: Record<string, string>;
-
   try {
-    table = JSON.parse(rawKeys) as Record<string, string>;
+    return JSON.parse(rawKeys) as Record<string, string>;
   } catch {
+    return null;
+  }
+}
+
+async function authenticateBearerUser(request: Request, rawKeys: string | undefined): Promise<string | null> {
+  const table = parseAccessKeysTable(rawKeys);
+
+  if (!table) {
     return null;
   }
 
@@ -164,6 +332,175 @@ async function authenticateUser(request: Request, rawKeys: string | undefined): 
   }
 
   return matchedUser;
+}
+
+interface ClientSocketAuth {
+  user: string;
+  subprotocol?: string;
+}
+
+async function authenticateClientSocket(request: Request, env: Env): Promise<ClientSocketAuth | null> {
+  const bearerUser = await authenticateBearerUser(request, env.ACCESS_KEYS);
+
+  if (bearerUser) {
+    return { user: bearerUser };
+  }
+
+  const protoHeader = request.headers.get("sec-websocket-protocol") ?? "";
+
+  if (!protoHeader) {
+    return null;
+  }
+
+  const protocols = protoHeader
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+
+  const ticketProto = protocols.find((proto) => proto.startsWith(WS_TICKET_PREFIX));
+
+  if (!ticketProto || !protocols.includes(WS_SUBPROTOCOL_V3)) {
+    return null;
+  }
+
+  const ticket = ticketProto.slice(WS_TICKET_PREFIX.length);
+  const user = await verifyRelayTicket(ticket, env);
+
+  if (!user) {
+    return null;
+  }
+
+  return { user, subprotocol: WS_SUBPROTOCOL_V3 };
+}
+
+interface TicketPayload {
+  u: string;
+  exp: number;
+}
+
+async function deriveTicketKey(env: Env): Promise<CryptoKey | null> {
+  const material = env.TICKET_SECRET ?? env.ACCESS_KEYS;
+
+  if (!material) {
+    return null;
+  }
+
+  const raw = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`nmd-relay-ticket-v3:${material}`),
+  );
+
+  return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+    "verify",
+  ]);
+}
+
+async function mintRelayTicket(
+  user: string,
+  env: Env,
+): Promise<{ ticket: string; expiresAtMs: number } | null> {
+  const key = await deriveTicketKey(env);
+
+  if (!key) {
+    return null;
+  }
+
+  const expiresAtMs = Date.now() + TICKET_TTL_MS;
+  const payload: TicketPayload = { u: user, exp: expiresAtMs };
+  const payloadB64 = encodeBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const sigBuf = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payloadB64));
+  const sigB64 = encodeBase64Url(new Uint8Array(sigBuf));
+
+  return {
+    ticket: `${payloadB64}.${sigB64}`,
+    expiresAtMs,
+  };
+}
+
+async function verifyRelayTicket(ticket: string, env: Env): Promise<string | null> {
+  const dot = ticket.indexOf(".");
+
+  if (dot <= 0 || dot !== ticket.lastIndexOf(".")) {
+    return null;
+  }
+
+  const payloadB64 = ticket.slice(0, dot);
+  const sigB64 = ticket.slice(dot + 1);
+  const sigBytes = decodeBase64Url(sigB64);
+  const key = await deriveTicketKey(env);
+
+  if (!sigBytes || !key) {
+    return null;
+  }
+
+  const valid = await crypto.subtle.verify(
+    "HMAC",
+    key,
+    sigBytes,
+    new TextEncoder().encode(payloadB64),
+  );
+
+  if (!valid) {
+    return null;
+  }
+
+  const payloadBytes = decodeBase64Url(payloadB64);
+
+  if (!payloadBytes) {
+    return null;
+  }
+
+  let parsed: TicketPayload;
+
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(payloadBytes)) as TicketPayload;
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed.u !== "string" || typeof parsed.exp !== "number" || parsed.exp <= Date.now()) {
+    return null;
+  }
+
+  const table = parseAccessKeysTable(env.ACCESS_KEYS);
+
+  if (!table || !Object.prototype.hasOwnProperty.call(table, parsed.u)) {
+    return null;
+  }
+
+  return parsed.u;
+}
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function decodeBase64Url(raw: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(raw)) {
+    return null;
+  }
+
+  const padded = raw.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (raw.length % 4)) % 4);
+
+  try {
+    const binary = atob(padded);
+    const out = new Uint8Array(binary.length);
+
+    for (let i = 0; i < binary.length; i++) {
+      out[i] = binary.charCodeAt(i);
+    }
+
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -218,11 +555,9 @@ interface PendingClientEntry {
 
 export class HostRoom {
   private readonly state: DurableObjectState;
-  private readonly env: Env;
 
-  constructor(state: DurableObjectState, env: Env) {
+  constructor(state: DurableObjectState) {
     this.state = state;
-    this.env = env;
 
     // Zero-wake keepalive replies while hibernated.
     this.state.setWebSocketAutoResponse(
@@ -239,6 +574,7 @@ export class HostRoom {
     const user = request.headers.get("x-relay-user") ?? "";
     const hostId = request.headers.get("x-relay-host-id") ?? "";
     const connId = request.headers.get("x-relay-conn-id") ?? "";
+    const subprotocol = request.headers.get("x-relay-subprotocol") ?? undefined;
 
     if (!HOST_ID_RE.test(hostId) || !user) {
       return new Response("bad request", { status: 400 });
@@ -257,7 +593,7 @@ export class HostRoom {
     }
 
     if (role === "client") {
-      return this.handleClient(user, hostId);
+      return this.handleClient(user, subprotocol);
     }
 
     return new Response("not found", { status: 404 });
@@ -328,40 +664,35 @@ export class HostRoom {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  private async handleClient(user: string, hostId: string): Promise<Response> {
+  private async handleClient(user: string, subprotocol: string | undefined): Promise<Response> {
     const binding = await this.state.storage.get<HostBinding>("binding");
     const controls = this.state.getWebSockets("control");
     const pair = new WebSocketPair();
+    const headers = subprotocol ? { "sec-websocket-protocol": subprotocol } : undefined;
 
     if (!binding || binding.owner !== user || controls.length === 0) {
       this.state.acceptWebSocket(pair[1], ["closing"]);
       pair[1].close(CLOSE_HOST_OFFLINE, "host offline");
 
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      return new Response(null, { status: 101, webSocket: pair[0], headers });
     }
 
     const connId = randomConnId();
-    const quotaAllowed = await this.claimQuota(user, hostId, connId);
 
-    if (!quotaAllowed) {
-      this.state.acceptWebSocket(pair[1], ["closing"]);
-      pair[1].close(CLOSE_RELAY_QUOTA, "quota exceeded");
+    this.state.acceptWebSocket(pair[1], ["client-data", `c:${connId}`]);
 
-      return new Response(null, { status: 101, webSocket: pair[0] });
-    }
-
-    this.state.acceptWebSocket(pair[1], ["client-data", `c:${connId}`, `u:${user}`]);
-
-    await this.recordPending(connId, Date.now() + ACCEPT_TIMEOUT_MS);
-
+    // Wake desktop host first so its /accept socket opens in parallel with pending-timeout persistence.
     try {
       controls[0].send(JSON.stringify({ t: "conn", id: connId }));
     } catch {
       pair[1].close(CLOSE_HOST_OFFLINE, "host unavailable");
-      await this.releaseQuota(user, connId);
+
+      return new Response(null, { status: 101, webSocket: pair[0], headers });
     }
 
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    await this.recordPending(connId, Date.now() + ACCEPT_TIMEOUT_MS);
+
+    return new Response(null, { status: 101, webSocket: pair[0], headers });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -447,16 +778,11 @@ export class HostRoom {
     const forwardCode = code >= 1000 && code <= 4999 && code !== 1005 && code !== 1006 ? code : 1000;
 
     const clientTag = tags.find((tag) => tag.startsWith("c:"));
-    const userTag = tags.find((tag) => tag.startsWith("u:"));
 
     if (clientTag) {
       const connId = clientTag.slice(2);
 
       await this.removePending(connId);
-
-      if (userTag) {
-        await this.releaseQuota(userTag.slice(2), connId);
-      }
 
       for (const peer of this.state.getWebSockets(`h:${connId}`)) {
         try {
@@ -490,7 +816,13 @@ export class HostRoom {
     pending.push({ connId, expiresAtMs });
 
     await this.state.storage.put("pending", pending);
-    await this.state.storage.setAlarm(Math.min(...pending.map((entry) => entry.expiresAtMs)));
+
+    const nextAlarm = Math.min(...pending.map((entry) => entry.expiresAtMs));
+    const currentAlarm = await this.state.storage.getAlarm();
+
+    if (currentAlarm === null || nextAlarm < currentAlarm) {
+      await this.state.storage.setAlarm(nextAlarm);
+    }
   }
 
   private async removePending(connId: string): Promise<void> {
@@ -500,71 +832,5 @@ export class HostRoom {
     if (filtered.length !== pending.length) {
       await this.state.storage.put("pending", filtered);
     }
-  }
-
-  private async claimQuota(user: string, hostId: string, connId: string): Promise<boolean> {
-    const quota = this.env.USER_QUOTA.get(this.env.USER_QUOTA.idFromName(user));
-    const resp = await quota.fetch("https://quota/claim", {
-      method: "POST",
-      body: JSON.stringify({ hostId, connId }),
-    });
-
-    return resp.ok;
-  }
-
-  private async releaseQuota(user: string, connId: string): Promise<void> {
-    const quota = this.env.USER_QUOTA.get(this.env.USER_QUOTA.idFromName(user));
-
-    await quota.fetch("https://quota/release", {
-      method: "POST",
-      body: JSON.stringify({ connId }),
-    });
-  }
-}
-
-interface QuotaSlot {
-  hostId: string;
-  connId: string;
-  createdAtMs: number;
-}
-
-export class UserQuota {
-  private readonly state: DurableObjectState;
-
-  constructor(state: DurableObjectState) {
-    this.state = state;
-  }
-
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    const body = (await request.json()) as { hostId?: string; connId?: string };
-    const now = Date.now();
-    const staleCutoff = now - 6 * 60 * 60 * 1000;
-    const slots = ((await this.state.storage.get<QuotaSlot[]>("slots")) ?? []).filter(
-      (slot) => slot.createdAtMs > staleCutoff,
-    );
-
-    if (url.pathname === "/claim" && body.hostId && body.connId) {
-      if (slots.length >= MAX_CLIENTS_PER_USER) {
-        await this.state.storage.put("slots", slots);
-
-        return new Response("quota exceeded", { status: 429 });
-      }
-
-      slots.push({ hostId: body.hostId, connId: body.connId, createdAtMs: now });
-      await this.state.storage.put("slots", slots);
-
-      return new Response("ok", { status: 200 });
-    }
-
-    if (url.pathname === "/release" && body.connId) {
-      const next = slots.filter((slot) => slot.connId !== body.connId);
-
-      await this.state.storage.put("slots", next);
-
-      return new Response("ok", { status: 200 });
-    }
-
-    return new Response("bad request", { status: 400 });
   }
 }

@@ -1,8 +1,0 @@
-# Edge-cached release asset proxy for GitHub Releases on niumadev-downloads.f32.io.
-name = "niumadev-downloads"
-main = "src/index.ts"
-compatibility_date = "2026-09-01"
-
-[[routes]]
-pattern = "niumadev-downloads.f32.io"
-custom_domain = true

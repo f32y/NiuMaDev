@@ -1,0 +1,7 @@
+packages:
+  - "relay"
+  - "downloads"
+  - "updates"
+allowBuilds:
+  esbuild: true
+  workerd: true

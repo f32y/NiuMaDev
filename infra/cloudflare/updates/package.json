@@ -1,0 +1,13 @@
+{
+  "name": "niumadev-updates",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "cf deploy ./public",
+    "check": "cf deploy ./public --dry-run"
+  },
+  "devDependencies": {
+    "cf": "^1.0.0"
+  }
+}

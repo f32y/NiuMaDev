@@ -74,8 +74,8 @@ jobs:
       cancel-in-progress: false
     env:
       ASSETS_DIR: infra/cloudflare/updates/public
-      UPDATES_BASE: https://niumadev-updates.f32.io
-      DOWNLOAD_BASE: https://niumadev-downloads.f32.io
+      UPDATES_BASE: https://nmd-updates.f32.io
+      DOWNLOAD_BASE: https://nmd-downloads.f32.io
     steps:
       - uses: actions/checkout@v5
 
@@ -160,12 +160,24 @@ jobs:
             --release-page-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md"
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: infra/cloudflare/pnpm-lock.yaml
+
+      - name: Install Cloudflare CLI dependencies
+        working-directory: infra/cloudflare
+        run: pnpm install --frozen-lockfile --filter niumadev-updates
 
       - name: Deploy static feeds to Cloudflare Workers
+        working-directory: infra/cloudflare/updates
         env:
+          CF_SEND_TELEMETRY: "false"
           CLOUDFLARE_API_TOKEN: ${{ secrets.cloudflare-api-token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-        run: npx --yes wrangler@4 deploy -c infra/cloudflare/updates/wrangler.toml
+        run: pnpm run deploy
