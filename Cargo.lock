@@ -4004,7 +4004,7 @@ dependencies = [
 
 [[package]]
 name = "libghostty-vt-sys"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "bindgen",
  "heck 0.5.0",
@@ -4592,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_app"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4632,7 +4632,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_chat_ui"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4652,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_mobile"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "nmd_protocol",
  "nmd_remote",
@@ -4670,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_profiling"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "libc",
  "mach2",
@@ -4678,7 +4678,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_protocol"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4688,7 +4688,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_remote"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -4720,7 +4720,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_remote_core"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
@@ -4741,7 +4741,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_runtime"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -4767,7 +4767,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_shell_extension"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "embed-resource",
  "percent-encoding",
@@ -4777,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_storage"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "hex",
@@ -4793,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_terminal"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.23.1",
  "bitflags 2.13.2",
@@ -4815,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_terminal_ui"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "futures",
  "gpui",
@@ -4832,7 +4832,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_ui"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "gpui",
  "nmd_protocol",
@@ -4843,7 +4843,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_updater"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "hex",
  "nmd_protocol",
@@ -4866,7 +4866,7 @@ dependencies = [
 
 [[package]]
 name = "nmd_web_core"
-version = "3.0.0-alpha.0"
+version = "3.0.0"
 dependencies = [
  "base64 0.23.1",
  "js-sys",
