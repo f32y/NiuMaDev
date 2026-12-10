@@ -83,9 +83,20 @@ pub fn run_application(started_at: Instant) {
 
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
-            if let Err(err) = open_main_window(Instant::now(), cx) {
-                error!(?err, "failed to reopen main window");
-            }
+            let task = open_main_window(Instant::now(), cx);
+
+            cx.spawn(async move |cx| {
+                if let Err(err) = task.await {
+                    error!(?err, "failed to reopen main window");
+
+                    return;
+                }
+
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
+
+            return;
         } else if let Some(window) = cx.windows().into_iter().next() {
             let _ = window.update(cx, |_, window, _| {
                 window.activate_window();
@@ -103,14 +114,19 @@ pub fn run_application(started_at: Instant) {
 
         cx.set_smooth_wheel_scrolling(true);
 
-        if let Err(err) = open_main_window(started_at, cx) {
-            error!(?err, "failed to open main window");
+        let task = open_main_window(started_at, cx);
 
-            cx.quit();
+        cx.spawn(async move |cx| {
+            if let Err(err) = task.await {
+                error!(?err, "failed to open main window");
 
-            return;
-        }
+                cx.update(|cx| cx.quit());
 
-        cx.activate(true);
+                return;
+            }
+
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
 }

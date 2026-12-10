@@ -14,6 +14,7 @@ members = [
     "crates/terminal_ui",
     "crates/ui",
     "crates/updater",
+    "third_party/gpui_tokio",
     "third_party/libghostty-vt-sys",
     "tools/readability",
     "tools/uniffi-bindgen",
@@ -57,9 +58,9 @@ embed-resource = "3.0.12"
 futures = "0.3"
 gethostname = "1.1.0"
 getrandom = "0.4"
-gpui = { path = "../zed/crates/gpui" }
-gpui_platform = { path = "../zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
-gpui_tokio = { path = "../zed/crates/gpui_tokio" }
+gpui = { git = "https://github.com/f32y/gpui", branch = "nmd" }
+gpui_platform = { git = "https://github.com/f32y/gpui", branch = "nmd", features = ["font-kit", "wayland", "x11"] }
+gpui_tokio = { path = "third_party/gpui_tokio" }
 hex = "0.4"
 if-addrs = "0.15.0"
 image = { version = "0.25.1", default-features = false, features = [
@@ -166,12 +167,11 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 
 [profile.dev.package]
-gpui_macros = { opt-level = 3 }
+gpui-macros = { opt-level = 3 }
 merman = { opt-level = 3 }
 merman-core = { opt-level = 3 }
 merman-render = { opt-level = 3 }

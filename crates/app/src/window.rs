@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use gpui::{
-    App, AppContext, Bounds, Pixels, TitlebarOptions, Window, WindowBackgroundAppearance,
+    App, AppContext, Bounds, Pixels, Task, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 use nmd_protocol::state::PersistedWindowBounds;
@@ -147,7 +147,7 @@ pub fn main_window_options_with_saved_bounds(
 }
 
 /// Opens the primary application window, restoring persisted geometry and constructing the root view.
-pub fn open_main_window(started_at: Instant, cx: &mut App) -> Result<WindowHandle<MainView>> {
+pub fn open_main_window(started_at: Instant, cx: &mut App) -> Task<Result<WindowHandle<MainView>>> {
     let bridge = RuntimeBridge::open_default().unwrap_or_else(|_| {
         let fallback = env::temp_dir().join("niumadev-fallback");
 
