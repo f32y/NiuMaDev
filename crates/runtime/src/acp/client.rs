@@ -122,14 +122,26 @@ impl AcpClient {
             env.insert(key.clone(), value.clone());
         }
 
-        let program = LoginShellEnv::resolve_executable(&config.command, &env)
+        let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
             .unwrap_or_else(|| PathBuf::from(&config.command));
+
+        let (program, args) = if let Some((node_bin, script_path)) =
+            LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved, &env)
+        {
+            let mut wrapped = vec![script_path.to_string_lossy().to_string()];
+
+            wrapped.extend(config.args);
+
+            (node_bin, wrapped)
+        } else {
+            (resolved, config.args)
+        };
 
         let env_overrides = config.env_overrides.clone();
 
         let spec = ProcessLaunchSpec {
             program,
-            args: config.args,
+            args,
             cwd: Some(config.cwd),
             env,
             unset_env: config.unset_env,

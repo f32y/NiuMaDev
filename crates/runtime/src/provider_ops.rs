@@ -767,7 +767,7 @@ pub async fn verify_provider_draft(
     let resolved_display = resolved_path.to_string_lossy().into_owned();
 
     let (program, mut args) = if let Some((node_bin, script_path)) =
-        LoginShellEnv::unwrap_windows_npm_shim(&resolved_path)
+        LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_path, &full_env)
     {
         let mut wrapped = vec![script_path.to_string_lossy().into_owned()];
 

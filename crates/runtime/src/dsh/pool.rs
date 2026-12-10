@@ -1542,7 +1542,9 @@ fn build_dsh_spawn_program_and_args(
     web_cli_args: &[String],
     env: &BTreeMap<String, String>,
 ) -> (PathBuf, Vec<String>) {
-    if let Some((node_bin, script_path)) = LoginShellEnv::unwrap_windows_npm_shim(resolved) {
+    if let Some((node_bin, script_path)) =
+        LoginShellEnv::unwrap_windows_npm_shim_with_env(resolved, env)
+    {
         let mut args = Vec::with_capacity(1 + prefix_args.len() + web_cli_args.len());
 
         args.push(script_path.to_string_lossy().to_string());

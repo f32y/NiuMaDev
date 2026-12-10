@@ -141,7 +141,7 @@ impl CodexServerConnector for ProcessCodexConnector {
             }
 
             let (program, final_args) = if let Some((node_bin, script_path)) =
-                LoginShellEnv::unwrap_windows_npm_shim(&resolved)
+                LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved, &env)
             {
                 let mut wrapped = vec![script_path.to_string_lossy().to_string()];
 
