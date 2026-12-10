@@ -43,7 +43,7 @@ try {
 
     if (-not $SkipBuild) {
         $env:NIUMADEV_VERSION = $cleanVersion
-        $cargoArgs = @("build", "-p", "nmd_app", "--bin", "NiuMaDev")
+        $cargoArgs = @("build", "-p", "nmd_app", "--bin", "NiuMaDev", "-p", "nmd_shell_extension")
         if ($Profile -eq "release") {
             $cargoArgs += "--release"
         } elseif ($Profile -ne "debug") {
@@ -81,6 +81,15 @@ try {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 
     Copy-Item -Path $Binary -Destination (Join-Path $stageDir "NiuMaDev.exe")
+
+    $shellExtName = "NmdShellExt.dll"
+    $builtShellExt = Join-Path (Split-Path -Parent $Binary) $shellExtName
+    $profileShellExt = Join-Path $repoRoot "target/$Profile/$shellExtName"
+    $sourceShellExt = if (Test-Path $builtShellExt -PathType Leaf) { $builtShellExt } else { $profileShellExt }
+    if (-not (Test-Path $sourceShellExt -PathType Leaf)) {
+        throw "Required Windows shell extension DLL not found: $shellExtName"
+    }
+    Copy-Item -Path $sourceShellExt -Destination (Join-Path $stageDir $shellExtName)
 
     foreach ($runtimeAsset in @("conpty.dll", "OpenConsole.exe")) {
         $builtAsset = Join-Path (Split-Path -Parent $Binary) $runtimeAsset

@@ -1,5 +1,7 @@
 //! Windows zip self-update installation and relaunch helpers.
 
+pub mod file_version;
+
 mod process_exit;
 
 use std::path::Path;

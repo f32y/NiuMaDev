@@ -20,6 +20,8 @@ use nmd_ui::{
     SettingGroup, SettingRow, Theme, ToastTone, ToggleSwitch, UiLocale, UiSize, UiTone,
     ensure_system_fonts_loaded, overlay_backdrop_transition, overlay_surface_transition, tr,
 };
+#[cfg(windows)]
+use tracing::warn;
 
 use super::ShellOverlayState;
 use super::settings_about::AboutSettingsPanel;
@@ -34,6 +36,10 @@ use super::settings_workspaces::WorkspacesSettingsPanel;
 use crate::app_store::AppStore;
 use crate::memory::{format_mib, reclaim_unused_memory};
 use crate::runtime_bridge::StorageDiagnosticsSnapshot;
+#[cfg(windows)]
+use crate::shell_integration::{
+    is_shell_integration_registered, register_shell_integration, unregister_shell_integration,
+};
 use crate::shortcuts::{ACTION_NAV_OPEN_SETTINGS, send_shortcut_label, shortcut_display_label};
 use crate::update::UpdaterController;
 
@@ -133,6 +139,8 @@ pub(crate) struct SettingsDialog {
     applied_sessions_request_seq: u64,
     applied_terminal_request_seq: u64,
     was_open: bool,
+    #[cfg(windows)]
+    windows_context_menu_enabled: bool,
     cold_start_duration: Duration,
     memory_snapshot: Option<MemorySnapshot>,
     storage_snapshot: Option<StorageDiagnosticsSnapshot>,
@@ -317,6 +325,8 @@ impl SettingsDialog {
             applied_sessions_request_seq: 0,
             applied_terminal_request_seq: 0,
             was_open: false,
+            #[cfg(windows)]
+            windows_context_menu_enabled: is_shell_integration_registered(),
             cold_start_duration,
             memory_snapshot,
             storage_snapshot,
@@ -326,6 +336,11 @@ impl SettingsDialog {
 
     pub fn focus_on_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_diagnostics(cx);
+
+        #[cfg(windows)]
+        {
+            self.windows_context_menu_enabled = is_shell_integration_registered();
+        }
 
         ensure_system_fonts_loaded(cx, false);
 
@@ -408,6 +423,12 @@ impl SettingsDialog {
         self.section = section;
 
         match section {
+            SettingsSection::General => {
+                #[cfg(windows)]
+                {
+                    self.windows_context_menu_enabled = is_shell_integration_registered();
+                }
+            }
             SettingsSection::Appearance => {
                 self.appearance_panel
                     .update(cx, |panel, cx| panel.on_activated(cx));
@@ -635,6 +656,32 @@ impl SettingsDialog {
         }
     }
 
+    #[cfg(windows)]
+    fn toggle_windows_context_menu(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let result = if enabled {
+            register_shell_integration()
+        } else {
+            unregister_shell_integration()
+        };
+
+        self.windows_context_menu_enabled = is_shell_integration_registered();
+
+        if let Err(err) = result {
+            warn!(?err, "failed to toggle Windows Explorer context menu");
+
+            self.overlays.update(cx, |overlays, cx| {
+                overlays.push_toast(
+                    ToastTone::Error,
+                    tr!(cx, "settings.windows_context_menu_failed"),
+                    Some(SharedString::from(err.to_string())),
+                    cx,
+                );
+            });
+        }
+
+        cx.notify();
+    }
+
     fn render_general(&self, cx: &Context<Self>) -> AnyElement {
         let store_ref = self.store.read(cx);
         let prefs = store_ref.preferences();
@@ -690,7 +737,7 @@ impl SettingsDialog {
 
         let send_mod_label = send_shortcut_label(SendShortcut::ModEnter, cx);
 
-        SettingGroup::new()
+        let group = SettingGroup::new()
             .row(
                 SettingRow::new(tr!(cx, "settings.send_message")).control(
                     SegmentedControl::new(
@@ -858,8 +905,30 @@ impl SettingsDialog {
                         },
                     )),
                 ),
-            )
-            .into_any_element()
+            );
+
+        #[cfg(windows)]
+        let group = group.row(
+            SettingRow::new(tr!(cx, "settings.windows_context_menu"))
+                .description(tr!(cx, "settings.windows_context_menu_desc"))
+                .control(
+                    div()
+                        .debug_selector(|| "settings-windows-context-menu".to_string())
+                        .child(
+                            ToggleSwitch::new(
+                                "settings-windows-context-menu",
+                                self.windows_context_menu_enabled,
+                            )
+                            .on_toggle(cx.listener(
+                                |this, &checked: &bool, _window, cx| {
+                                    this.toggle_windows_context_menu(checked, cx);
+                                },
+                            )),
+                        ),
+                ),
+        );
+
+        group.into_any_element()
     }
 
     fn render_notifications(&self, cx: &Context<Self>) -> AnyElement {

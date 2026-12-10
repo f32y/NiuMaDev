@@ -66,6 +66,8 @@ use nmd_ui::{
     OVERLAY_PRIORITY_CONFIRM, OverlayHost, OverlayLayer, OverlayMotion, PaneSlot, ResizableSplit,
     TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, UiSize, tr,
 };
+#[cfg(not(test))]
+use tracing::warn;
 
 use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
@@ -82,6 +84,10 @@ use crate::app_store::{
     ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
 };
+#[cfg(not(test))]
+use crate::cli::CliAction;
+#[cfg(not(test))]
+use crate::ipc::subscribe_cli_actions;
 #[cfg(not(test))]
 use crate::notifications::subscribe_notification_activations;
 use crate::runtime_bridge::RuntimeBridge;
@@ -1368,6 +1374,46 @@ impl MainView {
                             store_notify.update(cx, |store, cx| {
                                 store.select_chat(&chat_id, cx);
                             });
+                        }
+
+                        window.activate_window();
+                        cx.activate(true);
+                    });
+                }
+            })
+            .detach();
+        }
+
+        #[cfg(not(test))]
+        {
+            let mut cli_rx = subscribe_cli_actions();
+
+            let store_cli = store.clone();
+
+            cx.spawn_in(window, async move |_weak, cx| {
+                while let Some(action) = cli_rx.recv().await {
+                    let _ = cx.update(|window, cx| {
+                        match action {
+                            CliAction::Activate => {}
+                            CliAction::Open { path } => {
+                                if path.is_dir() {
+                                    store_cli.update(cx, |store, cx| {
+                                        if let Err(err) = store.open_directory_from_shell(&path, cx)
+                                        {
+                                            warn!(
+                                                ?err,
+                                                path = %path.display(),
+                                                "failed to open directory from shell integration"
+                                            );
+                                        }
+                                    });
+                                } else {
+                                    warn!(
+                                        path = %path.display(),
+                                        "ignoring non-directory shell open request"
+                                    );
+                                }
+                            }
                         }
 
                         window.activate_window();

@@ -1,0 +1,27 @@
+[package]
+name = "nmd_shell_extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "NmdShellExt"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+percent-encoding.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+] }
+windows-core.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true

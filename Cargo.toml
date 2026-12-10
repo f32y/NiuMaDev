@@ -9,6 +9,7 @@ members = [
     "crates/remote",
     "crates/remote_core",
     "crates/runtime",
+    "crates/shell_extension",
     "crates/storage",
     "crates/terminal",
     "crates/terminal_ui",
@@ -22,6 +23,7 @@ members = [
 ]
 default-members = [
     "crates/app",
+    "crates/shell_extension",
 ]
 
 [workspace.package]
@@ -169,6 +171,8 @@ url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 wasm-bindgen = "0.2.130"
 windows = "0.62"
+windows-core = "0.62"
+windows-registry = "0.6.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Threading",

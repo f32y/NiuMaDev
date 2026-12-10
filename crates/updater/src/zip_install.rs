@@ -11,9 +11,14 @@ use zip::ZipArchive;
 use crate::self_update::{
     ReplaceFilesError, is_install_dir_writable, is_permission_denied, replace_files,
 };
+#[cfg(windows)]
+use crate::windows::file_version::version_string;
 
 /// Main desktop executable required inside every Windows zip update archive.
 pub const WINDOWS_EXECUTABLE_NAME: &str = "NiuMaDev.exe";
+
+/// Optional Explorer context-menu shell extension DLL shipped beside the executable.
+pub const WINDOWS_SHELL_EXTENSION_NAME: &str = "NmdShellExt.dll";
 
 /// Upper bound on total unpacked bytes to block zip bombs.
 pub const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
@@ -137,7 +142,8 @@ pub fn install_zip_package(
     }
 
     let names = unpack_zip_safely(zip_path, staging_dir)?;
-    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let selected = select_files_to_replace(staging_dir, install_dir, &names);
+    let name_refs: Vec<&str> = selected.iter().map(String::as_str).collect();
 
     if let Err(err) = replace_files(staging_dir, install_dir, &name_refs) {
         if err.is_permission_denied() {
@@ -151,7 +157,59 @@ pub fn install_zip_package(
 
     let _ = fs::remove_dir_all(staging_dir);
 
-    Ok(names)
+    Ok(selected)
+}
+
+/// Filters unpacked archive files before replacement.
+///
+/// Explorer keeps `NmdShellExt.dll` mapped while active, so an update skips replacing it when
+/// both the staged and installed copies share the same `InternalVersion` resource string.
+fn select_files_to_replace(
+    staging_dir: &Path,
+    install_dir: &Path,
+    names: &[String],
+) -> Vec<String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (staging_dir, install_dir);
+
+        names.to_vec()
+    }
+
+    #[cfg(windows)]
+    {
+        names
+            .iter()
+            .filter(|name| {
+                if !name.eq_ignore_ascii_case(WINDOWS_SHELL_EXTENSION_NAME) {
+                    return true;
+                }
+
+                let installed_path = install_dir.join(name);
+
+                if !installed_path.is_file() {
+                    return true;
+                }
+
+                let staged_ver = version_string(&staging_dir.join(name), "InternalVersion");
+                let installed_ver = version_string(&installed_path, "InternalVersion");
+
+                should_replace_shell_extension(staged_ver.as_deref(), installed_ver.as_deref())
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn should_replace_shell_extension(
+    staged_version: Option<&str>,
+    installed_version: Option<&str>,
+) -> bool {
+    match (staged_version, installed_version) {
+        (Some(staged), Some(installed)) => staged != installed,
+        _ => true,
+    }
 }
 
 /// Removes downloaded zip packages, `.part` files, and staging folders under `updates_dir`.
@@ -324,7 +382,10 @@ mod tests {
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
 
-    use super::{InstallError, WINDOWS_EXECUTABLE_NAME, install_zip_package, unpack_zip_safely};
+    use super::{
+        InstallError, WINDOWS_EXECUTABLE_NAME, install_zip_package, should_replace_shell_extension,
+        unpack_zip_safely,
+    };
 
     fn write_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let file = File::create(path).unwrap();
@@ -402,5 +463,20 @@ mod tests {
 
         assert!(err.is_not_writable());
         assert!(matches!(err, InstallError::NotWritable { .. }));
+    }
+
+    #[test]
+    fn skips_shell_extension_replacement_only_when_internal_versions_match() {
+        assert!(!should_replace_shell_extension(
+            Some("a1b2c3d"),
+            Some("a1b2c3d")
+        ));
+        assert!(should_replace_shell_extension(
+            Some("a1b2c3d"),
+            Some("d4e5f60")
+        ));
+        assert!(should_replace_shell_extension(Some("a1b2c3d"), None));
+        assert!(should_replace_shell_extension(None, Some("a1b2c3d")));
+        assert!(should_replace_shell_extension(None, None));
     }
 }

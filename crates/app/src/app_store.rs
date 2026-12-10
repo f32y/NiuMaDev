@@ -1585,6 +1585,27 @@ impl AppStore {
         self.notify_if_visible(cx);
     }
 
+    pub fn open_directory_from_shell(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
+        let normalized_target = normalize_workspace_path_key(&path.to_string_lossy());
+
+        if let Some(existing) = self
+            .workspaces
+            .iter()
+            .find(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
+            .cloned()
+        {
+            self.select_workspace(&existing.id, cx);
+
+            return Ok(existing);
+        }
+
+        self.add_workspace(path.to_string_lossy().into_owned(), None, cx)
+    }
+
     pub fn add_workspace(
         &mut self,
         raw_root_path: String,
@@ -5341,4 +5362,38 @@ fn detect_platform_locale_tag() -> Option<String> {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn detect_platform_locale_tag() -> Option<String> {
     None
+}
+
+fn normalize_workspace_path_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if cfg!(windows) {
+        let stripped = if let Some(unc) = trimmed
+            .strip_prefix(r"\\?\UNC\")
+            .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
+        {
+            format!(r"\\{unc}")
+        } else if let Some(local) = trimmed.strip_prefix(r"\\?\") {
+            local.to_string()
+        } else {
+            trimmed.to_string()
+        };
+
+        let unified = stripped.replace('/', r"\");
+        let without_trailing = unified.trim_end_matches('\\');
+
+        let canonical = if without_trailing.len() == 2 && without_trailing.ends_with(':') {
+            format!(r"{without_trailing}\")
+        } else if without_trailing.is_empty() {
+            unified
+        } else {
+            without_trailing.to_string()
+        };
+
+        canonical.to_ascii_lowercase()
+    } else if trimmed == "/" {
+        "/".to_string()
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    }
 }

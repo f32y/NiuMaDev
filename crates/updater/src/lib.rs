@@ -20,8 +20,8 @@ pub use crate::self_update::{
     replace_files,
 };
 pub use crate::zip_install::{
-    InstallError, WINDOWS_EXECUTABLE_NAME, cleanup_updates_dir, install_zip_package,
-    unpack_zip_safely,
+    InstallError, WINDOWS_EXECUTABLE_NAME, WINDOWS_SHELL_EXTENSION_NAME, cleanup_updates_dir,
+    install_zip_package, unpack_zip_safely,
 };
 
 pub mod client;
@@ -68,19 +68,20 @@ pub fn current_install_dir() -> Option<PathBuf> {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
 }
 
-/// Runs startup update settlement before opening any desktop windows.
-///
-/// On Windows, waits for a predecessor PID passed via `--await-exit`, removes `.nmt-previous`
-/// backup files from the installation directory, and clears completed update archives under
-/// `<data_dir>/updates`.
-pub fn settle_startup_update(data_dir: Option<&Path>) {
+/// Waits for a predecessor Windows process passed via `--await-exit <pid>` before acquiring
+/// single-instance locks or modifying update directories.
+pub fn wait_for_startup_predecessor() {
     #[cfg(windows)]
     {
         if let Some(pid) = parse_await_exit_pid(env::args().skip(1)) {
             windows::wait_for_predecessor(pid);
         }
     }
+}
 
+/// Removes `.nmt-previous` backup files from the installation directory and clears completed
+/// update archives under `<data_dir>/updates`.
+pub fn cleanup_startup_update(data_dir: Option<&Path>) {
     if let Some(install_dir) = current_install_dir() {
         discard_previous(&install_dir);
     }
@@ -88,6 +89,16 @@ pub fn settle_startup_update(data_dir: Option<&Path>) {
     if let Some(dir) = data_dir {
         cleanup_updates_dir(&dir.join("updates"));
     }
+}
+
+/// Runs startup update settlement before opening any desktop windows.
+///
+/// On Windows, waits for a predecessor PID passed via `--await-exit`, removes `.nmt-previous`
+/// backup files from the installation directory, and clears completed update archives under
+/// `<data_dir>/updates`.
+pub fn settle_startup_update(data_dir: Option<&Path>) {
+    wait_for_startup_predecessor();
+    cleanup_startup_update(data_dir);
 }
 
 #[cfg(test)]

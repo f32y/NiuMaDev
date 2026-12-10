@@ -81,7 +81,7 @@ jobs:
         shell: bash
         run: |
           cargo clippy --locked \
-            -p nmd_protocol -p nmd_storage -p nmd_terminal -p nmd_terminal_ui -p nmd_runtime -p nmd_ui -p nmd_chat_ui -p nmd_updater -p nmd_app \
+            -p nmd_protocol -p nmd_storage -p nmd_terminal -p nmd_terminal_ui -p nmd_runtime -p nmd_ui -p nmd_chat_ui -p nmd_updater -p nmd_shell_extension -p nmd_app \
             --all-targets --no-deps -- \
             -D clippy::absolute_paths -D clippy::complexity -D clippy::perf -D clippy::style -D warnings
 

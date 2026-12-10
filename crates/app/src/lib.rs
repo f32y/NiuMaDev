@@ -6,6 +6,11 @@ pub use crate::app_store::{
     SIDEBAR_MIN_WIDTH, TerminalRuntimeState, TerminalSummary, WorkspaceTabRef,
     detect_os_system_locale, parse_locale_tag,
 };
+pub use crate::cli::{CliAction, format_action_url, parse_action_url, parse_startup_cli_action};
+pub use crate::ipc::{
+    enqueue_cli_action, forward_cli_action_to_primary, spawn_ipc_server, subscribe_cli_actions,
+    try_become_primary_instance,
+};
 pub use crate::logging::{
     ACTIVE_LOG_FILE_NAME, LOG_FILTER_ENV, LOGS_DIR_NAME, LogGuard, MAX_LOG_FILES, init_logging,
     logs_dir_for, prev_log_file_name, rotate_and_open_log_file,
@@ -21,6 +26,11 @@ pub use crate::notifications::{
     init_os_notifications, submit_os_notification,
 };
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
+pub use crate::shell_integration::{
+    SHELL_EXTENSION_CLSID, SHELL_EXTENSION_DLL_NAME, dll_path_matches,
+    is_shell_integration_registered, register_shell_integration, shell_extension_path,
+    unregister_shell_integration,
+};
 pub use crate::shortcuts::{
     ACTION_APP_HIDE, ACTION_APP_HIDE_OTHERS, ACTION_APP_QUIT, ACTION_CHAT_NEW, ACTION_NAV_BACK,
     ACTION_NAV_FORWARD, ACTION_NAV_NEXT_TAB, ACTION_NAV_OPEN_SETTINGS, ACTION_NAV_PREV_TAB,
@@ -46,6 +56,8 @@ pub use crate::window::{
 pub mod update;
 
 mod app_store;
+mod cli;
+mod ipc;
 mod logging;
 mod main_view;
 mod markdown_export;
@@ -53,6 +65,7 @@ mod memory;
 mod menus;
 mod notifications;
 mod runtime_bridge;
+mod shell_integration;
 mod shortcuts;
 mod terminal_format;
 mod window;
@@ -114,6 +127,7 @@ pub fn run_application(started_at: Instant) {
 
     app.run(move |cx: &mut App| {
         gpui_tokio::init(cx);
+        ipc::spawn_ipc_server(cx);
         nmd_ui::init(cx, WindowAppearance::Light, detect_os_system_locale());
         menus::register_app_actions(cx);
         shortcuts::apply_keybindings(&BTreeMap::new(), cx);
