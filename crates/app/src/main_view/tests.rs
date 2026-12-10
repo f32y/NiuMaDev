@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AppContext, Bounds, ClipboardEntry, ClipboardItem, ClipboardString, DisplayId,
     EntityInputHandler, ExternalPaths, Focusable, Image, ImageFormat, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, ScrollDelta, ScrollEvent,
-    ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseUpEvent, OperatingSystem, ScrollDelta,
+    ScrollEvent, ScrollSource, TestAppContext, TextRenderingMode, TouchPhase, VisualTestContext,
     WindowAppearance, WindowBounds, WindowVisibility, point, px, size,
 };
 use gpui_tokio::Tokio;
@@ -10750,16 +10750,22 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
 
     visual_cx.run_until_parked();
 
-    // 1. Workspaces section header owns the Add Workspace button and collapses the list.
+    // 1. Workspaces section header reveals the Add Workspace button on hover and collapses the list.
+    let section_header = visual_cx
+        .debug_bounds("sidebar-workspaces-header")
+        .expect("workspaces section header bounds");
+
     assert!(
-        visual_cx
-            .debug_bounds("sidebar-workspaces-header")
-            .is_some()
+        visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
+        "add workspace button must stay hidden until hovering the Workspaces header"
     );
+
+    visual_cx.simulate_mouse_move(section_header.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
 
     let add_ws_btn = visual_cx
         .debug_bounds("sidebar-add-workspace")
-        .expect("add workspace button in section header");
+        .expect("add workspace button in section header on hover");
 
     visual_cx.simulate_click(add_ws_btn.center(), Modifiers::none());
     visual_cx.run_until_parked();
@@ -21135,5 +21141,242 @@ async fn terminal_settings_profiles_scroll_does_not_scroll_outer_dialog(cx: &mut
     assert!(
         outer_offset_after_chain < -1.0,
         "outer settings dialog should scroll once profiles rail is already at bottom, got {outer_offset_after_chain}"
+    );
+}
+
+#[gpui::test]
+async fn sidebar_add_workspace_button_fades_in_and_out_on_header_hover(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let overlays = view.read_with(visual_cx, |v, _| v.overlays().clone());
+    let sidebar = view.read_with(visual_cx, |v, _| v.sidebar().clone());
+
+    let header_bounds = visual_cx
+        .debug_bounds("sidebar-workspaces-header")
+        .expect("workspaces section header rendered");
+
+    // Resting state: button is hidden and schedules no idle frames.
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
+        "add workspace button must be hidden at rest"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "hidden add workspace button must not schedule idle animation frames"
+    );
+
+    // Hovering the header mounts the button and drives a fade-in spring animation.
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
+        "hovering Workspaces header must reveal the add workspace button"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let fade_in_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        fade_in_frames > 0,
+        "hovering Workspaces header must animate the add workspace button fade-in"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled hovered add workspace button must not schedule idle frames"
+    );
+
+    // Leaving the header keeps the button mounted while fading out, then unmounts cleanly.
+    visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(32));
+
+    let fade_out_frames = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        fade_out_frames > 0,
+        "leaving Workspaces header must animate the add workspace button fade-out"
+    );
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
+        "add workspace button should remain mounted mid fade-out"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
+        "add workspace button must unmount once fade-out settles"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "settled hidden add workspace button must not schedule idle frames"
+    );
+
+    // MouseExitEvent while hovering the header also fades the button out cleanly.
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let add_btn_bounds = visual_cx
+        .debug_bounds("sidebar-add-workspace")
+        .expect("add workspace button visible while hovered");
+
+    // Moving directly onto the `+` button keeps it visible and clickable.
+    visual_cx.simulate_mouse_move(add_btn_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
+        "hovering directly over add workspace button must keep it visible"
+    );
+
+    visual_cx.simulate_click(add_btn_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_add_workspace_open()),
+        "clicking hovered add workspace button must open Add Workspace dialog"
+    );
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_some());
+
+    visual_cx.simulate_event(MouseExitEvent {
+        position: point(px(-10.0), header_bounds.center().y),
+        modifiers: Modifiers::default(),
+        pressed_button: None,
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        !sidebar.read_with(visual_cx, |s, _| s.is_workspaces_header_hovered()),
+        "MouseExitEvent must clear workspaces_header_hovered"
+    );
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
+        "window mouse exit must clear Workspaces header hover and hide add workspace button"
+    );
+
+    // Re-entering directly onto the header after MouseExitEvent reveals the button again.
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_some(),
+        "re-entering directly onto Workspaces header after MouseExitEvent must reveal add workspace button"
+    );
+
+    visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(500));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_none());
+
+    // Under reduce_motion, hovering and unhovering snap immediately with zero animation frames.
+    visual_cx.update(|_window, cx| cx.set_reduce_motion(true));
+
+    visual_cx.simulate_mouse_move(header_bounds.center(), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("sidebar-add-workspace").is_some());
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must snap add workspace button fade-in without frames"
+    );
+
+    visual_cx.simulate_mouse_move(point(px(640.0), px(280.0)), None, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("sidebar-add-workspace").is_none(),
+        "reduce_motion must snap add workspace button fade-out immediately"
+    );
+    assert_eq!(
+        visual_cx.update(|window, cx| window.simulate_next_frame(cx)),
+        0,
+        "reduce_motion must snap add workspace button fade-out without frames"
     );
 }

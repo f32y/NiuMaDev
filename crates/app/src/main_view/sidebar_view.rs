@@ -7,11 +7,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, FontWeight,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, hsla, linear_color_stop, linear_gradient, point, px,
-    svg,
+    Anchor, AnimationExt, AnimationPhase, AnyElement, AppContext, Bounds, ClipboardItem, Context,
+    DispatchPhase, Entity, Focusable, FontWeight, HitboxBehavior, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, SpringAnimation,
+    SpringConfig, StatefulInteractiveElement, Styled, Subscription, Task, Window, canvas, div,
+    hsla, linear_color_stop, linear_gradient, point, px, svg,
 };
 use nmd_protocol::chat::ChatPhase;
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, TerminalProfileId, WorkspaceId};
@@ -221,6 +222,9 @@ fn sidebar_row_palette(theme: &Theme) -> SidebarRowPalette {
 
 const WORKSPACES_SECTION_KEY: &str = "workspaces-section";
 
+/// Critically damped spring curve for the Workspaces header `+` button hover fade-in/fade-out.
+const WORKSPACES_ADD_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
+
 fn workspaces_section_key() -> SharedString {
     SharedString::new_static(WORKSPACES_SECTION_KEY)
 }
@@ -238,6 +242,8 @@ pub(crate) struct SidebarView {
     editing_target: Option<SidebarInlineEdit>,
     rename_input: Entity<TextInputView>,
     context_menu: AnimatedPresence<SidebarContextMenu>,
+    workspaces_header_hovered: bool,
+    mouse_exited_window: bool,
     window_visible: bool,
     relative_time_task: Option<Task<()>>,
     render_count: Cell<usize>,
@@ -337,6 +343,8 @@ impl SidebarView {
             editing_target: None,
             rename_input,
             context_menu: AnimatedPresence::closed(),
+            workspaces_header_hovered: false,
+            mouse_exited_window: false,
             window_visible,
             relative_time_task: None,
             render_count: Cell::new(0),
@@ -418,11 +426,31 @@ impl SidebarView {
 
         self.window_visible = visible;
 
+        if !visible {
+            self.workspaces_header_hovered = false;
+            self.mouse_exited_window = false;
+        }
+
         self.sync_relative_time_timer(cx);
 
         if visible {
             cx.notify();
         }
+    }
+
+    fn set_workspaces_header_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.workspaces_header_hovered == hovered {
+            return;
+        }
+
+        self.workspaces_header_hovered = hovered;
+
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_workspaces_header_hovered(&self) -> bool {
+        self.workspaces_header_hovered
     }
 
     /// Schedules a single wakeup at the earliest relative-time bucket rollover across visible
@@ -1129,7 +1157,10 @@ impl SidebarView {
         let theme = cx.theme();
         let section_group = SharedString::new_static("sidebar-workspaces-section");
         let section_open = self.disclosures.is_open(&workspaces_section_key());
+        let show_add_workspace = self.workspaces_header_hovered;
         let overlays_add_ws = self.overlays.clone();
+        let add_workspace_tooltip = tr!(cx, "workspace.add");
+        let add_button_size = UiSize::Xs.height();
         let section_fg = theme.fg_primary.opacity(0.50);
         let section_hover_fg = theme.fg_secondary;
 
@@ -1150,10 +1181,94 @@ impl SidebarView {
             chevron_wrap = chevron_wrap.opacity(0.0);
         }
 
+        let add_workspace_slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(add_button_size)
+            .flex_shrink_0()
+            .with_spring(
+                "sidebar-add-workspace-fade",
+                SpringAnimation::new(WORKSPACES_ADD_FADE_SPRING)
+                    .to(show_add_workspace)
+                    .with_epsilon(0.01),
+                move |slot, phase: AnimationPhase| {
+                    let alpha = phase.0.clamp(0.0, 1.0);
+
+                    if !show_add_workspace && alpha <= 0.01 {
+                        return slot;
+                    }
+
+                    slot.child(
+                        div()
+                            .debug_selector(|| "sidebar-add-workspace".to_string())
+                            .opacity(alpha)
+                            .child(
+                                IconButton::new("sidebar-add-workspace", IconName::Plus)
+                                    .size(UiSize::Xs)
+                                    .ghost()
+                                    .tooltip(tooltip_text(add_workspace_tooltip))
+                                    .on_click(move |_event, _window, cx| {
+                                        overlays_add_ws.update(cx, |overlays, cx| {
+                                            overlays.open_add_workspace(cx);
+                                        });
+                                    }),
+                            ),
+                    )
+                },
+            );
+
+        let entity_hover_sync = cx.entity().clone();
+
+        let hover_sync_tracker = canvas(
+            |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_bounds, hitbox, window, _cx| {
+                let entity_move = entity_hover_sync.clone();
+
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+
+                    let hovered = hitbox.is_hovered(window);
+                    let state = entity_move.read(cx);
+
+                    if state.mouse_exited_window || state.workspaces_header_hovered != hovered {
+                        entity_move.update(cx, |this, cx| {
+                            this.mouse_exited_window = false;
+
+                            this.set_workspaces_header_hovered(hovered, cx);
+                        });
+                    }
+                });
+
+                let entity_exit = entity_hover_sync;
+
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+
+                    let state = entity_exit.read(cx);
+
+                    if !state.mouse_exited_window || state.workspaces_header_hovered {
+                        entity_exit.update(cx, |this, cx| {
+                            this.mouse_exited_window = true;
+
+                            this.set_workspaces_header_hovered(false, cx);
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+
         div()
             .id("sidebar-workspaces-header")
             .debug_selector(|| "sidebar-workspaces-header".to_string())
             .group(section_group)
+            .relative()
             .flex()
             .items_center()
             .justify_between()
@@ -1163,6 +1278,14 @@ impl SidebarView {
             .mb(px(2.0))
             .pl(px(8.0))
             .pr(px(2.0))
+            .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
+                if *hovered && this.mouse_exited_window {
+                    return;
+                }
+
+                this.set_workspaces_header_hovered(*hovered, cx);
+            }))
+            .child(hover_sync_tracker)
             .child(
                 div()
                     .id("sidebar-workspaces-toggle")
@@ -1200,22 +1323,7 @@ impl SidebarView {
                     .child(tr!(cx, "workspace.heading"))
                     .child(chevron_wrap),
             )
-            .child(
-                div()
-                    .debug_selector(|| "sidebar-add-workspace".to_string())
-                    .flex_shrink_0()
-                    .child(
-                        IconButton::new("sidebar-add-workspace", IconName::Plus)
-                            .size(UiSize::Xs)
-                            .ghost()
-                            .tooltip(tooltip_text(tr!(cx, "workspace.add")))
-                            .on_click(move |_event, _window, cx| {
-                                overlays_add_ws.update(cx, |overlays, cx| {
-                                    overlays.open_add_workspace(cx);
-                                });
-                            }),
-                    ),
-            )
+            .child(add_workspace_slot)
     }
 
     #[allow(clippy::too_many_arguments)]
