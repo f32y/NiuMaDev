@@ -3,7 +3,7 @@
 
 Sparkle reads one `<item>` per published macOS build ordered by
 `<sparkle:version>` (`CFBundleVersion`). Each enclosure points directly to the
-signed `.dmg` on `niumadev-downloads.f32.io` with its EdDSA signature.
+signed `.dmg` on `nmd-downloads.f32.io` with its EdDSA signature.
 Rebuilding a commit replaces its existing item instead of duplicating it.
 """
 

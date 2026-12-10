@@ -10,15 +10,15 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 /// Default base origin hosting v3 JSON update feeds (`/v3/stable.json`, `/v3/nightly.json`).
-pub const DEFAULT_FEED_BASE_URL: &str = "https://niumadev-updates.f32.io";
+pub const DEFAULT_FEED_BASE_URL: &str = "https://nmd-updates.f32.io";
 
 /// Default download origin hosting release zip and dmg binaries.
-pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://niumadev-downloads.f32.io";
+pub const DEFAULT_DOWNLOAD_ORIGIN: &str = "https://nmd-downloads.f32.io";
 
 /// Legacy-compatible macOS Sparkle Appcast URL stamped into `Info.plist` as `SUFeedURL`.
 /// Existing v1 macOS installations poll this path directly; stable items omit `<sparkle:channel>`
 /// and nightly items declare `<sparkle:channel>nightly</sparkle:channel>`.
-pub const MACOS_SPARKLE_APPCAST_URL: &str = "https://niumadev-updates.f32.io/appcast.xml";
+pub const MACOS_SPARKLE_APPCAST_URL: &str = "https://nmd-updates.f32.io/appcast.xml";
 
 /// Public GitHub releases listing used for manual downloads and release notes fallback.
 pub const GITHUB_RELEASES_URL: &str = "https://github.com/f32y/NiuMaDev/releases";
@@ -301,13 +301,10 @@ mod tests {
         let stable = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Stable).unwrap();
         let nightly = feed_url_for_channel(DEFAULT_FEED_BASE_URL, UpdateChannel::Nightly).unwrap();
 
-        assert_eq!(
-            stable.as_str(),
-            "https://niumadev-updates.f32.io/v3/stable.json"
-        );
+        assert_eq!(stable.as_str(), "https://nmd-updates.f32.io/v3/stable.json");
         assert_eq!(
             nightly.as_str(),
-            "https://niumadev-updates.f32.io/v3/nightly.json"
+            "https://nmd-updates.f32.io/v3/nightly.json"
         );
 
         let local = feed_url_for_channel("http://127.0.0.1:8080", UpdateChannel::Stable).unwrap();
@@ -340,18 +337,19 @@ mod tests {
         );
         assert!(
             validate_download_url(
-                "http://niumadev-downloads.f32.io/v3/v3.0.1/NiuMaDev.zip",
+                "http://nmd-downloads.f32.io/v3/v3.0.1/NiuMaDev.zip",
                 &prod_feed
             )
             .is_err()
         );
-        assert!(
-            validate_download_url(
-                "https://user:pass@niumadev-downloads.f32.io/NiuMaDev.zip",
-                &prod_feed
-            )
-            .is_err()
-        );
+
+        let mut with_credentials =
+            Url::parse(&format!("{DEFAULT_DOWNLOAD_ORIGIN}/NiuMaDev.zip")).unwrap();
+
+        with_credentials.set_username("alice").unwrap();
+        with_credentials.set_password(Some("placeholder")).unwrap();
+
+        assert!(validate_download_url(with_credentials.as_str(), &prod_feed).is_err());
 
         let local_feed = Url::parse("http://127.0.0.1:9999/v3/stable.json").unwrap();
 

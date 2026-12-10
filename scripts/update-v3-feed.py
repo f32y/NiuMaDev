@@ -71,7 +71,7 @@ def update_v3_feed(
     asset: str,
     sha256: str,
     size: int,
-    download_base: str = "https://niumadev-downloads.f32.io",
+    download_base: str = "https://nmd-downloads.f32.io",
     release_page_url: str = "",
     release_date: str = "",
     release_notes: str = "",
@@ -147,7 +147,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--size", required=True, type=int, help="archive byte size")
     parser.add_argument(
         "--download-base",
-        default="https://niumadev-downloads.f32.io",
+        default="https://nmd-downloads.f32.io",
         help="base origin for two-segment /<tag>/<asset> downloads",
     )
     parser.add_argument("--release-page-url", default="", help="GitHub release page URL")
