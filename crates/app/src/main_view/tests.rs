@@ -43,7 +43,9 @@ use nmd_protocol::state::{
     HIDDEN_PUBLISHER_COALESCE_MS, LocalePreference, PersistedWindowBounds, ResolvedLocale,
     StatusBarItemConfig, StatusBarItemId, ThemePreference, UpdateChannel,
 };
-use nmd_protocol::terminal::{TerminalProfile, TerminalProfileIcon, TerminalProfileSource};
+use nmd_protocol::terminal::{
+    TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon, TerminalProfileSource,
+};
 use nmd_protocol::theme::DiffPalettePreference;
 use nmd_protocol::trust::{WorkspaceTrustPolicy, WorkspaceTrustPrepareResult};
 use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
@@ -1867,30 +1869,18 @@ async fn sidebar_workspace_plus_button_creates_chat_without_collapsing_list(
         "clicking workspace plus button must not collapse the workspace list"
     );
 
-    let default_provider_id = store.read_with(visual_cx, |store, _| {
-        store
-            .default_provider_for_workspace(&ws)
-            .expect("default provider")
-            .id
-            .clone()
-    });
+    let new_chat_item_bounds = visual_cx
+        .debug_bounds("sidebar-new-tab-chat")
+        .expect("new chat tab entry should be rendered inside NewTabMenu");
 
-    let provider_item_sel: &'static str = Box::leak(
-        format!("sidebar-new-tab-provider:{}", default_provider_id.as_str()).into_boxed_str(),
-    );
-
-    let provider_item_bounds = visual_cx
-        .debug_bounds(provider_item_sel)
-        .expect("default provider entry should be rendered inside NewTabMenu");
-
-    visual_cx.simulate_click(provider_item_bounds.center(), Modifiers::none());
+    visual_cx.simulate_click(new_chat_item_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     store.read_with(visual_cx, |store, _| {
         assert_eq!(
             store.chats().len(),
             chats_before + 1,
-            "selecting a provider in NewTabMenu must create a new chat"
+            "selecting New Chat Tab in NewTabMenu must create a new chat"
         );
         assert!(
             !store.is_workspace_collapsed(&ws.id),
@@ -14245,8 +14235,9 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
 
     visual_cx.run_until_parked();
 
-    let (store, sidebar) =
-        view.read_with(visual_cx, |v, _| (v.store().clone(), v.sidebar().clone()));
+    let (store, sidebar, overlays) = view.read_with(visual_cx, |v, _| {
+        (v.store().clone(), v.sidebar().clone(), v.overlays().clone())
+    });
 
     let (ws_a, ws_b, claude_id, codex_id) = store.update(visual_cx, |store, cx| {
         let claude_id = ProviderId::from("claude");
@@ -14292,12 +14283,62 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
             "creating chat in non-active workspace must use that workspace's default provider"
         );
 
+        let profiles = vec![
+            TerminalProfile {
+                id: TerminalProfileId::from("pwsh"),
+                name: "PowerShell".to_string(),
+                command: "/nonexistent/pwsh".to_string(),
+                args: Vec::new(),
+                starting_directory: None,
+                env: BTreeMap::new(),
+                icon: TerminalProfileIcon::Powershell,
+                hidden: false,
+                source: TerminalProfileSource::Detected,
+                color_scheme_id: None,
+            },
+            TerminalProfile {
+                id: TerminalProfileId::from("git-bash"),
+                name: "Git Bash".to_string(),
+                command: "/nonexistent/bash".to_string(),
+                args: Vec::new(),
+                starting_directory: None,
+                env: BTreeMap::new(),
+                icon: TerminalProfileIcon::Bash,
+                hidden: false,
+                source: TerminalProfileSource::Detected,
+                color_scheme_id: None,
+            },
+            TerminalProfile {
+                id: TerminalProfileId::from("cmd"),
+                name: "Command Prompt".to_string(),
+                command: "/nonexistent/cmd".to_string(),
+                args: Vec::new(),
+                starting_directory: None,
+                env: BTreeMap::new(),
+                icon: TerminalProfileIcon::Cmd,
+                hidden: false,
+                source: TerminalProfileSource::Detected,
+                color_scheme_id: None,
+            },
+        ];
+
+        store.set_detected_terminal_profiles(profiles, cx);
+
+        store.patch_terminal_preferences(
+            TerminalPreferencesPatch {
+                default_profile_id: Some(Some(TerminalProfileId::from("git-bash"))),
+                ..TerminalPreferencesPatch::default()
+            },
+            cx,
+        );
+
         (ws_a, ws_b, claude_id, codex_id)
     });
 
     visual_cx.run_until_parked();
 
-    // Open NewTabMenu on ws_b and pick Claude directly (overriding ws_b's Codex default).
+    // Open NewTabMenu on ws_b and verify only the 3 expected items render:
+    // New Chat Tab, the default terminal profile, and Manage Terminal Profiles.
     let plus_b_sel: &'static str =
         Box::leak(format!("ws-add-chat:{}", ws_b.id.as_str()).into_boxed_str());
 
@@ -14313,20 +14354,164 @@ async fn sidebar_new_tab_menu_and_workspace_default_provider_resolution(cx: &mut
         Some(ws_b.id.clone())
     );
 
-    let pick_claude = visual_cx
-        .debug_bounds("sidebar-new-tab-provider:claude")
-        .expect("claude item in NewTabMenu");
+    let new_chat_bounds = visual_cx
+        .debug_bounds("sidebar-new-tab-chat")
+        .expect("New Chat Tab item in NewTabMenu");
 
-    visual_cx.simulate_click(pick_claude.center(), Modifiers::none());
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-provider:claude")
+            .is_none(),
+        "NewTabMenu must not list individual provider entries"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-provider:codex")
+            .is_none(),
+        "NewTabMenu must not list individual provider entries"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-terminal:git-bash")
+            .is_some(),
+        "NewTabMenu must show the default terminal profile"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-terminal:pwsh")
+            .is_none(),
+        "NewTabMenu must not show non-default terminal profiles"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-terminal:cmd")
+            .is_none(),
+        "NewTabMenu must not show non-default terminal profiles"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-terminal-default")
+            .is_none(),
+        "NewTabMenu must not show generic terminal fallback when a default profile exists"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-manage-terminals")
+            .is_some(),
+        "NewTabMenu must show Manage Terminal Profiles"
+    );
+
+    // 1. Clicking New Chat Tab creates a chat using ws_b's default provider (codex).
+    visual_cx.simulate_click(new_chat_bounds.center(), Modifiers::none());
     visual_cx.run_until_parked();
 
     store.read_with(visual_cx, |store, _| {
         let active = store.active_chat().expect("newly created chat active");
 
         assert_eq!(active.workspace_id, ws_b.id);
-        assert_eq!(active.provider_id, claude_id);
-        assert_ne!(active.provider_id, codex_id);
+        assert_eq!(active.provider_id, codex_id);
+        assert_ne!(active.provider_id, claude_id);
     });
+
+    // 2. Re-open NewTabMenu and click the default terminal profile to open a terminal tab.
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let plus_b_bounds = visual_cx
+        .debug_bounds(plus_b_sel)
+        .expect("ws_b plus button bounds");
+
+    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let default_term_bounds = visual_cx
+        .debug_bounds("sidebar-new-tab-terminal:git-bash")
+        .expect("default terminal profile item in NewTabMenu");
+
+    visual_cx.simulate_click(default_term_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    store.read_with(visual_cx, |store, _| {
+        let active_term = store
+            .active_terminal()
+            .expect("newly created terminal tab active");
+
+        assert_eq!(active_term.workspace_id, ws_b.id);
+        assert_eq!(
+            active_term.profile_id,
+            Some(TerminalProfileId::from("git-bash"))
+        );
+    });
+
+    // 3. Re-open NewTabMenu and click Manage Terminal Profiles to open Terminal settings.
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::POPOVER_EXIT_DURATION + Duration::from_millis(20));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    let plus_b_bounds = visual_cx
+        .debug_bounds(plus_b_sel)
+        .expect("ws_b plus button bounds");
+
+    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let manage_bounds = visual_cx
+        .debug_bounds("sidebar-new-tab-manage-terminals")
+        .expect("Manage Terminal Profiles item in NewTabMenu");
+
+    visual_cx.simulate_click(manage_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        overlays.read_with(visual_cx, |o, _| o.is_settings_open()),
+        "clicking Manage Terminal Profiles must open settings"
+    );
+
+    overlays.update(visual_cx, |o, cx| o.dismiss_dialogs(cx));
+
+    visual_cx
+        .background_executor
+        .advance_clock(OverlayMotion::DIALOG_EXIT_DURATION + Duration::from_millis(50));
+
+    let _ = visual_cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    visual_cx.run_until_parked();
+
+    // 4. When no terminal profiles exist, NewTabMenu falls back to the generic Terminal item.
+    store.update(visual_cx, |store, cx| {
+        store.set_detected_terminal_profiles(Vec::new(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let plus_b_bounds = visual_cx
+        .debug_bounds(plus_b_sel)
+        .expect("ws_b plus button bounds");
+
+    visual_cx.simulate_click(plus_b_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("sidebar-new-tab-chat").is_some());
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-terminal-default")
+            .is_some(),
+        "NewTabMenu must show generic Terminal fallback when no profiles are available"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("sidebar-new-tab-manage-terminals")
+            .is_some()
+    );
 
     assert_eq!(ws_a.default_provider_id, Some(claude_id));
 }

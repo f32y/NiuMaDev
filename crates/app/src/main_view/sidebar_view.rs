@@ -617,20 +617,6 @@ impl SidebarView {
             .find(|provider| &provider.id == provider_id)
     }
 
-    fn resolved_default_provider_id_for(&self, workspace: &WorkspaceConfig) -> Option<ProviderId> {
-        let preferred = workspace
-            .default_provider_id
-            .as_ref()
-            .unwrap_or(&self.last_slice.default_provider_id);
-
-        self.last_slice
-            .providers
-            .iter()
-            .find(|provider| provider.enabled && &provider.id == preferred)
-            .or_else(|| self.last_slice.providers.iter().find(|p| p.enabled))
-            .map(|provider| provider.id.clone())
-    }
-
     fn start_rename(
         &mut self,
         chat_id: ChatId,
@@ -2962,82 +2948,78 @@ impl SidebarView {
                 workspace_id,
                 anchor,
             } => {
-                let workspace = self
-                    .last_slice
-                    .workspaces
-                    .iter()
-                    .find(|ws| &ws.id == workspace_id);
+                let this_create_chat = cx.entity().clone();
+                let ws_id_chat = workspace_id.clone();
 
-                let default_provider_id =
-                    workspace.and_then(|ws| self.resolved_default_provider_id_for(ws));
-
-                let mut items = vec![ContextMenuItem::section(tr!(
-                    cx,
-                    "workspace.new_tab_agents"
-                ))];
-
-                for provider in self.last_slice.providers.iter().filter(|p| p.enabled) {
-                    let this_create = cx.entity().clone();
-                    let ws_id = workspace_id.clone();
-                    let provider_id = provider.id.clone();
-                    let logo = ProviderLogo::resolve(Some(provider.kind), Some(&provider.icon));
-                    let is_default = default_provider_id.as_ref() == Some(&provider.id);
-
-                    let mut item =
-                        ContextMenuItem::action(provider.name.clone(), move |_window, cx| {
-                            this_create.update(cx, |this, cx| {
+                let mut items = vec![
+                    ContextMenuItem::action(
+                        tr!(cx, "workspace.new_chat_tab"),
+                        move |_window, cx| {
+                            this_create_chat.update(cx, |this, cx| {
                                 this.create_chat_or_prompt_workspace(
-                                    Some(ws_id.clone()),
-                                    Some(provider_id.clone()),
+                                    Some(ws_id_chat.clone()),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        },
+                    )
+                    .with_icon(IconName::Plus)
+                    .with_debug_selector("sidebar-new-tab-chat"),
+                ];
+
+                let default_profile = self
+                    .last_slice
+                    .default_terminal_profile_id
+                    .as_ref()
+                    .and_then(|id| {
+                        self.last_slice
+                            .terminal_profiles
+                            .iter()
+                            .find(|profile| &profile.id == id)
+                    })
+                    .or_else(|| {
+                        self.last_slice
+                            .terminal_profiles
+                            .iter()
+                            .find(|profile| !profile.hidden)
+                    })
+                    .or_else(|| self.last_slice.terminal_profiles.first());
+
+                if let Some(profile) = default_profile {
+                    let this_create_term = cx.entity().clone();
+                    let ws_id_term = workspace_id.clone();
+                    let profile_id = profile.id.clone();
+                    let icon = terminal_profile_icon(Some(profile.icon));
+
+                    items.push(
+                        ContextMenuItem::action(profile.name.clone(), move |_window, cx| {
+                            this_create_term.update(cx, |this, cx| {
+                                this.create_terminal_or_prompt_workspace(
+                                    Some(ws_id_term.clone()),
+                                    Some(profile_id.clone()),
                                     cx,
                                 );
                             });
                         })
-                        .with_provider_icon(logo, provider.accent_color.clone())
+                        .with_icon(icon)
+                        .with_badge(tr!(cx, "workspace.default_badge"))
                         .with_debug_selector(format!(
-                            "sidebar-new-tab-provider:{}",
-                            provider.id.as_str()
-                        ));
-
-                    if is_default {
-                        item = item.with_badge(tr!(cx, "workspace.default_badge"));
-                    }
-
-                    items.push(item);
-                }
-
-                items.push(ContextMenuItem::Separator);
-
-                items.push(ContextMenuItem::section(tr!(
-                    cx,
-                    "workspace.new_tab_terminals"
-                )));
-
-                let visible_profiles: Vec<_> = self
-                    .last_slice
-                    .terminal_profiles
-                    .iter()
-                    .filter(|profile| !profile.hidden)
-                    .collect();
-
-                let effective_default_profile_id = self
-                    .last_slice
-                    .default_terminal_profile_id
-                    .as_ref()
-                    .filter(|id| visible_profiles.iter().any(|p| &p.id == *id))
-                    .or_else(|| visible_profiles.first().map(|p| &p.id));
-
-                if visible_profiles.is_empty() {
-                    let this_create = cx.entity().clone();
-                    let ws_id = workspace_id.clone();
+                            "sidebar-new-tab-terminal:{}",
+                            profile.id.as_str()
+                        )),
+                    );
+                } else {
+                    let this_create_term = cx.entity().clone();
+                    let ws_id_term = workspace_id.clone();
 
                     items.push(
                         ContextMenuItem::action(
                             tr!(cx, "terminal.default_title"),
                             move |_window, cx| {
-                                this_create.update(cx, |this, cx| {
+                                this_create_term.update(cx, |this, cx| {
                                     this.create_terminal_or_prompt_workspace(
-                                        Some(ws_id.clone()),
+                                        Some(ws_id_term.clone()),
                                         None,
                                         cx,
                                     );
@@ -3047,36 +3029,6 @@ impl SidebarView {
                         .with_icon(IconName::Terminal)
                         .with_debug_selector("sidebar-new-tab-terminal-default"),
                     );
-                } else {
-                    for profile in visible_profiles {
-                        let this_create = cx.entity().clone();
-                        let ws_id = workspace_id.clone();
-                        let profile_id = profile.id.clone();
-                        let icon = terminal_profile_icon(Some(profile.icon));
-                        let is_default = effective_default_profile_id == Some(&profile.id);
-
-                        let mut item =
-                            ContextMenuItem::action(profile.name.clone(), move |_window, cx| {
-                                this_create.update(cx, |this, cx| {
-                                    this.create_terminal_or_prompt_workspace(
-                                        Some(ws_id.clone()),
-                                        Some(profile_id.clone()),
-                                        cx,
-                                    );
-                                });
-                            })
-                            .with_icon(icon)
-                            .with_debug_selector(format!(
-                                "sidebar-new-tab-terminal:{}",
-                                profile.id.as_str()
-                            ));
-
-                        if is_default {
-                            item = item.with_badge(tr!(cx, "workspace.default_badge"));
-                        }
-
-                        items.push(item);
-                    }
                 }
 
                 items.push(ContextMenuItem::Separator);
