@@ -3798,8 +3798,10 @@ pub fn resolve_data_dir() -> PathBuf {
     }
 
     #[cfg(target_os = "windows")]
-    if let Some(app_data) = env::var_os("APPDATA") {
-        return PathBuf::from(app_data).join("NiuMaDev");
+    if let Some(local_app_data) = env::var_os("LOCALAPPDATA")
+        && !local_app_data.is_empty()
+    {
+        return PathBuf::from(local_app_data).join("NiuMaDev");
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
