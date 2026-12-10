@@ -24,11 +24,14 @@ use crate::json_rpc::{
 };
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::provider_ops::{apply_env_overrides_and_unsets, get_env_value, set_env_key};
 use crate::stdio_transport::{StdioIncoming, StdioLineTransport, StdioTransportConfig};
 
 pub const DEFAULT_CODEX_IDLE_SHUTDOWN: Duration = Duration::from_secs(300);
 
 const CODEX_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(15);
+const CODEX_ENV_PROVIDER_ID: &str = "niumadev_env";
+const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 const CLIENT_NAME: &str = "NiuMaDev";
 const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -94,6 +97,120 @@ pub trait CodexServerConnector: Send + Sync {
 
 pub struct ProcessCodexConnector;
 
+fn is_model_provider_assignment(expr: &str) -> bool {
+    let trimmed = expr.trim_start();
+
+    let Some(after_key) = trimmed.strip_prefix("model_provider") else {
+        return false;
+    };
+
+    after_key.trim_start().starts_with('=')
+}
+
+fn extra_args_specify_model_provider(extra_args: &[String]) -> bool {
+    let mut iter = extra_args.iter();
+
+    while let Some(arg) = iter.next() {
+        let trimmed = arg.trim();
+
+        if trimmed == "-c" || trimmed == "--config" {
+            if let Some(val) = iter.next()
+                && is_model_provider_assignment(val)
+            {
+                return true;
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("--config=")
+            .or_else(|| trimmed.strip_prefix("-c"))
+            && is_model_provider_assignment(rest)
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn toml_basic_string(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{}\"", value.replace('"', "\\\"")))
+}
+
+/// Builds temporary `-c` CLI config overrides for `codex app-server --stdio` when a provider
+/// configures `OPENAI_BASE_URL`, `OPENAI_API_KEY`, or `CODEX_API_KEY` (via Custom API settings or
+/// explicit env overrides).
+///
+/// `codex app-server` ignores raw OpenAI env vars unless an explicit `model_provider` is active;
+/// injecting a synthetic provider referencing `env_key` keeps credentials out of argv while
+/// routing requests to the configured endpoint and bypassing `~/.codex/config.toml` / ChatGPT OAuth.
+pub(crate) fn build_codex_env_config_override_args(
+    env_overrides: &BTreeMap<String, String>,
+    effective_env: &BTreeMap<String, String>,
+    extra_args: &[String],
+) -> Vec<String> {
+    if extra_args_specify_model_provider(extra_args) {
+        return Vec::new();
+    }
+
+    let has_override_base =
+        get_env_value(env_overrides, "OPENAI_BASE_URL").is_some_and(|val| !val.trim().is_empty());
+
+    let has_override_openai_key =
+        get_env_value(env_overrides, "OPENAI_API_KEY").is_some_and(|val| !val.trim().is_empty());
+
+    let has_override_codex_key =
+        get_env_value(env_overrides, "CODEX_API_KEY").is_some_and(|val| !val.trim().is_empty());
+
+    if !has_override_base && !has_override_openai_key && !has_override_codex_key {
+        return Vec::new();
+    }
+
+    let base_url = get_env_value(effective_env, "OPENAI_BASE_URL")
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .unwrap_or(DEFAULT_OPENAI_BASE_URL);
+
+    let env_key = if get_env_value(effective_env, "OPENAI_API_KEY")
+        .is_some_and(|val| !val.trim().is_empty())
+    {
+        Some("OPENAI_API_KEY")
+    } else if get_env_value(effective_env, "CODEX_API_KEY")
+        .is_some_and(|val| !val.trim().is_empty())
+    {
+        Some("CODEX_API_KEY")
+    } else {
+        None
+    };
+
+    let mut args = vec![
+        "-c".to_string(),
+        format!(
+            "model_provider={}",
+            toml_basic_string(CODEX_ENV_PROVIDER_ID)
+        ),
+        "-c".to_string(),
+        format!(
+            "model_providers.{CODEX_ENV_PROVIDER_ID}.name={}",
+            toml_basic_string(CODEX_ENV_PROVIDER_ID)
+        ),
+        "-c".to_string(),
+        format!(
+            "model_providers.{CODEX_ENV_PROVIDER_ID}.base_url={}",
+            toml_basic_string(base_url)
+        ),
+    ];
+
+    if let Some(key_name) = env_key {
+        args.push("-c".to_string());
+
+        args.push(format!(
+            "model_providers.{CODEX_ENV_PROVIDER_ID}.env_key={}",
+            toml_basic_string(key_name)
+        ));
+    }
+
+    args
+}
+
 impl CodexServerConnector for ProcessCodexConnector {
     fn connect(
         &self,
@@ -104,16 +221,10 @@ impl CodexServerConnector for ProcessCodexConnector {
         Box::pin(async move {
             let mut env = LoginShellEnv::resolve();
 
-            for key in &cfg.key.unset_env {
-                env.remove(key);
-            }
-
-            for (key, value) in &cfg.key.env_overrides {
-                env.insert(key.clone(), value.clone());
-            }
+            apply_env_overrides_and_unsets(&mut env, &cfg.key.env_overrides, &cfg.key.unset_env);
 
             if !cfg.key.home_path.trim().is_empty() {
-                env.insert("CODEX_HOME".to_string(), cfg.key.home_path.clone());
+                set_env_key(&mut env, "CODEX_HOME", cfg.key.home_path.clone());
             }
 
             let binary = if cfg.key.binary_path.trim().is_empty() {
@@ -133,6 +244,12 @@ impl CodexServerConnector for ProcessCodexConnector {
 
             cli_args.push("app-server".to_string());
             cli_args.push("--stdio".to_string());
+
+            cli_args.extend(build_codex_env_config_override_args(
+                &cfg.key.env_overrides,
+                &env,
+                &cfg.key.extra_args,
+            ));
 
             for arg in &cfg.key.extra_args {
                 if !arg.trim().is_empty() {
@@ -406,14 +523,15 @@ impl CodexSharedServer {
             .and_then(Value::as_str)
             .and_then(parse_version_from_user_agent);
 
-        let requires_auth = match rpc
+        let account_resp = rpc
             .request(
                 "account/read",
                 json!({ "refreshToken": false }),
                 CODEX_BOOTSTRAP_TIMEOUT,
             )
-            .await
-        {
+            .await;
+
+        let requires_auth = match account_resp {
             Ok(resp) => {
                 resp.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
                     && resp.get("account").is_none_or(Value::is_null)
@@ -842,4 +960,102 @@ fn spawn_event_router(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_env_config_override_args_cover_all_custom_api_cases() {
+        // 1. No OpenAI env overrides -> no injected -c args (preserves default ChatGPT OAuth / config.toml).
+        let empty = BTreeMap::new();
+
+        let mut host_only = BTreeMap::new();
+
+        host_only.insert("OPENAI_API_KEY".to_string(), "sk-host".to_string());
+
+        assert!(build_codex_env_config_override_args(&empty, &host_only, &[]).is_empty());
+
+        // 2. Both OPENAI_BASE_URL and OPENAI_API_KEY in overrides -> synthetic provider with env_key.
+        let mut overrides = BTreeMap::new();
+
+        overrides.insert(
+            "OPENAI_BASE_URL".to_string(),
+            "https://gateway.example/v1".to_string(),
+        );
+
+        overrides.insert("OPENAI_API_KEY".to_string(), "sk-custom".to_string());
+
+        let args = build_codex_env_config_override_args(&overrides, &overrides, &[]);
+
+        assert_eq!(
+            args,
+            vec![
+                "-c",
+                "model_provider=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.name=\"niumadev_env\"",
+                "-c",
+                "model_providers.niumadev_env.base_url=\"https://gateway.example/v1\"",
+                "-c",
+                "model_providers.niumadev_env.env_key=\"OPENAI_API_KEY\"",
+            ]
+        );
+
+        // 3. Endpoint-only (keyless local proxy) -> omits env_key so auth stays None.
+        let mut endpoint_only = BTreeMap::new();
+
+        endpoint_only.insert(
+            "OPENAI_BASE_URL".to_string(),
+            "http://127.0.0.1:11434/v1".to_string(),
+        );
+
+        let keyless_args =
+            build_codex_env_config_override_args(&endpoint_only, &endpoint_only, &[]);
+
+        assert!(
+            keyless_args
+                .iter()
+                .any(|a| a.contains("base_url=\"http://127.0.0.1:11434/v1\""))
+        );
+        assert!(!keyless_args.iter().any(|a| a.contains(".env_key=")));
+
+        // 4. CODEX_API_KEY without OPENAI_BASE_URL -> defaults to official OpenAI base_url + env_key="CODEX_API_KEY".
+        let mut codex_key_only = BTreeMap::new();
+
+        codex_key_only.insert("CODEX_API_KEY".to_string(), "sk-codex".to_string());
+
+        let codex_key_args =
+            build_codex_env_config_override_args(&codex_key_only, &codex_key_only, &[]);
+
+        assert!(
+            codex_key_args
+                .iter()
+                .any(|a| a.contains("base_url=\"https://api.openai.com/v1\""))
+        );
+        assert!(
+            codex_key_args
+                .iter()
+                .any(|a| a.contains("env_key=\"CODEX_API_KEY\""))
+        );
+
+        // 5. Explicit model_provider in extra_args -> skipped so user's TOML provider wins.
+        assert!(
+            build_codex_env_config_override_args(
+                &overrides,
+                &overrides,
+                &["-c".to_string(), "model_provider=magnitude".to_string()]
+            )
+            .is_empty()
+        );
+        assert!(
+            build_codex_env_config_override_args(
+                &overrides,
+                &overrides,
+                &["--config=model_provider=\"custom\"".to_string()]
+            )
+            .is_empty()
+        );
+    }
 }

@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
+#[cfg(windows)]
+use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -113,6 +115,17 @@ impl ManagedProcess {
 
         for key in &spec.unset_env {
             command.env_remove(key);
+
+            #[cfg(windows)]
+            {
+                for (existing_key, _) in env::vars_os() {
+                    if let Some(existing_str) = existing_key.to_str()
+                        && existing_str.eq_ignore_ascii_case(key)
+                    {
+                        command.env_remove(&existing_key);
+                    }
+                }
+            }
         }
 
         for (key, value) in &spec.env {

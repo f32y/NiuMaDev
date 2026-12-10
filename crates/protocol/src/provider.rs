@@ -370,6 +370,29 @@ fn default_allow_bypass_permissions() -> bool {
     true
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderApiConfig {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
+
+    /// Plaintext key only during unsaved UI submission; always cleared in persisted/redacted copies.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+
+    /// True when an encrypted custom API key is stored in `provider_secrets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_redacted: Option<bool>,
+}
+
+impl ProviderApiConfig {
+    pub fn is_empty(&self) -> bool {
+        self.endpoint.trim().is_empty()
+            && self.api_key.is_empty()
+            && self.api_key_redacted != Some(true)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntigravityProviderOptions {
@@ -381,6 +404,8 @@ pub struct AntigravityProviderOptions {
     #[serde(default)]
     pub extra_args: Vec<String>,
     pub debug_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_api: Option<ProviderApiConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,6 +418,8 @@ pub struct ClaudeProviderOptions {
     #[serde(default)]
     pub extra_args: Vec<String>,
     pub debug_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_api: Option<ProviderApiConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -405,6 +432,8 @@ pub struct CodexProviderOptions {
     #[serde(default)]
     pub extra_args: Vec<String>,
     pub debug_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_api: Option<ProviderApiConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +446,8 @@ pub struct DshProviderOptions {
     #[serde(default)]
     pub extra_args: Vec<String>,
     pub debug_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_api: Option<ProviderApiConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -428,6 +459,8 @@ pub struct AcpProviderOptions {
     #[serde(default)]
     pub args: Vec<String>,
     pub debug_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_api: Option<ProviderApiConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,6 +482,36 @@ impl ProviderOptions {
             Self::Dsh(_) => ProviderKind::Dsh,
             Self::Acp(_) => ProviderKind::Acp,
         }
+    }
+
+    pub fn custom_api(&self) -> Option<&ProviderApiConfig> {
+        match self {
+            Self::Antigravity(opts) => opts.custom_api.as_ref(),
+            Self::Claude(opts) => opts.custom_api.as_ref(),
+            Self::Codex(opts) => opts.custom_api.as_ref(),
+            Self::Dsh(opts) => opts.custom_api.as_ref(),
+            Self::Acp(opts) => opts.custom_api.as_ref(),
+        }
+    }
+
+    pub fn custom_api_mut(&mut self) -> &mut Option<ProviderApiConfig> {
+        match self {
+            Self::Antigravity(opts) => &mut opts.custom_api,
+            Self::Claude(opts) => &mut opts.custom_api,
+            Self::Codex(opts) => &mut opts.custom_api,
+            Self::Dsh(opts) => &mut opts.custom_api,
+            Self::Acp(opts) => &mut opts.custom_api,
+        }
+    }
+
+    pub fn custom_api_endpoint(&self) -> &str {
+        self.custom_api()
+            .map(|api| api.endpoint.trim())
+            .unwrap_or("")
+    }
+
+    pub fn set_custom_api(&mut self, api: Option<ProviderApiConfig>) {
+        *self.custom_api_mut() = api.filter(|cfg| !cfg.is_empty());
     }
 }
 

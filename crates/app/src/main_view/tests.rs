@@ -36,7 +36,7 @@ use nmd_protocol::mcp::{McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_protocol::provider::{
     AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions, CodexProviderOptions,
     DiscoveredProviderModel, DshProviderOptions, ModelOptionChoice, ModelOptionDescriptor,
-    PromptCacheTtl, ProviderConfig, ProviderKind, ProviderOptions,
+    PromptCacheTtl, ProviderApiConfig, ProviderConfig, ProviderKind, ProviderOptions,
 };
 use nmd_protocol::state::{
     AppUpdateStatus, BusySubmitBehavior, ChatWidthPreference, FontAntialiasing, FrameRateLimit,
@@ -8117,6 +8117,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -8141,6 +8142,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
         allow_bypass_permissions: true,
         extra_args: Vec::new(),
         debug_log: false,
+        custom_api: None,
     });
 
     let custom_guidance =
@@ -8164,6 +8166,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -8189,6 +8192,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -8214,6 +8218,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
             auto_allow_mcp_in_auto_mode: false,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -8240,6 +8245,7 @@ fn auth_required_guidance_and_composer_height_cover_all_providers() {
             command: "gemini".to_string(),
             args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -22426,4 +22432,538 @@ async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut
     visual_cx.run_until_parked();
 
     assert!(!composer.read_with(visual_cx, |c, _| c.is_models_refreshing_for_test()));
+}
+
+#[gpui::test]
+async fn provider_settings_custom_api_endpoint_and_key_persist_encrypted_and_clear(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+
+        dlg.providers_panel_for_test().clone()
+    });
+
+    visual_cx.run_until_parked();
+
+    // Select Codex provider and configure Custom API endpoint + Custom API key.
+    let codex_id = ProviderId::from("codex");
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(codex_id.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_api_endpoint_input_for_test("https://custom-codex.example/v1", window, cx);
+            panel.set_api_key_input_for_test("sk-custom-codex-secret", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    // Switch to another provider to trigger auto-save flush.
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(ProviderId::from("claude"), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let saved_codex = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&codex_id)
+            .cloned()
+            .expect("codex present")
+    });
+
+    assert_eq!(
+        saved_codex.options.custom_api_endpoint(),
+        "https://custom-codex.example/v1"
+    );
+
+    let saved_api = saved_codex
+        .options
+        .custom_api()
+        .expect("custom_api persisted");
+
+    assert!(
+        saved_api.api_key.is_empty(),
+        "plaintext custom API key must be redacted in client store"
+    );
+    assert_eq!(saved_api.api_key_redacted, Some(true));
+
+    // Return to Codex, edit unrelated field (binary path), and verify saved API key stays redacted.
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(codex_id.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_binary_path_input_for_test("codex-custom", window, cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.dismiss_dialogs(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let codex_after_edit = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&codex_id)
+            .cloned()
+            .expect("codex present")
+    });
+
+    assert_eq!(
+        codex_after_edit.options.custom_api_endpoint(),
+        "https://custom-codex.example/v1"
+    );
+    assert_eq!(
+        codex_after_edit
+            .options
+            .custom_api()
+            .and_then(|api| api.api_key_redacted),
+        Some(true),
+        "unrelated text edit must preserve encrypted custom API key"
+    );
+}
+
+#[gpui::test]
+async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_provider_switch(
+    cx: &mut TestAppContext,
+) {
+    struct LiveModelTrackingClient {
+        current_model: Arc<Mutex<String>>,
+        current_effort: Arc<Mutex<String>>,
+        prompt_models: Arc<Mutex<Vec<String>>>,
+        config_calls: Arc<Mutex<Vec<(String, String)>>>,
+        models: Vec<ConfigSelectOption>,
+    }
+
+    impl LiveModelTrackingClient {
+        fn build_options(&self) -> Vec<ChatConfigOption> {
+            vec![
+                ChatConfigOption {
+                    id: "mode".to_string(),
+                    name: "Mode".to_string(),
+                    description: None,
+                    category: Some("mode".to_string()),
+                    option_type: ChatConfigOptionType::Select,
+                    current_value: "auto".to_string(),
+                    options: vec![ConfigSelectOption {
+                        value: "auto".to_string(),
+                        name: "Auto".to_string(),
+                        description: None,
+                        is_custom: None,
+                        is_favorite: None,
+                    }],
+                },
+                ChatConfigOption {
+                    id: "model".to_string(),
+                    name: "Model".to_string(),
+                    description: None,
+                    category: Some("model".to_string()),
+                    option_type: ChatConfigOptionType::Select,
+                    current_value: self.current_model.lock().clone(),
+                    options: self.models.clone(),
+                },
+                ChatConfigOption {
+                    id: "thought_level".to_string(),
+                    name: "Effort".to_string(),
+                    description: None,
+                    category: Some("thought_level".to_string()),
+                    option_type: ChatConfigOptionType::Select,
+                    current_value: self.current_effort.lock().clone(),
+                    options: vec![
+                        ConfigSelectOption {
+                            value: "low".to_string(),
+                            name: "Low".to_string(),
+                            description: None,
+                            is_custom: None,
+                            is_favorite: None,
+                        },
+                        ConfigSelectOption {
+                            value: "high".to_string(),
+                            name: "High".to_string(),
+                            description: None,
+                            is_custom: None,
+                            is_favorite: None,
+                        },
+                    ],
+                },
+            ]
+        }
+    }
+
+    impl AgentClient for LiveModelTrackingClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("MockCodex".to_string()),
+                    agent_version: None,
+                    capabilities: ClientCapabilities::default(),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let options = self.build_options();
+
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("codex-thread-1"),
+                    config_options: options,
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let _ = id;
+
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn resume_chat(
+            &self,
+            id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let _ = id;
+
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn fork_chat(
+            &self,
+            source_external_chat_id: ExternalChatId,
+            cwd: String,
+            additional_dirs: Vec<String>,
+            mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            let _ = source_external_chat_id;
+
+            self.start_chat(cwd, additional_dirs, mcp_servers)
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let active_model = self.current_model.lock().clone();
+
+            self.prompt_models.lock().push(active_model);
+
+            Box::pin(async {
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(&self, _id: ExternalChatId) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _id: ExternalChatId,
+            _mode: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _id: ExternalChatId,
+            config_id: String,
+            value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            self.config_calls
+                .lock()
+                .push((config_id.clone(), value.clone()));
+
+            if config_id == "model" {
+                *self.current_model.lock() = value;
+            } else if config_id == "thought_level" {
+                *self.current_effort.lock() = value;
+            }
+
+            let options = self.build_options();
+
+            Box::pin(async move { Ok(options) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct LiveModelTrackingFactory {
+        current_model: Arc<Mutex<String>>,
+        current_effort: Arc<Mutex<String>>,
+        prompt_models: Arc<Mutex<Vec<String>>>,
+        config_calls: Arc<Mutex<Vec<(String, String)>>>,
+        spawn_envs: Arc<Mutex<Vec<BTreeMap<String, String>>>>,
+        models: Vec<ConfigSelectOption>,
+    }
+
+    impl AgentClientFactory for LiveModelTrackingFactory {
+        fn spawn_client(
+            &self,
+            request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            self.spawn_envs.lock().push(request.env_overrides.clone());
+
+            let client: SharedAgentClient = Arc::new(LiveModelTrackingClient {
+                current_model: Arc::clone(&self.current_model),
+                current_effort: Arc::clone(&self.current_effort),
+                prompt_models: Arc::clone(&self.prompt_models),
+                config_calls: Arc::clone(&self.config_calls),
+                models: self.models.clone(),
+            });
+
+            let (_tx, rx) = mpsc::unbounded_channel();
+
+            Box::pin(async move { Ok((client, rx)) })
+        }
+    }
+
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let project_dir = TempDir::new().expect("project dir");
+
+    let seven_models: Vec<ConfigSelectOption> = (1..=7)
+        .map(|i| ConfigSelectOption {
+            value: format!("model-{i}"),
+            name: format!("Model {i}"),
+            description: Some(format!("Description {i}")),
+            is_custom: None,
+            is_favorite: None,
+        })
+        .collect();
+
+    let current_model = Arc::new(Mutex::new("model-1".to_string()));
+    let current_effort = Arc::new(Mutex::new("high".to_string()));
+    let prompt_models = Arc::new(Mutex::new(Vec::new()));
+    let config_calls = Arc::new(Mutex::new(Vec::new()));
+    let spawn_envs = Arc::new(Mutex::new(Vec::new()));
+
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(LiveModelTrackingFactory {
+        current_model: Arc::clone(&current_model),
+        current_effort: Arc::clone(&current_effort),
+        prompt_models: Arc::clone(&prompt_models),
+        config_calls: Arc::clone(&config_calls),
+        spawn_envs: Arc::clone(&spawn_envs),
+        models: seven_models,
+    });
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(data_dir.path(), Some(factory))
+        .expect("open runtime with factory");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| bridge.runtime().is_some()).await,
+        "runtime must initialize"
+    );
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    // Configure Custom API endpoint & key on Codex, create chat on default Antigravity,
+    // then switch the dormant chat to Codex before starting the harness.
+    let chat_id = store.update(visual_cx, |s, cx| {
+        let mut codex = s
+            .provider_by_id(&ProviderId::from("codex"))
+            .cloned()
+            .expect("codex provider");
+
+        codex.options.set_custom_api(Some(ProviderApiConfig {
+            endpoint: "https://gw.example/v1".to_string(),
+            api_key: "sk-gw-live".to_string(),
+            api_key_redacted: None,
+        }));
+
+        s.save_provider(codex, cx).expect("save codex");
+
+        let ws = s
+            .add_workspace(project_dir.path().to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace");
+
+        let chat = s
+            .create_chat(Some(ws.id), Some(ProviderId::from("antigravity")), None, cx)
+            .expect("create chat");
+
+        chat.chat_id
+    });
+
+    visual_cx.run_until_parked();
+
+    store.update(visual_cx, |s, cx| {
+        s.switch_chat_provider(&chat_id, &ProviderId::from("codex"), cx)
+            .expect("switch dormant chat to codex");
+    });
+
+    visual_cx.run_until_parked();
+
+    // Send Turn 1 to start the Codex harness.
+    composer.update(visual_cx, |_c, cx| {
+        cx.emit(ComposerEvent::SubmitPrompt {
+            text: "turn 1".to_string(),
+            attachments: Vec::new(),
+            references: Vec::new(),
+            steer: false,
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| prompt_models.lock().len() == 1).await,
+        "turn 1 must complete"
+    );
+
+    assert_eq!(prompt_models.lock().as_slice(), &["model-1".to_string()]);
+    assert_eq!(
+        spawn_envs
+            .lock()
+            .first()
+            .and_then(|env| env.get("OPENAI_BASE_URL"))
+            .map(String::as_str),
+        Some("https://gw.example/v1"),
+        "Custom API endpoint must resolve into OPENAI_BASE_URL for Codex"
+    );
+    assert_eq!(
+        spawn_envs
+            .lock()
+            .first()
+            .and_then(|env| env.get("OPENAI_API_KEY"))
+            .map(String::as_str),
+        Some("sk-gw-live"),
+        "Custom API key must resolve into OPENAI_API_KEY for Codex"
+    );
+
+    // Open the live model picker (>5 models -> search bar + scrollable list + effort footer)
+    // and mouse-click `model-2`.
+    let trigger_bounds = visual_cx
+        .debug_bounds("composer-model-select")
+        .expect("model picker trigger");
+
+    visual_cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("composer-model-search").is_some());
+
+    let row_bounds = visual_cx
+        .debug_bounds("composer-model-opt:model-2")
+        .expect("model-2 option row");
+
+    visual_cx.simulate_click(row_bounds.center(), Modifiers::none());
+
+    assert!(
+        pump_until(visual_cx, |vcx| {
+            composer.read_with(vcx, |c, _| {
+                c.session_config_options()
+                    .iter()
+                    .find(|opt| opt.id == "model")
+                    .map(|opt| opt.current_value.as_str())
+                    == Some("model-2")
+            })
+        })
+        .await,
+        "mouse-clicking model-2 in live scrollable picker must update composer"
+    );
+
+    assert!(
+        config_calls
+            .lock()
+            .iter()
+            .any(|(id, val)| id == "model" && val == "model-2"),
+        "backend client must receive set_config_option(model, model-2)"
+    );
+
+    // Send Turn 2 and verify the backend runs on model-2 (not old model-1).
+    composer.update(visual_cx, |_c, cx| {
+        cx.emit(ComposerEvent::SubmitPrompt {
+            text: "turn 2".to_string(),
+            attachments: Vec::new(),
+            references: Vec::new(),
+            steer: false,
+        });
+    });
+
+    assert!(
+        pump_until(visual_cx, |_| prompt_models.lock().len() == 2).await,
+        "turn 2 must complete"
+    );
+
+    assert_eq!(
+        prompt_models.lock().as_slice(),
+        &["model-1".to_string(), "model-2".to_string()],
+        "turn 2 must execute on the newly selected model-2"
+    );
 }

@@ -69,7 +69,7 @@ use crate::handoff::{DEFAULT_HANDOFF_CHAR_BUDGET, build_fork_handoff_digest};
 use crate::host_events::{HostEvent, HostEventBus, spawn_chat_event_observer};
 use crate::mcp_approvals::McpApprovalStore;
 use crate::provider_ops::{
-    codex_models_to_discovered, dsh_catalog_to_discovered,
+    antigravity_args_have_endpoint, codex_models_to_discovered, dsh_catalog_to_discovered,
     extract_discovered_models_from_config_options, is_chat_phase_working,
     is_provider_runtime_equal, resolve_effective_provider_env,
     verify_provider_draft as run_verify_provider_draft,
@@ -1998,6 +1998,12 @@ impl AppRuntime {
         );
 
         if let Some(dormant) = self.get_active_chat(&request.chat_id) {
+            dormant.sync_provider(
+                request.provider.id.clone(),
+                request.provider.kind(),
+                Some(Arc::clone(&self.thought_level_memory)),
+            );
+
             if used_native_fork {
                 dormant.clear_pending_handoff();
             } else if let Some(digest) = imported_handoff_fallback {
@@ -2681,6 +2687,23 @@ impl AppRuntime {
         active.set_mode(mode_id).await
     }
 
+    pub fn update_dormant_chat_provider(
+        &self,
+        chat_id: &ChatId,
+        provider_id: ProviderId,
+        provider_kind: ProviderKind,
+    ) {
+        if let Some(chat) = self.get_active_chat(chat_id)
+            && !chat.is_live()
+        {
+            chat.sync_provider(
+                provider_id,
+                provider_kind,
+                Some(Arc::clone(&self.thought_level_memory)),
+            );
+        }
+    }
+
     pub async fn set_config_option(
         &self,
         chat_id: &ChatId,
@@ -3340,6 +3363,13 @@ fn build_acp_launch_config(request: &ClientSpawnRequest) -> Result<AcpLaunchConf
 
             let mut args = vec!["acp".to_string()];
 
+            let endpoint = request.provider.options.custom_api_endpoint();
+
+            if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
+                args.push("--cloud_code_endpoint".to_string());
+                args.push(endpoint.to_string());
+            }
+
             args.extend(opts.extra_args.clone());
 
             let cwd_str = request.cwd.to_string_lossy();
@@ -3451,6 +3481,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
                 auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3470,6 +3501,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
                 allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3489,6 +3521,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
                 allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3508,6 +3541,7 @@ pub fn default_builtin_providers() -> Vec<ProviderConfig> {
                 allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3763,6 +3797,7 @@ mod tests {
                 command: "my-acp".to_string(),
                 args: vec!["--stdio".to_string()],
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,

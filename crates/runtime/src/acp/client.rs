@@ -50,6 +50,7 @@ use crate::builtin_mcp::{MCP_BRIDGE_TOKEN_ENV, is_loopback_http_url};
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::provider_ops::apply_env_overrides_and_unsets;
 
 const ACP_AUTH_REQUIRED_CODE: i32 = -32000;
 const CLIENT_NAME: &str = "NiuMaDev";
@@ -114,13 +115,7 @@ impl AcpClient {
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError> {
         let mut env = LoginShellEnv::resolve();
 
-        for key in &config.unset_env {
-            env.remove(key);
-        }
-
-        for (key, value) in &config.env_overrides {
-            env.insert(key.clone(), value.clone());
-        }
+        apply_env_overrides_and_unsets(&mut env, &config.env_overrides, &config.unset_env);
 
         let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
             .unwrap_or_else(|| PathBuf::from(&config.command));

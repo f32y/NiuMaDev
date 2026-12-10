@@ -13,7 +13,9 @@ use nmd_protocol::provider::{
     ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot, ProviderStatusState,
     format_thought_level_label, is_valid_provider_env_name,
 };
-use nmd_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
+use nmd_storage::secret_cipher::{
+    SecretCipher, SecretScope, resolve_stored_custom_api_key, resolve_stored_env_vars,
+};
 use tokio::process::Command;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
@@ -38,6 +40,133 @@ use crate::thought_level_memory::{
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;
 
+/// Returns whether two environment variable names refer to the same variable on this platform
+/// (case-insensitive on Windows, case-sensitive on Unix).
+#[inline]
+pub fn env_key_eq(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+/// Removes an environment variable from a map, matching case-insensitively on Windows so
+/// mixed-case host entries cannot shadow an override or survive an unset.
+pub fn remove_env_key(map: &mut BTreeMap<String, String>, key: &str) {
+    #[cfg(windows)]
+    {
+        map.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    }
+
+    #[cfg(not(windows))]
+    {
+        map.remove(key);
+    }
+}
+
+/// Sets an environment variable in a map, first removing any case-variant on Windows so
+/// iteration order cannot let a stale lowercase host variable overwrite an uppercase override.
+pub fn set_env_key(
+    map: &mut BTreeMap<String, String>,
+    key: impl Into<String>,
+    value: impl Into<String>,
+) {
+    let key = key.into();
+
+    remove_env_key(map, &key);
+
+    map.insert(key, value.into());
+}
+
+/// Looks up an environment variable value from a map (case-insensitively on Windows).
+pub fn get_env_value<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    if let Some(exact) = map.get(key) {
+        return Some(exact.as_str());
+    }
+
+    #[cfg(windows)]
+    {
+        map.iter()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.as_str())
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Returns whether a map contains an environment variable (case-insensitively on Windows).
+pub fn contains_env_key(map: &BTreeMap<String, String>, key: &str) -> bool {
+    get_env_value(map, key).is_some()
+}
+
+/// Applies unset names followed by overrides onto a child process environment map.
+pub fn apply_env_overrides_and_unsets(
+    base: &mut BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+    unset_env: &[String],
+) {
+    for name in unset_env {
+        remove_env_key(base, name);
+    }
+
+    for (name, value) in overrides {
+        set_env_key(base, name.clone(), value.clone());
+    }
+}
+
+/// Returns the `(endpoint_env_var, api_key_env_var)` names mapped from a provider's dedicated
+/// Custom API endpoint / Custom API key fields.
+pub fn provider_custom_api_env_names(
+    options: &ProviderOptions,
+) -> (Option<&'static str>, Option<&'static str>) {
+    match options {
+        ProviderOptions::Codex(_) => (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY")),
+        ProviderOptions::Claude(_) => (Some("ANTHROPIC_BASE_URL"), Some("ANTHROPIC_API_KEY")),
+        ProviderOptions::Dsh(_) => (Some("DSH_BASE_URL"), Some("DEEPSEEK_API_KEY")),
+        ProviderOptions::Antigravity(_) => (None, Some("GEMINI_API_KEY")),
+        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli") => {
+            (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"))
+        }
+        ProviderOptions::Acp(_) => (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY")),
+    }
+}
+
+/// Returns whether `args` already passes `--cloud_code_endpoint` (or `--cloud-code-endpoint`).
+pub fn antigravity_args_have_endpoint(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == "--cloud_code_endpoint"
+            || arg.starts_with("--cloud_code_endpoint=")
+            || arg == "--cloud-code-endpoint"
+            || arg.starts_with("--cloud-code-endpoint=")
+    })
+}
+
+fn remove_unset_key(unset_set: &mut BTreeSet<String>, key: &str) {
+    #[cfg(windows)]
+    {
+        unset_set.retain(|existing| !existing.eq_ignore_ascii_case(key));
+    }
+
+    #[cfg(not(windows))]
+    {
+        unset_set.remove(key);
+    }
+}
+
+fn insert_unset_key(unset_set: &mut BTreeSet<String>, key: String) {
+    remove_unset_key(unset_set, &key);
+
+    unset_set.insert(key);
+}
+
 /// Resolved process environment overrides and unset variable names for spawning a provider CLI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EffectiveProviderEnv {
@@ -46,9 +175,9 @@ pub struct EffectiveProviderEnv {
 }
 
 /// Resolves effective environment overrides and unsets in precedence order:
-/// global environment -> provider environment. Driver home/config directories are applied
-/// separately by each driver connector (or `apply_driver_dir_env` during CLI verification)
-/// so backend pool keys stay normalized.
+/// global environment -> provider environment -> dedicated Custom API endpoint & key fields.
+/// Driver home/config directories are applied separately by each driver connector (or
+/// `apply_driver_dir_env` during CLI verification) so backend pool keys stay normalized.
 pub fn resolve_effective_provider_env(
     provider: &ProviderConfig,
     provider_secrets: &BTreeMap<String, Vec<u8>>,
@@ -65,31 +194,50 @@ pub fn resolve_effective_provider_env(
         }
 
         if entry.unset {
-            overrides.remove(&entry.name);
-            unset_set.insert(entry.name);
+            remove_env_key(&mut overrides, &entry.name);
+            insert_unset_key(&mut unset_set, entry.name);
         } else {
-            unset_set.remove(&entry.name);
-            overrides.insert(entry.name, entry.value);
+            remove_unset_key(&mut unset_set, &entry.name);
+            set_env_key(&mut overrides, entry.name, entry.value);
         }
     }
 
-    for entry in resolve_stored_env_vars(
-        SecretScope::Provider(provider.id.as_str()),
-        &provider.env,
-        provider_secrets,
-        cipher,
-    ) {
+    let provider_scope = SecretScope::Provider(provider.id.as_str());
+
+    for entry in resolve_stored_env_vars(provider_scope, &provider.env, provider_secrets, cipher) {
         if entry.unreadable_secret || entry.name.trim().is_empty() {
             continue;
         }
 
         if entry.unset {
-            overrides.remove(&entry.name);
-            unset_set.insert(entry.name);
+            remove_env_key(&mut overrides, &entry.name);
+            insert_unset_key(&mut unset_set, entry.name);
         } else {
-            unset_set.remove(&entry.name);
-            overrides.insert(entry.name, entry.value);
+            remove_unset_key(&mut unset_set, &entry.name);
+            set_env_key(&mut overrides, entry.name, entry.value);
         }
+    }
+
+    let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(&provider.options);
+    let custom_endpoint = provider.options.custom_api_endpoint();
+
+    if !custom_endpoint.is_empty()
+        && let Some(var_name) = endpoint_env_name
+    {
+        remove_unset_key(&mut unset_set, var_name);
+        set_env_key(&mut overrides, var_name, custom_endpoint);
+    }
+
+    if let Some(var_name) = key_env_name
+        && let Some(api_key) = resolve_stored_custom_api_key(
+            provider_scope,
+            provider.options.custom_api(),
+            provider_secrets,
+            cipher,
+        )
+    {
+        remove_unset_key(&mut unset_set, var_name);
+        set_env_key(&mut overrides, var_name, api_key);
     }
 
     EffectiveProviderEnv {
@@ -106,21 +254,21 @@ pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &Provi
             let trimmed = opts.config_dir.trim();
 
             if !trimmed.is_empty() {
-                base.insert("CLAUDE_CONFIG_DIR".to_string(), trimmed.to_string());
+                set_env_key(base, "CLAUDE_CONFIG_DIR", trimmed);
             }
         }
         ProviderOptions::Codex(opts) => {
             let trimmed = opts.home_path.trim();
 
             if !trimmed.is_empty() {
-                base.insert("CODEX_HOME".to_string(), trimmed.to_string());
+                set_env_key(base, "CODEX_HOME", trimmed);
             }
         }
         ProviderOptions::Dsh(opts) => {
             let trimmed = opts.home_path.trim();
 
             if !trimmed.is_empty() {
-                base.insert("DSH_HOME".to_string(), trimmed.to_string());
+                set_env_key(base, "DSH_HOME", trimmed);
             }
         }
         ProviderOptions::Antigravity(_) | ProviderOptions::Acp(_) => {}
@@ -129,13 +277,7 @@ pub fn apply_driver_dir_env(base: &mut BTreeMap<String, String>, options: &Provi
 
 /// Applies resolved overrides and unsets onto a base environment map.
 pub fn apply_resolved_env(base: &mut BTreeMap<String, String>, resolved: &EffectiveProviderEnv) {
-    for name in &resolved.unset_env {
-        base.remove(name);
-    }
-
-    for (name, value) in &resolved.overrides {
-        base.insert(name.clone(), value.clone());
-    }
+    apply_env_overrides_and_unsets(base, &resolved.overrides, &resolved.unset_env);
 }
 
 /// Returns true when two provider configurations have identical process-execution settings.
@@ -157,6 +299,7 @@ fn is_provider_options_runtime_equal(left: &ProviderOptions, right: &ProviderOpt
                 && a.allow_bypass_permissions == b.allow_bypass_permissions
                 && a.extra_args == b.extra_args
                 && a.debug_log == b.debug_log
+                && a.custom_api == b.custom_api
         }
         _ => left == right,
     }
@@ -173,6 +316,13 @@ pub fn resolve_provider_command(options: &ProviderOptions) -> (String, Vec<Strin
             };
 
             let mut args = vec!["acp".to_string()];
+
+            let endpoint = options.custom_api_endpoint();
+
+            if !endpoint.is_empty() && !antigravity_args_have_endpoint(&opts.extra_args) {
+                args.push("--cloud_code_endpoint".to_string());
+                args.push(endpoint.to_string());
+            }
 
             args.extend(opts.extra_args.iter().cloned());
 
@@ -695,6 +845,7 @@ pub fn build_acp_preset_provider_config(
                 .map(|arg| (*arg).to_string())
                 .collect(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,
@@ -2525,11 +2676,12 @@ mod tests {
 
     use super::{
         OnboardingDetectState, PendingChatOptions, apply_driver_dir_env,
-        apply_pending_option_overlay, apply_resolved_env, build_acp_preset_provider_config,
-        build_command_preview, build_prestart_config_options, detect_onboarding_harnesses_with_env,
-        extract_discovered_models_from_config_options, is_provider_runtime_equal,
-        is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
-        resolve_effective_provider_env, verify_provider_draft,
+        apply_env_overrides_and_unsets, apply_pending_option_overlay, apply_resolved_env,
+        build_acp_preset_provider_config, build_command_preview, build_prestart_config_options,
+        detect_onboarding_harnesses_with_env, extract_discovered_models_from_config_options,
+        is_provider_runtime_equal, is_sensitive_env_name, parse_cli_version, parse_dotenv,
+        parse_shell_args, provider_custom_api_env_names, resolve_effective_provider_env,
+        resolve_provider_command, verify_provider_draft,
     };
     use crate::app_runtime::default_builtin_providers;
 
@@ -2547,6 +2699,7 @@ mod tests {
                 allow_bypass_permissions: true,
                 extra_args: vec!["--verbose".to_string()],
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3128,6 +3281,7 @@ mod tests {
                 allow_bypass_permissions: true,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3160,6 +3314,7 @@ mod tests {
                 allow_bypass_permissions: false,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3367,6 +3522,7 @@ mod tests {
                 auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: Some(ProviderModelSettings {
@@ -3420,6 +3576,7 @@ mod tests {
                 command: "agent".to_string(),
                 args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,
@@ -3728,5 +3885,243 @@ mod tests {
 
         assert_eq!(local_dsh.detect_state, OnboardingDetectState::Installed);
         assert_eq!(local_dsh.version.as_deref(), Some("0.2.5"));
+    }
+
+    #[test]
+    fn custom_api_endpoint_and_key_map_per_harness_and_precedence() {
+        use nmd_protocol::provider::{
+            AcpProviderOptions, AntigravityProviderOptions, CodexProviderOptions,
+            DshProviderOptions, ProviderApiConfig,
+        };
+        use nmd_storage::secret_cipher::prepare_custom_api_for_storage;
+
+        let cipher = SecretCipher::ephemeral();
+
+        // Codex maps to OPENAI_BASE_URL / OPENAI_API_KEY and overrides stale provider.env / unset.
+        let mut codex = ProviderConfig {
+            id: ProviderId::from("codex-custom"),
+            name: "Custom Codex".to_string(),
+            icon: "codex".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Codex(CodexProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: Some(ProviderApiConfig {
+                    endpoint: "https://codex-gw.example/v1".to_string(),
+                    api_key: "sk-codex-gw".to_string(),
+                    api_key_redacted: None,
+                }),
+            }),
+            env: vec![
+                ProviderEnvVar {
+                    id: "old-url".to_string(),
+                    name: "OPENAI_BASE_URL".to_string(),
+                    value: "https://stale.example/v1".to_string(),
+                    enabled: true,
+                    sensitive: false,
+                    unset: None,
+                    redacted: None,
+                },
+                ProviderEnvVar {
+                    id: "unset-key".to_string(),
+                    name: "OPENAI_API_KEY".to_string(),
+                    value: String::new(),
+                    enabled: true,
+                    sensitive: false,
+                    unset: Some(true),
+                    redacted: None,
+                },
+            ],
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 2,
+        };
+
+        let mut codex_secrets = BTreeMap::new();
+
+        let sanitized_api = prepare_custom_api_for_storage(
+            SecretScope::Provider(codex.id.as_str()),
+            codex.options.custom_api(),
+            &BTreeMap::new(),
+            &mut codex_secrets,
+            &cipher,
+        )
+        .expect("encrypt codex custom api");
+
+        codex.options.set_custom_api(sanitized_api);
+
+        let resolved_codex =
+            resolve_effective_provider_env(&codex, &codex_secrets, &[], &BTreeMap::new(), &cipher);
+
+        assert_eq!(
+            resolved_codex
+                .overrides
+                .get("OPENAI_BASE_URL")
+                .map(String::as_str),
+            Some("https://codex-gw.example/v1")
+        );
+        assert_eq!(
+            resolved_codex
+                .overrides
+                .get("OPENAI_API_KEY")
+                .map(String::as_str),
+            Some("sk-codex-gw")
+        );
+        assert!(
+            !resolved_codex
+                .unset_env
+                .iter()
+                .any(|k| k == "OPENAI_API_KEY")
+        );
+
+        // Claude maps to ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY.
+        let mut claude = sample_claude_provider();
+
+        claude.options.set_custom_api(Some(ProviderApiConfig {
+            endpoint: "https://claude-gw.example".to_string(),
+            api_key: "sk-ant-gw".to_string(),
+            api_key_redacted: None,
+        }));
+
+        let resolved_claude = resolve_effective_provider_env(
+            &claude,
+            &BTreeMap::new(),
+            &[],
+            &BTreeMap::new(),
+            &cipher,
+        );
+
+        assert_eq!(
+            resolved_claude
+                .overrides
+                .get("ANTHROPIC_BASE_URL")
+                .map(String::as_str),
+            Some("https://claude-gw.example")
+        );
+        assert_eq!(
+            resolved_claude
+                .overrides
+                .get("ANTHROPIC_API_KEY")
+                .map(String::as_str),
+            Some("sk-ant-gw")
+        );
+
+        // DeepSeek maps to DSH_BASE_URL / DEEPSEEK_API_KEY.
+        let dsh = ProviderConfig {
+            id: ProviderId::from("dsh-custom"),
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Dsh(DshProviderOptions {
+                binary_path: String::new(),
+                home_path: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: Some(ProviderApiConfig {
+                    endpoint: "https://ds-gw.example".to_string(),
+                    api_key: "sk-ds-gw".to_string(),
+                    api_key_redacted: None,
+                }),
+            }),
+            env: Vec::new(),
+            models: None,
+            prompt_cache_ttl: None,
+            sort_order: 3,
+        };
+
+        let resolved_dsh =
+            resolve_effective_provider_env(&dsh, &BTreeMap::new(), &[], &BTreeMap::new(), &cipher);
+
+        assert_eq!(
+            resolved_dsh
+                .overrides
+                .get("DSH_BASE_URL")
+                .map(String::as_str),
+            Some("https://ds-gw.example")
+        );
+        assert_eq!(
+            resolved_dsh
+                .overrides
+                .get("DEEPSEEK_API_KEY")
+                .map(String::as_str),
+            Some("sk-ds-gw")
+        );
+
+        // Antigravity passes --cloud_code_endpoint CLI flag + GEMINI_API_KEY env var.
+        let agy_opts = ProviderOptions::Antigravity(AntigravityProviderOptions {
+            binary_path: String::new(),
+            allow_bypass_permissions: true,
+            auto_allow_mcp_in_auto_mode: false,
+            extra_args: Vec::new(),
+            debug_log: false,
+            custom_api: Some(ProviderApiConfig {
+                endpoint: "https://agy-gw.example".to_string(),
+                api_key: "sk-agy".to_string(),
+                api_key_redacted: None,
+            }),
+        });
+
+        let (_, agy_args) = resolve_provider_command(&agy_opts);
+
+        assert_eq!(
+            agy_args,
+            vec!["acp", "--cloud_code_endpoint", "https://agy-gw.example"]
+        );
+
+        // ACP gemini-cli maps to GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY.
+        let gemini_acp = ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some("gemini-cli".to_string()),
+            command: "gemini".to_string(),
+            args: vec!["--acp".to_string()],
+            debug_log: false,
+            custom_api: None,
+        });
+
+        assert_eq!(
+            provider_custom_api_env_names(&gemini_acp),
+            (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"))
+        );
+
+        // Windows case-insensitive env override removes mixed-case host duplicates.
+        #[cfg(windows)]
+        {
+            let mut base = BTreeMap::new();
+
+            base.insert(
+                "openai_base_url".to_string(),
+                "http://old.local".to_string(),
+            );
+
+            base.insert(
+                "http_proxy".to_string(),
+                "http://127.0.0.1:7890".to_string(),
+            );
+
+            let mut overrides = BTreeMap::new();
+
+            overrides.insert(
+                "OPENAI_BASE_URL".to_string(),
+                "https://new.example/v1".to_string(),
+            );
+
+            let unset = vec!["HTTP_PROXY".to_string()];
+
+            apply_env_overrides_and_unsets(&mut base, &overrides, &unset);
+
+            assert!(!base.contains_key("openai_base_url"));
+            assert!(!base.contains_key("http_proxy"));
+            assert_eq!(
+                base.get("OPENAI_BASE_URL").map(String::as_str),
+                Some("https://new.example/v1")
+            );
+        }
     }
 }

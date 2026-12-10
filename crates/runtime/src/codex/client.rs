@@ -5,7 +5,6 @@ use nmd_protocol::chat::{
     ChatConfigOption, ContextUsage, SlashCommand, SteeringMode, SubagentStatus,
     SubagentStopOutcome, ToolCallKind, ToolCallStatus,
 };
-use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{ExternalChatId, SubagentId, ToolCallId};
 use nmd_protocol::mcp::McpServerConfig;
 use parking_lot::Mutex;
@@ -404,7 +403,7 @@ impl CodexClient {
             .await
         {
             Ok(_) => Ok(()),
-            Err(error) if error.code() == DomainErrorCode::Unsupported => Ok(()),
+            Err(error) if is_codex_method_unavailable(&error) => Ok(()),
             Err(error) => Err(error),
         }
     }
@@ -446,7 +445,7 @@ impl CodexClient {
             return Err(RuntimeError::invalid_request("Model id cannot be empty"));
         }
 
-        let (next_effort, active_turn_id) = {
+        let (next_effort, mode_id, active_turn_id) = {
             let guard = self.state.lock();
 
             let model_info = guard
@@ -479,8 +478,12 @@ impl CodexClient {
                 .as_ref()
                 .and_then(|turn| turn.turn_id.clone());
 
-            (effort, turn_id)
+            (effort, guard.config.mode_id.clone(), turn_id)
         };
+
+        let preset = get_codex_mode_preset(&mode_id)
+            .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+            .expect("default Codex mode preset exists");
 
         let mut params = Map::new();
 
@@ -491,13 +494,25 @@ impl CodexClient {
             params.insert("effort".to_string(), Value::String(effort.clone()));
         }
 
+        params.insert(
+            "collaborationMode".to_string(),
+            json!({
+                "mode": preset.collaboration_mode,
+                "settings": {
+                    "model": next_model,
+                    "reasoning_effort": next_effort,
+                    "developer_instructions": Value::Null,
+                }
+            }),
+        );
+
         match self
             .server
             .request("thread/settings/update", Value::Object(params))
             .await
         {
             Ok(_) => {}
-            Err(error) if error.code() == DomainErrorCode::Unsupported => {}
+            Err(error) if is_codex_method_unavailable(&error) => {}
             Err(error) => return Err(error),
         }
 
@@ -539,26 +554,49 @@ impl CodexClient {
             ));
         }
 
-        let active_turn_id = self
-            .state
-            .lock()
-            .active_turn
-            .as_ref()
-            .and_then(|turn| turn.turn_id.clone());
+        let (current_model, mode_id, active_turn_id) = {
+            let guard = self.state.lock();
+
+            (
+                guard.config.current_model.clone(),
+                guard.config.mode_id.clone(),
+                guard
+                    .active_turn
+                    .as_ref()
+                    .and_then(|turn| turn.turn_id.clone()),
+            )
+        };
+
+        let mut params = Map::new();
+
+        params.insert("threadId".to_string(), Value::String(thread_id.to_string()));
+        params.insert("effort".to_string(), Value::String(next_effort.to_string()));
+
+        if let Some(model) = current_model {
+            let preset = get_codex_mode_preset(&mode_id)
+                .or_else(|| get_codex_mode_preset(CODEX_DEFAULT_MODE_ID))
+                .expect("default Codex mode preset exists");
+
+            params.insert(
+                "collaborationMode".to_string(),
+                json!({
+                    "mode": preset.collaboration_mode,
+                    "settings": {
+                        "model": model,
+                        "reasoning_effort": next_effort,
+                        "developer_instructions": Value::Null,
+                    }
+                }),
+            );
+        }
 
         match self
             .server
-            .request(
-                "thread/settings/update",
-                json!({
-                    "threadId": thread_id,
-                    "effort": next_effort,
-                }),
-            )
+            .request("thread/settings/update", Value::Object(params))
             .await
         {
             Ok(_) => {}
-            Err(error) if error.code() == DomainErrorCode::Unsupported => {}
+            Err(error) if is_codex_method_unavailable(&error) => {}
             Err(error) => return Err(error),
         }
 

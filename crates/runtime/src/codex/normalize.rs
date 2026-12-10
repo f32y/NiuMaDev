@@ -282,25 +282,26 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
         options: mode_choices,
     }];
 
-    if !snapshot.models.is_empty() {
-        let matched_model = snapshot
-            .current_model
-            .as_deref()
-            .and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug));
+    let trimmed_current_model = snapshot
+        .current_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    if !snapshot.models.is_empty() || trimmed_current_model.is_some() {
+        let matched_model =
+            trimmed_current_model.and_then(|slug| snapshot.models.iter().find(|m| m.slug == slug));
 
         let fallback_model = snapshot
             .models
             .iter()
             .find(|m| m.is_default)
-            .unwrap_or(&snapshot.models[0]);
+            .or_else(|| snapshot.models.first());
 
-        let current_model_slug = snapshot
-            .current_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
+        let current_model_slug = trimmed_current_model
             .map(str::to_string)
-            .unwrap_or_else(|| fallback_model.slug.clone());
+            .or_else(|| fallback_model.map(|m| m.slug.clone()))
+            .unwrap_or_default();
 
         let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
@@ -314,7 +315,7 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             })
             .collect();
 
-        if matched_model.is_none() {
+        if matched_model.is_none() && !current_model_slug.is_empty() {
             model_choices.push(ConfigSelectOption {
                 value: current_model_slug.clone(),
                 name: current_model_slug.clone(),
@@ -334,7 +335,7 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             options: model_choices,
         });
 
-        let active_model = matched_model.unwrap_or(fallback_model);
+        let active_model = matched_model.or(fallback_model);
 
         let custom_current_effort = snapshot
             .current_effort
@@ -343,9 +344,12 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             .filter(|val| !val.is_empty())
             .map(str::to_string);
 
-        if !active_model.supported_efforts.is_empty() || custom_current_effort.is_some() {
-            let mut effort_choices: Vec<ConfigSelectOption> = active_model
-                .supported_efforts
+        let supported_efforts: &[String] = active_model
+            .map(|m| m.supported_efforts.as_slice())
+            .unwrap_or(&[]);
+
+        if !supported_efforts.is_empty() || custom_current_effort.is_some() {
+            let mut effort_choices: Vec<ConfigSelectOption> = supported_efforts
                 .iter()
                 .map(|effort| ConfigSelectOption {
                     value: effort.clone(),
@@ -369,8 +373,8 @@ pub fn build_codex_config_options(snapshot: &CodexConfigSnapshot) -> Vec<ChatCon
             }
 
             let current_effort = custom_current_effort
-                .or_else(|| active_model.default_effort.clone())
-                .or_else(|| active_model.supported_efforts.first().cloned())
+                .or_else(|| active_model.and_then(|m| m.default_effort.clone()))
+                .or_else(|| supported_efforts.first().cloned())
                 .unwrap_or_default();
 
             options.push(ChatConfigOption {
@@ -2284,7 +2288,10 @@ mod tests {
     use nmd_protocol::chat::{SlashCommand, SlashCommandKind};
     use serde_json::json;
 
-    use super::{map_prompt_to_codex_inputs, normalize_codex_skills};
+    use super::{
+        CODEX_DEFAULT_MODE_ID, CodexConfigSnapshot, build_codex_config_options,
+        map_prompt_to_codex_inputs, normalize_codex_skills,
+    };
     use crate::agent_client::PromptSubmission;
 
     #[test]
@@ -2513,5 +2520,35 @@ mod tests {
                 .and_then(|p| p.last_message.as_deref()),
             Some("Found two issues.")
         );
+    }
+
+    #[test]
+    fn build_codex_config_options_emits_model_when_catalog_empty_but_current_model_set() {
+        let snapshot = CodexConfigSnapshot {
+            mode_id: CODEX_DEFAULT_MODE_ID.to_string(),
+            models: Vec::new(),
+            current_model: Some("deepseek-flash".to_string()),
+            current_effort: Some("max".to_string()),
+            allow_bypass_permissions: true,
+        };
+
+        let opts = build_codex_config_options(&snapshot);
+
+        let model_opt = opts
+            .iter()
+            .find(|opt| opt.id == "model")
+            .expect("model option emitted even with empty catalog");
+
+        assert_eq!(model_opt.current_value, "deepseek-flash");
+        assert_eq!(model_opt.options.len(), 1);
+        assert_eq!(model_opt.options[0].value, "deepseek-flash");
+        assert_eq!(model_opt.options[0].is_custom, Some(true));
+
+        let effort_opt = opts
+            .iter()
+            .find(|opt| opt.id == "thought_level")
+            .expect("effort option emitted when current_effort is set");
+
+        assert_eq!(effort_opt.current_value, "max");
     }
 }

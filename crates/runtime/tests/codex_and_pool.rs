@@ -1216,6 +1216,7 @@ fn make_codex_provider(
             allow_bypass_permissions,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env,
         models: None,

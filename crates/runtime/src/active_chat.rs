@@ -34,7 +34,7 @@ use nmd_storage::records::{ChatRecord, ChatRecordPatch};
 use parking_lot::Mutex;
 use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -610,6 +610,7 @@ pub struct ActiveChat {
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
     tokio_handle: Mutex<Option<TokioHandle>>,
+    config_mutation_lock: AsyncMutex<()>,
     checkpoint_lock: Mutex<()>,
     background_checkpoint_task: Mutex<Option<JoinHandle<()>>>,
     pump_task: Mutex<Option<EventPump>>,
@@ -819,6 +820,7 @@ impl ActiveChat {
             db,
             blobs,
             tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
+            config_mutation_lock: AsyncMutex::new(()),
             checkpoint_lock: Mutex::new(()),
             background_checkpoint_task: Mutex::new(None),
             pump_task: Mutex::new(None),
@@ -1348,6 +1350,41 @@ impl ActiveChat {
         core.flush_scheduled = false;
 
         core.publisher.flush()
+    }
+
+    pub fn sync_provider(
+        &self,
+        provider_id: ProviderId,
+        provider_kind: ProviderKind,
+        thought_level_memory: Option<Arc<Mutex<ModelThoughtLevelMemory>>>,
+    ) {
+        let mut core = self.core.lock();
+
+        if core.provider_id == provider_id && core.provider_kind == provider_kind {
+            return;
+        }
+
+        core.provider_id = provider_id.clone();
+        core.provider_kind = provider_kind;
+        core.last_mode_id = None;
+        core.driver_has_native_full_access = false;
+        core.full_access_active = false;
+
+        let mut tracker = SessionThoughtLevelTracker::new(provider_id, thought_level_memory);
+
+        let (active_model, active_thought) =
+            extract_selected_model_and_thought(&core.publisher.slots().config_options);
+
+        tracker.seed_if_absent(active_model.as_deref(), active_thought.as_deref());
+
+        core.thought_level_tracker = tracker;
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::RewindCapabilities(
+                RewindCapabilities::for_provider_kind(provider_kind),
+            ));
+
+        core.publisher.flush();
     }
 
     pub fn attach_client(
@@ -2196,6 +2233,8 @@ impl ActiveChat {
     }
 
     pub async fn set_mode(&self, mode_id: String) -> Result<(), RuntimeError> {
+        let _config_guard = self.config_mutation_lock.lock().await;
+
         let (client, external_chat_id, chat_id, client_side_full_access, leave_plan_mode) = {
             let core = self.core.lock();
 
@@ -2357,11 +2396,38 @@ impl ActiveChat {
         record_manual: bool,
         sync_thought_on_model_switch: bool,
     ) -> Result<(), RuntimeError> {
-        let is_model_change = config_id.eq_ignore_ascii_case("model");
-        let is_mode_change = config_id.eq_ignore_ascii_case("mode");
+        let _config_guard = self.config_mutation_lock.lock().await;
 
-        let (client, external_chat_id, chat_id, provider_id, is_thought_change) = {
+        let (
+            client,
+            external_chat_id,
+            chat_id,
+            provider_id,
+            is_model_change,
+            is_mode_change,
+            is_thought_change,
+        ) = {
             let core = self.core.lock();
+
+            let current_options = &core.publisher.slots().config_options;
+
+            let matched_option = current_options
+                .iter()
+                .find(|opt| opt.id.eq_ignore_ascii_case(&config_id));
+
+            let is_model_change = config_id.eq_ignore_ascii_case("model")
+                || matched_option.is_some_and(|opt| {
+                    opt.category
+                        .as_deref()
+                        .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+                });
+
+            let is_mode_change = config_id.eq_ignore_ascii_case("mode")
+                || matched_option.is_some_and(|opt| {
+                    opt.category
+                        .as_deref()
+                        .is_some_and(|cat| cat.eq_ignore_ascii_case("mode"))
+                });
 
             if is_mode_change && is_chat_phase_working(core.publisher.slots().phase) {
                 return Err(RuntimeError::invalid_request(
@@ -2373,18 +2439,16 @@ impl ActiveChat {
                 return Err(RuntimeError::not_ready("Chat client is not running"));
             };
 
-            let current_options = &core.publisher.slots().config_options;
-
             let is_thought_change = is_thought_level_option_id(&config_id)
-                || current_options.iter().any(|opt| {
-                    opt.id.eq_ignore_ascii_case(&config_id) && is_thought_level_option(opt)
-                });
+                || matched_option.is_some_and(is_thought_level_option);
 
             (
                 client,
                 core.external_chat_id.clone(),
                 core.chat_id.clone(),
                 core.provider_id.clone(),
+                is_model_change,
+                is_mode_change,
                 is_thought_change,
             )
         };
@@ -2395,17 +2459,35 @@ impl ActiveChat {
 
         let mut synced_thought_value: Option<String> = None;
 
-        if !updated.is_empty() {
+        {
             let mut core = self.core.lock();
 
-            core.driver_has_native_full_access = config_options_have_native_full_access(&updated);
+            if !updated.is_empty() {
+                core.driver_has_native_full_access =
+                    config_options_have_native_full_access(&updated);
 
-            apply_client_full_access_overlay(&mut updated, &mut core.full_access_active);
+                apply_client_full_access_overlay(&mut updated, &mut core.full_access_active);
 
-            core.publisher
-                .replace_slot(ViewSlotPatch::ConfigOptions(updated.clone()));
+                core.publisher
+                    .replace_slot(ViewSlotPatch::ConfigOptions(updated.clone()));
 
-            core.publisher.flush();
+                core.publisher.flush();
+            } else {
+                let mut local_options = core.publisher.slots().config_options.clone();
+
+                if let Some(opt) = local_options
+                    .iter_mut()
+                    .find(|opt| opt.id.eq_ignore_ascii_case(&config_id))
+                    && opt.current_value != value
+                {
+                    opt.current_value = value.clone();
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::ConfigOptions(local_options));
+
+                    core.publisher.flush();
+                }
+            }
         }
 
         if is_thought_change {
@@ -3233,6 +3315,12 @@ impl ActiveChat {
         let active = Arc::clone(self);
 
         let handle = tokio::spawn(async move {
+            // Wait for any in-flight model/effort/mode update to complete before dispatching the
+            // prompt so sending a message right after switching models never uses the old model.
+            let config_barrier = active.config_mutation_lock.lock().await;
+
+            drop(config_barrier);
+
             let result = client.send_prompt(external_chat_id, submission).await;
 
             // Ensure every `ClientEvent` enqueued before `send_prompt` resolved is processed
@@ -5226,11 +5314,13 @@ mod tests {
     use std::thread;
 
     use nmd_protocol::chat::{
-        BackgroundTaskKind, ChatBackendMeta, PlanStepStatus, ToolCallKind, ToolCallStatus, ViewOp,
+        BackgroundTaskKind, ChatBackendMeta, ChatConfigOptionType, PlanStepStatus, ToolCallKind,
+        ToolCallStatus, ViewOp,
     };
     use nmd_protocol::id::ToolCallId;
     use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
     use tempfile::TempDir;
+    use tokio::sync::Notify;
     use tokio::time::timeout;
 
     use super::*;
@@ -9052,5 +9142,319 @@ mod tests {
 
         assert_eq!(turn1_after.plan.as_ref().map(Vec::len), Some(2));
         assert!(turn2_after.plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn sync_provider_updates_identity_and_model_switch_serializes_before_turn() {
+        struct DelayedModelClient {
+            active_model: Arc<Mutex<String>>,
+            prompt_models_seen: Arc<Mutex<Vec<String>>>,
+            model_switch_release: Arc<Notify>,
+            model_switch_entered: Arc<Notify>,
+        }
+
+        impl AgentClient for DelayedModelClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: None,
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-sync"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id: id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id: id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let model_now = self.active_model.lock().clone();
+
+                self.prompt_models_seen.lock().push(model_now);
+
+                Box::pin(async {
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(&self, _id: ExternalChatId) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _id: ExternalChatId,
+                _mode: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _id: ExternalChatId,
+                config_id: String,
+                value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                let active_model = Arc::clone(&self.active_model);
+                let release = Arc::clone(&self.model_switch_release);
+                let entered = Arc::clone(&self.model_switch_entered);
+
+                Box::pin(async move {
+                    if config_id == "model" {
+                        entered.notify_one();
+                        release.notified().await;
+
+                        *active_model.lock() = value.clone();
+                    }
+
+                    Ok(vec![ChatConfigOption {
+                        id: "model".to_string(),
+                        name: "Model".to_string(),
+                        category: Some("model".to_string()),
+                        description: None,
+                        option_type: ChatConfigOptionType::Select,
+                        current_value: active_model.lock().clone(),
+                        options: vec![
+                            ConfigSelectOption {
+                                value: "old-model".to_string(),
+                                name: "Old Model".to_string(),
+                                description: None,
+                                is_custom: None,
+                                is_favorite: None,
+                            },
+                            ConfigSelectOption {
+                                value: "new-model".to_string(),
+                                name: "New Model".to_string(),
+                                description: None,
+                                is_custom: None,
+                                is_favorite: None,
+                            },
+                        ],
+                    }])
+                })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let memory = Arc::new(Mutex::new(ModelThoughtLevelMemory::new()));
+
+        let ws_id = WorkspaceId::from("ws-sync-test");
+        let chat_id = ChatId::from("chat-sync-test");
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: ws_id.clone(),
+            external_chat_id: ExternalChatId::from("local-1"),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            title: String::new(),
+            custom_title: None,
+            cwd: dir.path().to_string_lossy().to_string(),
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: ws_id.clone(),
+                        name: "Test".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("ws");
+
+            guard.upsert_chat(&record).expect("chat");
+        }
+
+        // Open dormant ActiveChat initially associated with antigravity.
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots::default(),
+            capabilities: ClientCapabilities::default(),
+            client: None,
+            events_rx: None,
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: Some(Arc::clone(&memory)),
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        // Switch provider on dormant chat before attaching Codex client.
+        active.sync_provider(
+            ProviderId::from("codex-custom"),
+            ProviderKind::Codex,
+            Some(Arc::clone(&memory)),
+        );
+
+        assert_eq!(active.core.lock().provider_id.as_str(), "codex-custom");
+        assert_eq!(active.core.lock().provider_kind, ProviderKind::Codex);
+
+        let active_model = Arc::new(Mutex::new("old-model".to_string()));
+        let prompt_models_seen = Arc::new(Mutex::new(Vec::new()));
+        let model_switch_release = Arc::new(Notify::new());
+        let model_switch_entered = Arc::new(Notify::new());
+
+        let (_events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(DelayedModelClient {
+            active_model: Arc::clone(&active_model),
+            prompt_models_seen: Arc::clone(&prompt_models_seen),
+            model_switch_release: Arc::clone(&model_switch_release),
+            model_switch_entered: Arc::clone(&model_switch_entered),
+        });
+
+        active.attach_client(
+            ExternalChatId::from("ext-sync"),
+            ClientCapabilities::default(),
+            client,
+            events_rx,
+        );
+
+        // Start a slow model switch and immediately submit a prompt before it finishes.
+        let active_for_switch = Arc::clone(&active);
+
+        let switch_task = tokio::spawn(async move {
+            active_for_switch
+                .set_config_option("model".to_string(), "new-model".to_string())
+                .await
+                .expect("switch model");
+        });
+
+        model_switch_entered.notified().await;
+
+        active
+            .submit_prompt(
+                "Hello after model switch".to_string(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("submit prompt");
+
+        // Let the turn task reach the config_mutation_lock barrier, then release the switch.
+        sleep(Duration::from_millis(20)).await;
+
+        assert!(
+            prompt_models_seen.lock().is_empty(),
+            "turn must wait for in-flight model switch instead of sending with old model"
+        );
+
+        model_switch_release.notify_one();
+        switch_task.await.expect("switch task done");
+
+        for _ in 0..50 {
+            if !prompt_models_seen.lock().is_empty() && active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            prompt_models_seen.lock().as_slice(),
+            &["new-model".to_string()],
+            "prompt sent immediately after switching model must execute with new-model"
+        );
     }
 }

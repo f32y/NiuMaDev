@@ -282,6 +282,7 @@ fn provider_and_mcp_json_match_v2_schema() {
             allow_bypass_permissions: false,
             extra_args: vec!["--verbose".to_string()],
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,

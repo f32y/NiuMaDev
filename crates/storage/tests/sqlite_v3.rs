@@ -77,6 +77,7 @@ fn make_claude_provider(id: &str) -> ProviderConfig {
             allow_bypass_permissions: true,
             extra_args: vec![],
             debug_log: false,
+            custom_api: None,
         }),
         env: vec![],
         models: Some(ProviderModelSettings {
@@ -564,6 +565,7 @@ fn chat_backend_meta_fork_subagent_rebind_and_tombstones() {
             allow_bypass_permissions: true,
             extra_args: vec![],
             debug_log: false,
+            custom_api: None,
         }),
         env: vec![],
         models: None,

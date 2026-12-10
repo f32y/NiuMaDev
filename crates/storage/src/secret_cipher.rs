@@ -7,7 +7,7 @@ use std::{fs, process};
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{AeadCore, AeadInPlace, KeyInit, OsRng};
 use aes_gcm::{Aes256Gcm, Key, Nonce, Tag};
-use nmd_protocol::provider::ProviderEnvVar;
+use nmd_protocol::provider::{ProviderApiConfig, ProviderEnvVar};
 
 use crate::error::StorageError;
 
@@ -935,6 +935,106 @@ pub fn resolve_stored_env_vars(
     resolved
 }
 
+/// Reserved `provider_secrets.env_name` key storing a provider's encrypted Custom API key.
+/// Contains `.` so it can never collide with a valid environment variable name.
+pub const PROVIDER_CUSTOM_API_KEY_SECRET_NAME: &str = "__niumadev.custom_api_key";
+
+/// Sanitizes a submitted `ProviderApiConfig` for database storage, encrypting any newly entered
+/// API key or preserving an existing encrypted secret when `api_key_redacted == Some(true)`.
+pub fn prepare_custom_api_for_storage(
+    scope: SecretScope<'_>,
+    submitted: Option<&ProviderApiConfig>,
+    existing_secrets: &BTreeMap<String, Vec<u8>>,
+    encrypted_secrets: &mut BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+) -> Result<Option<ProviderApiConfig>, StorageError> {
+    let Some(raw) = submitted else {
+        return Ok(None);
+    };
+
+    let endpoint = raw.endpoint.trim().to_string();
+    let trimmed_key = raw.api_key.trim();
+
+    let api_key_redacted = if !trimmed_key.is_empty() {
+        let aad = scope.env_aad(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
+
+        encrypted_secrets.insert(
+            PROVIDER_CUSTOM_API_KEY_SECRET_NAME.to_string(),
+            cipher.encrypt_with_aad(trimmed_key, aad.as_bytes())?,
+        );
+
+        Some(true)
+    } else if raw.api_key_redacted == Some(true)
+        && let Some(existing_blob) = existing_secrets.get(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)
+    {
+        encrypted_secrets.insert(
+            PROVIDER_CUSTOM_API_KEY_SECRET_NAME.to_string(),
+            existing_blob.clone(),
+        );
+
+        Some(true)
+    } else {
+        None
+    };
+
+    let sanitized = ProviderApiConfig {
+        endpoint,
+        api_key: String::new(),
+        api_key_redacted,
+    };
+
+    Ok((!sanitized.is_empty()).then_some(sanitized))
+}
+
+/// Returns a client-safe redacted view of a provider's `ProviderApiConfig`.
+pub fn redact_custom_api_for_client(
+    api: Option<&ProviderApiConfig>,
+    existing_secrets: &BTreeMap<String, Vec<u8>>,
+) -> Option<ProviderApiConfig> {
+    let has_secret = existing_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)
+        || api.is_some_and(|cfg| cfg.api_key_redacted == Some(true));
+
+    let endpoint = api
+        .map(|cfg| cfg.endpoint.trim().to_string())
+        .unwrap_or_default();
+
+    let redacted = ProviderApiConfig {
+        endpoint,
+        api_key: String::new(),
+        api_key_redacted: has_secret.then_some(true),
+    };
+
+    (!redacted.is_empty()).then_some(redacted)
+}
+
+/// Resolves the plaintext Custom API key for a provider, preferring any unsaved plaintext key
+/// present on a draft over the stored encrypted secret.
+pub fn resolve_stored_custom_api_key(
+    scope: SecretScope<'_>,
+    api: Option<&ProviderApiConfig>,
+    encrypted_secrets: &BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+) -> Option<String> {
+    let cfg = api?;
+    let trimmed = cfg.api_key.trim();
+
+    if !trimmed.is_empty() {
+        return Some(trimmed.to_string());
+    }
+
+    if cfg.api_key_redacted != Some(true) {
+        return None;
+    }
+
+    let blob = encrypted_secrets.get(PROVIDER_CUSTOM_API_KEY_SECRET_NAME)?;
+    let aad = scope.env_aad(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
+
+    cipher
+        .decrypt_with_aad(blob, aad.as_bytes())
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;
@@ -1030,5 +1130,89 @@ mod tests {
         );
         assert_eq!(cipher.decrypt_with_aad(&ciphertext, aad_b.as_bytes()), None);
         assert_eq!(cipher.decrypt(&ciphertext), None);
+    }
+
+    #[test]
+    fn custom_api_key_encrypts_preserves_replaces_and_clears() {
+        let cipher = SecretCipher::ephemeral();
+        let scope = SecretScope::Provider("codex-custom");
+        let existing = BTreeMap::new();
+
+        let mut secrets = BTreeMap::new();
+
+        // 1. Initial save encrypts plaintext key and stores redacted flag.
+        let initial = ProviderApiConfig {
+            endpoint: "  https://gateway.example/v1  ".to_string(),
+            api_key: "sk-initial-key".to_string(),
+            api_key_redacted: None,
+        };
+
+        let sanitized =
+            prepare_custom_api_for_storage(scope, Some(&initial), &existing, &mut secrets, &cipher)
+                .expect("prepare initial")
+                .expect("non-empty api config");
+
+        assert_eq!(sanitized.endpoint, "https://gateway.example/v1");
+        assert!(sanitized.api_key.is_empty());
+        assert_eq!(sanitized.api_key_redacted, Some(true));
+        assert!(secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME));
+
+        assert_eq!(
+            resolve_stored_custom_api_key(scope, Some(&sanitized), &secrets, &cipher).as_deref(),
+            Some("sk-initial-key")
+        );
+
+        // 2. Saving endpoint edit with api_key empty + api_key_redacted=true preserves secret.
+        let mut secrets_v2 = BTreeMap::new();
+
+        let edited_endpoint = ProviderApiConfig {
+            endpoint: "https://gateway-2.example/v1".to_string(),
+            api_key: String::new(),
+            api_key_redacted: Some(true),
+        };
+
+        let sanitized_v2 = prepare_custom_api_for_storage(
+            scope,
+            Some(&edited_endpoint),
+            &secrets,
+            &mut secrets_v2,
+            &cipher,
+        )
+        .expect("prepare v2")
+        .expect("non-empty v2");
+
+        assert_eq!(sanitized_v2.endpoint, "https://gateway-2.example/v1");
+        assert_eq!(sanitized_v2.api_key_redacted, Some(true));
+        assert_eq!(
+            resolve_stored_custom_api_key(scope, Some(&sanitized_v2), &secrets_v2, &cipher)
+                .as_deref(),
+            Some("sk-initial-key")
+        );
+
+        // 3. Clearing api_key_redacted removes the encrypted secret.
+        let mut secrets_v3 = BTreeMap::new();
+
+        let cleared_key = ProviderApiConfig {
+            endpoint: "https://gateway-2.example/v1".to_string(),
+            api_key: String::new(),
+            api_key_redacted: None,
+        };
+
+        let sanitized_v3 = prepare_custom_api_for_storage(
+            scope,
+            Some(&cleared_key),
+            &secrets_v2,
+            &mut secrets_v3,
+            &cipher,
+        )
+        .expect("prepare v3")
+        .expect("endpoint remains");
+
+        assert_eq!(sanitized_v3.api_key_redacted, None);
+        assert!(!secrets_v3.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME));
+        assert_eq!(
+            resolve_stored_custom_api_key(scope, Some(&sanitized_v3), &secrets_v3, &cipher),
+            None
+        );
     }
 }

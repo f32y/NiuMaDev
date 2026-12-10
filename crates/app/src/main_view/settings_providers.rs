@@ -18,16 +18,16 @@ use nmd_protocol::provider::{
     ACP_PRESETS, AcpPreset, AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
     CodexProviderOptions, CustomModelEntry, DEFAULT_CUSTOM_CACHE_TTL_MINUTES, DshProviderOptions,
     ModelOptionDescriptor, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
-    PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES, PromptCacheTtl, ProviderConfig,
-    ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot,
-    ProviderStatusState, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption, format_thought_level_label,
-    is_valid_provider_env_name, thought_level_sort_rank,
+    PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES, PromptCacheTtl, ProviderApiConfig,
+    ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
+    ProviderStatusSnapshot, ProviderStatusState, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption,
+    format_thought_level_label, is_valid_provider_env_name, thought_level_sort_rank,
 };
 use nmd_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
 use nmd_runtime::provider_ops::{
     build_command_preview, default_mode_option_for_provider, format_shell_args,
     is_provider_runtime_equal, is_sensitive_env_name, parse_dotenv, parse_shell_args,
-    resolve_provider_default_mode,
+    provider_custom_api_env_names, resolve_provider_default_mode,
 };
 use nmd_runtime::thought_level_memory::is_thought_level_option_id;
 use nmd_ui::{
@@ -141,6 +141,10 @@ struct ProviderDraft {
     name_input: Entity<TextInputView>,
     binary_input: Entity<TextInputView>,
     dir_input: Entity<TextInputView>,
+    api_endpoint_input: Entity<TextInputView>,
+    api_key_input: Entity<TextInputView>,
+    api_key_redacted: bool,
+    api_key_revealed: bool,
     args_input: Entity<TextInputView>,
     cache_minutes_input: Entity<TextInputView>,
     model_search_input: Entity<TextInputView>,
@@ -178,6 +182,8 @@ struct AddProviderWizard {
     name_input: Entity<TextInputView>,
     binary_input: Entity<TextInputView>,
     dir_input: Entity<TextInputView>,
+    api_endpoint_input: Entity<TextInputView>,
+    api_key_input: Entity<TextInputView>,
     args_input: Entity<TextInputView>,
     verifying: bool,
     verify_result: Option<ProviderStatusSnapshot>,
@@ -494,6 +500,25 @@ impl ProvidersSettingsPanel {
         let args_placeholder = tr!(cx, "providers_page.args_placeholder");
         let name_placeholder = tr!(cx, "providers_page.display_name_placeholder");
         let search_placeholder = tr!(cx, "providers_page.search_models");
+        let api_endpoint_placeholder = custom_api_endpoint_placeholder(&provider.options);
+        let api_endpoint_val = provider.options.custom_api_endpoint().to_string();
+
+        let api_key_val = provider
+            .options
+            .custom_api()
+            .map(|api| api.api_key.clone())
+            .unwrap_or_default();
+
+        let api_key_redacted = provider
+            .options
+            .custom_api()
+            .is_some_and(|api| api.api_key_redacted == Some(true) && api.api_key.is_empty());
+
+        let api_key_placeholder = if api_key_redacted {
+            tr!(cx, "providers_page.env_redacted_placeholder")
+        } else {
+            tr!(cx, "providers_page.custom_api_key_placeholder")
+        };
 
         let cache_minutes_text = match provider.prompt_cache_ttl {
             Some(PromptCacheTtl::Custom { minutes }) => minutes.to_string(),
@@ -519,6 +544,21 @@ impl ProvidersSettingsPanel {
                 .rounded_rect()
                 .placeholder(dir_placeholder)
                 .value(dir_val)
+        });
+
+        let api_endpoint_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(api_endpoint_placeholder)
+                .value(api_endpoint_val)
+        });
+
+        let api_key_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(api_key_placeholder)
+                .value(api_key_val)
+                .masked(true)
         });
 
         let args_input = cx.new(|cx| {
@@ -547,6 +587,8 @@ impl ProvidersSettingsPanel {
             &name_input,
             &binary_input,
             &dir_input,
+            &api_endpoint_input,
+            &api_key_input,
             &args_input,
             &cache_minutes_input,
         ] {
@@ -576,6 +618,10 @@ impl ProvidersSettingsPanel {
             name_input,
             binary_input,
             dir_input,
+            api_endpoint_input,
+            api_key_input,
+            api_key_redacted,
+            api_key_revealed: false,
             args_input,
             cache_minutes_input,
             model_search_input,
@@ -755,31 +801,47 @@ impl ProvidersSettingsPanel {
 
         let binary = draft.binary_input.read(cx).text().trim().to_string();
         let dir = draft.dir_input.read(cx).text().trim().to_string();
+        let api_endpoint = draft.api_endpoint_input.read(cx).text().trim().to_string();
+        let api_key = draft.api_key_input.read(cx).text().trim().to_string();
+        let api_key_redacted = (api_key.is_empty() && draft.api_key_redacted).then_some(true);
+
+        let custom_api = Some(ProviderApiConfig {
+            endpoint: api_endpoint,
+            api_key,
+            api_key_redacted,
+        })
+        .filter(|cfg| !cfg.is_empty());
+
         let args = parse_shell_args(draft.args_input.read(cx).text());
 
         match &mut config.options {
             ProviderOptions::Antigravity(opts) => {
                 opts.binary_path = binary;
                 opts.extra_args = args;
+                opts.custom_api = custom_api;
             }
             ProviderOptions::Claude(opts) => {
                 opts.binary_path = binary;
                 opts.config_dir = dir;
                 opts.extra_args = args;
+                opts.custom_api = custom_api;
             }
             ProviderOptions::Codex(opts) => {
                 opts.binary_path = binary;
                 opts.home_path = dir;
                 opts.extra_args = args;
+                opts.custom_api = custom_api;
             }
             ProviderOptions::Dsh(opts) => {
                 opts.binary_path = binary;
                 opts.home_path = dir;
                 opts.extra_args = args;
+                opts.custom_api = custom_api;
             }
             ProviderOptions::Acp(opts) => {
                 opts.command = binary;
                 opts.args = args;
+                opts.custom_api = custom_api;
             }
         }
 
@@ -1042,6 +1104,11 @@ impl ProvidersSettingsPanel {
             .filter(|draft| draft.base.id == config.id)
             .map(|draft| draft.base.clone());
 
+        let submitted_new_api_key = config
+            .options
+            .custom_api()
+            .is_some_and(|api| !api.api_key.trim().is_empty());
+
         let result = self
             .store
             .update(cx, |store, cx| store.save_provider(config, cx));
@@ -1050,9 +1117,10 @@ impl ProvidersSettingsPanel {
             Ok(saved) => {
                 let provider_id = saved.id.clone();
 
-                let runtime_changed = previous_base
-                    .as_ref()
-                    .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved));
+                let runtime_changed = submitted_new_api_key
+                    || previous_base
+                        .as_ref()
+                        .is_none_or(|prev| !is_provider_runtime_equal(prev, &saved));
 
                 if let Some(draft) = &mut self.provider_draft
                     && draft.base.id == saved.id
@@ -1060,6 +1128,40 @@ impl ProvidersSettingsPanel {
                     draft.base = saved.clone();
 
                     Self::sync_redacted_env_rows_in_app(&mut draft.env_rows, &saved.env, cx);
+
+                    let saved_key_redacted = saved
+                        .options
+                        .custom_api()
+                        .is_some_and(|api| api.api_key_redacted == Some(true));
+
+                    if saved_key_redacted {
+                        let placeholder_redacted =
+                            tr!(cx, "providers_page.env_redacted_placeholder");
+
+                        draft.api_key_redacted = true;
+                        draft.api_key_revealed = false;
+
+                        let key_input = draft.api_key_input.clone();
+
+                        key_input.update(cx, |input, cx| {
+                            input.set_value("", cx);
+                            input.set_masked(true, cx);
+                            input.set_placeholder(placeholder_redacted, cx);
+                        });
+                    } else if draft.api_key_redacted {
+                        let placeholder_default =
+                            tr!(cx, "providers_page.custom_api_key_placeholder");
+
+                        draft.api_key_redacted = false;
+                        draft.api_key_revealed = false;
+
+                        let key_input = draft.api_key_input.clone();
+
+                        key_input.update(cx, |input, cx| {
+                            input.set_masked(true, cx);
+                            input.set_placeholder(placeholder_default, cx);
+                        });
+                    }
                 }
 
                 if allow_probe && runtime_changed {
@@ -1813,12 +1915,22 @@ impl ProvidersSettingsPanel {
         let search_ph = tr!(cx, "providers_page.wizard_search_placeholder");
         let name_ph = tr!(cx, "providers_page.display_name_placeholder");
         let dir_ph = tr!(cx, "providers_page.config_dir_placeholder");
+        let api_key_ph = tr!(cx, "providers_page.custom_api_key_placeholder");
         let args_ph = tr!(cx, "providers_page.args_placeholder");
 
         let search_input = cx.new(|cx| TextInputView::new(cx).search().placeholder(search_ph));
         let name_input = cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(name_ph));
         let binary_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
         let dir_input = cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(dir_ph));
+        let api_endpoint_input = cx.new(|cx| TextInputView::new(cx).rounded_rect());
+
+        let api_key_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .placeholder(api_key_ph)
+                .masked(true)
+        });
+
         let args_input = cx.new(|cx| TextInputView::new(cx).rounded_rect().placeholder(args_ph));
 
         let sub_search = cx.subscribe(&search_input, |_this, _input, event, cx| {
@@ -1841,6 +1953,8 @@ impl ProvidersSettingsPanel {
                 name_input,
                 binary_input,
                 dir_input,
+                api_endpoint_input,
+                api_key_input,
                 args_input,
                 verifying: false,
                 verify_result: None,
@@ -1903,6 +2017,17 @@ impl ProvidersSettingsPanel {
                 .dir_input
                 .update(cx, |input, cx| input.set_value("", cx));
 
+            let endpoint_ph = wizard_template_api_endpoint_placeholder(template);
+
+            wizard.api_endpoint_input.update(cx, |input, cx| {
+                input.set_placeholder(endpoint_ph, cx);
+                input.set_value("", cx);
+            });
+
+            wizard
+                .api_key_input
+                .update(cx, |input, cx| input.set_value("", cx));
+
             wizard
                 .args_input
                 .update(cx, |input, cx| input.set_value(args_str, cx));
@@ -1921,6 +2046,16 @@ impl ProvidersSettingsPanel {
         let name = wizard.name_input.read(cx).text().trim().to_string();
         let binary = wizard.binary_input.read(cx).text().trim().to_string();
         let dir = wizard.dir_input.read(cx).text().trim().to_string();
+        let api_endpoint = wizard.api_endpoint_input.read(cx).text().trim().to_string();
+        let api_key = wizard.api_key_input.read(cx).text().trim().to_string();
+
+        let custom_api = Some(ProviderApiConfig {
+            endpoint: api_endpoint,
+            api_key,
+            api_key_redacted: None,
+        })
+        .filter(|cfg| !cfg.is_empty());
+
         let args = parse_shell_args(wizard.args_input.read(cx).text());
 
         let next_sort = self
@@ -1943,6 +2078,7 @@ impl ProvidersSettingsPanel {
                     auto_allow_mcp_in_auto_mode: false,
                     extra_args: args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
             WizardTemplate::Native(ProviderKind::Claude) => (
@@ -1954,6 +2090,7 @@ impl ProvidersSettingsPanel {
                     allow_bypass_permissions: true,
                     extra_args: args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
             WizardTemplate::Native(ProviderKind::Codex) => (
@@ -1965,6 +2102,7 @@ impl ProvidersSettingsPanel {
                     allow_bypass_permissions: true,
                     extra_args: args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
             WizardTemplate::Native(ProviderKind::Dsh) => (
@@ -1976,6 +2114,7 @@ impl ProvidersSettingsPanel {
                     allow_bypass_permissions: true,
                     extra_args: args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
             WizardTemplate::Native(ProviderKind::Acp) => (
@@ -1986,6 +2125,7 @@ impl ProvidersSettingsPanel {
                     command: binary,
                     args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
             WizardTemplate::Acp(preset) => (
@@ -1996,6 +2136,7 @@ impl ProvidersSettingsPanel {
                     command: binary,
                     args,
                     debug_log: false,
+                    custom_api,
                 }),
             ),
         };
@@ -3262,6 +3403,94 @@ impl ProvidersSettingsPanel {
                 ),
             );
         }
+
+        let (endpoint_label, api_key_label) = custom_api_field_labels(&draft.base.options, cx);
+
+        group = group.row(
+            SettingRow::new(endpoint_label).stacked().control(
+                div()
+                    .debug_selector(|| "provider-api-endpoint".to_string())
+                    .w_full()
+                    .child(draft.api_endpoint_input.clone()),
+            ),
+        );
+
+        let api_key_has_typed = !draft.api_key_input.read(cx).text().is_empty();
+        let api_key_redacted = draft.api_key_redacted;
+        let api_key_revealed = draft.api_key_revealed;
+
+        let mut api_key_row = div().flex().items_center().gap(px(6.0)).w_full().child(
+            div()
+                .debug_selector(|| "provider-api-key".to_string())
+                .flex_1()
+                .min_w_0()
+                .child(draft.api_key_input.clone()),
+        );
+
+        if api_key_has_typed {
+            api_key_row = api_key_row.child(
+                IconButton::new(
+                    "provider-api-key-reveal",
+                    if api_key_revealed {
+                        IconName::EyeOff
+                    } else {
+                        IconName::Eye
+                    },
+                )
+                .size(UiSize::Sm)
+                .ghost()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    if let Some(draft) = &mut this.provider_draft {
+                        draft.api_key_revealed = !draft.api_key_revealed;
+
+                        let masked = !draft.api_key_revealed;
+                        let input = draft.api_key_input.clone();
+
+                        input.update(cx, |view, cx| {
+                            view.set_masked(masked, cx);
+                        });
+
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+
+        if api_key_redacted {
+            api_key_row = api_key_row.child(
+                Button::new(
+                    "provider-api-key-clear",
+                    tr!(cx, "providers_page.clear_api_key"),
+                )
+                .size(UiSize::Sm)
+                .secondary()
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    let placeholder = tr!(cx, "providers_page.custom_api_key_placeholder");
+
+                    if let Some(draft) = &mut this.provider_draft {
+                        draft.api_key_redacted = false;
+                        draft.api_key_revealed = false;
+                        draft.text_dirty = true;
+
+                        let input = draft.api_key_input.clone();
+
+                        input.update(cx, |view, cx| {
+                            view.set_value("", cx);
+                            view.set_masked(true, cx);
+                            view.set_placeholder(placeholder, cx);
+                        });
+                    }
+
+                    this.flush_pending_saves(cx);
+                })),
+            );
+        }
+
+        group = group.row(
+            SettingRow::new(api_key_label)
+                .stacked()
+                .control(api_key_row),
+        );
 
         let args_label = if matches!(draft.base.options, ProviderOptions::Acp(_)) {
             tr!(cx, "providers_page.acp_args")
@@ -4860,6 +5089,27 @@ impl ProvidersSettingsPanel {
                     ));
                 }
 
+                let (wizard_endpoint_label, wizard_key_label) = template
+                    .map(|tpl| wizard_template_api_field_labels(tpl, cx))
+                    .unwrap_or_else(|| {
+                        (
+                            tr!(cx, "providers_page.custom_api_endpoint"),
+                            tr!(cx, "providers_page.custom_api_key"),
+                        )
+                    });
+
+                fields = fields
+                    .child(labeled_field(
+                        wizard_endpoint_label,
+                        wizard.api_endpoint_input.clone(),
+                        theme,
+                    ))
+                    .child(labeled_field(
+                        wizard_key_label,
+                        wizard.api_key_input.clone(),
+                        theme,
+                    ));
+
                 fields = fields.child(labeled_field(
                     if matches!(template, Some(WizardTemplate::Acp(_))) {
                         tr!(cx, "providers_page.acp_args")
@@ -5641,6 +5891,42 @@ impl ProvidersSettingsPanel {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_api_endpoint_input_for_test(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = &self.provider_draft {
+            let input = draft.api_endpoint_input.clone();
+
+            input.update(cx, |view, cx| {
+                view.clear(window, cx);
+
+                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_api_key_input_for_test(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = &self.provider_draft {
+            let input = draft.api_key_input.clone();
+
+            input.update(cx, |view, cx| {
+                view.clear(window, cx);
+
+                EntityInputHandler::replace_text_in_range(view, None, value, window, cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_binary_path_input_for_test(
         &mut self,
         value: &str,
@@ -5955,6 +6241,112 @@ fn set_option_debug_log(options: &mut ProviderOptions, debug_log: bool) {
         ProviderOptions::Dsh(opts) => opts.debug_log = debug_log,
         ProviderOptions::Acp(opts) => opts.debug_log = debug_log,
     }
+}
+
+fn custom_api_endpoint_target_hint(options: &ProviderOptions) -> Option<&'static str> {
+    if matches!(options, ProviderOptions::Antigravity(_)) {
+        Some("--cloud_code_endpoint")
+    } else {
+        provider_custom_api_env_names(options).0
+    }
+}
+
+fn custom_api_field_labels(options: &ProviderOptions, cx: &App) -> (SharedString, SharedString) {
+    let endpoint_label = match custom_api_endpoint_target_hint(options) {
+        Some(target) => tr!(
+            cx,
+            "providers_page.custom_api_endpoint_with_target",
+            target = target
+        ),
+        None => tr!(cx, "providers_page.custom_api_endpoint"),
+    };
+
+    let key_label = match provider_custom_api_env_names(options).1 {
+        Some(target) => tr!(
+            cx,
+            "providers_page.custom_api_key_with_target",
+            target = target
+        ),
+        None => tr!(cx, "providers_page.custom_api_key"),
+    };
+
+    (endpoint_label, key_label)
+}
+
+fn custom_api_endpoint_placeholder(options: &ProviderOptions) -> &'static str {
+    match options {
+        ProviderOptions::Codex(_) => "https://api.openai.com/v1",
+        ProviderOptions::Claude(_) => "https://api.anthropic.com",
+        ProviderOptions::Dsh(_) => "https://api.deepseek.com",
+        ProviderOptions::Antigravity(_) => "https://daily-cloudcode-pa.googleapis.com",
+        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli") => {
+            "https://generativelanguage.googleapis.com"
+        }
+        ProviderOptions::Acp(_) => "https://api.openai.com/v1",
+    }
+}
+
+fn wizard_template_api_endpoint_placeholder(template: WizardTemplate) -> &'static str {
+    match template {
+        WizardTemplate::Native(ProviderKind::Codex) => "https://api.openai.com/v1",
+        WizardTemplate::Native(ProviderKind::Claude) => "https://api.anthropic.com",
+        WizardTemplate::Native(ProviderKind::Dsh) => "https://api.deepseek.com",
+        WizardTemplate::Native(ProviderKind::Antigravity) => {
+            "https://daily-cloudcode-pa.googleapis.com"
+        }
+        WizardTemplate::Acp(preset) if preset.id == "gemini-cli" => {
+            "https://generativelanguage.googleapis.com"
+        }
+        WizardTemplate::Native(ProviderKind::Acp) | WizardTemplate::Acp(_) => {
+            "https://api.openai.com/v1"
+        }
+    }
+}
+
+fn wizard_template_api_field_labels(
+    template: WizardTemplate,
+    cx: &App,
+) -> (SharedString, SharedString) {
+    let (ep_target, key_target) = match template {
+        WizardTemplate::Native(ProviderKind::Codex) => {
+            (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY"))
+        }
+        WizardTemplate::Native(ProviderKind::Claude) => {
+            (Some("ANTHROPIC_BASE_URL"), Some("ANTHROPIC_API_KEY"))
+        }
+        WizardTemplate::Native(ProviderKind::Dsh) => {
+            (Some("DSH_BASE_URL"), Some("DEEPSEEK_API_KEY"))
+        }
+        WizardTemplate::Native(ProviderKind::Antigravity) => {
+            (Some("--cloud_code_endpoint"), Some("GEMINI_API_KEY"))
+        }
+        WizardTemplate::Acp(preset) if preset.id == "gemini-cli" => {
+            (Some("GOOGLE_GEMINI_BASE_URL"), Some("GEMINI_API_KEY"))
+        }
+        WizardTemplate::Native(ProviderKind::Acp) | WizardTemplate::Acp(_) => {
+            (Some("OPENAI_BASE_URL"), Some("OPENAI_API_KEY"))
+        }
+    };
+
+    let endpoint_label = match ep_target {
+        Some(target) => tr!(
+            cx,
+            "providers_page.custom_api_endpoint_with_target",
+            target = target
+        ),
+        None => tr!(cx, "providers_page.custom_api_endpoint"),
+    };
+
+    let key_label = match key_target {
+        Some(target) => tr!(
+            cx,
+            "providers_page.custom_api_key_with_target",
+            target = target
+        ),
+        None => tr!(cx, "providers_page.custom_api_key"),
+    };
+
+    (endpoint_label, key_label)
 }
 
 fn quick_add_env_presets(kind: Option<ProviderKind>) -> &'static [&'static str] {

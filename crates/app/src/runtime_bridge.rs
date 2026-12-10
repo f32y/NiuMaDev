@@ -72,7 +72,7 @@ use nmd_runtime::login_env::LoginShellEnv;
 use nmd_runtime::mcp_approvals::McpApprovalStore;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmd_runtime::provider_ops::{
-    OnboardingHarnessCandidate, PendingChatOptions, apply_driver_dir_env,
+    OnboardingHarnessCandidate, PendingChatOptions, apply_driver_dir_env, apply_resolved_env,
     detect_onboarding_harnesses as run_detect_onboarding_harnesses, is_provider_runtime_equal,
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
     resolve_saved_model_choice, verify_provider_draft as run_verify_provider_draft,
@@ -101,8 +101,8 @@ use nmd_storage::records::{
     StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmd_storage::secret_cipher::{
-    SecretCipher, SecretScope, load_or_create_secret_key, prepare_env_vars_for_storage,
-    redact_env_vars_for_client,
+    SecretCipher, SecretScope, load_or_create_secret_key, prepare_custom_api_for_storage,
+    prepare_env_vars_for_storage, redact_custom_api_for_client, redact_env_vars_for_client,
 };
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use nmd_terminal::TerminalRuntimeRegistry;
@@ -630,6 +630,11 @@ impl RuntimeBridge {
             let secrets = db.list_provider_secrets(&provider.id)?;
 
             provider.env = redact_env_vars_for_client(&provider.env, &secrets);
+
+            let redacted_api =
+                redact_custom_api_for_client(provider.options.custom_api(), &secrets);
+
+            provider.options.set_custom_api(redacted_api);
         }
 
         let raw_global_env = db.get_global_env()?;
@@ -976,16 +981,26 @@ impl RuntimeBridge {
 
             let existing_secrets = db.list_provider_secrets(&submitted.id)?;
 
-            let prepared = prepare_env_vars_for_storage(
+            let mut prepared = prepare_env_vars_for_storage(
                 SecretScope::Provider(submitted.id.as_str()),
                 &submitted.env,
                 &existing_secrets,
                 &self.inner.cipher,
             )?;
 
+            let sanitized_api = prepare_custom_api_for_storage(
+                SecretScope::Provider(submitted.id.as_str()),
+                submitted.options.custom_api(),
+                &existing_secrets,
+                &mut prepared.encrypted_secrets,
+                &self.inner.cipher,
+            )?;
+
             let mut sanitized = submitted.clone();
 
             sanitized.env = prepared.sanitized_env;
+
+            sanitized.options.set_custom_api(sanitized_api);
 
             let runtime_changed = previous
                 .as_ref()
@@ -1000,6 +1015,13 @@ impl RuntimeBridge {
             let mut redacted = sanitized;
 
             redacted.env = redact_env_vars_for_client(&redacted.env, &prepared.encrypted_secrets);
+
+            let redacted_api = redact_custom_api_for_client(
+                redacted.options.custom_api(),
+                &prepared.encrypted_secrets,
+            );
+
+            redacted.options.set_custom_api(redacted_api);
 
             (redacted, runtime_changed, prev_models)
         };
@@ -1605,6 +1627,12 @@ impl RuntimeBridge {
         record.updated_at_ms = now_ms();
 
         db.upsert_chat(&record)?;
+
+        drop(db);
+
+        if let Some(runtime) = self.runtime() {
+            runtime.update_dormant_chat_provider(chat_id, provider.id.clone(), provider.kind());
+        }
 
         Ok(Some(record))
     }
@@ -2419,11 +2447,28 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+        let start_lock = self.chat_start_lock(&chat_id);
+        let pending_options_map = Arc::clone(&self.inner.pending_options);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
                 return Err("Runtime is still starting".to_string());
             };
+
+            let _start_guard = start_lock.lock().await;
+
+            if !runtime
+                .get_active_chat(&chat_id)
+                .is_some_and(|chat| chat.is_live())
+            {
+                pending_options_map
+                    .lock()
+                    .entry(chat_id)
+                    .or_default()
+                    .set_mode(mode_id);
+
+                return Ok(());
+            }
 
             runtime
                 .set_mode(&chat_id, mode_id)
@@ -2451,11 +2496,28 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let runtime = self.runtime();
+        let start_lock = self.chat_start_lock(&chat_id);
+        let pending_options_map = Arc::clone(&self.inner.pending_options);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
             let Some(runtime) = runtime else {
                 return Err("Runtime is still starting".to_string());
             };
+
+            let _start_guard = start_lock.lock().await;
+
+            if !runtime
+                .get_active_chat(&chat_id)
+                .is_some_and(|chat| chat.is_live())
+            {
+                pending_options_map
+                    .lock()
+                    .entry(chat_id)
+                    .or_default()
+                    .set_config_option(config_id, value);
+
+                return Ok(());
+            }
 
             runtime
                 .set_config_option(&chat_id, config_id, value)
@@ -2935,13 +2997,7 @@ impl RuntimeBridge {
             )
         };
 
-        for key in &effective.unset_env {
-            env_map.remove(key);
-        }
-
-        for (key, value) in effective.overrides {
-            env_map.insert(key, value);
-        }
+        apply_resolved_env(&mut env_map, &effective);
 
         apply_driver_dir_env(&mut env_map, &provider.options);
 
@@ -4429,6 +4485,7 @@ mod tests {
                 auto_allow_mcp_in_auto_mode: false,
                 extra_args: Vec::new(),
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: Some(ProviderModelSettings {
@@ -4488,6 +4545,7 @@ mod tests {
                 command: "opencode".to_string(),
                 args: vec!["acp".to_string()],
                 debug_log: false,
+                custom_api: None,
             }),
             env: Vec::new(),
             models: None,

@@ -28,6 +28,7 @@ use crate::dsh::transport::{
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::provider_ops::{apply_env_overrides_and_unsets, contains_env_key, set_env_key};
 
 pub const DEFAULT_DSH_IDLE_SHUTDOWN: Duration = Duration::from_secs(45);
 pub const DEFAULT_DSH_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -145,32 +146,24 @@ impl DshServerConnector for ProcessDshConnector {
         Box::pin(async move {
             let mut env = LoginShellEnv::resolve();
 
-            for key in &cfg.key.unset_env {
-                env.remove(key);
-            }
-
-            for (key, value) in &cfg.key.env_overrides {
-                env.insert(key.clone(), value.clone());
-            }
+            apply_env_overrides_and_unsets(&mut env, &cfg.key.env_overrides, &cfg.key.unset_env);
 
             if !cfg.key.home_path.trim().is_empty() {
-                env.insert("DSH_HOME".to_string(), cfg.key.home_path.clone());
+                set_env_key(&mut env, "DSH_HOME", cfg.key.home_path.clone());
             }
 
-            env.entry("DSH_TELEMETRY_DISABLED".to_string())
-                .or_insert_with(|| "1".to_string());
+            if !contains_env_key(&env, "DSH_TELEMETRY_DISABLED") {
+                set_env_key(&mut env, "DSH_TELEMETRY_DISABLED", "1");
+            }
 
-            if cfg.key.allow_bypass_permissions && !env.contains_key("DSH_PERMISSION_MODE") {
-                env.insert(
-                    "DSH_PERMISSION_MODE".to_string(),
-                    "danger-full-access".to_string(),
-                );
+            if cfg.key.allow_bypass_permissions && !contains_env_key(&env, "DSH_PERMISSION_MODE") {
+                set_env_key(&mut env, "DSH_PERMISSION_MODE", "danger-full-access");
             }
 
             let patch_spec = build_dsh_patch_spec(&cfg.mcp_servers);
 
             for (key, value) in patch_spec.extra_env {
-                env.insert(key, value);
+                set_env_key(&mut env, key, value);
             }
 
             let patch_path = write_dsh_patch_file(&patch_spec.yaml, None)?;

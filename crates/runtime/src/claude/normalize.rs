@@ -20,6 +20,7 @@ use crate::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff}
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
+use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
 
 pub const CLAUDE_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CLAUDE_DEFAULT_PERMISSION_MODE: &str = "auto";
@@ -246,19 +247,20 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
         options: mode_choices,
     }];
 
-    if !snapshot.models.is_empty() {
-        let matched_model = snapshot
-            .current_model
-            .as_deref()
+    let trimmed_current_model = snapshot
+        .current_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
+
+    if !snapshot.models.is_empty() || trimmed_current_model.is_some() {
+        let matched_model = trimmed_current_model
             .and_then(|slug| snapshot.models.iter().find(|model| model.value == slug));
 
-        let current_model_slug = snapshot
-            .current_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|val| !val.is_empty())
+        let current_model_slug = trimmed_current_model
             .map(str::to_string)
-            .unwrap_or_else(|| snapshot.models[0].value.clone());
+            .or_else(|| snapshot.models.first().map(|model| model.value.clone()))
+            .unwrap_or_default();
 
         let mut model_choices: Vec<ConfigSelectOption> = snapshot
             .models
@@ -272,7 +274,7 @@ pub fn build_claude_config_options(snapshot: &ClaudeConfigSnapshot) -> Vec<ChatC
             })
             .collect();
 
-        if matched_model.is_none() {
+        if matched_model.is_none() && !current_model_slug.is_empty() {
             model_choices.push(ConfigSelectOption {
                 value: current_model_slug.clone(),
                 name: current_model_slug.clone(),
@@ -1838,16 +1840,10 @@ pub fn apply_env_overrides(
     unset_env: &[String],
     config_dir: Option<&str>,
 ) {
-    for key in unset_env {
-        base.remove(key);
-    }
-
-    for (key, value) in overrides {
-        base.insert(key.clone(), value.clone());
-    }
+    apply_env_overrides_and_unsets(base, overrides, unset_env);
 
     if let Some(dir) = config_dir.map(str::trim).filter(|val| !val.is_empty()) {
-        base.insert("CLAUDE_CONFIG_DIR".to_string(), dir.to_string());
+        set_env_key(base, "CLAUDE_CONFIG_DIR", dir);
     }
 }
 

@@ -941,6 +941,7 @@ async fn setup_claude_harness() -> ClaudeHarness {
             allow_bypass_permissions: true,
             extra_args: Vec::new(),
             debug_log: false,
+            custom_api: None,
         }),
         env: Vec::new(),
         models: None,

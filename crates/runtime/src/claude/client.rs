@@ -47,6 +47,7 @@ use crate::claude::subagent_tracker::{
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+use crate::provider_ops::{contains_env_key, env_key_eq, set_env_key};
 use crate::stdio_transport::{
     StdioIncoming, StdioLineTransport, StdioTransportConfig, WriteCancelOutcome, WriteCancelToken,
 };
@@ -121,13 +122,13 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
                 launch.config_dir.as_deref(),
             );
 
-            if !env.contains_key(CLAUDE_FILE_CHECKPOINTING_ENV)
+            if !contains_env_key(&env, CLAUDE_FILE_CHECKPOINTING_ENV)
                 && !launch
                     .unset_env
                     .iter()
-                    .any(|key| key == CLAUDE_FILE_CHECKPOINTING_ENV)
+                    .any(|key| env_key_eq(key, CLAUDE_FILE_CHECKPOINTING_ENV))
             {
-                env.insert(CLAUDE_FILE_CHECKPOINTING_ENV.to_string(), "1".to_string());
+                set_env_key(&mut env, CLAUDE_FILE_CHECKPOINTING_ENV, "1");
             }
 
             let command_name = if launch.binary_path.trim().is_empty() {
