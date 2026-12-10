@@ -937,19 +937,10 @@ impl TerminalAppearanceSection {
             .title(tr!(cx, "terminal_appearance.font_group"))
             .row(
                 SettingRow::new(tr!(cx, "terminal_appearance.font_family"))
-                    .description(tr!(cx, "terminal_appearance.font_family_desc"))
                     .control(self.font_select.clone()),
             )
-            .row(
-                SettingRow::new(tr!(cx, "terminal_appearance.font_size"))
-                    .description(tr!(cx, "terminal_appearance.font_size_desc"))
-                    .control(size_ctrl),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "terminal_appearance.line_height"))
-                    .description(tr!(cx, "terminal_appearance.line_height_desc"))
-                    .control(lh_ctrl),
-            )
+            .row(SettingRow::new(tr!(cx, "terminal_appearance.font_size")).control(size_ctrl))
+            .row(SettingRow::new(tr!(cx, "terminal_appearance.line_height")).control(lh_ctrl))
             .row(div().px(px(16.0)).pb(px(12.0)).child(preview))
             .into_any_element()
     }
@@ -1399,17 +1390,8 @@ impl TerminalAppearanceSection {
 
         SettingGroup::new()
             .title(tr!(cx, "terminal_appearance.schemes_group"))
-            .subtitle(tr!(cx, "terminal_appearance.schemes_desc"))
-            .row(
-                SettingRow::new(tr!(cx, "terminal_appearance.light_scheme"))
-                    .description(tr!(cx, "terminal_appearance.light_scheme_desc"))
-                    .control(light_select),
-            )
-            .row(
-                SettingRow::new(tr!(cx, "terminal_appearance.dark_scheme"))
-                    .description(tr!(cx, "terminal_appearance.dark_scheme_desc"))
-                    .control(dark_select),
-            )
+            .row(SettingRow::new(tr!(cx, "terminal_appearance.light_scheme")).control(light_select))
+            .row(SettingRow::new(tr!(cx, "terminal_appearance.dark_scheme")).control(dark_select))
             .row(body)
             .into_any_element()
     }

@@ -3209,85 +3209,79 @@ impl ProvidersSettingsPanel {
         let perm_select_open = self.active_select == Some(ActiveSelectMenu::Permission);
 
         group = group.row(
-            SettingRow::new(tr!(cx, "providers_page.default_permission"))
-                .description(tr!(cx, "providers_page.default_permission_desc"))
-                .control(
-                    Select::new(
-                        "provider-default-permission",
-                        perm_options,
-                        selected_perm_index,
-                        perm_select_open,
-                    )
-                    .align(SelectAlign::Right)
-                    .min_width(px(164.0))
-                    .warn_highlight(selected_perm_is_full)
-                    .priority(PROVIDERS_SELECT_PRIORITY)
-                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                        this.active_select = open.then_some(ActiveSelectMenu::Permission);
+            SettingRow::new(tr!(cx, "providers_page.default_permission")).control(
+                Select::new(
+                    "provider-default-permission",
+                    perm_options,
+                    selected_perm_index,
+                    perm_select_open,
+                )
+                .align(SelectAlign::Right)
+                .min_width(px(164.0))
+                .warn_highlight(selected_perm_is_full)
+                .priority(PROVIDERS_SELECT_PRIORITY)
+                .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                    this.active_select = open.then_some(ActiveSelectMenu::Permission);
 
-                        cx.notify();
-                    }))
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.active_select = None;
+                    cx.notify();
+                }))
+                .on_select(cx.listener(
+                    move |this, &index: &usize, _window, cx| {
+                        this.active_select = None;
 
-                            let chosen = perm_values.get(index).cloned().flatten();
+                        let chosen = perm_values.get(index).cloned().flatten();
 
-                            this.mutate_model_settings(cx, |settings| {
-                                settings.default_mode = chosen;
-                            });
-                        },
-                    )),
-                ),
+                        this.mutate_model_settings(cx, |settings| {
+                            settings.default_mode = chosen;
+                        });
+                    },
+                )),
+            ),
         );
 
         if let ProviderOptions::Antigravity(opts) = &draft.base.options {
             let auto_allow_mcp = opts.auto_allow_mcp_in_auto_mode;
 
             group = group.row(
-                SettingRow::new(tr!(cx, "providers_page.antigravity_auto_allow_mcp"))
-                    .description(tr!(cx, "providers_page.antigravity_auto_allow_mcp_desc"))
-                    .control(
-                        div()
-                            .debug_selector(|| "provider-antigravity-auto-allow-mcp".to_string())
-                            .child(
-                                ToggleSwitch::new(
-                                    "provider-antigravity-auto-allow-mcp",
-                                    auto_allow_mcp,
-                                )
-                                .on_toggle(cx.listener(
-                                    |this, &checked, _window, cx| {
-                                        if let Some(draft) = &mut this.provider_draft
-                                            && let ProviderOptions::Antigravity(opts) =
-                                                &mut draft.base.options
-                                        {
-                                            opts.auto_allow_mcp_in_auto_mode = checked;
+                SettingRow::new(tr!(cx, "providers_page.antigravity_auto_allow_mcp")).control(
+                    div()
+                        .debug_selector(|| "provider-antigravity-auto-allow-mcp".to_string())
+                        .child(
+                            ToggleSwitch::new(
+                                "provider-antigravity-auto-allow-mcp",
+                                auto_allow_mcp,
+                            )
+                            .on_toggle(cx.listener(
+                                |this, &checked, _window, cx| {
+                                    if let Some(draft) = &mut this.provider_draft
+                                        && let ProviderOptions::Antigravity(opts) =
+                                            &mut draft.base.options
+                                    {
+                                        opts.auto_allow_mcp_in_auto_mode = checked;
 
-                                            this.save_discrete_provider_change(cx);
-                                        }
-                                    },
-                                )),
-                            ),
-                    ),
+                                        this.save_discrete_provider_change(cx);
+                                    }
+                                },
+                            )),
+                        ),
+                ),
             );
         }
 
         let debug_log = option_debug_log(&draft.base.options);
 
         group = group.row(
-            SettingRow::new(tr!(cx, "providers_page.debug_log"))
-                .description(tr!(cx, "providers_page.debug_log_desc"))
-                .control(
-                    ToggleSwitch::new("provider-debug-log", debug_log).on_toggle(cx.listener(
-                        |this, &checked, _window, cx| {
-                            if let Some(draft) = &mut this.provider_draft {
-                                set_option_debug_log(&mut draft.base.options, checked);
+            SettingRow::new(tr!(cx, "providers_page.debug_log")).control(
+                ToggleSwitch::new("provider-debug-log", debug_log).on_toggle(cx.listener(
+                    |this, &checked, _window, cx| {
+                        if let Some(draft) = &mut this.provider_draft {
+                            set_option_debug_log(&mut draft.base.options, checked);
 
-                                this.save_discrete_provider_change(cx);
-                            }
-                        },
-                    )),
-                ),
+                            this.save_discrete_provider_change(cx);
+                        }
+                    },
+                )),
+            ),
         );
 
         let preview_text = self
@@ -3347,43 +3341,41 @@ impl ProvidersSettingsPanel {
         };
 
         let mut group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "providers_page.section_cache"))
-                .description(tr!(cx, "providers_page.cache_desc"))
-                .control(
-                    SegmentedControl::new(
-                        "provider-cache-ttl",
-                        vec![
-                            SegmentOption::text(tr!(cx, "providers_page.cache_off")),
-                            SegmentOption::text(tr!(cx, "providers_page.cache_5m")),
-                            SegmentOption::text(tr!(cx, "providers_page.cache_1h")),
-                            SegmentOption::text(tr!(cx, "providers_page.cache_custom")),
-                        ],
-                        ttl_index,
-                    )
-                    .on_select(cx.listener(|this, &index, _window, cx| {
-                        if let Some(draft) = &mut this.provider_draft {
-                            let parsed_custom = draft
-                                .cache_minutes_input
-                                .read(cx)
-                                .text()
-                                .trim()
-                                .parse::<u32>()
-                                .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
-                                .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
+            SettingRow::new(tr!(cx, "providers_page.section_cache")).control(
+                SegmentedControl::new(
+                    "provider-cache-ttl",
+                    vec![
+                        SegmentOption::text(tr!(cx, "providers_page.cache_off")),
+                        SegmentOption::text(tr!(cx, "providers_page.cache_5m")),
+                        SegmentOption::text(tr!(cx, "providers_page.cache_1h")),
+                        SegmentOption::text(tr!(cx, "providers_page.cache_custom")),
+                    ],
+                    ttl_index,
+                )
+                .on_select(cx.listener(|this, &index, _window, cx| {
+                    if let Some(draft) = &mut this.provider_draft {
+                        let parsed_custom = draft
+                            .cache_minutes_input
+                            .read(cx)
+                            .text()
+                            .trim()
+                            .parse::<u32>()
+                            .unwrap_or(DEFAULT_CUSTOM_CACHE_TTL_MINUTES)
+                            .clamp(PROMPT_CACHE_TTL_MIN_MINUTES, PROMPT_CACHE_TTL_MAX_MINUTES);
 
-                            draft.base.prompt_cache_ttl = match index {
-                                1 => Some(PromptCacheTtl::FiveMinutes),
-                                2 => Some(PromptCacheTtl::OneHour),
-                                3 => Some(PromptCacheTtl::Custom {
-                                    minutes: parsed_custom,
-                                }),
-                                _ => None,
-                            };
+                        draft.base.prompt_cache_ttl = match index {
+                            1 => Some(PromptCacheTtl::FiveMinutes),
+                            2 => Some(PromptCacheTtl::OneHour),
+                            3 => Some(PromptCacheTtl::Custom {
+                                minutes: parsed_custom,
+                            }),
+                            _ => None,
+                        };
 
-                            this.save_discrete_provider_change(cx);
-                        }
-                    })),
-                ),
+                        this.save_discrete_provider_change(cx);
+                    }
+                })),
+            ),
         );
 
         if ttl_index == 3 {
@@ -4062,13 +4054,6 @@ impl ProvidersSettingsPanel {
                             .text_color(theme.fg_primary)
                             .child(tr!(cx, "providers_page.global_env")),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "providers_page.global_env_desc")),
             );
 
         div()
@@ -4782,7 +4767,6 @@ impl ProvidersSettingsPanel {
                     .width(px(560.0))
                     .priority(PROVIDERS_SUBMODAL_PRIORITY)
                     .title(tr!(cx, "providers_page.wizard_title"))
-                    .subtitle(tr!(cx, "providers_page.wizard_step2_subtitle"))
                     .body(fields)
                     .footer(
                         div()
@@ -4867,12 +4851,6 @@ impl ProvidersSettingsPanel {
             tr!(cx, "providers_page.edit_model_title")
         } else {
             tr!(cx, "providers_page.add_custom_model")
-        };
-
-        let subtitle = if is_editing {
-            tr!(cx, "providers_page.edit_model_subtitle")
-        } else {
-            tr!(cx, "providers_page.add_model_subtitle")
         };
 
         let policy_control = SegmentedControl::new(
@@ -5404,7 +5382,6 @@ impl ProvidersSettingsPanel {
             .width(px(540.0))
             .priority(PROVIDERS_SUBMODAL_PRIORITY)
             .title(title)
-            .subtitle(subtitle)
             .body(body)
             .footer(
                 div()

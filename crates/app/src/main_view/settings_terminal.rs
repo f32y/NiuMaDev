@@ -732,35 +732,33 @@ impl TerminalSettingsPanel {
         SettingGroup::new()
             .title(tr!(cx, "terminal_settings.behavior_group"))
             .row(
-                SettingRow::new(tr!(cx, "terminal_settings.prompt_position"))
-                    .description(tr!(cx, "terminal_settings.prompt_position_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-terminal-prompt-pos",
-                            vec![
-                                SegmentOption::text(tr!(cx, "terminal_settings.prompt_bottom")),
-                                SegmentOption::text(tr!(cx, "terminal_settings.prompt_top")),
-                            ],
-                            prompt_index,
-                        )
-                        .on_select(move |&idx, _window, cx| {
-                            let next = if idx == 1 {
-                                TerminalPromptPosition::Top
-                            } else {
-                                TerminalPromptPosition::Bottom
-                            };
+                SettingRow::new(tr!(cx, "terminal_settings.prompt_position")).control(
+                    SegmentedControl::new(
+                        "settings-terminal-prompt-pos",
+                        vec![
+                            SegmentOption::text(tr!(cx, "terminal_settings.prompt_bottom")),
+                            SegmentOption::text(tr!(cx, "terminal_settings.prompt_top")),
+                        ],
+                        prompt_index,
+                    )
+                    .on_select(move |&idx, _window, cx| {
+                        let next = if idx == 1 {
+                            TerminalPromptPosition::Top
+                        } else {
+                            TerminalPromptPosition::Bottom
+                        };
 
-                            store_prompt.update(cx, |store, cx| {
-                                store.patch_terminal_preferences(
-                                    TerminalPreferencesPatch {
-                                        prompt_position: Some(next),
-                                        ..TerminalPreferencesPatch::default()
-                                    },
-                                    cx,
-                                );
-                            });
-                        }),
-                    ),
+                        store_prompt.update(cx, |store, cx| {
+                            store.patch_terminal_preferences(
+                                TerminalPreferencesPatch {
+                                    prompt_position: Some(next),
+                                    ..TerminalPreferencesPatch::default()
+                                },
+                                cx,
+                            );
+                        });
+                    }),
+                ),
             )
             .row(
                 SettingRow::new(tr!(cx, "terminal_settings.command_blocks"))
@@ -849,22 +847,10 @@ impl TerminalSettingsPanel {
             .border_color(theme.border_subtle)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.fg_primary)
-                            .child(tr!(cx, "terminal_settings.profiles_group")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.fg_muted)
-                            .child(tr!(cx, "terminal_settings.profiles_desc")),
-                    ),
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(tr!(cx, "terminal_settings.profiles_group")),
             )
             .child(
                 div()

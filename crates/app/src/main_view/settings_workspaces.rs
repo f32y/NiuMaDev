@@ -800,37 +800,35 @@ impl WorkspacesSettingsPanel {
         let agent_group = SettingGroup::new()
             .title(tr!(cx, "settings.workspace_section_agent"))
             .row(
-                SettingRow::new(tr!(cx, "settings.workspace_default_provider"))
-                    .description(tr!(cx, "settings.workspace_default_provider_desc"))
-                    .control(
-                        Select::new(
-                            "settings-ws-provider",
-                            provider_options,
-                            selected_provider_index,
-                            self.open_select == Some(OpenWorkspaceSelect::Provider),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(WORKSPACES_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.open_select = open.then_some(OpenWorkspaceSelect::Provider);
+                SettingRow::new(tr!(cx, "settings.workspace_default_provider")).control(
+                    Select::new(
+                        "settings-ws-provider",
+                        provider_options,
+                        selected_provider_index,
+                        self.open_select == Some(OpenWorkspaceSelect::Provider),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .priority(WORKSPACES_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.open_select = open.then_some(OpenWorkspaceSelect::Provider);
 
-                            cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &sel_idx: &usize, _window, cx| {
-                                this.open_select = None;
+                        cx.notify();
+                    }))
+                    .on_select(cx.listener(
+                        move |this, &sel_idx: &usize, _window, cx| {
+                            this.open_select = None;
 
-                                let next_provider = provider_values.get(sel_idx).cloned().flatten();
+                            let next_provider = provider_values.get(sel_idx).cloned().flatten();
 
-                                this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
-                                    if target.default_provider_id != next_provider {
-                                        target.default_provider_id = next_provider;
-                                    }
-                                });
-                            },
-                        )),
-                    ),
+                            this.mutate_workspace(&ws_for_prov_sel, cx, |target| {
+                                if target.default_provider_id != next_provider {
+                                    target.default_provider_id = next_provider;
+                                }
+                            });
+                        },
+                    )),
+                ),
             );
 
         // 2. Additional directories group.
@@ -1056,12 +1054,6 @@ impl WorkspacesSettingsPanel {
                             .text_color(theme.fg_primary)
                             .child(tr!(cx, "settings.workspace_global_defaults")),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.fg_muted)
-                    .child(tr!(cx, "settings.workspace_global_defaults_desc")),
             );
 
         let global_trust = SettingGroup::new().row(

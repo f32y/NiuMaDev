@@ -890,7 +890,6 @@ impl McpSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "mcp.import_title"))
-            .subtitle(tr!(cx, "mcp.import_desc"))
             .row(
                 SettingRow::new(tr!(cx, "mcp.conflict_strategy")).control(
                     SegmentedControl::new(

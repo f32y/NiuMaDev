@@ -1151,11 +1151,11 @@ impl AppearanceSettingsPanel {
             cx.notify();
         }));
 
-        let mut accent_block = div().flex().flex_col().w_full().child(
-            SettingRow::new(tr!(cx, "settings.accent"))
-                .description(tr!(cx, "settings.accent_desc"))
-                .control(accent_select),
-        );
+        let mut accent_block = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(SettingRow::new(tr!(cx, "settings.accent")).control(accent_select));
 
         if self.custom_accent_open {
             let live_raw = self.accent_hex_input.read(cx).text().trim().to_string();
@@ -1235,72 +1235,62 @@ impl AppearanceSettingsPanel {
                 ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.light_theme"))
-                    .description(tr!(cx, "settings.light_theme_desc"))
-                    .control(
-                        Select::new(
-                            "settings-light-theme-select",
-                            light_theme_options,
-                            light_index,
-                            self.open_select == Some(OpenAppearanceSelect::LightTheme),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(APPEARANCE_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_open_select(
-                                open.then_some(OpenAppearanceSelect::LightTheme),
-                                cx,
-                            );
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                this.open_select = None;
+                SettingRow::new(tr!(cx, "settings.light_theme")).control(
+                    Select::new(
+                        "settings-light-theme-select",
+                        light_theme_options,
+                        light_index,
+                        self.open_select == Some(OpenAppearanceSelect::LightTheme),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .priority(APPEARANCE_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.set_open_select(open.then_some(OpenAppearanceSelect::LightTheme), cx);
+                    }))
+                    .on_select(cx.listener(
+                        move |this, &index: &usize, _window, cx| {
+                            this.open_select = None;
 
-                                if let Some(theme_id) = light_theme_ids.get(index).cloned() {
-                                    this.store.update(cx, |store, cx| {
-                                        store.set_light_theme_id(theme_id, cx);
-                                    });
-                                }
+                            if let Some(theme_id) = light_theme_ids.get(index).cloned() {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_light_theme_id(theme_id, cx);
+                                });
+                            }
 
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.dark_theme"))
-                    .description(tr!(cx, "settings.dark_theme_desc"))
-                    .control(
-                        Select::new(
-                            "settings-dark-theme-select",
-                            dark_theme_options,
-                            dark_index,
-                            self.open_select == Some(OpenAppearanceSelect::DarkTheme),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(APPEARANCE_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_open_select(
-                                open.then_some(OpenAppearanceSelect::DarkTheme),
-                                cx,
-                            );
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                this.open_select = None;
+                SettingRow::new(tr!(cx, "settings.dark_theme")).control(
+                    Select::new(
+                        "settings-dark-theme-select",
+                        dark_theme_options,
+                        dark_index,
+                        self.open_select == Some(OpenAppearanceSelect::DarkTheme),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .priority(APPEARANCE_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.set_open_select(open.then_some(OpenAppearanceSelect::DarkTheme), cx);
+                    }))
+                    .on_select(cx.listener(
+                        move |this, &index: &usize, _window, cx| {
+                            this.open_select = None;
 
-                                if let Some(theme_id) = dark_theme_ids.get(index).cloned() {
-                                    this.store.update(cx, |store, cx| {
-                                        store.set_dark_theme_id(theme_id, cx);
-                                    });
-                                }
+                            if let Some(theme_id) = dark_theme_ids.get(index).cloned() {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_dark_theme_id(theme_id, cx);
+                                });
+                            }
 
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.contrast")).control(
@@ -1356,72 +1346,62 @@ impl AppearanceSettingsPanel {
                     .child(accent_row),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.code_theme"))
-                    .description(tr!(cx, "settings.code_theme_desc"))
-                    .control(
-                        Select::new(
-                            "settings-code-theme-select",
-                            code_theme_options,
-                            code_theme_index,
-                            self.open_select == Some(OpenAppearanceSelect::CodeTheme),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(APPEARANCE_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_open_select(
-                                open.then_some(OpenAppearanceSelect::CodeTheme),
-                                cx,
-                            );
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                this.open_select = None;
+                SettingRow::new(tr!(cx, "settings.code_theme")).control(
+                    Select::new(
+                        "settings-code-theme-select",
+                        code_theme_options,
+                        code_theme_index,
+                        self.open_select == Some(OpenAppearanceSelect::CodeTheme),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .priority(APPEARANCE_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.set_open_select(open.then_some(OpenAppearanceSelect::CodeTheme), cx);
+                    }))
+                    .on_select(cx.listener(
+                        move |this, &index: &usize, _window, cx| {
+                            this.open_select = None;
 
-                                if let Some(theme_id) = code_theme_ids.get(index) {
-                                    this.store.update(cx, |store, cx| {
-                                        store.set_code_theme(theme_id, cx);
-                                    });
-                                }
+                            if let Some(theme_id) = code_theme_ids.get(index) {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_code_theme(theme_id, cx);
+                                });
+                            }
 
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.diff_palette"))
-                    .description(tr!(cx, "settings.diff_palette_desc"))
-                    .control(
-                        Select::new(
-                            "settings-diff-palette-select",
-                            diff_palette_options,
-                            diff_palette_index,
-                            self.open_select == Some(OpenAppearanceSelect::DiffPalette),
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(176.0))
-                        .priority(APPEARANCE_SELECT_PRIORITY)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.set_open_select(
-                                open.then_some(OpenAppearanceSelect::DiffPalette),
-                                cx,
-                            );
-                        }))
-                        .on_select(cx.listener(
-                            move |this, &index: &usize, _window, cx| {
-                                this.open_select = None;
+                SettingRow::new(tr!(cx, "settings.diff_palette")).control(
+                    Select::new(
+                        "settings-diff-palette-select",
+                        diff_palette_options,
+                        diff_palette_index,
+                        self.open_select == Some(OpenAppearanceSelect::DiffPalette),
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(176.0))
+                    .priority(APPEARANCE_SELECT_PRIORITY)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.set_open_select(open.then_some(OpenAppearanceSelect::DiffPalette), cx);
+                    }))
+                    .on_select(cx.listener(
+                        move |this, &index: &usize, _window, cx| {
+                            this.open_select = None;
 
-                                if let Some(&palette) = diff_palettes.get(index) {
-                                    this.store.update(cx, |store, cx| {
-                                        store.set_diff_palette(palette, cx);
-                                    });
-                                }
+                            if let Some(&palette) = diff_palettes.get(index) {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_diff_palette(palette, cx);
+                                });
+                            }
 
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                            cx.notify();
+                        },
+                    )),
+                ),
             )
             .into_any_element()
     }
@@ -1642,7 +1622,6 @@ impl AppearanceSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "settings.custom_themes"))
-            .subtitle(tr!(cx, "settings.custom_themes_desc"))
             .row(div().px(px(16.0)).py(px(12.0)).child(body))
             .into_any_element()
     }
@@ -1873,7 +1852,6 @@ impl AppearanceSettingsPanel {
             .w_full()
             .child(
                 SettingRow::new(tr!(cx, "settings.chat_font_family"))
-                    .description(tr!(cx, "settings.chat_font_family_desc"))
                     .control(self.font_select.clone()),
             )
             .child(div().px(px(16.0)).pb(px(12.0)).child(preview_box));
@@ -1882,74 +1860,61 @@ impl AppearanceSettingsPanel {
             .title(tr!(cx, "settings.typography_group"))
             .row(
                 SettingRow::new(tr!(cx, "settings.ui_font_family"))
-                    .description(tr!(cx, "settings.ui_font_family_desc"))
                     .control(self.ui_font_select.clone()),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.mono_font_family"))
-                    .description(tr!(cx, "settings.mono_font_family_desc"))
                     .control(self.mono_font_select.clone()),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.font_antialiasing"))
-                    .description(tr!(cx, "settings.font_antialiasing_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-font-antialiasing",
-                            vec![
-                                SegmentOption::text(tr!(cx, "settings.font_antialiasing_subpixel")),
-                                SegmentOption::text(tr!(
-                                    cx,
-                                    "settings.font_antialiasing_grayscale"
-                                )),
-                                SegmentOption::text(tr!(cx, "settings.font_antialiasing_off")),
-                            ],
-                            antialiasing_index,
-                        )
-                        .on_select(move |&index, _window, cx| {
-                            store_antialiasing.update(cx, |store, cx| {
-                                let next = match index {
-                                    1 => FontAntialiasing::Grayscale,
-                                    2 => FontAntialiasing::Off,
-                                    _ => FontAntialiasing::Subpixel,
-                                };
+                SettingRow::new(tr!(cx, "settings.font_antialiasing")).control(
+                    SegmentedControl::new(
+                        "settings-font-antialiasing",
+                        vec![
+                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_subpixel")),
+                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_grayscale")),
+                            SegmentOption::text(tr!(cx, "settings.font_antialiasing_off")),
+                        ],
+                        antialiasing_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_antialiasing.update(cx, |store, cx| {
+                            let next = match index {
+                                1 => FontAntialiasing::Grayscale,
+                                2 => FontAntialiasing::Off,
+                                _ => FontAntialiasing::Subpixel,
+                            };
 
-                                store.set_font_antialiasing(next, cx);
-                            });
-                        }),
-                    ),
+                            store.set_font_antialiasing(next, cx);
+                        });
+                    }),
+                ),
             )
-            .row(
-                SettingRow::new(tr!(cx, "settings.chat_font_size"))
-                    .description(tr!(cx, "settings.chat_font_size_desc"))
-                    .control(font_size_ctrl),
-            )
+            .row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl))
             .row(font_family_block)
             .row(
-                SettingRow::new(tr!(cx, "settings.chat_width"))
-                    .description(tr!(cx, "settings.chat_width_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-chat-width",
-                            vec![
-                                SegmentOption::text(tr!(cx, "settings.chat_width_comfortable")),
-                                SegmentOption::text(tr!(cx, "settings.chat_width_wide")),
-                                SegmentOption::text(tr!(cx, "settings.chat_width_full")),
-                            ],
-                            width_index,
-                        )
-                        .on_select(move |&index, _window, cx| {
-                            store_width.update(cx, |store, cx| {
-                                let next = match index {
-                                    1 => ChatWidthPreference::Wide,
-                                    2 => ChatWidthPreference::Full,
-                                    _ => ChatWidthPreference::Comfortable,
-                                };
+                SettingRow::new(tr!(cx, "settings.chat_width")).control(
+                    SegmentedControl::new(
+                        "settings-chat-width",
+                        vec![
+                            SegmentOption::text(tr!(cx, "settings.chat_width_comfortable")),
+                            SegmentOption::text(tr!(cx, "settings.chat_width_wide")),
+                            SegmentOption::text(tr!(cx, "settings.chat_width_full")),
+                        ],
+                        width_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_width.update(cx, |store, cx| {
+                            let next = match index {
+                                1 => ChatWidthPreference::Wide,
+                                2 => ChatWidthPreference::Full,
+                                _ => ChatWidthPreference::Comfortable,
+                            };
 
-                                store.set_chat_width(next, cx);
-                            });
-                        }),
-                    ),
+                            store.set_chat_width(next, cx);
+                        });
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -2294,8 +2259,6 @@ impl AppearanceSettingsPanel {
     }
 
     fn render_status_bar_section(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-
         let (available, active) =
             partition_status_bar_items(&self.store.read(cx).preferences().status_bar_items);
 
@@ -2309,30 +2272,15 @@ impl AppearanceSettingsPanel {
 
         SettingGroup::new()
             .title(tr!(cx, "settings.status_bar_group"))
-            .subtitle(tr!(cx, "settings.status_bar_group_desc"))
             .row(self.render_status_bar_lane(StatusBarLane::Available, &available, active_drag, cx))
             .row(self.render_status_bar_lane(StatusBarLane::Active, &active, active_drag, cx))
             .row(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_end()
                     .px(px(16.0))
                     .py(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(12.0))
-                            .text_color(theme.fg_muted)
-                            .child(
-                                Icon::new(IconName::Info)
-                                    .size(px(12.0))
-                                    .color(theme.fg_muted),
-                            )
-                            .child(tr!(cx, "settings.status_bar_order_hint")),
-                    )
                     .child(
                         Button::new(
                             "settings-status-bar-reset",

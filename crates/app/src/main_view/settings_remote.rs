@@ -375,24 +375,22 @@ impl Render for RemoteSettingsPanel {
                 ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.remote_device_name"))
-                    .description(tr!(cx, "settings.remote_device_name_desc"))
-                    .control(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().w(px(200.0)).child(self.device_name_input.clone()))
-                            .child(
-                                Button::new("remote-save-name", tr!(cx, "settings.remote_save"))
-                                    .size(UiSize::Xs)
-                                    .secondary()
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.save_device_name(cx);
-                                    })),
-                            ),
-                    ),
+                SettingRow::new(tr!(cx, "settings.remote_device_name")).control(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().w(px(200.0)).child(self.device_name_input.clone()))
+                        .child(
+                            Button::new("remote-save-name", tr!(cx, "settings.remote_save"))
+                                .size(UiSize::Xs)
+                                .secondary()
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _event, _window, cx| {
+                                    this.save_device_name(cx);
+                                })),
+                        ),
+                ),
             );
 
         // 2. LAN group

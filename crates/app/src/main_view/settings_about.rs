@@ -278,29 +278,26 @@ impl AboutSettingsPanel {
         let mut group = SettingGroup::new()
             .title(tr!(cx, "updates.section_title"))
             .row(
-                SettingRow::new(tr!(cx, "updates.auto_check"))
-                    .description(tr!(cx, "updates.auto_check_desc"))
-                    .control(
-                        div()
-                            .debug_selector(|| "about-auto-check-toggle".to_string())
-                            .child(
-                                ToggleSwitch::new("settings-auto-check-updates", auto_check)
-                                    .on_toggle(move |next, _window, cx| {
-                                        store_auto.update(cx, |store, cx| {
-                                            store.set_auto_check_updates(*next, cx);
-                                        });
-                                    }),
+                SettingRow::new(tr!(cx, "updates.auto_check")).control(
+                    div()
+                        .debug_selector(|| "about-auto-check-toggle".to_string())
+                        .child(
+                            ToggleSwitch::new("settings-auto-check-updates", auto_check).on_toggle(
+                                move |next, _window, cx| {
+                                    store_auto.update(cx, |store, cx| {
+                                        store.set_auto_check_updates(*next, cx);
+                                    });
+                                },
                             ),
-                    ),
+                        ),
+                ),
             )
             .row(
-                SettingRow::new(tr!(cx, "updates.channel"))
-                    .description(tr!(cx, "updates.channel_desc"))
-                    .control(
-                        div()
-                            .debug_selector(|| "about-update-channel".to_string())
-                            .child(channel_control),
-                    ),
+                SettingRow::new(tr!(cx, "updates.channel")).control(
+                    div()
+                        .debug_selector(|| "about-update-channel".to_string())
+                        .child(channel_control),
+                ),
             )
             .row(
                 SettingRow::new(tr!(cx, "updates.status_row"))

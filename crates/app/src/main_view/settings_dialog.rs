@@ -692,29 +692,27 @@ impl SettingsDialog {
 
         SettingGroup::new()
             .row(
-                SettingRow::new(tr!(cx, "settings.send_message"))
-                    .description(tr!(cx, "settings.send_message_desc"))
-                    .control(
-                        SegmentedControl::new(
-                            "settings-send-key",
-                            vec![
-                                SegmentOption::text("Enter"),
-                                SegmentOption::text(send_mod_label),
-                            ],
-                            send_index,
-                        )
-                        .on_select(move |&index, _window, cx| {
-                            store_send.update(cx, |store, cx| {
-                                let next = if index == 1 {
-                                    SendShortcut::ModEnter
-                                } else {
-                                    SendShortcut::Enter
-                                };
+                SettingRow::new(tr!(cx, "settings.send_message")).control(
+                    SegmentedControl::new(
+                        "settings-send-key",
+                        vec![
+                            SegmentOption::text("Enter"),
+                            SegmentOption::text(send_mod_label),
+                        ],
+                        send_index,
+                    )
+                    .on_select(move |&index, _window, cx| {
+                        store_send.update(cx, |store, cx| {
+                            let next = if index == 1 {
+                                SendShortcut::ModEnter
+                            } else {
+                                SendShortcut::Enter
+                            };
 
-                                store.set_send_shortcut(next, cx);
-                            });
-                        }),
-                    ),
+                            store.set_send_shortcut(next, cx);
+                        });
+                    }),
+                ),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.queued_messages"))
@@ -797,28 +795,25 @@ impl SettingsDialog {
                     ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.confirm_close_tab"))
-                    .description(tr!(cx, "settings.confirm_close_tab_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-confirm-close-tab", confirm_close_tab)
-                            .on_toggle(move |&checked, _window, cx| {
-                                store_close_tab.update(cx, |store, cx| {
-                                    store.set_confirm_before_close_tab(checked, cx);
-                                });
-                            }),
+                SettingRow::new(tr!(cx, "settings.confirm_close_tab")).control(
+                    ToggleSwitch::new("settings-confirm-close-tab", confirm_close_tab).on_toggle(
+                        move |&checked, _window, cx| {
+                            store_close_tab.update(cx, |store, cx| {
+                                store.set_confirm_before_close_tab(checked, cx);
+                            });
+                        },
                     ),
+                ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.confirm_close_window"))
-                    .description(tr!(cx, "settings.confirm_close_window_desc"))
-                    .control(
-                        ToggleSwitch::new("settings-confirm-close-window", confirm_close_window)
-                            .on_toggle(move |&checked, _window, cx| {
-                                store_close_window.update(cx, |store, cx| {
-                                    store.set_confirm_before_close_window(checked, cx);
-                                });
-                            }),
-                    ),
+                SettingRow::new(tr!(cx, "settings.confirm_close_window")).control(
+                    ToggleSwitch::new("settings-confirm-close-window", confirm_close_window)
+                        .on_toggle(move |&checked, _window, cx| {
+                            store_close_window.update(cx, |store, cx| {
+                                store.set_confirm_before_close_window(checked, cx);
+                            });
+                        }),
+                ),
             )
             .row(
                 SettingRow::new(tr!(cx, "settings.reduce_motion"))
@@ -834,37 +829,35 @@ impl SettingsDialog {
                     ),
             )
             .row(
-                SettingRow::new(tr!(cx, "settings.frame_rate_limit"))
-                    .description(tr!(cx, "settings.frame_rate_limit_desc"))
-                    .control(
-                        Select::new(
-                            "settings-frame-rate-select",
-                            frame_rate_options,
-                            selected_frame_rate_index,
-                            self.frame_rate_select_open,
-                        )
-                        .align(SelectAlign::Right)
-                        .min_width(px(164.0))
-                        .priority(OVERLAY_PRIORITY_DIALOG + 5)
-                        .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
-                            this.frame_rate_select_open = open;
+                SettingRow::new(tr!(cx, "settings.frame_rate_limit")).control(
+                    Select::new(
+                        "settings-frame-rate-select",
+                        frame_rate_options,
+                        selected_frame_rate_index,
+                        self.frame_rate_select_open,
+                    )
+                    .align(SelectAlign::Right)
+                    .min_width(px(164.0))
+                    .priority(OVERLAY_PRIORITY_DIALOG + 5)
+                    .on_open_change(cx.listener(|this, &open: &bool, _window, cx| {
+                        this.frame_rate_select_open = open;
+
+                        cx.notify();
+                    }))
+                    .on_select(cx.listener(
+                        |this, &index: &usize, _window, cx| {
+                            this.frame_rate_select_open = false;
+
+                            if let Some(&limit) = FrameRateLimit::ALL.get(index) {
+                                this.store.update(cx, |store, cx| {
+                                    store.set_frame_rate_limit(limit, cx);
+                                });
+                            }
 
                             cx.notify();
-                        }))
-                        .on_select(cx.listener(
-                            |this, &index: &usize, _window, cx| {
-                                this.frame_rate_select_open = false;
-
-                                if let Some(&limit) = FrameRateLimit::ALL.get(index) {
-                                    this.store.update(cx, |store, cx| {
-                                        store.set_frame_rate_limit(limit, cx);
-                                    });
-                                }
-
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                        },
+                    )),
+                ),
             )
             .into_any_element()
     }
@@ -1036,19 +1029,17 @@ impl SettingsDialog {
                         .control(Badge::new(db_size).tone(UiTone::Neutral)),
                 )
                 .row(
-                    SettingRow::new(tr!(cx, "settings.storage_workspaces_chats"))
-                        .description(tr!(cx, "settings.storage_workspaces_chats_desc"))
-                        .control(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    Badge::new(format!("{}", snapshot.db.workspace_count))
-                                        .tone(UiTone::Neutral),
-                                )
-                                .child(Badge::new(chats_summary).tone(UiTone::Accent)),
-                        ),
+                    SettingRow::new(tr!(cx, "settings.storage_workspaces_chats")).control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                Badge::new(format!("{}", snapshot.db.workspace_count))
+                                    .tone(UiTone::Neutral),
+                            )
+                            .child(Badge::new(chats_summary).tone(UiTone::Accent)),
+                    ),
                 )
                 .row(
                     SettingRow::new(tr!(cx, "settings.storage_transcript_rows")).control(

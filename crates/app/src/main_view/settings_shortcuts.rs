@@ -246,33 +246,31 @@ impl Render for ShortcutsSettingsPanel {
         };
 
         let send_group = SettingGroup::new().row(
-            SettingRow::new(tr!(cx, "settings.send_message"))
-                .description(tr!(cx, "settings.send_message_desc"))
-                .control(
-                    SegmentedControl::new(
-                        "shortcuts-send-key",
-                        vec![
-                            SegmentOption::text("Enter"),
-                            SegmentOption::text(send_mod_label),
-                        ],
-                        send_index,
-                    )
-                    .on_select(cx.listener(
-                        move |this, &index: &usize, _window, cx| {
-                            this.stop_recording(cx);
+            SettingRow::new(tr!(cx, "settings.send_message")).control(
+                SegmentedControl::new(
+                    "shortcuts-send-key",
+                    vec![
+                        SegmentOption::text("Enter"),
+                        SegmentOption::text(send_mod_label),
+                    ],
+                    send_index,
+                )
+                .on_select(cx.listener(
+                    move |this, &index: &usize, _window, cx| {
+                        this.stop_recording(cx);
 
-                            store_send.update(cx, |store, cx| {
-                                let next = if index == 1 {
-                                    SendShortcut::ModEnter
-                                } else {
-                                    SendShortcut::Enter
-                                };
+                        store_send.update(cx, |store, cx| {
+                            let next = if index == 1 {
+                                SendShortcut::ModEnter
+                            } else {
+                                SendShortcut::Enter
+                            };
 
-                                store.set_send_shortcut(next, cx);
-                            });
-                        },
-                    )),
-                ),
+                            store.set_send_shortcut(next, cx);
+                        });
+                    },
+                )),
+            ),
         );
 
         let modified_tab_label = if modified_count > 0 {
