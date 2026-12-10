@@ -1,5 +1,6 @@
 //! Links the COM export definition file and embeds Windows DLL version resources.
 
+#[cfg(windows)]
 use std::env;
 #[cfg(windows)]
 use std::fs;
