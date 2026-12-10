@@ -21,7 +21,7 @@ use nmd_chat_ui::{
 use nmd_protocol::chat::{
     BlobRef, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt, has_active_plan,
+    QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt,
 };
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
@@ -2690,7 +2690,7 @@ pub(crate) fn render_plan_bar(
     on_height_change: PlanHeightChangeFn,
     cx: &App,
 ) -> Option<AnyElement> {
-    if !has_active_plan(steps) {
+    if steps.is_empty() {
         return None;
     }
 
@@ -2711,6 +2711,11 @@ pub(crate) fn render_plan_bar(
 
     let leading_indicator: AnyElement = if active_step.is_some() {
         render_plan_dots_indicator("composer-plan-header-dots", active, theme.fg_secondary, cx)
+    } else if completed == total && total > 0 {
+        Icon::new(IconName::CircleCheck)
+            .size(px(PLAN_STEP_ICON_SIZE_PX))
+            .color(theme.fg_muted)
+            .into_any_element()
     } else {
         Icon::new(IconName::Layers)
             .size(px(PLAN_STEP_ICON_SIZE_PX))
@@ -3306,7 +3311,7 @@ pub(crate) fn estimate_prompt_stack_height(
         extra += 8.0;
     }
 
-    if plan_docked && has_active_plan(plan) {
+    if plan_docked && !plan.is_empty() {
         extra += PLAN_BAR_COLLAPSED_CHROME_HEIGHT_PX + plan_steps_height_px.max(0.0);
     }
 

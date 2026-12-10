@@ -19,7 +19,7 @@ use nmd_protocol::chat::{
     BlobRef, ChatPatch, ChatPhase, ChatSnapshot, ChatTurnMetrics, FileReference, NoticeKind,
     NoticeLevel, OutlineEntry, QuestionAnswerOutcome, RewindCapabilities, TranscriptItem,
     UserMessageItem, ViewCursor, ViewOp, ViewSlotPatch, ViewSlots, derive_last_chat_activity_at_ms,
-    format_assistant_reply_preview, has_active_plan, transcript_item_activity_at_ms,
+    format_assistant_reply_preview, transcript_item_activity_at_ms,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId, TranscriptItemId};
 use nmd_protocol::path::{is_local_absolute_path, normalize_local_path, relative_path_within_root};
@@ -55,7 +55,7 @@ use crate::minimap::{
     ActiveTurnQuery, MINIMAP_MIN_TURNS, MinimapSyncState, MinimapTurn, derive_loaded_minimap_turns,
     merge_outline_with_loaded_turns, resolve_active_turn_index,
 };
-use crate::plan_card::render_plan_card;
+use crate::plan_card::{render_plan_card, render_standalone_plan_chip};
 use crate::selection::{
     DetectedTarget, SelectionRegistry, SelectionRenderContext, TranscriptSelection,
     classify_markdown_href, compute_range_rects, detect_target_from_selection,
@@ -204,6 +204,7 @@ pub struct ChatView {
     chat_width: ChatWidthPreference,
     compact_subagent_mode: bool,
     expanded_work_groups: AnimatedDisclosureSet,
+    expanded_plan_chips: AnimatedDisclosureSet,
     semantic_groups: AnimatedDisclosureSet,
     expanded_tool_steps: AnimatedDisclosureSet,
     expanded_subagent_groups: AnimatedDisclosureSet,
@@ -375,6 +376,7 @@ impl ChatView {
             chat_width,
             compact_subagent_mode: false,
             expanded_work_groups: AnimatedDisclosureSet::new(),
+            expanded_plan_chips: AnimatedDisclosureSet::new(),
             semantic_groups: AnimatedDisclosureSet::new(),
             expanded_tool_steps: AnimatedDisclosureSet::new(),
             expanded_subagent_groups: AnimatedDisclosureSet::new(),
@@ -1842,7 +1844,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if !has_active_plan(&self.slots.plan) {
+        if self.inline_plan_row_index().is_none() {
             self.set_plan_docked(false, cx);
         }
 
@@ -2108,7 +2110,7 @@ impl ChatView {
         self.scrolling_to_bottom = false;
         self.pinned_jump_turn = None;
 
-        if !has_active_plan(&self.slots.plan) {
+        if self.inline_plan_row_index().is_none() {
             self.set_plan_docked(false, cx);
         }
 
@@ -2419,7 +2421,7 @@ impl ChatView {
                 self.deferred_minimap_dirty = true;
             }
 
-            if !has_active_plan(&self.slots.plan) {
+            if self.slots.plan.is_empty() || !self.is_turn_active() {
                 self.set_plan_docked(false, cx);
             }
 
@@ -2490,7 +2492,7 @@ impl ChatView {
             self.reconcile_selection_after_rows_changed();
             self.sync_elapsed_ticker(cx);
 
-            if !has_active_plan(&self.slots.plan) {
+            if self.inline_plan_row_index().is_none() {
                 self.set_plan_docked(false, cx);
             }
 
@@ -2853,6 +2855,24 @@ impl ChatView {
         self.expanded_work_groups.toggle(
             key.clone(),
             |this| &mut this.expanded_work_groups,
+            |this, key, _cx| this.remeasure_row_by_key(key),
+            cx,
+        );
+
+        self.remeasure_row_by_key(&key);
+
+        cx.emit(ChatViewEvent::FocusComposer);
+        cx.notify();
+    }
+
+    pub fn toggle_plan_chip(&mut self, key: SharedString, cx: &mut Context<Self>) {
+        if self.is_turn_active() {
+            self.list_state.pause_following_tail();
+        }
+
+        self.expanded_plan_chips.toggle(
+            key.clone(),
+            |this| &mut this.expanded_plan_chips,
             |this, key, _cx| this.remeasure_row_by_key(key),
             cx,
         );
@@ -3356,6 +3376,22 @@ impl ChatView {
                     )
                     .into_any_element()
             }
+            PreparedRow::PlanChip(plan_chip) => {
+                let entity_chip = entity.clone();
+
+                render_standalone_plan_chip(
+                    plan_chip,
+                    self.expanded_plan_chips.is_open(&plan_chip.key),
+                    self.expanded_plan_chips.is_mounted(&plan_chip.key),
+                    self.expanded_plan_chips.initial_open(&plan_chip.key),
+                    Some(Rc::new(move |key, _window, cx| {
+                        entity_chip.update(cx, |this, cx| {
+                            this.toggle_plan_chip(key, cx);
+                        });
+                    })),
+                    cx,
+                )
+            }
             PreparedRow::AssistantMarkdown(assistant) => {
                 let entity_copy = entity.clone();
                 let entity_expand = entity.clone();
@@ -3446,6 +3482,7 @@ impl ChatView {
             }
             PreparedRow::WorkGroup(work) => {
                 let entity_group = entity.clone();
+                let entity_plan_chip = entity.clone();
                 let entity_semantic = entity.clone();
                 let entity_step = entity.clone();
                 let entity_diff_body = entity.clone();
@@ -3458,6 +3495,7 @@ impl ChatView {
                     now_ms: now_ms(),
                     workspace_root: self.workspace_root.as_deref(),
                     expanded_groups: &self.expanded_work_groups,
+                    expanded_plan_chips: &self.expanded_plan_chips,
                     semantic_groups: &self.semantic_groups,
                     expanded_steps: &self.expanded_tool_steps,
                     expanded_diff_bodies: &self.expanded_diff_bodies,
@@ -3466,6 +3504,11 @@ impl ChatView {
                     on_toggle_group: Some(Rc::new(move |key, _window, cx| {
                         entity_group.update(cx, |this, cx| {
                             this.toggle_work_group(key, cx);
+                        });
+                    })),
+                    on_toggle_plan_chip: Some(Rc::new(move |key, _window, cx| {
+                        entity_plan_chip.update(cx, |this, cx| {
+                            this.toggle_plan_chip(key, cx);
                         });
                     })),
                     on_toggle_semantic_group: Some(Rc::new(move |id, _window, cx| {
@@ -5110,6 +5153,7 @@ fn latest_message_action_index(rows: &[Arc<PreparedRow>]) -> Option<usize> {
             PreparedRow::ForkBanner(_)
             | PreparedRow::ForkBoundary(_)
             | PreparedRow::PlanCard(_)
+            | PreparedRow::PlanChip(_)
             | PreparedRow::TurnInterrupted(_)
             | PreparedRow::Notice(_)
             | PreparedRow::QuestionAnswer(_)

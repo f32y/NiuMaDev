@@ -1,8 +1,8 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use gpui::{
-    App, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point, RenderOnce, Styled, Window,
-    canvas, div, point, px, relative,
+    App, Hsla, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point, RenderOnce, Styled,
+    Window, canvas, div, point, px, relative,
 };
 
 use crate::styled_ext::UiTone;
@@ -113,6 +113,83 @@ impl RenderOnce for ContextUsageRing {
                 let center = bounds.center();
                 let diameter = bounds.size.width.min(bounds.size.height);
                 let radius = (f32::from(diameter) - stroke_width).max(2.0) * 0.5;
+
+                if let Some(track) = build_arc_path(center, radius, 1.0, stroke_width) {
+                    window.paint_path(track, track_color);
+                }
+
+                if ratio > 0.005
+                    && let Some(progress) = build_arc_path(center, radius, ratio, stroke_width)
+                {
+                    window.paint_path(progress, fill_color);
+                }
+            },
+        )
+        .size(px(self.size))
+        .flex_shrink_0()
+    }
+}
+
+/// Compact circular progress ring using a translucent track and solid progress arc.
+#[derive(IntoElement)]
+pub struct ProgressRing {
+    ratio: f32,
+    size: f32,
+    stroke_width: f32,
+    color: Option<Hsla>,
+    track_color: Option<Hsla>,
+}
+
+impl ProgressRing {
+    pub fn new(ratio: f32) -> Self {
+        Self {
+            ratio: ratio.clamp(0.0, 1.0),
+            size: 12.0,
+            stroke_width: 1.75,
+            color: None,
+            track_color: None,
+        }
+    }
+
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size.max(8.0);
+
+        self
+    }
+
+    pub fn stroke_width(mut self, width: f32) -> Self {
+        self.stroke_width = width.max(1.0);
+
+        self
+    }
+
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+
+        self
+    }
+
+    pub fn track_color(mut self, color: Hsla) -> Self {
+        self.track_color = Some(color);
+
+        self
+    }
+}
+
+impl RenderOnce for ProgressRing {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let fill_color = self.color.unwrap_or(theme.fg_muted);
+        let track_color = self.track_color.unwrap_or_else(|| fill_color.opacity(0.25));
+        let ratio = self.ratio;
+        let stroke_width = self.stroke_width;
+
+        canvas(
+            |_bounds, _window, _cx| {},
+            move |bounds, _state, window, _cx| {
+                let center = bounds.center();
+                let diameter = bounds.size.width.min(bounds.size.height);
+                let radius = (f32::from(diameter) - stroke_width).max(1.5) * 0.5;
 
                 if let Some(track) = build_arc_path(center, radius, 1.0, stroke_width) {
                     window.paint_path(track, track_color);

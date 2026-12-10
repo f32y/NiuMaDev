@@ -1134,6 +1134,7 @@ fn collect_row_text_pieces(
         PreparedRow::ForkBanner(_)
         | PreparedRow::ForkBoundary(_)
         | PreparedRow::PlanCard(_)
+        | PreparedRow::PlanChip(_)
         | PreparedRow::TurnInterrupted(_)
         | PreparedRow::TurnFooter(_)
         | PreparedRow::SubagentGroup(_)

@@ -9,11 +9,11 @@ use nmd_chat_ui::{
     ChatView, ChatViewEvent, DIFF_CACHE_CAPACITY, DiffLineKind, ForkBannerInfo, GrouperUpdate,
     INITIAL_VISIBLE_DIFF_LINES, MAX_HIGHLIGHT_BLOCK_BYTES, MAX_HIGHLIGHT_CACHE_BYTES,
     MAX_HIGHLIGHT_CACHE_ENTRIES, MAX_HIGHLIGHT_LINE_BYTES, MarkdownBlock, MessageActionTarget,
-    PreparedRow, TranscriptGrouper, WorkStep, clear_diff_cache, clear_diff_shaped_line_cache,
-    clear_highlight_cache, compute_tool_diff_summary, diff_cache_stats, diff_shaped_line_cache_len,
-    format_exact_timestamp, highlight_cache_stats, highlight_code_blocking,
-    is_highlight_engine_loaded, parse_markdown_blocks, peek_or_queue_code_highlight,
-    resolve_syntax_theme,
+    PreparedRow, TranscriptGrouper, WorkGroupRow, WorkStep, clear_diff_cache,
+    clear_diff_shaped_line_cache, clear_highlight_cache, compute_tool_diff_summary,
+    diff_cache_stats, diff_shaped_line_cache_len, format_exact_timestamp, highlight_cache_stats,
+    highlight_code_blocking, is_highlight_engine_loaded, parse_markdown_blocks,
+    peek_or_queue_code_highlight, resolve_syntax_theme,
 };
 use nmd_protocol::chat::{
     AssistantMessageItem, ChatPatch, ChatPhase, ChatSnapshot, NoticeItem, NoticeKind, NoticeLevel,
@@ -140,6 +140,7 @@ fn grouper_preserves_historical_arc_pointers_during_streaming_append() {
             started_at_ms: 1000,
             ended_at_ms: 2000,
             duration_ms: 1000,
+            plan: None,
             created_at_ms: 2000,
         })),
         user_item("u2", 2, "Second question", 3000),
@@ -230,34 +231,27 @@ fn grouper_merges_work_groups_and_aggregates_turn_diffs() {
             started_at_ms: 1000,
             ended_at_ms: 2100,
             duration_ms: 1100,
+            plan: None,
             created_at_ms: 2100,
         })),
     ];
 
     grouper.reconcile(&items, &plan, false);
 
-    assert_eq!(grouper.len(), 5);
+    assert_eq!(grouper.len(), 4);
 
     match grouper.rows()[1].as_ref() {
-        PreparedRow::PlanCard(card) => {
-            assert_eq!(card.turn, 1);
-            assert!(!card.streaming);
-            assert_eq!(card.steps.len(), 2);
-        }
-        other => panic!("expected PlanCard at row 1, got {other:?}"),
-    }
-
-    match grouper.rows()[2].as_ref() {
         PreparedRow::WorkGroup(work) => {
             assert!(!work.streaming);
             assert_eq!(work.plan_completed, 1);
             assert_eq!(work.plan_total, 2);
+            assert_eq!(work.plan_steps.len(), 2);
             assert_eq!(work.semantic_groups.len(), 3);
         }
-        other => panic!("expected WorkGroup at row 2, got {other:?}"),
+        other => panic!("expected WorkGroup at row 1, got {other:?}"),
     }
 
-    match grouper.rows()[4].as_ref() {
+    match grouper.rows()[3].as_ref() {
         PreparedRow::TurnFooter(footer) => {
             assert_eq!(footer.diff_files.len(), 1);
             assert_eq!(footer.total_added, 2);
@@ -666,6 +660,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
                         started_at_ms: 1_750_000_000_000,
                         ended_at_ms: 1_750_000_002_000,
                         duration_ms: 2_000,
+                        plan: None,
                         created_at_ms: 1_750_000_002_000,
                     })),
                     user_item("u2", 2, "Second question", 1_750_000_010_000),
@@ -677,6 +672,7 @@ async fn chat_view_exclusively_fades_hovered_historical_and_latest_actions(
                         started_at_ms: 1_750_000_010_000,
                         ended_at_ms: 1_750_000_012_000,
                         duration_ms: 2_000,
+                        plan: None,
                         created_at_ms: 1_750_000_012_000,
                     })),
                 ],
@@ -1117,6 +1113,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                             started_at_ms: 1_750_000_000_000,
                             ended_at_ms: 1_750_000_006_000,
                             duration_ms: 6_000,
+                            plan: None,
                             created_at_ms: 1_750_000_006_000,
                         }))],
                     },
@@ -1178,6 +1175,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                                 started_at_ms: 1_750_000_010_000,
                                 ended_at_ms: 1_750_000_015_000,
                                 duration_ms: 5_000,
+                                plan: None,
                                 created_at_ms: 1_750_000_015_000,
                             })),
                         ],
@@ -1232,6 +1230,7 @@ async fn chat_view_keeps_working_shimmer_until_normal_stop_and_inserts_interrupt
                                 started_at_ms: 1_750_000_020_000,
                                 ended_at_ms: 1_750_000_021_000,
                                 duration_ms: 1_000,
+                                plan: None,
                                 created_at_ms: 1_750_000_021_000,
                             })),
                         ],
@@ -2007,7 +2006,8 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
 
     assert_eq!(fallback_work.focus_label.as_ref(), "Add inline task card");
 
-    // Once every step is Completed, the inline PlanCard and work-group plan counters disappear.
+    // While the turn is still active, all-Completed steps keep the live PlanCard mounted
+    // until the turn settles.
     let all_done_plan = vec![
         PlanStep {
             content: "Build approval cards".to_string(),
@@ -2024,11 +2024,37 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
     grouper.reconcile(&fallback_items, &all_done_plan, true);
 
     assert!(
+        grouper
+            .rows()
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(card) if card.turn == 2)),
+        "live PlanCard must remain mounted until the active turn settles"
+    );
+
+    // Once the turn settles, the live PlanCard collapses into the turn's final WorkGroup chip.
+    let mut settled_items = fallback_items;
+
+    settled_items.push(assistant_item("a2-final", 2, "Done!", false, 2300));
+
+    settled_items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from("ts2"),
+        turn: 2,
+        status: TurnOutcome::Completed,
+        started_at_ms: 2000,
+        ended_at_ms: 2400,
+        duration_ms: 400,
+        plan: Some(all_done_plan.clone()),
+        created_at_ms: 2400,
+    })));
+
+    grouper.reconcile(&settled_items, &all_done_plan, false);
+
+    assert!(
         !grouper
             .rows()
             .iter()
             .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_))),
-        "inline PlanCard must disappear once all steps are completed"
+        "live PlanCard must collapse once the turn settles"
     );
 
     let done_work = grouper
@@ -2040,8 +2066,250 @@ fn inline_plan_card_shows_only_on_latest_turn_and_focus_line_uses_update_focus()
         })
         .expect("done turn 2 work group");
 
-    assert_eq!(done_work.plan_total, 0);
-    assert_eq!(done_work.plan_completed, 0);
+    assert_eq!(done_work.plan_total, 2);
+    assert_eq!(done_work.plan_completed, 2);
+    assert_eq!(done_work.plan_steps.len(), 2);
+}
+
+#[test]
+fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_last_work_chip() {
+    let mut grouper = TranscriptGrouper::new();
+
+    let plan = vec![
+        PlanStep {
+            content: "Inspect code".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Apply fix".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+    ];
+
+    // Stage 1: [User, WorkGroup_1] -> PlanCard sits above active WorkGroup_1.
+    let mut items = vec![
+        user_item("u1", 1, "Fix issue", 1000),
+        tool_item(
+            "t1",
+            1,
+            ToolCallKind::Read,
+            ToolCallStatus::InProgress,
+            "Read a.rs",
+            None,
+            1100,
+        ),
+    ];
+
+    grouper.reconcile(&items, &plan, true);
+
+    assert!(matches!(
+        grouper.rows()[0].as_ref(),
+        PreparedRow::UserMessage(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[1].as_ref(),
+        PreparedRow::PlanCard(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[2].as_ref(),
+        PreparedRow::WorkGroup(_)
+    ));
+
+    // Stage 2: WorkGroup_1 finishes and Assistant_1 streams -> PlanCard moves below WorkGroup_1
+    // and stays above Assistant_1.
+    if let TranscriptItem::ToolCall(tc) = &mut items[1] {
+        tc.status = ToolCallStatus::Completed;
+    }
+
+    items.push(assistant_item(
+        "a1",
+        1,
+        "Found the root cause, applying fix next.",
+        true,
+        1200,
+    ));
+
+    grouper.reconcile(&items, &plan, true);
+
+    assert!(matches!(
+        grouper.rows()[1].as_ref(),
+        PreparedRow::WorkGroup(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[2].as_ref(),
+        PreparedRow::PlanCard(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[3].as_ref(),
+        PreparedRow::AssistantMarkdown(_)
+    ));
+
+    // Stage 3: Assistant_1 finishes and WorkGroup_2 starts -> PlanCard advances below Assistant_1
+    // and stays above active WorkGroup_2.
+    if let TranscriptItem::AssistantMessage(msg) = &mut items[2] {
+        msg.streaming = false;
+    }
+
+    items.push(tool_item(
+        "t2",
+        1,
+        ToolCallKind::Edit,
+        ToolCallStatus::InProgress,
+        "Edit a.rs",
+        None,
+        1300,
+    ));
+
+    grouper.reconcile(&items, &plan, true);
+
+    assert!(matches!(
+        grouper.rows()[1].as_ref(),
+        PreparedRow::WorkGroup(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[2].as_ref(),
+        PreparedRow::AssistantMarkdown(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[3].as_ref(),
+        PreparedRow::PlanCard(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[4].as_ref(),
+        PreparedRow::WorkGroup(_)
+    ));
+
+    // Stage 4: WorkGroup_2 finishes and final Assistant_2 streams with all steps Completed ->
+    // PlanCard moves between WorkGroup_2 and Assistant_2.
+    if let TranscriptItem::ToolCall(tc) = &mut items[3] {
+        tc.status = ToolCallStatus::Completed;
+    }
+
+    items.push(assistant_item(
+        "a2",
+        1,
+        "Applied the fix and verified.",
+        true,
+        1400,
+    ));
+
+    let done_plan = vec![
+        PlanStep {
+            content: "Inspect code".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Apply fix".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+    ];
+
+    grouper.reconcile(&items, &done_plan, true);
+
+    assert!(matches!(
+        grouper.rows()[3].as_ref(),
+        PreparedRow::WorkGroup(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[4].as_ref(),
+        PreparedRow::PlanCard(_)
+    ));
+    assert!(matches!(
+        grouper.rows()[5].as_ref(),
+        PreparedRow::AssistantMarkdown(_)
+    ));
+
+    // Stage 5: Turn 1 settles -> live PlanCard collapses into WorkGroup_2 only (not WorkGroup_1).
+    if let TranscriptItem::AssistantMessage(msg) = &mut items[4] {
+        msg.streaming = false;
+    }
+
+    items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from("ts1"),
+        turn: 1,
+        status: TurnOutcome::Completed,
+        started_at_ms: 1000,
+        ended_at_ms: 1500,
+        duration_ms: 500,
+        plan: Some(done_plan.clone()),
+        created_at_ms: 1500,
+    })));
+
+    grouper.reconcile(&items, &done_plan, false);
+
+    assert!(
+        !grouper
+            .rows()
+            .iter()
+            .any(|row| matches!(row.as_ref(), PreparedRow::PlanCard(_))),
+        "live PlanCard must collapse when Turn 1 settles"
+    );
+
+    let work_groups: Vec<&WorkGroupRow> = grouper
+        .rows()
+        .iter()
+        .filter_map(|row| match row.as_ref() {
+            PreparedRow::WorkGroup(wg) => Some(wg),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(work_groups.len(), 2);
+    assert!(
+        work_groups[0].plan_steps.is_empty(),
+        "earlier WorkGroup must not duplicate the settled plan chip"
+    );
+    assert_eq!(work_groups[1].plan_steps.len(), 2);
+    assert_eq!(work_groups[1].plan_completed, 2);
+    assert_eq!(work_groups[1].plan_total, 2);
+
+    // Stage 6: Turn 2 settles with a plan but no WorkGroup -> standalone PlanChip above Assistant_3,
+    // while Turn 1 retains its WorkGroup chip.
+    let turn2_plan = vec![PlanStep {
+        content: "Answer directly".to_string(),
+        status: PlanStepStatus::Completed,
+        priority: None,
+    }];
+
+    items.push(user_item("u2", 2, "Quick question", 2000));
+    items.push(assistant_item("a3", 2, "Direct answer.", false, 2100));
+
+    items.push(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+        id: TranscriptItemId::from("ts2"),
+        turn: 2,
+        status: TurnOutcome::Completed,
+        started_at_ms: 2000,
+        ended_at_ms: 2200,
+        duration_ms: 200,
+        plan: Some(turn2_plan.clone()),
+        created_at_ms: 2200,
+    })));
+
+    grouper.reconcile(&items, &turn2_plan, false);
+
+    let chip_pos = grouper
+        .rows()
+        .iter()
+        .position(|row| matches!(row.as_ref(), PreparedRow::PlanChip(chip) if chip.turn == 2))
+        .expect("standalone PlanChip for settled turn without WorkGroup");
+
+    assert!(matches!(
+        grouper.rows()[chip_pos + 1].as_ref(),
+        PreparedRow::AssistantMarkdown(msg) if msg.turn == 2
+    ));
+    assert!(
+        grouper.rows().iter().any(|row| {
+            matches!(
+                row.as_ref(),
+                PreparedRow::WorkGroup(wg) if wg.turn == 1 && wg.plan_steps.len() == 2
+            )
+        }),
+        "Turn 1 must retain its settled plan chip after Turn 2 completes"
+    );
 }
 
 #[gpui::test]
@@ -2184,7 +2452,20 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
         "PlanBar must remain docked when inline PlanCard is below the viewport"
     );
 
-    // Completing all steps must unmount inline PlanCard and undock PlanBar immediately.
+    // Completing all steps while still Prompting keeps the inline PlanCard and docked PlanBar live.
+    let completed_plan = vec![
+        PlanStep {
+            content: "Analyze task".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Stream long response".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+    ];
+
     pane.update(visual_cx, |pane, cx| {
         pane.apply_patches_batch(
             &[ChatPatch {
@@ -2192,18 +2473,7 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
                 from_revision: 2,
                 to_revision: 3,
                 ops: vec![ViewOp::ReplaceSlot {
-                    slot: ViewSlotPatch::Plan(vec![
-                        PlanStep {
-                            content: "Analyze task".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                        PlanStep {
-                            content: "Stream long response".to_string(),
-                            status: PlanStepStatus::Completed,
-                            priority: None,
-                        },
-                    ]),
+                    slot: ViewSlotPatch::Plan(completed_plan.clone()),
                 }],
             }],
             cx,
@@ -2213,12 +2483,58 @@ async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view
     visual_cx.run_until_parked();
 
     assert!(
+        pane.read_with(visual_cx, |pane, _| pane.inline_plan_row_index().is_some()),
+        "inline PlanCard must stay mounted while the turn is still streaming"
+    );
+    assert!(
+        pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
+        "PlanBar must remain docked while scrolled away from an active turn's completed PlanCard"
+    );
+
+    // Settling the turn collapses the live PlanCard into a plan chip and undocks PlanBar.
+    pane.update(visual_cx, |pane, cx| {
+        pane.apply_patches_batch(
+            &[ChatPatch {
+                chat_id: chat_id.clone(),
+                from_revision: 3,
+                to_revision: 4,
+                ops: vec![
+                    ViewOp::SetStreaming {
+                        item_id: TranscriptItemId::from("a-latest"),
+                        streaming: false,
+                    },
+                    ViewOp::SpliceItems {
+                        from_index: total_items,
+                        delete_count: 0,
+                        items: vec![TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                            id: TranscriptItemId::from("ts-latest"),
+                            turn: 11,
+                            status: TurnOutcome::Completed,
+                            started_at_ms: 5000,
+                            ended_at_ms: 5600,
+                            duration_ms: 600,
+                            plan: Some(completed_plan),
+                            created_at_ms: 5600,
+                        }))],
+                    },
+                    ViewOp::ReplaceSlot {
+                        slot: ViewSlotPatch::Phase(ChatPhase::Ready),
+                    },
+                ],
+            }],
+            cx,
+        );
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
         pane.read_with(visual_cx, |pane, _| pane.inline_plan_row_index().is_none()),
-        "inline PlanCard must unmount when all plan steps complete"
+        "inline PlanCard must unmount once the turn settles"
     );
     assert!(
         !pane.read_with(visual_cx, |pane, _| pane.is_plan_docked()),
-        "PlanBar must undock when all plan steps complete"
+        "PlanBar must undock once the turn settles"
     );
     assert!(
         docked_events.lock().as_slice() == [true, false],
@@ -2768,6 +3084,7 @@ fn turn_status_item(id: &str, turn: u32, status: TurnOutcome, ts: u64) -> Transc
         started_at_ms: ts.saturating_sub(1_000),
         ended_at_ms: ts,
         duration_ms: 1_000,
+        plan: None,
         created_at_ms: ts,
     }))
 }
@@ -4932,6 +5249,7 @@ fn context_compacted_and_interrupted_render_as_unified_dividers_without_breaking
                         started_at_ms: 1_000,
                         ended_at_ms: 1_400,
                         duration_ms: 400,
+                        plan: None,
                         created_at_ms: 1_400,
                     })),
                 ],

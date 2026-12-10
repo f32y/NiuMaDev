@@ -20,6 +20,7 @@ use crate::image_cache::{
     ImageDecodeRequest, ImageGalleryItem, ImageOpenHandler, render_image_thumbnail_strip,
     resolve_local_image_gallery_item,
 };
+use crate::plan_card::{render_plan_progress_chip, render_plan_steps_card};
 use crate::selection::SelectionRenderContext;
 use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 
@@ -34,12 +35,14 @@ pub struct WorkGroupRenderContext<'a> {
     pub now_ms: u64,
     pub workspace_root: Option<&'a str>,
     pub expanded_groups: &'a AnimatedDisclosureSet,
+    pub expanded_plan_chips: &'a AnimatedDisclosureSet,
     pub semantic_groups: &'a AnimatedDisclosureSet,
     pub expanded_steps: &'a AnimatedDisclosureSet,
     pub expanded_diff_bodies: &'a HashSet<SharedString>,
     pub selection: Option<&'a SelectionRenderContext<'a>>,
     pub stream_fade: Option<StreamFadeLookup<'a>>,
     pub on_toggle_group: Option<WorkToggleHandler>,
+    pub on_toggle_plan_chip: Option<WorkToggleHandler>,
     pub on_toggle_semantic_group: Option<WorkToggleHandler>,
     pub on_toggle_step: Option<WorkToggleHandler>,
     pub on_toggle_diff_body: Option<WorkToggleHandler>,
@@ -163,6 +166,30 @@ pub fn render_work_group(
         });
     }
 
+    let show_plan_chip = !row.streaming && !row.plan_steps.is_empty();
+    let plan_chip_open = show_plan_chip && ctx.expanded_plan_chips.is_open(&row.key);
+    let plan_chip_mounted = show_plan_chip && ctx.expanded_plan_chips.is_mounted(&row.key);
+    let plan_chip_initial_open = show_plan_chip && ctx.expanded_plan_chips.initial_open(&row.key);
+
+    let mut header_row = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(8.0))
+        .w_full()
+        .child(header);
+
+    if show_plan_chip {
+        header_row = header_row.child(render_plan_progress_chip(
+            &row.key,
+            row.plan_completed,
+            row.plan_total,
+            plan_chip_open,
+            ctx.on_toggle_plan_chip.as_ref().map(Rc::clone),
+            cx,
+        ));
+    }
+
     let root_selector = row.key.clone();
 
     let mut root = div()
@@ -171,7 +198,38 @@ pub fn render_work_group(
         .flex_col()
         .w_full()
         .my(px(6.0))
-        .child(header);
+        .child(header_row);
+
+    if plan_chip_mounted {
+        let plan_reveal_selector = row.key.clone();
+
+        let plan_body = div()
+            .w_full()
+            .pt(px(6.0))
+            .pb(px(2.0))
+            .child(render_plan_steps_card(
+                row.key.as_ref(),
+                &row.plan_steps,
+                false,
+                format!("plan-chip-card:{}", row.key),
+                "plan-chip-step",
+                cx,
+            ));
+
+        root = root.child(
+            div()
+                .w_full()
+                .debug_selector(move || format!("plan-chip-reveal:{plan_reveal_selector}"))
+                .child(
+                    CollapsibleReveal::new(
+                        SharedString::from(format!("{}-plan-reveal", row.key)),
+                        plan_chip_open,
+                        plan_body,
+                    )
+                    .initial_open(plan_chip_initial_open),
+                ),
+        );
+    }
 
     if is_mounted {
         let mut tree = div()

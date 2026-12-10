@@ -36,7 +36,7 @@ pub use crate::overlay_transition::{
 };
 pub use crate::pane_slot::PaneSlot;
 pub use crate::popover_menu::{MenuTrigger, PopoverMenu};
-pub use crate::progress::{ContextUsageRing, ProgressBar};
+pub use crate::progress::{ContextUsageRing, ProgressBar, ProgressRing};
 pub use crate::radio::Radio;
 pub use crate::resizable_split::{ResizableSplit, SplitAxis, SplitDirection};
 pub use crate::scrollbar::Scrollbar;

@@ -1917,6 +1917,7 @@ struct InteractiveOutcomes {
 struct MockInteractiveClient {
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     outcomes: Arc<Mutex<InteractiveOutcomes>>,
+    finish_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl AgentClient for MockInteractiveClient {
@@ -2007,6 +2008,7 @@ impl AgentClient for MockInteractiveClient {
     ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
         let tx = self.events_tx.clone();
         let outcomes = Arc::clone(&self.outcomes);
+        let finish_signal = Arc::clone(&self.finish_signal);
 
         Box::pin(async move {
             outcomes.lock().prompt_count += 1;
@@ -2161,6 +2163,25 @@ impl AgentClient for MockInteractiveClient {
 
             let _ = tx.send(ClientEvent::AssistantTextDelta { delta: long_reply });
 
+            let signal_rx = finish_signal.lock().take();
+
+            if let Some(rx) = signal_rx {
+                let _ = rx.await;
+            }
+
+            let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                PlanStep {
+                    content: "Inspect command".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Await confirmation".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+            ]));
+
             Ok(PromptOutcome {
                 stop_reason: PromptStopReason::EndTurn,
                 usage: None,
@@ -2199,6 +2220,7 @@ impl AgentClient for MockInteractiveClient {
 
 struct MockInteractiveFactory {
     outcomes: Arc<Mutex<InteractiveOutcomes>>,
+    finish_signal: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
 }
 
 impl AgentClientFactory for MockInteractiveFactory {
@@ -2210,6 +2232,7 @@ impl AgentClientFactory for MockInteractiveFactory {
         Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
     > {
         let outcomes = Arc::clone(&self.outcomes);
+        let finish_signal = Arc::clone(&self.finish_signal);
 
         Box::pin(async move {
             let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -2217,6 +2240,7 @@ impl AgentClientFactory for MockInteractiveFactory {
             let client: SharedAgentClient = Arc::new(MockInteractiveClient {
                 events_tx,
                 outcomes,
+                finish_signal,
             });
 
             Ok((client, events_rx))
@@ -2230,11 +2254,14 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
 
     let dir = TempDir::new().expect("temp dir");
     let outcomes = Arc::new(Mutex::new(InteractiveOutcomes::default()));
+    let (finish_tx, finish_rx) = oneshot::channel();
+    let finish_signal = Arc::new(Mutex::new(Some(finish_rx)));
 
     let bridge = RuntimeBridge::open_in_memory_with_factory(
         dir.path(),
         Some(Arc::new(MockInteractiveFactory {
             outcomes: Arc::clone(&outcomes),
+            finish_signal,
         })),
     )
     .expect("open interactive runtime");
@@ -2413,7 +2440,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         })
     );
 
-    // Decline URL prompt and verify turn completes cleanly.
+    // Decline URL prompt; mock streams a long reply while the turn remains active so PlanBar docks.
     let decline_bounds = visual_cx
         .debug_bounds("url-decline-btn")
         .expect("url decline bounds");
@@ -2423,14 +2450,7 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     for _ in 0..100 {
         visual_cx.run_until_parked();
 
-        let done = view.read_with(visual_cx, |v, cx| {
-            v.workspace_view()
-                .read(cx)
-                .active_chat_view()
-                .is_some_and(|chat| chat.read(cx).slots().phase == ChatPhase::Ready)
-        });
-
-        if done && outcomes.lock().url.is_some() {
+        if outcomes.lock().url.is_some() && visual_cx.debug_bounds("composer-plan-bar").is_some() {
             break;
         }
 
@@ -2441,20 +2461,6 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
     }
 
     assert_eq!(outcomes.lock().url, Some(UrlDecision::Declined));
-
-    // Wait for long reply to push the inline PlanCard above the viewport and dock PlanBar.
-    for _ in 0..100 {
-        visual_cx.run_until_parked();
-
-        if visual_cx.debug_bounds("composer-plan-bar").is_some() {
-            break;
-        }
-
-        visual_cx
-            .background_executor
-            .timer(Duration::from_millis(15))
-            .await;
-    }
 
     assert!(
         visual_cx.debug_bounds("composer-plan-bar").is_some(),
@@ -2564,6 +2570,87 @@ async fn interactive_permission_question_url_cards_and_plan_bar_roundtrip(cx: &m
         "sticky PlanBar must hide again once inline PlanCard is back in view"
     );
     assert!(visual_cx.debug_bounds("url-prompt-card").is_none());
+
+    // Finish the turn: live inline PlanCard collapses into the Worked for inline plan chip.
+    let _ = finish_tx.send(());
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        let done = view.read_with(visual_cx, |v, cx| {
+            v.workspace_view()
+                .read(cx)
+                .active_chat_view()
+                .is_some_and(|chat| chat.read(cx).slots().phase == ChatPhase::Ready)
+        });
+
+        if done {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    active_chat.update(visual_cx, |chat, cx| {
+        chat.scroll_to_top(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("inline-plan-card").is_none(),
+        "inline PlanCard must collapse once the turn settles"
+    );
+    assert!(
+        visual_cx.debug_bounds("composer-plan-bar").is_none(),
+        "sticky PlanBar must stay hidden once the turn settles"
+    );
+
+    let work_key = active_chat.read_with(visual_cx, |chat, _| {
+        chat.rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) if !wg.plan_steps.is_empty() => Some(wg.key.clone()),
+                _ => None,
+            })
+            .expect("settled WorkGroup must carry turn plan_steps")
+    });
+
+    let chip_selector: &'static str = Box::leak(format!("plan-chip:{work_key}").into_boxed_str());
+
+    let work_header_selector: &'static str =
+        Box::leak(format!("work-group-header:{work_key}").into_boxed_str());
+
+    let chip_reveal_selector: &'static str =
+        Box::leak(format!("plan-chip-reveal:{work_key}").into_boxed_str());
+
+    let chip_bounds = visual_cx
+        .debug_bounds(chip_selector)
+        .expect("Worked for inline plan chip must render");
+
+    let header_bounds = visual_cx
+        .debug_bounds(work_header_selector)
+        .expect("Worked for header must render");
+
+    assert!(
+        (f32::from(chip_bounds.center().y) - f32::from(header_bounds.center().y)).abs() <= 4.0,
+        "plan chip ({chip_bounds:?}) must sit inline on the same row as Worked for ({header_bounds:?})"
+    );
+    assert!(
+        visual_cx.debug_bounds(chip_reveal_selector).is_none(),
+        "plan chip checklist must stay collapsed until clicked"
+    );
+
+    visual_cx.simulate_click(chip_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds(chip_reveal_selector).is_some(),
+        "clicking the Worked for plan chip must reveal the checklist below it"
+    );
 }
 
 #[gpui::test]
@@ -20594,6 +20681,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                                 started_at_ms: t_user_1,
                                 ended_at_ms: t_turn_1,
                                 duration_ms: t_turn_1 - t_user_1,
+                                plan: None,
                                 created_at_ms: t_turn_1,
                             })),
                         ],
@@ -20726,6 +20814,7 @@ async fn chat_tab_updated_at_tracks_user_messages_and_agent_replies_across_turns
                             started_at_ms: t_user_2,
                             ended_at_ms: t_turn_2,
                             duration_ms: t_turn_2 - t_user_2,
+                            plan: None,
                             created_at_ms: t_turn_2,
                         }))],
                     },

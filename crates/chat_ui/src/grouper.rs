@@ -1,7 +1,7 @@
 //! Incremental transcript grouping and reference reconciliation for `ListState`.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use nmd_protocol::chat::{
     BackgroundTaskKind, BackgroundTaskStatus, BlobRef, FileReference, NoticeItem, NoticeKind,
     NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
-    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem, has_active_plan,
+    ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
     normalize_question_receipt_entries,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
@@ -117,6 +117,7 @@ pub struct WorkGroupRow {
     pub semantic_groups: Vec<SemanticWorkGroup>,
     pub plan_completed: usize,
     pub plan_total: usize,
+    pub plan_steps: Vec<PlanStep>,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +143,7 @@ pub struct TurnFooterRow {
 #[derive(Clone, Debug)]
 pub struct NoticeRow {
     pub key: SharedString,
+    pub turn: u32,
     pub level: NoticeLevel,
     pub notice_kind: NoticeKind,
     pub message: SharedString,
@@ -150,6 +152,7 @@ pub struct NoticeRow {
 #[derive(Clone, Debug)]
 pub struct QuestionAnswerRow {
     pub key: SharedString,
+    pub turn: u32,
     pub title: Option<SharedString>,
     pub outcome: QuestionAnswerOutcome,
     pub entries: Vec<QuestionAnswerReceiptEntry>,
@@ -194,6 +197,7 @@ pub struct BackgroundTaskEntry {
 #[derive(Clone, Debug)]
 pub struct BackgroundTaskGroupRow {
     pub key: SharedString,
+    pub turn: u32,
     pub entries: Vec<BackgroundTaskEntry>,
 }
 
@@ -225,6 +229,13 @@ pub struct PlanCardRow {
     pub turn: u32,
     pub steps: Vec<PlanStep>,
     pub streaming: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanChipRow {
+    pub key: SharedString,
+    pub turn: u32,
+    pub steps: Vec<PlanStep>,
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +275,7 @@ pub enum PreparedRow {
     ForkBoundary(ForkBoundaryRow),
     UserMessage(UserRow),
     PlanCard(PlanCardRow),
+    PlanChip(PlanChipRow),
     AssistantMarkdown(AssistantRow),
     WorkGroup(WorkGroupRow),
     TurnInterrupted(TurnInterruptedRow),
@@ -283,6 +295,7 @@ impl PreparedRow {
             Self::ForkBoundary(row) => &row.key,
             Self::UserMessage(row) => &row.key,
             Self::PlanCard(row) => &row.key,
+            Self::PlanChip(row) => &row.key,
             Self::AssistantMarkdown(row) => &row.key,
             Self::WorkGroup(row) => &row.key,
             Self::TurnInterrupted(row) => &row.key,
@@ -403,38 +416,53 @@ impl TranscriptGrouper {
         }
 
         let mut turn_outcomes: HashMap<u32, TurnOutcome> = HashMap::new();
+        let mut turn_plans: BTreeMap<u32, &[PlanStep]> = BTreeMap::new();
 
         for item in items {
             if let TranscriptItem::TurnStatus(status) = item {
                 turn_outcomes.insert(status.turn, status.status);
+
+                if let Some(steps) = status.plan.as_deref()
+                    && !steps.is_empty()
+                {
+                    turn_plans.insert(status.turn, steps);
+                }
             }
         }
 
-        let plan_visible = has_active_plan(plan);
-
-        let (plan_completed, plan_total) = if plan_visible {
-            let completed = plan
-                .iter()
-                .filter(|step| step.status == PlanStepStatus::Completed)
-                .count();
-
-            (completed, plan.len())
-        } else {
-            (0, 0)
-        };
+        let last_item_turn = items.last().map(TranscriptItem::turn);
 
         let latest_turn = pending_users
             .last()
             .map(|user| user.turn)
-            .or_else(|| items.last().map(TranscriptItem::turn));
+            .or(last_item_turn);
 
-        let active_plan_step = if plan_visible {
+        let latest_turn_settled =
+            !turn_active || latest_turn.is_some_and(|turn| turn_outcomes.contains_key(&turn));
+
+        // Keep the live plan card mounted throughout the active turn (even once every step
+        // reaches Completed while final prose streams), and withhold it while an optimistic
+        // pending user message has not yet cleared the prior turn's plan slot.
+        let show_live_plan_card =
+            !latest_turn_settled && pending_users.is_empty() && !plan.is_empty();
+
+        // Fallback for persisted chats recorded before per-turn TurnStatus.plan snapshots existed.
+        if !plan.is_empty()
+            && let Some(settled_turn) = last_item_turn
+            && (!turn_active || turn_outcomes.contains_key(&settled_turn))
+        {
+            turn_plans.entry(settled_turn).or_insert(plan);
+        }
+
+        let active_plan_step = if show_live_plan_card {
             plan.iter()
                 .find(|step| step.status == PlanStepStatus::InProgress)
                 .map(|step| step.content.as_str())
         } else {
             None
         };
+
+        let mut turn_plan_attached: HashSet<u32> = HashSet::new();
 
         let mut next_cached: Vec<CachedRow> = Vec::with_capacity(items.len() + 2);
 
@@ -639,12 +667,33 @@ impl TranscriptGrouper {
                     });
 
                     let is_latest_turn = latest_turn == Some(item_turn);
+                    let turn_is_live_latest = is_latest_turn && show_live_plan_card;
 
-                    let (show_plan_done, show_plan_total) =
-                        if is_last_work_in_turn && is_latest_turn {
-                            (plan_completed, plan_total)
+                    let attached_turn_plan = if is_last_work_in_turn && !turn_is_live_latest {
+                        turn_plans.get(&item_turn).copied()
+                    } else {
+                        None
+                    };
+
+                    let (show_plan_done, show_plan_total, work_plan_steps) =
+                        if let Some(steps) = attached_turn_plan {
+                            turn_plan_attached.insert(item_turn);
+
+                            let completed = steps
+                                .iter()
+                                .filter(|step| step.status == PlanStepStatus::Completed)
+                                .count();
+
+                            (completed, steps.len(), steps)
+                        } else if is_last_work_in_turn && turn_is_live_latest {
+                            let completed = plan
+                                .iter()
+                                .filter(|step| step.status == PlanStepStatus::Completed)
+                                .count();
+
+                            (completed, plan.len(), &[][..])
                         } else {
-                            (0, 0)
+                            (0, 0, &[][..])
                         };
 
                     for entry in slice {
@@ -719,6 +768,7 @@ impl TranscriptGrouper {
                         group_outcome,
                         show_plan_done,
                         show_plan_total,
+                        work_plan_steps,
                         work_active_plan_step,
                         &prev_by_key,
                     );
@@ -762,6 +812,7 @@ impl TranscriptGrouper {
                 TranscriptItem::BackgroundTask(first) => {
                     let group_id = first.group_id.clone();
                     let anchor_id = first.id.clone();
+                    let turn = first.turn;
                     let start = index;
 
                     while index < items.len() {
@@ -778,6 +829,7 @@ impl TranscriptGrouper {
                         &items[start..index],
                         &anchor_id,
                         &group_id,
+                        turn,
                         &prev_by_key,
                     ));
                 }
@@ -873,12 +925,26 @@ impl TranscriptGrouper {
             next_cached.push(build_or_reuse_user_row(pending, &prev_by_key));
         }
 
-        // Insert the inline task checklist card for the latest turn right below its user message.
-        if plan_visible && let Some(plan_turn) = latest_turn {
-            let plan_cached = build_or_reuse_plan_card(plan_turn, plan, turn_active, &prev_by_key);
-            let insert_pos = find_plan_card_insert_index(&next_cached, plan_turn);
+        // Splice the live checklist card above the trailing active work group or trailing
+        // assistant prose so it advances down the turn as earlier work and commentary settle.
+        if show_live_plan_card && let Some(plan_turn) = latest_turn {
+            let plan_cached = build_or_reuse_plan_card(plan_turn, plan, true, &prev_by_key);
+            let insert_pos = find_live_plan_card_insert_index(&next_cached, plan_turn);
 
             next_cached.insert(insert_pos, plan_cached);
+        }
+
+        // Settled turns that recorded a plan without any WorkGroup still surface a standalone
+        // collapsible plan chip above their trailing assistant reply.
+        for (&turn, &steps) in &turn_plans {
+            if turn_plan_attached.contains(&turn) {
+                continue;
+            }
+
+            let chip_cached = build_or_reuse_plan_chip(turn, steps, &prev_by_key);
+            let insert_pos = find_settled_plan_chip_insert_index(&next_cached, turn);
+
+            next_cached.insert(insert_pos, chip_cached);
         }
 
         let tail_is_streaming_work_group = pending_users.is_empty()
@@ -1259,6 +1325,7 @@ fn build_or_reuse_work_group(
     outcome: Option<TurnOutcome>,
     plan_completed: usize,
     plan_total: usize,
+    plan_steps: &[PlanStep],
     active_plan_step: Option<&str>,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
 ) -> CachedRow {
@@ -1274,6 +1341,14 @@ fn build_or_reuse_work_group(
     outcome.map(|status| status as u8).hash(&mut hasher);
     plan_completed.hash(&mut hasher);
     plan_total.hash(&mut hasher);
+    plan_steps.len().hash(&mut hasher);
+
+    for step in plan_steps {
+        step.content.hash(&mut hasher);
+        step.status.hash(&mut hasher);
+        step.priority.hash(&mut hasher);
+    }
+
     active_plan_step.hash(&mut hasher);
     slice.len().hash(&mut hasher);
 
@@ -1371,6 +1446,7 @@ fn build_or_reuse_work_group(
         semantic_groups,
         plan_completed,
         plan_total,
+        plan_steps: plan_steps.to_vec(),
     }));
 
     CachedRow {
@@ -1425,41 +1501,165 @@ fn build_or_reuse_plan_card(
     }
 }
 
-fn find_plan_card_insert_index(rows: &[CachedRow], plan_turn: u32) -> usize {
-    if let Some(pos) = rows.iter().rposition(|entry| {
-        matches!(
-            entry.row.as_ref(),
-            PreparedRow::UserMessage(user) if user.turn == plan_turn
-        )
-    }) {
-        return pos + 1;
+fn build_or_reuse_plan_chip(
+    turn: u32,
+    steps: &[PlanStep],
+    prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
+) -> CachedRow {
+    let key = SharedString::from(format!("plan-chip-{turn}"));
+
+    let mut hasher = DefaultHasher::new();
+
+    turn.hash(&mut hasher);
+
+    for step in steps {
+        step.content.hash(&mut hasher);
+        step.status.hash(&mut hasher);
+        step.priority.hash(&mut hasher);
     }
 
-    if let Some(pos) = rows
-        .iter()
-        .position(|entry| row_turn(entry.row.as_ref()).is_some_and(|turn| turn == plan_turn))
+    let fp = hasher.finish();
+
+    if let Some((prev_fp, prev_row)) = prev_by_key.get(&key)
+        && *prev_fp == fp
     {
+        return CachedRow {
+            key,
+            fingerprint: fp,
+            row: Arc::clone(prev_row),
+        };
+    }
+
+    let row = Arc::new(PreparedRow::PlanChip(PlanChipRow {
+        key: key.clone(),
+        turn,
+        steps: steps.to_vec(),
+    }));
+
+    CachedRow {
+        key,
+        fingerprint: fp,
+        row,
+    }
+}
+
+fn turn_content_range(rows: &[CachedRow], target_turn: u32) -> Option<(usize, usize)> {
+    let start = if let Some(user_pos) = rows.iter().rposition(|entry| {
+        matches!(
+            entry.row.as_ref(),
+            PreparedRow::UserMessage(user) if user.turn == target_turn
+        )
+    }) {
+        user_pos + 1
+    } else {
+        rows.iter()
+            .position(|entry| row_turn(entry.row.as_ref()) == Some(target_turn))?
+    };
+
+    let mut end = start;
+
+    while end < rows.len() {
+        if let Some(turn) = row_turn(rows[end].row.as_ref())
+            && turn != target_turn
+        {
+            break;
+        }
+
+        end += 1;
+    }
+
+    while end > start
+        && matches!(
+            rows[end - 1].row.as_ref(),
+            PreparedRow::TurnFooter(_)
+                | PreparedRow::TurnInterrupted(_)
+                | PreparedRow::PendingStatus(_)
+                | PreparedRow::ForkBoundary(_)
+        )
+    {
+        end -= 1;
+    }
+
+    Some((start, end))
+}
+
+fn find_live_plan_card_insert_index(rows: &[CachedRow], plan_turn: u32) -> usize {
+    let Some((start, end)) = turn_content_range(rows, plan_turn) else {
+        return rows.len();
+    };
+
+    if start == end {
+        return start;
+    }
+
+    match rows[end - 1].row.as_ref() {
+        PreparedRow::AssistantMarkdown(_) => {
+            let mut pos = end - 1;
+
+            while pos > start
+                && matches!(
+                    rows[pos - 1].row.as_ref(),
+                    PreparedRow::AssistantMarkdown(_)
+                )
+            {
+                pos -= 1;
+            }
+
+            pos
+        }
+        PreparedRow::WorkGroup(_)
+        | PreparedRow::SubagentGroup(_)
+        | PreparedRow::BackgroundTaskGroup(_) => end - 1,
+        _ => end,
+    }
+}
+
+fn find_settled_plan_chip_insert_index(rows: &[CachedRow], target_turn: u32) -> usize {
+    let Some((start, end)) = turn_content_range(rows, target_turn) else {
+        return rows.len();
+    };
+
+    if start == end {
+        return start;
+    }
+
+    if matches!(
+        rows[end - 1].row.as_ref(),
+        PreparedRow::AssistantMarkdown(_)
+    ) {
+        let mut pos = end - 1;
+
+        while pos > start
+            && matches!(
+                rows[pos - 1].row.as_ref(),
+                PreparedRow::AssistantMarkdown(_)
+            )
+        {
+            pos -= 1;
+        }
+
         return pos;
     }
 
-    rows.len()
+    end
 }
 
 fn row_turn(row: &PreparedRow) -> Option<u32> {
     match row {
         PreparedRow::UserMessage(r) => Some(r.turn),
         PreparedRow::PlanCard(r) => Some(r.turn),
+        PreparedRow::PlanChip(r) => Some(r.turn),
         PreparedRow::AssistantMarkdown(r) => Some(r.turn),
         PreparedRow::WorkGroup(r) => Some(r.turn),
         PreparedRow::TurnInterrupted(r) => Some(r.turn),
         PreparedRow::TurnFooter(r) => Some(r.turn),
+        PreparedRow::Notice(r) => Some(r.turn),
+        PreparedRow::QuestionAnswer(r) => Some(r.turn),
         PreparedRow::SubagentGroup(r) => Some(r.turn),
+        PreparedRow::BackgroundTaskGroup(r) => Some(r.turn),
         PreparedRow::Artifact(r) => Some(r.turn),
         PreparedRow::ForkBanner(_)
         | PreparedRow::ForkBoundary(_)
-        | PreparedRow::Notice(_)
-        | PreparedRow::QuestionAnswer(_)
-        | PreparedRow::BackgroundTaskGroup(_)
         | PreparedRow::PendingStatus(_) => None,
     }
 }
@@ -1850,6 +2050,7 @@ fn build_or_reuse_notice(
     let mut hasher = DefaultHasher::new();
 
     notice.id.hash(&mut hasher);
+    notice.turn.hash(&mut hasher);
     notice.level.hash(&mut hasher);
     notice.notice_kind.hash(&mut hasher);
     notice.message.hash(&mut hasher);
@@ -1868,6 +2069,7 @@ fn build_or_reuse_notice(
 
     let row = Arc::new(PreparedRow::Notice(NoticeRow {
         key: key.clone(),
+        turn: notice.turn,
         level: notice.level,
         notice_kind: notice.notice_kind,
         message: SharedString::from(notice.message.clone()),
@@ -1889,6 +2091,7 @@ fn build_or_reuse_question_answer(
     let mut hasher = DefaultHasher::new();
 
     qa.id.hash(&mut hasher);
+    qa.turn.hash(&mut hasher);
     qa.title.hash(&mut hasher);
     qa.outcome.hash(&mut hasher);
     qa.entries.len().hash(&mut hasher);
@@ -1913,6 +2116,7 @@ fn build_or_reuse_question_answer(
 
     let row = Arc::new(PreparedRow::QuestionAnswer(QuestionAnswerRow {
         key: key.clone(),
+        turn: qa.turn,
         title: qa.title.clone().map(SharedString::from),
         outcome: qa.outcome,
         entries: normalize_question_receipt_entries(&qa.entries),
@@ -2025,6 +2229,7 @@ fn build_or_reuse_background_group(
     slice: &[TranscriptItem],
     anchor_id: &TranscriptItemId,
     group_id: &str,
+    turn: u32,
     prev_by_key: &HashMap<SharedString, (u64, Arc<PreparedRow>)>,
 ) -> CachedRow {
     let key = SharedString::from(format!("bgtask-grp-{}", anchor_id.as_str()));
@@ -2032,6 +2237,7 @@ fn build_or_reuse_background_group(
     let mut hasher = DefaultHasher::new();
 
     group_id.hash(&mut hasher);
+    turn.hash(&mut hasher);
 
     for item in slice {
         if let TranscriptItem::BackgroundTask(task) = item {
@@ -2075,6 +2281,7 @@ fn build_or_reuse_background_group(
 
     let row = Arc::new(PreparedRow::BackgroundTaskGroup(BackgroundTaskGroupRow {
         key: key.clone(),
+        turn,
         entries,
     }));
 

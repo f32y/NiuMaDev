@@ -18,7 +18,7 @@ use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatConfigOption,
     ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, RewindCapabilities,
     RewindScope, SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
-    ViewCursor, ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
+    ViewCursor, ViewSlots, derive_last_model_activity_at_ms,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -2083,11 +2083,7 @@ impl RuntimeBridge {
             slots: ViewSlots {
                 phase: ChatPhase::Idle,
                 title,
-                plan: if has_active_plan(&record.plan) {
-                    record.plan
-                } else {
-                    Vec::new()
-                },
+                plan: record.plan,
                 usage: record.usage,
                 turn_metrics,
                 last_model_activity_at_ms,

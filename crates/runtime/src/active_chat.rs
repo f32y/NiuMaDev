@@ -15,13 +15,12 @@ use nmd_protocol::chat::{
     BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference,
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeKind, NoticeLevel,
-    PermissionOptionKind, PermissionPrompt, QuestionAnswerItem, QuestionAnswerOutcome,
+    PermissionOptionKind, PermissionPrompt, PlanStep, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, QuestionField, QuestionPrompt,
     QueuePauseReason, QueuedPromptItem, RewindCapabilities, RewindScope, SlashCommand,
     SubagentStatus, SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
-    ViewSlots, derive_last_model_activity_at_ms, has_active_plan,
-    normalize_question_receipt_entries,
+    ViewSlots, derive_last_model_activity_at_ms, normalize_question_receipt_entries,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -122,6 +121,7 @@ struct ChatCore {
     queue: PromptQueue,
     pending_steer: Option<QueuedPromptItem>,
     active_turn_started_at_ms: Option<u64>,
+    turn_plan_updated: bool,
     turn_in_flight: bool,
     waiting_for_background_work: bool,
     reactive_activity_epoch: u64,
@@ -151,6 +151,14 @@ struct ChatCore {
 }
 
 impl ChatCore {
+    fn take_turn_plan_snapshot(&mut self) -> Option<Vec<PlanStep>> {
+        let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
+
+        self.turn_plan_updated = false;
+
+        should_attach.then(|| self.publisher.slots().plan.clone())
+    }
+
     fn is_in_auto_mode(&self) -> bool {
         if let Some(mode_opt) = self
             .publisher
@@ -690,10 +698,6 @@ impl ActiveChat {
             initial_slots.latest_plan_artifact = seeded_plan_artifact;
         }
 
-        if !has_active_plan(&initial_slots.plan) {
-            initial_slots.plan.clear();
-        }
-
         let driver_has_native_full_access =
             config_options_have_native_full_access(&initial_slots.config_options);
 
@@ -781,6 +785,7 @@ impl ActiveChat {
             queue: PromptQueue::new(),
             pending_steer: None,
             active_turn_started_at_ms: None,
+            turn_plan_updated: false,
             turn_in_flight: false,
             waiting_for_background_work: false,
             reactive_activity_epoch: 0,
@@ -1569,6 +1574,8 @@ impl ActiveChat {
                 core.publisher
                     .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
+                let turn_plan = core.take_turn_plan_snapshot();
+
                 core.publisher
                     .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
                         id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -1577,6 +1584,7 @@ impl ActiveChat {
                         started_at_ms,
                         ended_at_ms,
                         duration_ms,
+                        plan: turn_plan,
                         created_at_ms: ended_at_ms,
                     })));
 
@@ -2039,6 +2047,8 @@ impl ActiveChat {
 
                     core.publisher
                         .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
+
+                    core.turn_plan_updated = false;
 
                     core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
 
@@ -3141,8 +3151,13 @@ impl ActiveChat {
             let encoded_images = load_prompt_images(&self.blobs, &attachments);
 
             core.turn_in_flight = true;
+            core.turn_plan_updated = false;
             core.waiting_for_background_work = false;
             core.reactive_activity_epoch = core.reactive_activity_epoch.saturating_add(1);
+
+            if !core.publisher.slots().plan.is_empty() {
+                core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+            }
 
             let turn = core.publisher.next_turn();
 
@@ -3336,6 +3351,7 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
             let clear_handoff_chat = core.handoff_in_flight.take().map(|_| core.chat_id.clone());
+            let turn_plan = core.take_turn_plan_snapshot();
 
             core.publisher
                 .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
@@ -3345,6 +3361,7 @@ impl ActiveChat {
                     started_at_ms,
                     ended_at_ms,
                     duration_ms,
+                    plan: turn_plan,
                     created_at_ms: ended_at_ms,
                 })));
 
@@ -3551,6 +3568,8 @@ impl ActiveChat {
                     None
                 };
 
+                let turn_plan = core.take_turn_plan_snapshot();
+
                 core.publisher
                     .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
                         id: TranscriptItemId::from(Uuid::new_v4().to_string()),
@@ -3559,6 +3578,7 @@ impl ActiveChat {
                         started_at_ms,
                         ended_at_ms,
                         duration_ms,
+                        plan: turn_plan,
                         created_at_ms: ended_at_ms,
                     })));
 
@@ -3897,13 +3917,9 @@ impl ActiveChat {
                     checkpoint_needed |= outcome.checkpoint_needed;
                 }
                 ClientEvent::PlanUpdated(steps) => {
-                    let next_plan = if has_active_plan(&steps) {
-                        steps
-                    } else {
-                        Vec::new()
-                    };
+                    core.turn_plan_updated = !steps.is_empty();
 
-                    core.publisher.replace_slot(ViewSlotPatch::Plan(next_plan));
+                    core.publisher.replace_slot(ViewSlotPatch::Plan(steps));
 
                     flush_immediately = true;
                 }
@@ -5210,7 +5226,7 @@ mod tests {
     use std::thread;
 
     use nmd_protocol::chat::{
-        BackgroundTaskKind, ChatBackendMeta, ToolCallKind, ToolCallStatus, ViewOp,
+        BackgroundTaskKind, ChatBackendMeta, PlanStepStatus, ToolCallKind, ToolCallStatus, ViewOp,
     };
     use nmd_protocol::id::ToolCallId;
     use nmd_protocol::workspace::{ChatKind, ChatLifecycle, WorkspaceConfig};
@@ -6123,6 +6139,7 @@ mod tests {
                 started_at_ms: prior_ended_at_ms - 5_000,
                 ended_at_ms: prior_ended_at_ms,
                 duration_ms: 5_000,
+                plan: None,
                 created_at_ms: prior_ended_at_ms,
             })),
         ];
@@ -8737,5 +8754,303 @@ mod tests {
             &items[2],
             TranscriptItem::Artifact(art) if art.status == ArtifactStatus::AwaitingReview
         ));
+    }
+
+    #[tokio::test]
+    async fn turn_status_persists_completed_plan_and_clears_slot_on_next_turn() {
+        struct PlanOnFirstTurnClient {
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+            prompts: Mutex<usize>,
+        }
+
+        impl AgentClient for PlanOnFirstTurnClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: None,
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-plan-turn"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let tx = self.events_tx.clone();
+
+                let turn_num = {
+                    let mut count = self.prompts.lock();
+
+                    *count += 1;
+
+                    *count
+                };
+
+                Box::pin(async move {
+                    if turn_num == 1 {
+                        let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                            PlanStep {
+                                content: "Inspect layout".to_string(),
+                                status: PlanStepStatus::Completed,
+                                priority: None,
+                            },
+                            PlanStep {
+                                content: "Render chip".to_string(),
+                                status: PlanStepStatus::Completed,
+                                priority: None,
+                            },
+                        ]));
+                    }
+
+                    let _ = tx.send(ClientEvent::AssistantTextDelta {
+                        delta: format!("Reply {turn_num}"),
+                    });
+
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-plan-turn"),
+            workspace_id: WorkspaceId::from("ws-plan"),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-plan-turn"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Plan persistence test".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: WorkspaceId::from("ws-plan"),
+                        name: "WS".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("upsert workspace");
+
+            guard.upsert_chat(&record).expect("upsert chat");
+        }
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(PlanOnFirstTurnClient {
+            events_tx,
+            prompts: Mutex::new(0),
+        });
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        active
+            .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
+            .expect("submit turn 1");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap1, _) = active.attach(None);
+
+        assert_eq!(snap1.slots.plan.len(), 2);
+
+        let turn1_status = snap1
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 1 => Some(status),
+                _ => None,
+            })
+            .expect("turn 1 status");
+
+        assert_eq!(
+            turn1_status.plan.as_ref().map(Vec::len),
+            Some(2),
+            "Turn 1 TurnStatusItem must snapshot completed plan steps"
+        );
+
+        active
+            .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
+            .expect("submit turn 2");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap2, _) = active.attach(None);
+
+        assert!(
+            snap2.slots.plan.is_empty(),
+            "starting Turn 2 without a new plan must clear slots.plan"
+        );
+
+        let turn1_after = snap2
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 1 => Some(status),
+                _ => None,
+            })
+            .expect("turn 1 status after turn 2");
+
+        let turn2_after = snap2
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 2 => Some(status),
+                _ => None,
+            })
+            .expect("turn 2 status");
+
+        assert_eq!(turn1_after.plan.as_ref().map(Vec::len), Some(2));
+        assert!(turn2_after.plan.is_none());
     }
 }

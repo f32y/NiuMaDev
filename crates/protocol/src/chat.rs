@@ -612,6 +612,8 @@ pub struct TurnStatusItem {
     pub started_at_ms: u64,
     pub ended_at_ms: u64,
     pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Vec<PlanStep>>,
     pub created_at_ms: u64,
 }
 
@@ -2123,6 +2125,7 @@ mod tests {
                 started_at_ms: 10_000,
                 ended_at_ms: 15_000,
                 duration_ms: 5_000,
+                plan: None,
                 created_at_ms: 15_000,
             })),
             TranscriptItem::UserMessage(Box::new(UserMessageItem {
