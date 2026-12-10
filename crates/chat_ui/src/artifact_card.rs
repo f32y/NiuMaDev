@@ -159,7 +159,10 @@ fn artifact_accent_color(
 fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_kind, card.data.status, cx);
-    let can_proceed = card.data.request_feedback && card.data.status != ArtifactStatus::Approved;
+
+    let can_proceed =
+        card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
+
     let can_open = card.on_open.is_some();
 
     let surface = if theme.is_dark() {
@@ -351,7 +354,9 @@ fn render_standard_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
 fn render_bubble_card(card: PlanArtifactCard, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (icon_fg, icon_bg) = artifact_accent_color(card.data.artifact_kind, card.data.status, cx);
-    let can_proceed = card.data.request_feedback && card.data.status != ArtifactStatus::Approved;
+
+    let can_proceed =
+        card.data.request_feedback && card.data.status == ArtifactStatus::AwaitingReview;
 
     let mut text_col = div()
         .flex()

@@ -11,7 +11,7 @@ use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
 };
 use nmd_protocol::chat::{
-    ArtifactItem, ArtifactKind, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
+    ArtifactItem, ArtifactKind, ArtifactStatus, BACKGROUND_TASK_SETTLED_ID_PREFIX, BackgroundTask,
     BackgroundTaskItem, BackgroundTaskStatus, BlobRef, ChatConfigOption, ChatPatch, ChatPhase,
     ChatSnapshot, ConfigSelectOption, ConversationOutline, FileReference,
     MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID, NoticeItem, NoticeKind, NoticeLevel,
@@ -632,6 +632,12 @@ impl ActiveChat {
             auto_allow_mcp_in_auto_mode,
         } = init;
 
+        let mut initial_items = initial_items;
+
+        dismiss_superseded_artifact_reviews(&mut initial_items);
+
+        let max_user_turn = max_user_message_turn(&initial_items);
+
         let mut background_task_indices = HashMap::new();
         let mut background_task_settled_indices = HashMap::new();
         let mut artifact_indices = HashMap::new();
@@ -671,6 +677,13 @@ impl ActiveChat {
 
         if initial_slots.subagents.is_none() && !seeded_subagents.is_empty() {
             initial_slots.subagents = Some(seeded_subagents);
+        }
+
+        if let Some(plan_artifact) = initial_slots.latest_plan_artifact.as_mut()
+            && plan_artifact.status == ArtifactStatus::AwaitingReview
+            && max_user_turn.is_some_and(|turn| plan_artifact.turn < turn)
+        {
+            plan_artifact.status = ArtifactStatus::Dismissed;
         }
 
         if initial_slots.latest_plan_artifact.is_none() && seeded_plan_artifact.is_some() {
@@ -1399,6 +1412,65 @@ impl ActiveChat {
         core.publisher.flush();
     }
 
+    /// Updates the status of a recorded artifact item and synchronizes `latest_plan_artifact`
+    /// when it refers to the same artifact.
+    pub fn set_artifact_status(
+        self: &Arc<Self>,
+        artifact_id: &str,
+        status: ArtifactStatus,
+    ) -> bool {
+        let changed = {
+            let mut core = self.core.lock();
+
+            if core.closed {
+                return false;
+            }
+
+            let mut changed = false;
+
+            if let Some(&index) = core.artifact_indices.get(artifact_id)
+                && let Some(TranscriptItem::Artifact(existing)) =
+                    core.publisher.items().get(index).cloned()
+                && existing.status != status
+            {
+                let mut updated = *existing;
+
+                updated.status = status;
+
+                core.publisher
+                    .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
+
+                changed = true;
+            }
+
+            if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()
+                && latest.artifact_id == artifact_id
+                && latest.status != status
+            {
+                let mut updated = latest;
+
+                updated.status = status;
+
+                core.publisher
+                    .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
+
+                changed = true;
+            }
+
+            if changed {
+                core.publisher.flush();
+            }
+
+            changed
+        };
+
+        if changed {
+            self.schedule_background_checkpoint();
+        }
+
+        changed
+    }
+
     /// Submits a prompt immediately if idle/ready, or queues it when a turn is already active.
     pub fn submit_prompt(
         self: &Arc<Self>,
@@ -1969,6 +2041,13 @@ impl ActiveChat {
                         .replace_slot(ViewSlotPatch::BackgroundTasks(bg_tasks));
 
                     core.publisher.replace_slot(ViewSlotPatch::Plan(Vec::new()));
+
+                    let remaining_plan_artifact =
+                        latest_plan_artifact_from_items(core.publisher.items());
+
+                    core.publisher
+                        .replace_slot(ViewSlotPatch::LatestPlanArtifact(remaining_plan_artifact));
+
                     core.publisher.replace_slot(ViewSlotPatch::Usage(None));
                     core.publisher.replace_slot(ViewSlotPatch::LastError(None));
 
@@ -3094,6 +3173,8 @@ impl ActiveChat {
             };
 
             core.finish_streaming_blocks();
+
+            settle_pending_artifact_reviews(&mut core, ArtifactStatus::Dismissed);
 
             core.publisher
                 .push_item(TranscriptItem::UserMessage(Box::new(user_item)));
@@ -4837,6 +4918,79 @@ fn upsert_artifact(core: &mut ChatCore, data: ArtifactUpsertData, now: u64) {
     if item.artifact_kind == ArtifactKind::Plan {
         core.publisher
             .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(item)));
+    }
+}
+
+/// Marks any earlier-turn `AwaitingReview` artifacts as `Dismissed` when a later user turn exists
+/// in `items`.
+pub fn dismiss_superseded_artifact_reviews(items: &mut [TranscriptItem]) {
+    let Some(max_user_turn) = max_user_message_turn(items) else {
+        return;
+    };
+
+    for item in items.iter_mut() {
+        if let TranscriptItem::Artifact(artifact) = item
+            && artifact.status == ArtifactStatus::AwaitingReview
+            && artifact.turn < max_user_turn
+        {
+            artifact.status = ArtifactStatus::Dismissed;
+        }
+    }
+}
+
+fn max_user_message_turn(items: &[TranscriptItem]) -> Option<u32> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TranscriptItem::UserMessage(msg) => Some(msg.turn),
+            _ => None,
+        })
+        .max()
+}
+
+fn latest_plan_artifact_from_items(items: &[TranscriptItem]) -> Option<ArtifactItem> {
+    items.iter().rev().find_map(|item| match item {
+        TranscriptItem::Artifact(artifact) if artifact.artifact_kind == ArtifactKind::Plan => {
+            Some((**artifact).clone())
+        }
+        _ => None,
+    })
+}
+
+fn settle_pending_artifact_reviews(core: &mut ChatCore, target_status: ArtifactStatus) {
+    let pending_updates: Vec<(usize, ArtifactItem)> = core
+        .publisher
+        .items()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| match item {
+            TranscriptItem::Artifact(artifact)
+                if artifact.status == ArtifactStatus::AwaitingReview =>
+            {
+                let mut updated = (**artifact).clone();
+
+                updated.status = target_status;
+
+                Some((index, updated))
+            }
+            _ => None,
+        })
+        .collect();
+
+    for (index, updated) in pending_updates {
+        core.publisher
+            .replace_item(index, TranscriptItem::Artifact(Box::new(updated)));
+    }
+
+    if let Some(latest) = core.publisher.slots().latest_plan_artifact.clone()
+        && latest.status == ArtifactStatus::AwaitingReview
+    {
+        let mut updated = latest;
+
+        updated.status = target_status;
+
+        core.publisher
+            .replace_slot(ViewSlotPatch::LatestPlanArtifact(Some(updated)));
     }
 }
 
@@ -8345,6 +8499,237 @@ mod tests {
             &snapshot.items[3],
             TranscriptItem::Notice(notice)
                 if notice.notice_kind == NoticeKind::ContextCompacted
+        ));
+    }
+
+    #[tokio::test]
+    async fn continuing_conversation_dismisses_pending_artifact_review_while_explicit_approval_is_preserved()
+     {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-art-review"),
+            workspace_id: WorkspaceId::from("ws-art"),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-art"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Plan review test".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            pending_handoff_text: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: WorkspaceId::from("ws-art"),
+                        name: "WS".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("upsert workspace");
+
+            guard.upsert_chat(&record).expect("upsert chat");
+        }
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(ImmediateReplyClient {
+            events_tx: events_tx.clone(),
+        });
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        let _ = events_tx.send(ClientEvent::ArtifactUpserted(ArtifactUpsertData {
+            artifact_id: "plan-1".to_string(),
+            artifact_kind: ArtifactKind::Plan,
+            title: "implementation_plan.md".to_string(),
+            summary: Some("Initial plan".to_string()),
+            path: Some("implementation_plan.md".to_string()),
+            request_feedback: true,
+            status: ArtifactStatus::AwaitingReview,
+        }));
+
+        active.drain_pending_events().await;
+
+        let (snap_before, _) = active.attach(None);
+
+        assert_eq!(
+            snap_before
+                .slots
+                .latest_plan_artifact
+                .as_ref()
+                .map(|art| art.status),
+            Some(ArtifactStatus::AwaitingReview)
+        );
+
+        active
+            .submit_prompt("Change step 2 instead".to_string(), Vec::new(), Vec::new())
+            .expect("submit follow-up");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap_after_continue, _) = active.attach(None);
+
+        assert_eq!(
+            snap_after_continue
+                .slots
+                .latest_plan_artifact
+                .as_ref()
+                .map(|art| art.status),
+            Some(ArtifactStatus::Dismissed)
+        );
+        assert!(snap_after_continue.items.iter().any(|item| matches!(
+            item,
+            TranscriptItem::Artifact(art)
+                if art.artifact_id == "plan-1" && art.status == ArtifactStatus::Dismissed
+        )));
+
+        let _ = events_tx.send(ClientEvent::ArtifactUpserted(ArtifactUpsertData {
+            artifact_id: "plan-2".to_string(),
+            artifact_kind: ArtifactKind::Plan,
+            title: "implementation_plan.md".to_string(),
+            summary: Some("Revised plan".to_string()),
+            path: Some("implementation_plan.md".to_string()),
+            request_feedback: true,
+            status: ArtifactStatus::AwaitingReview,
+        }));
+
+        active.drain_pending_events().await;
+
+        assert!(active.set_artifact_status("plan-2", ArtifactStatus::Approved));
+
+        active
+            .submit_prompt(
+                "Proceed with implementation_plan.md".to_string(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .expect("submit proceed");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap_after_approve, _) = active.attach(None);
+
+        assert_eq!(
+            snap_after_approve
+                .slots
+                .latest_plan_artifact
+                .as_ref()
+                .map(|art| (art.artifact_id.as_str(), art.status)),
+            Some(("plan-2", ArtifactStatus::Approved))
+        );
+    }
+
+    #[test]
+    fn dismiss_superseded_artifact_reviews_uses_turn_order() {
+        let mut items = vec![
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u1"),
+                turn: 1,
+                text: "Draft a plan".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 1,
+            })),
+            TranscriptItem::Artifact(Box::new(ArtifactItem {
+                id: TranscriptItemId::from("artifact-old"),
+                turn: 1,
+                artifact_id: "old-plan".to_string(),
+                artifact_kind: ArtifactKind::Plan,
+                title: "old.md".to_string(),
+                summary: None,
+                path: Some("old.md".to_string()),
+                request_feedback: true,
+                status: ArtifactStatus::AwaitingReview,
+                created_at_ms: 2,
+            })),
+            TranscriptItem::Artifact(Box::new(ArtifactItem {
+                id: TranscriptItemId::from("artifact-updated-in-place"),
+                turn: 2,
+                artifact_id: "latest-plan".to_string(),
+                artifact_kind: ArtifactKind::Plan,
+                title: "latest.md".to_string(),
+                summary: None,
+                path: Some("latest.md".to_string()),
+                request_feedback: true,
+                status: ArtifactStatus::AwaitingReview,
+                created_at_ms: 4,
+            })),
+            TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                id: TranscriptItemId::from("u2"),
+                turn: 2,
+                text: "Revise it".to_string(),
+                attachments: Vec::new(),
+                references: None,
+                created_at_ms: 3,
+            })),
+        ];
+
+        dismiss_superseded_artifact_reviews(&mut items);
+
+        assert!(matches!(
+            &items[1],
+            TranscriptItem::Artifact(art) if art.status == ArtifactStatus::Dismissed
+        ));
+        assert!(matches!(
+            &items[2],
+            TranscriptItem::Artifact(art) if art.status == ArtifactStatus::AwaitingReview
         ));
     }
 }

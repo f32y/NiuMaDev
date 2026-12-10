@@ -14,7 +14,7 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmd_protocol::chat::{
-    BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
+    ArtifactStatus, BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
     BackgroundTaskOutputSnapshot, BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatConfigOption,
     ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, RewindCapabilities,
     RewindScope, SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
@@ -49,7 +49,9 @@ use nmd_protocol::workspace::{
 };
 use nmd_remote::RemoteHostService;
 use nmd_runtime::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
-use nmd_runtime::active_chat::{ActiveChat, RewindRuntimeOutcome};
+use nmd_runtime::active_chat::{
+    ActiveChat, RewindRuntimeOutcome, dismiss_superseded_artifact_reviews,
+};
 use nmd_runtime::agent_client::{
     PermissionDecision, QuestionDecision, UrlDecision, normalize_chat_title,
 };
@@ -2050,7 +2052,11 @@ impl RuntimeBridge {
 
         let db = self.inner.db.lock();
         let record = db.get_chat(chat_id)?.context("conversation not found")?;
-        let page = db.get_transcript_tail(chat_id, page_size)?;
+
+        let mut page = db.get_transcript_tail(chat_id, page_size)?;
+
+        dismiss_superseded_artifact_reviews(&mut page.items);
+
         let start_index = page.cursor_start_index();
         let end_index = start_index + page.items.len();
 
@@ -2522,6 +2528,21 @@ impl RuntimeBridge {
         active.resume_queue()?;
 
         Ok(())
+    }
+
+    pub fn set_artifact_status(
+        &self,
+        chat_id: &ChatId,
+        artifact_id: &str,
+        status: ArtifactStatus,
+    ) -> bool {
+        let Some(runtime) = self.runtime() else {
+            return false;
+        };
+
+        runtime
+            .set_artifact_status(chat_id, artifact_id, status)
+            .unwrap_or(false)
     }
 
     pub fn respond_permission(

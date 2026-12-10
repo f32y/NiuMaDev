@@ -3170,9 +3170,13 @@ impl Render for SidebarView {
             .chats
             .iter()
             .filter(|c| {
+                let is_working = is_chat_busy(c)
+                    || c.activity.active_subagent_count > 0
+                    || c.activity.active_background_task_count > 0;
+
                 c.phase == ChatPhase::AwaitingPermission
                     || c.activity.pending_blocker_title.is_some()
-                    || c.activity.plan_artifact_awaiting_review
+                    || (!is_working && c.activity.plan_artifact_awaiting_review)
             })
             .count();
 
@@ -3365,21 +3369,18 @@ fn render_chat_trailing_status(
             .into_any_element();
     }
 
+    let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
+    let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
+
     let pending_icon = if chat.phase == ChatPhase::AwaitingPermission
         || chat.activity.pending_blocker_title.is_some()
-        || chat.activity.plan_artifact_awaiting_review
     {
-        Some(if chat.activity.plan_artifact_awaiting_review {
-            IconName::FileText
-        } else {
-            IconName::Bell
-        })
+        Some(IconName::Bell)
+    } else if !main_loading && chat.activity.plan_artifact_awaiting_review {
+        Some(IconName::FileText)
     } else {
         None
     };
-
-    let main_loading = is_chat_busy(chat) || chat.activity.active_subagent_count > 0;
-    let bg_working_only = !main_loading && chat.activity.active_background_task_count > 0;
 
     let resolved = resolve_agent_visual_status(
         pending_icon,

@@ -1781,6 +1781,13 @@ impl RemoteHostService {
             } => {
                 self.ensure_chat_live(&chat_id).await?;
 
+                let target_status = match action {
+                    ArtifactReviewAction::Approve => ArtifactStatus::Approved,
+                    ArtifactReviewAction::Dismiss => ArtifactStatus::Dismissed,
+                };
+
+                let _ = rt.set_artifact_status(&chat_id, &artifact_id, target_status);
+
                 let title = rt
                     .get_active_chat(&chat_id)
                     .and_then(|active| active.attach(Some(1)).0.slots.latest_plan_artifact)

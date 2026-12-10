@@ -477,9 +477,7 @@ impl FeedView {
 }
 
 pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
-    if chat.phase == ChatPhase::AwaitingPermission
-        || chat.activity.pending_blocker_title.is_some()
-        || chat.activity.plan_artifact_awaiting_review
+    if chat.phase == ChatPhase::AwaitingPermission || chat.activity.pending_blocker_title.is_some()
     {
         FeedCardStatus::NeedsYou
     } else if is_chat_busy(chat)
@@ -487,6 +485,8 @@ pub(crate) fn classify_feed_status(chat: &ChatSummary) -> FeedCardStatus {
         || chat.activity.active_background_task_count > 0
     {
         FeedCardStatus::Working
+    } else if chat.activity.plan_artifact_awaiting_review {
+        FeedCardStatus::NeedsYou
     } else if chat.activity.has_unread {
         FeedCardStatus::Unread
     } else {

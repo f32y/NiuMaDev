@@ -1766,10 +1766,23 @@ impl WorkspaceView {
             ChatViewEvent::StopBackgroundTask { chat_id, task_id } => {
                 self.stop_background_task_for_chat(chat_id.clone(), task_id.clone(), cx);
             }
-            ChatViewEvent::ProceedArtifact { chat_id, title, .. } => {
+            ChatViewEvent::ProceedArtifact {
+                chat_id,
+                artifact_id,
+                title,
+                ..
+            } => {
                 let target_chat = chat_id.clone();
+                let target_artifact = artifact_id.clone();
                 let prompt_text = format!("Proceed with {}", title.as_ref());
                 let entity = cx.entity().clone();
+                let bridge = self.store.read(cx).bridge().clone();
+
+                let _ = bridge.set_artifact_status(
+                    &target_chat,
+                    target_artifact.as_ref(),
+                    ArtifactStatus::Approved,
+                );
 
                 let win_handle = cx
                     .active_window()
@@ -6345,7 +6358,7 @@ fn derive_chat_activity(
             Some(art.title.clone()),
             art.summary.clone(),
             art.path.clone(),
-            art.request_feedback && art.status != ArtifactStatus::Approved,
+            art.request_feedback && art.status == ArtifactStatus::AwaitingReview,
         ),
         None => (None, None, None, false),
     };

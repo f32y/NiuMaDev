@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use nmd_protocol::chat::{
-    BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta, ChatConfigOption, ChatPatch, ChatPhase,
-    ChatSnapshot, ConversationOutline, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID,
-    PendingNativeFork, RewindScope, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
-    ViewSlots,
+    ArtifactStatus, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta, ChatConfigOption,
+    ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
+    MCP_ALLOW_ALWAYS_OPTION_ID, PendingNativeFork, RewindScope, SubagentStopOutcome,
+    SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -2548,6 +2548,17 @@ impl AppRuntime {
             .lock()
             .get_conversation_outline(chat_id)?
             .ok_or_else(|| RuntimeError::not_found(format!("Chat {} not found", chat_id.as_str())))
+    }
+
+    pub fn set_artifact_status(
+        &self,
+        chat_id: &ChatId,
+        artifact_id: &str,
+        status: ArtifactStatus,
+    ) -> Result<bool, RuntimeError> {
+        let active = self.require_active_chat(chat_id)?;
+
+        Ok(active.set_artifact_status(artifact_id, status))
     }
 
     pub fn submit_prompt(
