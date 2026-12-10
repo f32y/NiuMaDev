@@ -9,10 +9,10 @@ from __future__ import annotations
 import argparse
 import copy
 import dataclasses
+import json
 import re
 import subprocess
 import sys
-import tomllib
 from collections import defaultdict
 from collections.abc import Sequence
 from pathlib import Path
@@ -24,9 +24,15 @@ SEMVER_XYZ_RE = re.compile(
 TAG_VERSION_RE = re.compile(
     r"^v(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)$"
 )
-SECTION_HEADER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$")
+SECTION_HEADER_RE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
+ARRAY_TABLE_HEADER_RE = re.compile(r"^\s*\[\[([^\[\]]+)\]\]\s*(?:#.*)?$")
 VERSION_LINE_RE = re.compile(
     r'^(\s*version\s*=\s*")([^"]+)("\s*(?:#.*)?(?:\r?\n)?)$'
+)
+KEY_VALUE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*(.+?)\s*$")
+QUOTED_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+WORKSPACE_VERSION_TRUE_RE = re.compile(
+    r"^\s*(?:version\.workspace\s*=\s*true|version\s*=\s*\{[^}]*\bworkspace\s*=\s*true\b[^}]*\})\s*(?:#.*)?$"
 )
 DECORATION_TAG_PREFIX = "tag: refs/tags/"
 
@@ -164,7 +170,7 @@ def find_previous_release_tag(repo_root: Path) -> tuple[str, int]:
                 part = part.strip()
                 if not part.startswith(DECORATION_TAG_PREFIX):
                     continue
-                tag = part.removeprefix(DECORATION_TAG_PREFIX)
+                tag = part[len(DECORATION_TAG_PREFIX) :]
                 if tag in valid_tags and tag not in seen:
                     seen.add(tag)
                     candidates.append(tag)
@@ -192,15 +198,167 @@ def find_previous_release_tag(repo_root: Path) -> tuple[str, int]:
     return best_tag, best_count
 
 
+def _strip_toml_comment(line: str) -> str:
+    in_string = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_string:
+            escaped = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if ch == "#" and not in_string:
+            return line[:idx]
+    return line
+
+
+def _parse_toml_string(token: str) -> str:
+    try:
+        value = json.loads(token)
+    except json.JSONDecodeError as exc:
+        raise PublishError(f"invalid TOML string literal {token!r}: {exc}") from exc
+    if not isinstance(value, str):
+        raise PublishError(f"expected TOML string literal, got {token!r}")
+    return value
+
+
+def _parse_toml_scalar(token: str) -> Any:
+    raw = _strip_toml_comment(token).strip()
+    if raw.startswith('"') and raw.endswith('"'):
+        return _parse_toml_string(raw)
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    return raw
+
+
+def _parse_toml_string_array(text: str, section_name: str, key_name: str) -> list[str]:
+    """Read a string array `key_name = [...]` inside `[section_name]`."""
+    lines = text.splitlines()
+    current_section: str | None = None
+    collecting = False
+    buf: list[str] = []
+
+    for line in lines:
+        if not collecting:
+            if ARRAY_TABLE_HEADER_RE.match(line):
+                current_section = None
+                continue
+            header_match = SECTION_HEADER_RE.match(line)
+            if header_match:
+                current_section = header_match.group(1).strip()
+                continue
+            if current_section != section_name:
+                continue
+            kv = KEY_VALUE_RE.match(line)
+            if not kv or kv.group(1) != key_name:
+                continue
+            rhs = _strip_toml_comment(kv.group(2)).strip()
+            if not rhs.startswith("["):
+                raise PublishError(f"expected array for [{section_name}].{key_name}")
+            buf.append(rhs)
+            if "]" in rhs:
+                break
+            collecting = True
+        else:
+            cleaned = _strip_toml_comment(line)
+            buf.append(cleaned)
+            if "]" in cleaned:
+                break
+
+    if not buf:
+        return []
+    combined = "\n".join(buf)
+    end = combined.find("]")
+    if end == -1:
+        raise PublishError(f"unterminated array for [{section_name}].{key_name}")
+    body = combined[1:end]
+    return [_parse_toml_string(m.group(0)) for m in QUOTED_STRING_RE.finditer(body)]
+
+
+def parse_cargo_lock(text: str) -> dict[str, Any]:
+    """Parse Cargo.lock without requiring Python 3.11+ `tomllib`."""
+    data: dict[str, Any] = {}
+    current_table: dict[str, Any] = data
+    lines = text.splitlines()
+    idx = 0
+
+    while idx < len(lines):
+        raw_line = _strip_toml_comment(lines[idx]).strip()
+        idx += 1
+        if not raw_line:
+            continue
+
+        arr_match = ARRAY_TABLE_HEADER_RE.match(raw_line)
+        if arr_match:
+            table_name = arr_match.group(1).strip()
+            entry: dict[str, Any] = {}
+            data.setdefault(table_name, []).append(entry)
+            current_table = entry
+            continue
+
+        sec_match = SECTION_HEADER_RE.match(raw_line)
+        if sec_match:
+            section_name = sec_match.group(1).strip()
+            section: dict[str, Any] = {}
+            data[section_name] = section
+            current_table = section
+            continue
+
+        kv = KEY_VALUE_RE.match(raw_line)
+        if not kv:
+            raise PublishError(f"unsupported Cargo.lock line: {raw_line!r}")
+
+        key = kv.group(1)
+        rhs = kv.group(2).strip()
+        if rhs.startswith("["):
+            parts = [rhs]
+            while "]" not in parts[-1]:
+                if idx >= len(lines):
+                    raise PublishError(f"unterminated array for Cargo.lock key {key!r}")
+                parts.append(_strip_toml_comment(lines[idx]).strip())
+                idx += 1
+            combined = " ".join(parts)
+            end = combined.find("]")
+            body = combined[1:end]
+            current_table[key] = [
+                _parse_toml_string(m.group(0)) for m in QUOTED_STRING_RE.finditer(body)
+            ]
+        else:
+            current_table[key] = _parse_toml_scalar(rhs)
+
+    return data
+
+
 def read_workspace_package_version(cargo_toml_text: str) -> str:
-    data = tomllib.loads(cargo_toml_text)
-    workspace = data.get("workspace")
-    if not isinstance(workspace, dict):
-        raise PublishError("missing [workspace] table in Cargo.toml")
-    package = workspace.get("package")
-    if not isinstance(package, dict) or not isinstance(package.get("version"), str):
-        raise PublishError("missing [workspace.package].version in Cargo.toml")
-    return package["version"]
+    current_section: str | None = None
+    found: list[str] = []
+
+    for line in cargo_toml_text.splitlines():
+        if ARRAY_TABLE_HEADER_RE.match(line):
+            current_section = None
+            continue
+        header_match = SECTION_HEADER_RE.match(line)
+        if header_match:
+            current_section = header_match.group(1).strip()
+            continue
+        if current_section == "workspace.package":
+            ver_match = VERSION_LINE_RE.match(line)
+            if ver_match:
+                found.append(ver_match.group(2))
+
+    if len(found) != 1:
+        raise PublishError(
+            f"expected 1 [workspace.package].version line in Cargo.toml, found {len(found)}"
+        )
+    return found[0]
 
 
 def replace_workspace_package_version(
@@ -215,6 +373,10 @@ def replace_workspace_package_version(
     out_lines: list[str] = []
 
     for line in lines:
+        if ARRAY_TABLE_HEADER_RE.match(line):
+            current_section = None
+            out_lines.append(line)
+            continue
         header_match = SECTION_HEADER_RE.match(line)
         if header_match:
             current_section = header_match.group(1).strip()
@@ -249,40 +411,57 @@ def replace_workspace_package_version(
     return updated_text
 
 
+def _read_workspace_version_package_name(cargo_toml_text: str) -> str | None:
+    """Return `[package].name` if the manifest inherits `version.workspace = true`."""
+    current_section: str | None = None
+    pkg_name: str | None = None
+    inherits_workspace_version = False
+
+    for line in cargo_toml_text.splitlines():
+        if ARRAY_TABLE_HEADER_RE.match(line):
+            current_section = None
+            continue
+        header_match = SECTION_HEADER_RE.match(line)
+        if header_match:
+            current_section = header_match.group(1).strip()
+            continue
+        if current_section != "package":
+            continue
+        kv = KEY_VALUE_RE.match(line)
+        if kv and kv.group(1) == "name":
+            pkg_name = _parse_toml_string(_strip_toml_comment(kv.group(2)).strip())
+        elif WORKSPACE_VERSION_TRUE_RE.match(line):
+            inherits_workspace_version = True
+
+    return pkg_name if inherits_workspace_version else None
+
+
 def load_workspace_version_packages(repo_root: Path) -> set[str]:
     """Return all workspace package names whose version comes from `[workspace.package]`."""
-    root_toml = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
+    root_text = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
     packages: set[str] = set()
 
-    root_pkg = root_toml.get("package")
-    if isinstance(root_pkg, dict) and isinstance(root_pkg.get("name"), str):
-        if root_pkg.get("version") == {"workspace": True}:
-            packages.add(root_pkg["name"])
-
-    workspace = root_toml.get("workspace")
-    if not isinstance(workspace, dict):
-        return packages
+    root_pkg_name = _read_workspace_version_package_name(root_text)
+    if root_pkg_name:
+        packages.add(root_pkg_name)
 
     excluded: set[Path] = set()
-    for pattern in workspace.get("exclude", []):
+    for pattern in _parse_toml_string_array(root_text, "workspace", "exclude"):
         for matched in repo_root.glob(pattern):
             excluded.add(matched.resolve())
 
-    for pattern in workspace.get("members", []):
+    for pattern in _parse_toml_string_array(root_text, "workspace", "members"):
         for member_dir in sorted(repo_root.glob(pattern)):
             if member_dir.resolve() in excluded:
                 continue
             member_toml_path = member_dir / "Cargo.toml"
             if not member_toml_path.is_file():
                 continue
-            member_toml = tomllib.loads(member_toml_path.read_text(encoding="utf-8"))
-            pkg = member_toml.get("package")
-            if (
-                isinstance(pkg, dict)
-                and isinstance(pkg.get("name"), str)
-                and pkg.get("version") == {"workspace": True}
-            ):
-                packages.add(pkg["name"])
+            member_name = _read_workspace_version_package_name(
+                member_toml_path.read_text(encoding="utf-8")
+            )
+            if member_name:
+                packages.add(member_name)
 
     return packages
 
@@ -317,8 +496,8 @@ def validate_cargo_lock_diff(
     """Return a list of unexpected Cargo.lock changes outside the workspace version bump."""
     violations: list[str] = []
 
-    old_lock = tomllib.loads(old_lock_text)
-    new_lock = tomllib.loads(new_lock_text)
+    old_lock = parse_cargo_lock(old_lock_text)
+    new_lock = parse_cargo_lock(new_lock_text)
 
     old_meta = {k: v for k, v in old_lock.items() if k != "package"}
     new_meta = {k: v for k, v in new_lock.items() if k != "package"}
