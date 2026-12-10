@@ -2,18 +2,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption};
+use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
-    ACP_PRESETS, DiscoveredProviderModel, ModelOptionChoice, ModelOptionDescriptor,
-    ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings,
-    ProviderOptions, ProviderStatusSnapshot, ProviderStatusState, format_thought_level_label,
-    is_valid_provider_env_name,
+    ACP_PRESETS, AcpProviderOptions, DiscoveredProviderModel, ModelOptionChoice,
+    ModelOptionDescriptor, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar, ProviderKind,
+    ProviderModelSettings, ProviderOptions, ProviderStatusSnapshot, ProviderStatusState,
+    format_thought_level_label, is_valid_provider_env_name,
 };
 use nmd_storage::secret_cipher::{SecretCipher, SecretScope, resolve_stored_env_vars};
 use tokio::process::Command;
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use crate::active_chat::now_ms;
 use crate::claude::normalize::CLAUDE_FULL_ACCESS_UI_MODE;
@@ -637,6 +641,68 @@ fn looks_like_semver(token: &str) -> bool {
     parts.next().is_none()
 }
 
+/// Installation classification returned for each Harness candidate during onboarding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingDetectState {
+    /// Executable is directly installed on the host and ready to launch.
+    Installed,
+    /// DeepSeek Harness is only available via on-demand `npx` (not installed locally as `dsh`).
+    AvailableViaNpx,
+    /// Executable was not found in the effective environment `PATH`.
+    NotFound,
+}
+
+/// Candidate Harness discovered during the first-launch onboarding scan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnboardingHarnessCandidate {
+    pub existing_provider_id: Option<ProviderId>,
+    pub acp_preset_id: Option<&'static str>,
+    pub name: String,
+    pub icon: String,
+    pub kind: ProviderKind,
+    pub is_builtin: bool,
+    pub detect_state: OnboardingDetectState,
+    pub resolved_path: Option<String>,
+    pub version: Option<String>,
+    pub currently_enabled: Option<bool>,
+}
+
+/// Constructs a new persisted `ProviderConfig` from a named `ACP_PRESETS` entry.
+/// Returns `None` for `"custom"` or unknown preset IDs.
+pub fn build_acp_preset_provider_config(
+    preset_id: &str,
+    sort_order: u32,
+) -> Option<ProviderConfig> {
+    let preset = ACP_PRESETS
+        .iter()
+        .find(|entry| entry.id == preset_id && !entry.default_command.trim().is_empty())?;
+
+    let short_uid = &Uuid::new_v4().to_string()[..8];
+
+    Some(ProviderConfig {
+        id: ProviderId::from(format!("{}-{short_uid}", preset.id)),
+        name: preset.label.to_string(),
+        icon: preset.id.to_string(),
+        accent_color: None,
+        enabled: true,
+        is_builtin: false,
+        options: ProviderOptions::Acp(AcpProviderOptions {
+            preset: Some(preset.id.to_string()),
+            command: preset.default_command.to_string(),
+            args: preset
+                .default_args
+                .iter()
+                .map(|arg| (*arg).to_string())
+                .collect(),
+            debug_log: false,
+        }),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order,
+    })
+}
+
 /// Verifies a provider configuration (saved or unsaved draft) by resolving its executable
 /// and probing `--version` with a short bounded timeout.
 pub async fn verify_provider_draft(
@@ -645,6 +711,30 @@ pub async fn verify_provider_draft(
     global_env: &[ProviderEnvVar],
     global_secrets: &BTreeMap<String, Vec<u8>>,
     cipher: &SecretCipher,
+    ignore_disabled: bool,
+) -> ProviderStatusSnapshot {
+    let base_env = LoginShellEnv::resolve();
+
+    verify_provider_draft_with_base_env(
+        provider,
+        provider_secrets,
+        global_env,
+        global_secrets,
+        cipher,
+        &base_env,
+        ignore_disabled,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn verify_provider_draft_with_base_env(
+    provider: &ProviderConfig,
+    provider_secrets: &BTreeMap<String, Vec<u8>>,
+    global_env: &[ProviderEnvVar],
+    global_secrets: &BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+    base_env: &BTreeMap<String, String>,
     ignore_disabled: bool,
 ) -> ProviderStatusSnapshot {
     let checked_at_ms = now_ms();
@@ -670,7 +760,7 @@ pub async fn verify_provider_draft(
         cipher,
     );
 
-    let mut full_env = LoginShellEnv::resolve();
+    let mut full_env = base_env.clone();
 
     apply_resolved_env(&mut full_env, &resolved_env);
     apply_driver_dir_env(&mut full_env, &provider.options);
@@ -764,10 +854,31 @@ pub async fn verify_provider_draft(
         };
     };
 
+    let is_generic_acp = matches!(provider.kind(), ProviderKind::Acp);
+
+    probe_resolved_cli_version(
+        &provider.id,
+        resolved_path,
+        probe_prefix_args,
+        &full_env,
+        is_generic_acp,
+        checked_at_ms,
+    )
+    .await
+}
+
+async fn probe_resolved_cli_version(
+    provider_id: &ProviderId,
+    resolved_path: PathBuf,
+    probe_prefix_args: Vec<String>,
+    full_env: &BTreeMap<String, String>,
+    is_generic_acp: bool,
+    checked_at_ms: u64,
+) -> ProviderStatusSnapshot {
     let resolved_display = resolved_path.to_string_lossy().into_owned();
 
     let (program, mut args) = if let Some((node_bin, script_path)) =
-        LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_path, &full_env)
+        LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved_path, full_env)
     {
         let mut wrapped = vec![script_path.to_string_lossy().into_owned()];
 
@@ -789,11 +900,9 @@ pub async fn verify_provider_draft(
         .kill_on_drop(true)
         .env_clear();
 
-    for (key, value) in &full_env {
+    for (key, value) in full_env {
         cmd.env(key, value);
     }
-
-    let is_generic_acp = matches!(provider.kind(), ProviderKind::Acp);
 
     match timeout(CLI_VERIFY_TIMEOUT, cmd.output()).await {
         Ok(Ok(output)) => {
@@ -805,7 +914,7 @@ pub async fn verify_provider_draft(
 
             if output.status.success() || version.is_some() || is_generic_acp {
                 ProviderStatusSnapshot {
-                    provider_id: provider.id.clone(),
+                    provider_id: provider_id.clone(),
                     status: ProviderStatusState::Ready,
                     installed: true,
                     resolved_path: Some(resolved_display),
@@ -821,7 +930,7 @@ pub async fn verify_provider_draft(
                     .unwrap_or_else(|| format!("Exited with status {}", output.status));
 
                 ProviderStatusSnapshot {
-                    provider_id: provider.id.clone(),
+                    provider_id: provider_id.clone(),
                     status: ProviderStatusState::Error,
                     installed: true,
                     resolved_path: Some(resolved_display),
@@ -833,7 +942,7 @@ pub async fn verify_provider_draft(
             }
         }
         Ok(Err(error)) => ProviderStatusSnapshot {
-            provider_id: provider.id.clone(),
+            provider_id: provider_id.clone(),
             status: ProviderStatusState::Error,
             installed: false,
             resolved_path: Some(resolved_display),
@@ -845,7 +954,7 @@ pub async fn verify_provider_draft(
         Err(_) => {
             if is_generic_acp {
                 ProviderStatusSnapshot {
-                    provider_id: provider.id.clone(),
+                    provider_id: provider_id.clone(),
                     status: ProviderStatusState::Ready,
                     installed: true,
                     resolved_path: Some(resolved_display),
@@ -856,7 +965,7 @@ pub async fn verify_provider_draft(
                 }
             } else {
                 ProviderStatusSnapshot {
-                    provider_id: provider.id.clone(),
+                    provider_id: provider_id.clone(),
                     status: ProviderStatusState::Error,
                     installed: true,
                     resolved_path: Some(resolved_display),
@@ -867,6 +976,307 @@ pub async fn verify_provider_draft(
                 }
             }
         }
+    }
+}
+
+/// Concurrently detects all configured providers (ignoring `enabled = false`) plus any
+/// unconfigured `ACP_PRESETS` whose default CLI executable exists on `PATH`.
+pub async fn detect_onboarding_harnesses(
+    providers: Vec<ProviderConfig>,
+    secrets_by_provider: BTreeMap<ProviderId, BTreeMap<String, Vec<u8>>>,
+    global_env: Vec<ProviderEnvVar>,
+    global_secrets: BTreeMap<String, Vec<u8>>,
+    cipher: Arc<SecretCipher>,
+) -> Vec<OnboardingHarnessCandidate> {
+    let base_env = spawn_blocking(LoginShellEnv::resolve)
+        .await
+        .unwrap_or_else(|_| LoginShellEnv::resolve());
+
+    detect_onboarding_harnesses_with_env(
+        providers,
+        secrets_by_provider,
+        global_env,
+        global_secrets,
+        cipher,
+        base_env,
+    )
+    .await
+}
+
+/// Same as `detect_onboarding_harnesses` with an explicit caller-supplied base environment
+/// (used by deterministic tests).
+pub async fn detect_onboarding_harnesses_with_env(
+    providers: Vec<ProviderConfig>,
+    secrets_by_provider: BTreeMap<ProviderId, BTreeMap<String, Vec<u8>>>,
+    global_env: Vec<ProviderEnvVar>,
+    global_secrets: BTreeMap<String, Vec<u8>>,
+    cipher: Arc<SecretCipher>,
+    base_env: BTreeMap<String, String>,
+) -> Vec<OnboardingHarnessCandidate> {
+    let base_env = Arc::new(base_env);
+    let global_env = Arc::new(global_env);
+    let global_secrets = Arc::new(global_secrets);
+
+    let mut configured_acp_presets: HashSet<String> = HashSet::new();
+    let mut configured_acp_commands: HashSet<String> = HashSet::new();
+
+    for provider in &providers {
+        if let ProviderOptions::Acp(opts) = &provider.options {
+            if let Some(preset) = opts.preset.as_deref()
+                && !preset.trim().is_empty()
+            {
+                configured_acp_presets.insert(preset.trim().to_ascii_lowercase());
+            }
+
+            let cmd = opts.command.trim();
+
+            if !cmd.is_empty() {
+                configured_acp_commands.insert(cmd.to_ascii_lowercase());
+            }
+        }
+    }
+
+    let mut existing_handles = Vec::with_capacity(providers.len());
+
+    for provider in providers {
+        let provider_secrets = secrets_by_provider
+            .get(&provider.id)
+            .cloned()
+            .unwrap_or_default();
+
+        let base_env = Arc::clone(&base_env);
+        let global_env = Arc::clone(&global_env);
+        let global_secrets = Arc::clone(&global_secrets);
+        let cipher = Arc::clone(&cipher);
+
+        existing_handles.push(tokio::spawn(async move {
+            detect_existing_provider_candidate(
+                &provider,
+                &provider_secrets,
+                &global_env,
+                &global_secrets,
+                &cipher,
+                &base_env,
+            )
+            .await
+        }));
+    }
+
+    let mut global_only_env = (*base_env).clone();
+
+    for entry in resolve_stored_env_vars(SecretScope::Global, &global_env, &global_secrets, &cipher)
+    {
+        if entry.unreadable_secret || entry.name.trim().is_empty() {
+            continue;
+        }
+
+        if entry.unset {
+            global_only_env.remove(&entry.name);
+        } else {
+            global_only_env.insert(entry.name, entry.value);
+        }
+    }
+
+    let global_only_env = Arc::new(global_only_env);
+
+    let mut acp_handles = Vec::new();
+
+    for preset in ACP_PRESETS {
+        let cmd = preset.default_command.trim();
+
+        if cmd.is_empty() {
+            continue;
+        }
+
+        if configured_acp_presets.contains(&preset.id.to_ascii_lowercase())
+            || configured_acp_commands.contains(&cmd.to_ascii_lowercase())
+        {
+            continue;
+        }
+
+        let Some(resolved_path) = LoginShellEnv::resolve_executable(cmd, &global_only_env) else {
+            continue;
+        };
+
+        let env_ref = Arc::clone(&global_only_env);
+
+        acp_handles.push(tokio::spawn(async move {
+            let synthetic_id = ProviderId::from(preset.id);
+
+            let snap = probe_resolved_cli_version(
+                &synthetic_id,
+                resolved_path,
+                Vec::new(),
+                &env_ref,
+                true,
+                now_ms(),
+            )
+            .await;
+
+            OnboardingHarnessCandidate {
+                existing_provider_id: None,
+                acp_preset_id: Some(preset.id),
+                name: preset.label.to_string(),
+                icon: preset.id.to_string(),
+                kind: ProviderKind::Acp,
+                is_builtin: false,
+                detect_state: OnboardingDetectState::Installed,
+                resolved_path: snap.resolved_path,
+                version: snap.version,
+                currently_enabled: None,
+            }
+        }));
+    }
+
+    let mut candidates = Vec::with_capacity(existing_handles.len() + acp_handles.len());
+
+    for handle in existing_handles {
+        if let Ok(candidate) = handle.await {
+            candidates.push(candidate);
+        }
+    }
+
+    for handle in acp_handles {
+        if let Ok(candidate) = handle.await {
+            candidates.push(candidate);
+        }
+    }
+
+    candidates
+}
+
+async fn detect_existing_provider_candidate(
+    provider: &ProviderConfig,
+    provider_secrets: &BTreeMap<String, Vec<u8>>,
+    global_env: &[ProviderEnvVar],
+    global_secrets: &BTreeMap<String, Vec<u8>>,
+    cipher: &SecretCipher,
+    base_env: &BTreeMap<String, String>,
+) -> OnboardingHarnessCandidate {
+    let acp_preset_id = match &provider.options {
+        ProviderOptions::Acp(opts) => opts.preset.as_deref().and_then(|id| {
+            ACP_PRESETS
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.id)
+        }),
+        _ => None,
+    };
+
+    if let ProviderOptions::Dsh(opts) = &provider.options {
+        let raw = if opts.binary_path.trim().is_empty() {
+            DSH_DEFAULT_COMMAND
+        } else {
+            opts.binary_path.trim()
+        };
+
+        let parsed = parse_dsh_command_line(raw);
+
+        if parsed.is_npx {
+            let resolved_env = resolve_effective_provider_env(
+                provider,
+                provider_secrets,
+                global_env,
+                global_secrets,
+                cipher,
+            );
+
+            let mut full_env = base_env.clone();
+
+            apply_resolved_env(&mut full_env, &resolved_env);
+            apply_driver_dir_env(&mut full_env, &provider.options);
+
+            // Check whether a standalone local `dsh` binary is installed before falling back
+            // to reporting on-demand `npx` availability.
+            if let Some(local_dsh) = LoginShellEnv::resolve_executable("dsh", &full_env) {
+                let snap = probe_resolved_cli_version(
+                    &provider.id,
+                    local_dsh,
+                    Vec::new(),
+                    &full_env,
+                    false,
+                    now_ms(),
+                )
+                .await;
+
+                if snap.installed && snap.status == ProviderStatusState::Ready {
+                    return OnboardingHarnessCandidate {
+                        existing_provider_id: Some(provider.id.clone()),
+                        acp_preset_id: None,
+                        name: provider.name.clone(),
+                        icon: provider.icon.clone(),
+                        kind: provider.kind(),
+                        is_builtin: provider.is_builtin,
+                        detect_state: OnboardingDetectState::Installed,
+                        resolved_path: snap.resolved_path,
+                        version: snap.version,
+                        currently_enabled: Some(provider.enabled),
+                    };
+                }
+            }
+
+            if let Some(npx_path) = LoginShellEnv::resolve_executable(&parsed.executable, &full_env)
+            {
+                let prefix_args = ensure_npx_yes_arg(&parsed.prefix_args);
+                let version = extract_pinned_dsh_package_version(&prefix_args);
+
+                return OnboardingHarnessCandidate {
+                    existing_provider_id: Some(provider.id.clone()),
+                    acp_preset_id: None,
+                    name: provider.name.clone(),
+                    icon: provider.icon.clone(),
+                    kind: provider.kind(),
+                    is_builtin: provider.is_builtin,
+                    detect_state: OnboardingDetectState::AvailableViaNpx,
+                    resolved_path: Some(npx_path.to_string_lossy().into_owned()),
+                    version,
+                    currently_enabled: Some(provider.enabled),
+                };
+            }
+
+            return OnboardingHarnessCandidate {
+                existing_provider_id: Some(provider.id.clone()),
+                acp_preset_id: None,
+                name: provider.name.clone(),
+                icon: provider.icon.clone(),
+                kind: provider.kind(),
+                is_builtin: provider.is_builtin,
+                detect_state: OnboardingDetectState::NotFound,
+                resolved_path: None,
+                version: None,
+                currently_enabled: Some(provider.enabled),
+            };
+        }
+    }
+
+    let snap = verify_provider_draft_with_base_env(
+        provider,
+        provider_secrets,
+        global_env,
+        global_secrets,
+        cipher,
+        base_env,
+        true,
+    )
+    .await;
+
+    let detect_state = if snap.installed && snap.status == ProviderStatusState::Ready {
+        OnboardingDetectState::Installed
+    } else {
+        OnboardingDetectState::NotFound
+    };
+
+    OnboardingHarnessCandidate {
+        existing_provider_id: Some(provider.id.clone()),
+        acp_preset_id,
+        name: provider.name.clone(),
+        icon: provider.icon.clone(),
+        kind: provider.kind(),
+        is_builtin: provider.is_builtin,
+        detect_state,
+        resolved_path: snap.resolved_path,
+        version: snap.version,
+        currently_enabled: Some(provider.enabled),
     }
 }
 
@@ -2098,6 +2508,11 @@ fn refresh_thought_option_for_model(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    #[cfg(windows)]
+    use std::env;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
 
     use nmd_protocol::chat::{ChatConfigOption, ChatConfigOptionType, ConfigSelectOption};
     use nmd_protocol::id::ProviderId;
@@ -2109,12 +2524,14 @@ mod tests {
     use nmd_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
 
     use super::{
-        PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay, apply_resolved_env,
-        build_command_preview, build_prestart_config_options,
+        OnboardingDetectState, PendingChatOptions, apply_driver_dir_env,
+        apply_pending_option_overlay, apply_resolved_env, build_acp_preset_provider_config,
+        build_command_preview, build_prestart_config_options, detect_onboarding_harnesses_with_env,
         extract_discovered_models_from_config_options, is_provider_runtime_equal,
         is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
         resolve_effective_provider_env, verify_provider_draft,
     };
+    use crate::app_runtime::default_builtin_providers;
 
     fn sample_claude_provider() -> ProviderConfig {
         ProviderConfig {
@@ -3142,5 +3559,174 @@ mod tests {
                 .map(|opt| opt.current_value.as_str()),
             Some("xhigh")
         );
+    }
+
+    #[test]
+    fn build_acp_preset_provider_config_validates_presets() {
+        let gemini = build_acp_preset_provider_config("gemini-cli", 4).expect("gemini preset");
+
+        assert_eq!(gemini.name, "Gemini CLI");
+        assert_eq!(gemini.icon, "gemini-cli");
+        assert!(gemini.enabled);
+        assert!(!gemini.is_builtin);
+        assert_eq!(gemini.sort_order, 4);
+
+        match &gemini.options {
+            ProviderOptions::Acp(opts) => {
+                assert_eq!(opts.preset.as_deref(), Some("gemini-cli"));
+                assert_eq!(opts.command, "gemini");
+                assert_eq!(opts.args, vec!["--acp".to_string()]);
+            }
+            other => panic!("expected ACP options, got {other:?}"),
+        }
+
+        assert!(build_acp_preset_provider_config("custom", 5).is_none());
+        assert!(build_acp_preset_provider_config("nonexistent", 5).is_none());
+    }
+
+    fn write_stub_cli(dir: &Path, name: &str, version_output: &str) {
+        #[cfg(windows)]
+        {
+            let path = dir.join(format!("{name}.cmd"));
+            let body = format!("@echo off\r\necho {version_output}\r\n");
+
+            fs::write(&path, body).expect("write windows stub cli");
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let path = dir.join(name);
+            let body = format!("#!/bin/sh\necho \"{version_output}\"\n");
+
+            fs::write(&path, body).expect("write unix stub cli");
+
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                .expect("chmod unix stub cli");
+        }
+    }
+
+    fn controlled_path_env(bin_dir: &Path) -> BTreeMap<String, String> {
+        let mut env_map = BTreeMap::new();
+
+        env_map.insert("PATH".to_string(), bin_dir.to_string_lossy().into_owned());
+
+        #[cfg(windows)]
+        {
+            for key in ["SystemRoot", "COMSPEC", "PATHEXT"] {
+                if let Ok(value) = env::var(key) {
+                    env_map.insert(key.to_string(), value);
+                }
+            }
+        }
+
+        env_map
+    }
+
+    #[tokio::test]
+    async fn detect_onboarding_harnesses_distinguishes_installed_npx_and_acp_presets() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+
+        write_stub_cli(temp_dir.path(), "claude", "claude 1.4.2");
+        write_stub_cli(temp_dir.path(), "npx", "10.9.0");
+        write_stub_cli(temp_dir.path(), "gemini", "gemini 0.3.1");
+        write_stub_cli(temp_dir.path(), "opencode", "opencode 0.8.0");
+
+        let mut providers = default_builtin_providers();
+
+        // Mark claude disabled to confirm onboarding detection ignores enabled = false.
+        if let Some(claude) = providers.iter_mut().find(|p| p.id.as_str() == "claude") {
+            claude.enabled = false;
+        }
+
+        // Pre-configure opencode so the scanner deduplicates it from unconfigured ACP presets.
+        let existing_opencode =
+            build_acp_preset_provider_config("opencode", 4).expect("opencode preset");
+
+        providers.push(existing_opencode.clone());
+
+        let candidates = detect_onboarding_harnesses_with_env(
+            providers,
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeMap::new(),
+            Arc::new(SecretCipher::ephemeral()),
+            controlled_path_env(temp_dir.path()),
+        )
+        .await;
+
+        let claude = candidates
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("claude"))
+            .expect("claude candidate");
+
+        assert_eq!(claude.detect_state, OnboardingDetectState::Installed);
+        assert_eq!(claude.version.as_deref(), Some("1.4.2"));
+        assert_eq!(claude.currently_enabled, Some(false));
+
+        let agy = candidates
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("antigravity"))
+            .expect("antigravity candidate");
+
+        assert_eq!(agy.detect_state, OnboardingDetectState::NotFound);
+
+        let dsh = candidates
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
+            .expect("dsh candidate");
+
+        assert_eq!(dsh.detect_state, OnboardingDetectState::AvailableViaNpx);
+
+        let gemini_candidates: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.acp_preset_id == Some("gemini-cli"))
+            .collect();
+
+        assert_eq!(gemini_candidates.len(), 1);
+        assert!(gemini_candidates[0].existing_provider_id.is_none());
+        assert_eq!(
+            gemini_candidates[0].detect_state,
+            OnboardingDetectState::Installed
+        );
+        assert_eq!(gemini_candidates[0].version.as_deref(), Some("0.3.1"));
+
+        // opencode appears once (existing provider) and is not duplicated as an unconfigured preset.
+        let opencode_candidates: Vec<_> = candidates
+            .iter()
+            .filter(|c| c.acp_preset_id == Some("opencode"))
+            .collect();
+
+        assert_eq!(opencode_candidates.len(), 1);
+        assert_eq!(
+            opencode_candidates[0].existing_provider_id.as_ref(),
+            Some(&existing_opencode.id)
+        );
+        assert_eq!(
+            opencode_candidates[0].detect_state,
+            OnboardingDetectState::Installed
+        );
+
+        // Adding a standalone `dsh` binary promotes DeepSeek from AvailableViaNpx to Installed.
+        write_stub_cli(temp_dir.path(), "dsh", "dsh 0.2.5");
+
+        let candidates_with_dsh = detect_onboarding_harnesses_with_env(
+            default_builtin_providers(),
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeMap::new(),
+            Arc::new(SecretCipher::ephemeral()),
+            controlled_path_env(temp_dir.path()),
+        )
+        .await;
+
+        let local_dsh = candidates_with_dsh
+            .iter()
+            .find(|c| c.existing_provider_id.as_ref().map(|id| id.as_str()) == Some("dsh"))
+            .expect("local dsh candidate");
+
+        assert_eq!(local_dsh.detect_state, OnboardingDetectState::Installed);
+        assert_eq!(local_dsh.version.as_deref(), Some("0.2.5"));
     }
 }

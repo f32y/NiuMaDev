@@ -263,11 +263,13 @@ impl RenderOnce for ModalDialog {
             card = card.child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_end()
                     .gap(px(8.0))
                     .px(px(24.0))
                     .py(px(16.0))
+                    .bg(theme.bg_panel)
                     .border_t_1()
                     .border_color(theme.border_subtle)
                     .child(footer),

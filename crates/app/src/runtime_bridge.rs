@@ -72,7 +72,8 @@ use nmd_runtime::login_env::LoginShellEnv;
 use nmd_runtime::mcp_approvals::McpApprovalStore;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmd_runtime::provider_ops::{
-    PendingChatOptions, apply_driver_dir_env, is_provider_runtime_equal,
+    OnboardingHarnessCandidate, PendingChatOptions, apply_driver_dir_env,
+    detect_onboarding_harnesses as run_detect_onboarding_harnesses, is_provider_runtime_equal,
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
     resolve_saved_model_choice, verify_provider_draft as run_verify_provider_draft,
 };
@@ -213,6 +214,8 @@ struct RuntimeBridgeInner {
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     desired_coalesce_ms: AtomicU64,
     external_scan_roots_override: Arc<Mutex<Option<ExternalScanRootsOverride>>>,
+    #[cfg(test)]
+    onboarding_candidates_override: Arc<Mutex<Option<Vec<OnboardingHarnessCandidate>>>>,
 }
 
 /// Shared handle to persisted storage and the lazily started async `AppRuntime`.
@@ -340,6 +343,8 @@ impl RuntimeBridge {
                 mcp_approvals,
                 desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
                 external_scan_roots_override: Arc::new(Mutex::new(None)),
+                #[cfg(test)]
+                onboarding_candidates_override: Arc::new(Mutex::new(None)),
             }),
         })
     }
@@ -1200,6 +1205,72 @@ impl RuntimeBridge {
                 });
 
             on_result(snapshot, cx);
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub fn set_onboarding_candidates_override(
+        &self,
+        candidates: Option<Vec<OnboardingHarnessCandidate>>,
+    ) {
+        *self.inner.onboarding_candidates_override.lock() = candidates;
+    }
+
+    /// Concurrently detects all configured providers (ignoring `enabled = false`) plus any
+    /// installed unconfigured `ACP_PRESETS` for the onboarding wizard.
+    pub fn detect_onboarding_harnesses(
+        &self,
+        cx: &mut App,
+        on_result: impl FnOnce(Vec<OnboardingHarnessCandidate>, &mut AsyncApp) + 'static,
+    ) {
+        #[cfg(test)]
+        if let Some(overridden) = self.inner.onboarding_candidates_override.lock().clone() {
+            cx.spawn(async move |cx| {
+                on_result(overridden, cx);
+            })
+            .detach();
+
+            return;
+        }
+
+        let db = Arc::clone(&self.inner.db);
+        let cipher = Arc::clone(&self.inner.cipher);
+
+        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
+            let (providers, secrets_by_provider, global_env, global_secrets) = {
+                let guard = db.lock();
+                let providers = guard.list_providers().unwrap_or_default();
+                let global_env = guard.get_global_env().unwrap_or_default();
+                let global_secrets = guard.list_global_secrets().unwrap_or_default();
+
+                let mut secrets_by_provider = BTreeMap::new();
+
+                for provider in &providers {
+                    let secrets = guard
+                        .list_provider_secrets(&provider.id)
+                        .unwrap_or_default();
+
+                    secrets_by_provider.insert(provider.id.clone(), secrets);
+                }
+
+                (providers, secrets_by_provider, global_env, global_secrets)
+            };
+
+            run_detect_onboarding_harnesses(
+                providers,
+                secrets_by_provider,
+                global_env,
+                global_secrets,
+                cipher,
+            )
+            .await
+        });
+
+        cx.spawn(async move |cx| {
+            let candidates = tokio_task.await.unwrap_or_default();
+
+            on_result(candidates, cx);
         })
         .detach();
     }

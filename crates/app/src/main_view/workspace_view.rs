@@ -1141,6 +1141,8 @@ impl WorkspaceView {
         }
 
         if let Some(provider) = store.provider_by_id(&chat.provider_id) {
+            state.models_refreshing = store.is_provider_models_refreshing(&provider.id);
+
             let discovered_models = store.provider_models(&provider.id);
 
             let mut effective_options = if !slots.config_options.is_empty() {

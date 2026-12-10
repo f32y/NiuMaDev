@@ -37,9 +37,9 @@ use nmd_storage::blob_store::{
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Badge, ContextUsageRing, Disableable,
     Icon, IconName, OVERLAY_PRIORITY_SELECT, OverlayMotion, ProviderIcon, ProviderLogo,
-    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, SubmitShortcut, SurfaceRim,
-    TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView, Theme,
-    ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
+    SegmentOption, SegmentedControl, Select, SelectAlign, SelectOption, Spinner, SubmitShortcut,
+    SurfaceRim, TextAreaEvent, TextAreaSnapshot, TextAreaView, TextInputEvent, TextInputView,
+    Theme, ToggleSwitch, UiLocale, UiTone, overlay_surface_transition, tooltip_text, tr,
 };
 
 use super::cache_expiry::{
@@ -162,6 +162,7 @@ pub struct ComposerSessionState {
     pub last_model_activity_at_ms: Option<u64>,
     pub auth_reconnecting: bool,
     pub has_auth_retry_prompt: bool,
+    pub models_refreshing: bool,
 }
 
 impl ComposerSessionState {
@@ -195,6 +196,7 @@ impl ComposerSessionState {
             last_model_activity_at_ms: slots.last_model_activity_at_ms,
             auth_reconnecting: false,
             has_auth_retry_prompt: false,
+            models_refreshing: false,
         }
     }
 
@@ -1232,6 +1234,11 @@ impl ComposerView {
 
     pub fn session_config_options(&self) -> &[ChatConfigOption] {
         &self.session.config_options
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_models_refreshing_for_test(&self) -> bool {
+        self.session.models_refreshing
     }
 
     pub fn is_live_session(&self) -> bool {
@@ -4393,45 +4400,65 @@ impl ComposerView {
         if model_opt.is_none() && extra_options.is_empty() {
             let placeholder = raw_model_opt?;
             let theme = cx.theme();
+            let is_refreshing = self.session.models_refreshing;
 
-            let label = if placeholder.current_value.trim().is_empty() {
+            let label = if is_refreshing {
+                tr!(cx, "composer.model_refreshing")
+            } else if placeholder.current_value.trim().is_empty() {
                 tr!(cx, "composer.model")
             } else {
                 SharedString::from(placeholder.current_value.clone())
             };
 
-            return Some(
+            let hint = if is_refreshing {
+                tr!(cx, "composer.model_refreshing_hint")
+            } else {
+                tr!(cx, "composer.model_loading_hint")
+            };
+
+            let mut pill = div()
+                .id("composer-model-select")
+                .debug_selector(|| "composer-model-select".to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(28.0))
+                .max_w(px(288.0))
+                .px(px(9.0))
+                .rounded_full()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .opacity(if is_refreshing { 0.8 } else { 0.55 })
+                .cursor(if is_refreshing {
+                    CursorStyle::Arrow
+                } else {
+                    CursorStyle::OperationNotAllowed
+                })
+                .tooltip(tooltip_text(hint));
+
+            if is_refreshing {
+                pill = pill.child(Spinner::new().size(px(12.0)));
+            }
+
+            pill = pill.child(
                 div()
-                    .id("composer-model-select")
-                    .debug_selector(|| "composer-model-select".to_string())
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(28.0))
-                    .max_w(px(288.0))
-                    .px(px(9.0))
-                    .rounded_full()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_muted)
-                    .opacity(0.55)
-                    .cursor(CursorStyle::OperationNotAllowed)
-                    .tooltip(tooltip_text(tr!(cx, "composer.model_loading_hint")))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    )
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(px(12.0))
-                            .color(theme.fg_muted),
-                    )
-                    .into_any_element(),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(label),
             );
+
+            if !is_refreshing {
+                pill = pill.child(
+                    Icon::new(IconName::ChevronDown)
+                        .size(px(12.0))
+                        .color(theme.fg_muted),
+                );
+            }
+
+            return Some(pill.into_any_element());
         }
 
         let theme = cx.theme();

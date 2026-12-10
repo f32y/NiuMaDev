@@ -21858,3 +21858,572 @@ async fn remote_settings_pair_ios_button_stays_within_card_bounds(cx: &mut TestA
         row_bounds.right()
     );
 }
+
+#[gpui::test]
+async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
+    let fresh_dir = TempDir::new().expect("fresh temp dir");
+
+    let fresh_bridge =
+        RuntimeBridge::open_in_memory(fresh_dir.path()).expect("open fresh in-memory bridge");
+
+    init_test_app(cx);
+
+    let (fresh_view, fresh_visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), fresh_bridge, window, cx)
+    });
+
+    fresh_visual_cx.run_until_parked();
+
+    let fresh_store = fresh_view.read_with(fresh_visual_cx, |v, _| v.store().clone());
+
+    assert!(!fresh_store.read_with(fresh_visual_cx, |s, _| s.onboarding_completed()));
+    assert!(fresh_store.read_with(fresh_visual_cx, |s, _| {
+        s.should_show_onboarding_on_startup()
+    }));
+
+    // Pre-populate a workspace before hydrating to simulate an existing user upgrading.
+    let existing_dir = TempDir::new().expect("existing temp dir");
+
+    let existing_bridge =
+        RuntimeBridge::open_in_memory(existing_dir.path()).expect("open existing in-memory bridge");
+
+    let ws_root = TempDir::new().expect("ws root");
+
+    existing_bridge
+        .upsert_workspace(&WorkspaceConfig {
+            id: WorkspaceId::from("ws-legacy"),
+            name: "Legacy".to_string(),
+            root_path: ws_root.path().to_string_lossy().into_owned(),
+            additional_dirs: Vec::new(),
+            trust_policy: None,
+            default_provider_id: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .expect("seed legacy workspace");
+
+    let (existing_view, existing_visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), existing_bridge.clone(), window, cx)
+    });
+
+    existing_visual_cx.run_until_parked();
+
+    let existing_store = existing_view.read_with(existing_visual_cx, |v, _| v.store().clone());
+
+    assert!(existing_store.read_with(existing_visual_cx, |s, _| s.onboarding_completed()));
+    assert!(!existing_store.read_with(existing_visual_cx, |s, _| {
+        s.should_show_onboarding_on_startup()
+    }));
+
+    // Persisted desktop UI state should also reflect onboarding_completed = true.
+    let hydrated_again = existing_bridge
+        .hydrate_initial_state()
+        .expect("re-hydrate legacy bridge");
+
+    assert!(
+        hydrated_again
+            .persisted_app_state
+            .desktop_ui
+            .onboarding_completed
+    );
+}
+
+#[gpui::test]
+async fn onboarding_wizard_commits_harnesses_and_prewarms_models(cx: &mut TestAppContext) {
+    use nmd_protocol::provider::ProviderOptions;
+    use nmd_runtime::agent_client::{BoxFuture, ClientEvent, SharedAgentClient};
+    use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
+    use nmd_runtime::error::RuntimeError;
+    use nmd_runtime::provider_ops::{OnboardingDetectState, OnboardingHarnessCandidate};
+    use tokio::sync::mpsc;
+
+    struct OnboardingDiscoveryFactory;
+
+    impl AgentClientFactory for OnboardingDiscoveryFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            Box::pin(async { Err(RuntimeError::internal("spawn not used in onboarding test")) })
+        }
+
+        fn discover_provider_models(
+            &self,
+            request: ClientSpawnRequest,
+        ) -> BoxFuture<'_, Result<Vec<DiscoveredProviderModel>, RuntimeError>> {
+            Box::pin(async move {
+                match request.provider.kind() {
+                    ProviderKind::Claude => Ok(vec![
+                        DiscoveredProviderModel {
+                            slug: "claude-sonnet-4".to_string(),
+                            name: "Claude Sonnet 4".to_string(),
+                            description: None,
+                            is_default: Some(true),
+                            options: None,
+                        },
+                        DiscoveredProviderModel {
+                            slug: "claude-opus-4".to_string(),
+                            name: "Claude Opus 4".to_string(),
+                            description: None,
+                            is_default: None,
+                            options: None,
+                        },
+                    ]),
+                    ProviderKind::Acp => Ok(vec![DiscoveredProviderModel {
+                        slug: "gemini-2.5-pro".to_string(),
+                        name: "Gemini 2.5 Pro".to_string(),
+                        description: None,
+                        is_default: Some(true),
+                        options: None,
+                    }]),
+                    ProviderKind::Codex => Err(RuntimeError::auth_required(
+                        "Codex account is not signed in.",
+                    )),
+                    _ => Ok(Vec::new()),
+                }
+            })
+        }
+    }
+
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let factory: Arc<dyn AgentClientFactory> = Arc::new(OnboardingDiscoveryFactory);
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(temp_dir.path(), Some(factory))
+        .expect("open in-memory bridge with onboarding factory");
+
+    bridge.set_onboarding_candidates_override(Some(vec![
+        OnboardingHarnessCandidate {
+            existing_provider_id: Some(ProviderId::from("antigravity")),
+            acp_preset_id: None,
+            name: "Antigravity".to_string(),
+            icon: "antigravity".to_string(),
+            kind: ProviderKind::Antigravity,
+            is_builtin: true,
+            detect_state: OnboardingDetectState::NotFound,
+            resolved_path: None,
+            version: None,
+            currently_enabled: Some(true),
+        },
+        OnboardingHarnessCandidate {
+            existing_provider_id: Some(ProviderId::from("claude")),
+            acp_preset_id: None,
+            name: "Claude Code".to_string(),
+            icon: "claudecode".to_string(),
+            kind: ProviderKind::Claude,
+            is_builtin: true,
+            detect_state: OnboardingDetectState::Installed,
+            resolved_path: Some("/usr/local/bin/claude".to_string()),
+            version: Some("2.1.0".to_string()),
+            currently_enabled: Some(true),
+        },
+        OnboardingHarnessCandidate {
+            existing_provider_id: Some(ProviderId::from("codex")),
+            acp_preset_id: None,
+            name: "Codex".to_string(),
+            icon: "codex".to_string(),
+            kind: ProviderKind::Codex,
+            is_builtin: true,
+            detect_state: OnboardingDetectState::Installed,
+            resolved_path: Some("/usr/local/bin/codex".to_string()),
+            version: Some("0.9.0".to_string()),
+            currently_enabled: Some(true),
+        },
+        OnboardingHarnessCandidate {
+            existing_provider_id: Some(ProviderId::from("dsh")),
+            acp_preset_id: None,
+            name: "DeepSeek".to_string(),
+            icon: "deepseek".to_string(),
+            kind: ProviderKind::Dsh,
+            is_builtin: true,
+            detect_state: OnboardingDetectState::AvailableViaNpx,
+            resolved_path: Some("/usr/local/bin/npx".to_string()),
+            version: Some("0.2.2-rc.5".to_string()),
+            currently_enabled: Some(true),
+        },
+        OnboardingHarnessCandidate {
+            existing_provider_id: None,
+            acp_preset_id: Some("gemini-cli"),
+            name: "Gemini CLI".to_string(),
+            icon: "gemini-cli".to_string(),
+            kind: ProviderKind::Acp,
+            is_builtin: false,
+            detect_state: OnboardingDetectState::Installed,
+            resolved_path: Some("/usr/local/bin/gemini".to_string()),
+            version: Some("0.3.1".to_string()),
+            currently_enabled: None,
+        },
+    ]));
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.onboarding_dialog().clone(),
+        )
+    });
+
+    // Wait for async AppRuntime boot so refresh_provider_models executes immediately.
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if store.read_with(visual_cx, |s, _| s.runtime_ready()) {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(10)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    assert!(store.read_with(visual_cx, |s, _| s.runtime_ready()));
+
+    overlays.update(visual_cx, |o, cx| {
+        o.open_onboarding(super::onboarding_dialog::OnboardingMode::FirstLaunch, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("modal-card:onboarding-modal")
+            .is_some(),
+        "onboarding modal should render centered card"
+    );
+
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d.current_step()),
+        super::onboarding_dialog::OnboardingStep::Appearance
+    );
+    assert!(!onboarding.read_with(visual_cx, |d, _| d.is_scanning()));
+
+    // Verify default toggles: detected built-in & ACP presets ON; NotFound & npx-only DSH OFF.
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d.row_enabled_for_test("existing:claude")),
+        Some(true)
+    );
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d.row_enabled_for_test("existing:codex")),
+        Some(true)
+    );
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d
+            .row_enabled_for_test("preset:gemini-cli")),
+        Some(true)
+    );
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d.row_enabled_for_test("existing:dsh")),
+        Some(false)
+    );
+    assert_eq!(
+        onboarding.read_with(visual_cx, |d, _| d
+            .row_enabled_for_test("existing:antigravity")),
+        Some(false)
+    );
+
+    // Step 1 -> Step 2, exercise toggle & default selection, then commit -> Step 3.
+    onboarding.update(visual_cx, |d, cx| {
+        d.advance_to_harnesses_for_test(cx);
+        d.toggle_row_for_test("existing:codex", false, cx);
+        d.toggle_row_for_test("existing:codex", true, cx);
+        d.set_default_row_for_test("existing:claude", cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Verify Step 2 scroll viewport does not overlap the footer buttons.
+    let step2_scroll = visual_cx
+        .debug_bounds("onboarding-scroll-viewport")
+        .expect("step 2 scroll viewport bounds");
+
+    let step2_footer = visual_cx
+        .debug_bounds("onboarding-footer")
+        .expect("step 2 footer bounds");
+
+    assert!(
+        step2_scroll.bottom() <= step2_footer.top(),
+        "Step 2 scroll viewport bottom {:?} must not overlap footer top {:?}",
+        step2_scroll.bottom(),
+        step2_footer.top()
+    );
+
+    onboarding.update(visual_cx, |d, cx| {
+        d.commit_harnesses_and_advance_for_test(cx);
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        let claude_ready = store.read_with(visual_cx, |s, _| {
+            !s.provider_models(&ProviderId::from("claude")).is_empty()
+                && !s.is_provider_models_refreshing(&ProviderId::from("claude"))
+        });
+
+        let gemini_ready = store.read_with(visual_cx, |s, _| {
+            s.providers()
+                .iter()
+                .find(|p| {
+                    matches!(
+                        &p.options,
+                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli")
+                    )
+                })
+                .is_some_and(|p| {
+                    !s.provider_models(&p.id).is_empty() && !s.is_provider_models_refreshing(&p.id)
+                })
+        });
+
+        let codex_settled = store.read_with(visual_cx, |s, _| {
+            !s.is_provider_models_refreshing(&ProviderId::from("codex"))
+        });
+
+        if claude_ready && gemini_ready && codex_settled {
+            break;
+        }
+
+        let wait = visual_cx.update(|_window, cx| {
+            Tokio::spawn(cx, async {
+                sleep(Duration::from_millis(10)).await;
+            })
+        });
+
+        let _ = wait.await;
+    }
+
+    // Back -> Next again must remain idempotent and not duplicate the newly created ACP provider.
+    onboarding.update(visual_cx, |d, cx| {
+        d.advance_to_harnesses_for_test(cx);
+        d.commit_harnesses_and_advance_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    // Verify Step 3 shows no model pre-warming UI, keeps the Add Workspace card fully visible,
+    // and never overlaps the footer even after adding a workspace.
+    assert!(
+        visual_cx
+            .debug_bounds("onboarding-model-row:claude")
+            .is_none(),
+        "model pre-warming must run silently without rendering status rows in Step 3"
+    );
+
+    let step3_ws_dir = TempDir::new().expect("step3 ws dir");
+
+    let step3_ws_id = store.update(visual_cx, |s, cx| {
+        s.add_workspace(step3_ws_dir.path().to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace on step 3")
+            .id
+    });
+
+    visual_cx.run_until_parked();
+
+    let step3_scroll = visual_cx
+        .debug_bounds("onboarding-scroll-viewport")
+        .expect("step 3 scroll viewport bounds");
+
+    let step3_footer = visual_cx
+        .debug_bounds("onboarding-footer")
+        .expect("step 3 footer bounds");
+
+    let step3_ws_card = visual_cx
+        .debug_bounds("onboarding-workspace-card")
+        .expect("step 3 workspace card bounds");
+
+    assert!(
+        step3_scroll.bottom() <= step3_footer.top(),
+        "Step 3 scroll viewport bottom {:?} must not overlap footer top {:?}",
+        step3_scroll.bottom(),
+        step3_footer.top()
+    );
+    assert!(
+        step3_ws_card.bottom() <= step3_scroll.bottom(),
+        "Step 3 workspace card bottom {:?} must fit completely inside scroll viewport bottom {:?}",
+        step3_ws_card.bottom(),
+        step3_scroll.bottom()
+    );
+
+    let _ = store.update(visual_cx, |s, cx| s.delete_workspace(&step3_ws_id, cx));
+
+    visual_cx.run_until_parked();
+
+    let (claude_enabled, antigravity_enabled, dsh_enabled, default_id, gemini_ids, claude_models) =
+        store.read_with(visual_cx, |s, _| {
+            let gemini_ids: Vec<ProviderId> = s
+                .providers()
+                .iter()
+                .filter(|p| {
+                    matches!(
+                        &p.options,
+                        ProviderOptions::Acp(opts) if opts.preset.as_deref() == Some("gemini-cli")
+                    )
+                })
+                .map(|p| p.id.clone())
+                .collect();
+
+            (
+                s.provider_by_id(&ProviderId::from("claude"))
+                    .is_some_and(|p| p.enabled),
+                s.provider_by_id(&ProviderId::from("antigravity"))
+                    .is_some_and(|p| p.enabled),
+                s.provider_by_id(&ProviderId::from("dsh"))
+                    .is_some_and(|p| p.enabled),
+                s.default_provider_id().clone(),
+                gemini_ids,
+                s.provider_models(&ProviderId::from("claude")).to_vec(),
+            )
+        });
+
+    assert!(claude_enabled);
+    assert!(!antigravity_enabled);
+    assert!(!dsh_enabled);
+    assert_eq!(default_id, ProviderId::from("claude"));
+    assert_eq!(gemini_ids.len(), 1, "gemini-cli ACP preset created once");
+    assert_eq!(claude_models.len(), 2);
+
+    let gemini_models =
+        store.read_with(visual_cx, |s, _| s.provider_models(&gemini_ids[0]).to_vec());
+
+    assert_eq!(gemini_models.len(), 1);
+    assert_eq!(gemini_models[0].slug, "gemini-2.5-pro");
+
+    // Verify caches were persisted to SQLite.
+    let persisted_claude = bridge.provider_discovered_models(&ProviderId::from("claude"));
+    let persisted_gemini = bridge.provider_discovered_models(&gemini_ids[0]);
+
+    assert_eq!(persisted_claude.len(), 2);
+    assert_eq!(persisted_gemini.len(), 1);
+
+    // Finish onboarding, create a workspace + chat, and verify composer immediately receives models.
+    onboarding.update(visual_cx, |d, cx| {
+        d.finish_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.onboarding_completed()));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_onboarding_open()));
+
+    let ws_dir = TempDir::new().expect("ws dir");
+
+    let ws_id = store.update(visual_cx, |s, cx| {
+        let ws = s
+            .add_workspace(ws_dir.path().to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace");
+
+        s.create_chat(
+            Some(ws.id.clone()),
+            Some(ProviderId::from("claude")),
+            None,
+            cx,
+        )
+        .expect("create claude chat");
+
+        ws.id
+    });
+
+    assert!(store.read_with(visual_cx, |s, _| {
+        s.workspaces().iter().any(|w| w.id == ws_id)
+    }));
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    let model_choices_count = composer.read_with(visual_cx, |c, _| {
+        c.session_config_options()
+            .iter()
+            .find(|opt| opt.id == "model")
+            .map(|opt| opt.options.len())
+            .unwrap_or(0)
+    });
+
+    assert_eq!(
+        model_choices_count, 2,
+        "first chat should immediately expose pre-warmed models instead of a disabled picker"
+    );
+}
+
+#[gpui::test]
+async fn onboarding_skip_marks_completed_and_composer_tracks_refreshing(cx: &mut TestAppContext) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let bridge = RuntimeBridge::open_in_memory(temp_dir.path()).expect("open in-memory bridge");
+
+    bridge.set_onboarding_candidates_override(Some(Vec::new()));
+
+    init_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge, window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (store, overlays, onboarding) = view.read_with(visual_cx, |v, _| {
+        (
+            v.store().clone(),
+            v.overlays().clone(),
+            v.onboarding_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |o, cx| {
+        o.open_onboarding(super::onboarding_dialog::OnboardingMode::FirstLaunch, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    onboarding.update(visual_cx, |d, cx| {
+        d.skip_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(store.read_with(visual_cx, |s, _| s.onboarding_completed()));
+    assert!(!overlays.read_with(visual_cx, |o, _| o.is_onboarding_open()));
+
+    // Verify refreshing_model_providers propagates live into ComposerSessionState.
+    let ws_dir = TempDir::new().expect("ws dir");
+
+    store.update(visual_cx, |s, cx| {
+        let ws = s
+            .add_workspace(ws_dir.path().to_string_lossy().into_owned(), None, cx)
+            .expect("add workspace");
+
+        s.create_chat(Some(ws.id), Some(ProviderId::from("claude")), None, cx)
+            .expect("create claude chat");
+
+        s.set_provider_models_refreshing(ProviderId::from("claude"), true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    assert!(composer.read_with(visual_cx, |c, _| c.is_models_refreshing_for_test()));
+
+    store.update(visual_cx, |s, cx| {
+        s.set_provider_models_refreshing(ProviderId::from("claude"), false, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(!composer.read_with(visual_cx, |c, _| c.is_models_refreshing_for_test()));
+}

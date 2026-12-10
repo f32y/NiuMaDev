@@ -942,12 +942,17 @@ impl ProvidersSettingsPanel {
         let panel_weak = cx.entity().downgrade();
         let target_id = provider_id.clone();
 
+        store.update(cx, |store, cx| {
+            store.set_provider_models_refreshing(provider_id.clone(), true, cx);
+        });
+
         bridge.refresh_provider_models(provider_id, cx, move |outcome, async_cx| {
             match outcome {
                 Ok(models) => {
                     let count = models.len();
 
                     store.update(async_cx, |store, cx| {
+                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
                         store.set_provider_discovered_models(target_id.clone(), models, cx);
                     });
 
@@ -970,6 +975,10 @@ impl ProvidersSettingsPanel {
                     });
                 }
                 Err(error) => {
+                    store.update(async_cx, |store, cx| {
+                        store.set_provider_models_refreshing(target_id.clone(), false, cx);
+                    });
+
                     overlays.update(async_cx, |overlays, cx| {
                         overlays.push_toast(
                             ToastTone::Error,
@@ -1297,14 +1306,67 @@ impl ProvidersSettingsPanel {
                 }
 
                 let bridge = self.store.read(cx).bridge().clone();
+                let bridge_for_models = bridge.clone();
                 let store = self.store.clone();
                 let id_clone = provider_id.clone();
 
                 bridge.probe_provider(id_clone, cx, move |snapshot, async_cx| {
                     if let Some(snap) = snapshot {
+                        let ready_provider_id = (enabled
+                            && snap.installed
+                            && snap.status == ProviderStatusState::Ready)
+                            .then(|| snap.provider_id.clone());
+
                         store.update(async_cx, |store, cx| {
                             store.apply_provider_status(snap, cx);
                         });
+
+                        if let Some(ready_id) = ready_provider_id {
+                            let should_refresh = store.read_with(async_cx, |store, _| {
+                                store.runtime_ready()
+                                    && store.provider_models(&ready_id).is_empty()
+                                    && !store.is_provider_models_refreshing(&ready_id)
+                            });
+
+                            if should_refresh {
+                                let store_refresh = store.clone();
+                                let target_id = ready_id.clone();
+
+                                async_cx.update(|cx| {
+                                    store_refresh.update(cx, |store, cx| {
+                                        store.set_provider_models_refreshing(
+                                            ready_id.clone(),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+
+                                    bridge_for_models.refresh_provider_models(
+                                        ready_id,
+                                        cx,
+                                        move |outcome, async_cx| {
+                                            store_refresh.update(async_cx, |store, cx| {
+                                                store.set_provider_models_refreshing(
+                                                    target_id.clone(),
+                                                    false,
+                                                    cx,
+                                                );
+
+                                                if let Ok(models) = outcome
+                                                    && !models.is_empty()
+                                                {
+                                                    store.set_provider_discovered_models(
+                                                        target_id.clone(),
+                                                        models,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        },
+                                    );
+                                });
+                            }
+                        }
                     }
                 });
 
@@ -2018,13 +2080,65 @@ impl ProvidersSettingsPanel {
                 );
 
                 let bridge = self.store.read(cx).bridge().clone();
+                let bridge_for_models = bridge.clone();
                 let store = self.store.clone();
 
                 bridge.probe_provider(saved_id, cx, move |snapshot, async_cx| {
                     if let Some(snap) = snapshot {
+                        let ready_provider_id = (snap.installed
+                            && snap.status == ProviderStatusState::Ready)
+                            .then(|| snap.provider_id.clone());
+
                         store.update(async_cx, |store, cx| {
                             store.apply_provider_status(snap, cx);
                         });
+
+                        if let Some(ready_id) = ready_provider_id {
+                            let should_refresh = store.read_with(async_cx, |store, _| {
+                                store.runtime_ready()
+                                    && store.provider_models(&ready_id).is_empty()
+                                    && !store.is_provider_models_refreshing(&ready_id)
+                            });
+
+                            if should_refresh {
+                                let store_refresh = store.clone();
+                                let target_id = ready_id.clone();
+
+                                async_cx.update(|cx| {
+                                    store_refresh.update(cx, |store, cx| {
+                                        store.set_provider_models_refreshing(
+                                            ready_id.clone(),
+                                            true,
+                                            cx,
+                                        );
+                                    });
+
+                                    bridge_for_models.refresh_provider_models(
+                                        ready_id,
+                                        cx,
+                                        move |outcome, async_cx| {
+                                            store_refresh.update(async_cx, |store, cx| {
+                                                store.set_provider_models_refreshing(
+                                                    target_id.clone(),
+                                                    false,
+                                                    cx,
+                                                );
+
+                                                if let Ok(models) = outcome
+                                                    && !models.is_empty()
+                                                {
+                                                    store.set_provider_discovered_models(
+                                                        target_id.clone(),
+                                                        models,
+                                                        cx,
+                                                    );
+                                                }
+                                            });
+                                        },
+                                    );
+                                });
+                            }
+                        }
                     }
                 });
 

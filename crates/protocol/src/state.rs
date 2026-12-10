@@ -809,6 +809,8 @@ pub struct DesktopUiState {
     pub terminal_drawer_height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<PersistedWindowBounds>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 impl Default for DesktopUiState {
@@ -828,6 +830,7 @@ pub fn create_default_desktop_ui_state() -> DesktopUiState {
         active_terminal_id: None,
         terminal_drawer_height: DEFAULT_TERMINAL_DRAWER_HEIGHT,
         window_bounds: None,
+        onboarding_completed: false,
     }
 }
 
@@ -869,6 +872,8 @@ pub struct DesktopUiStatePatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub window_bounds: Option<Option<PersistedWindowBounds>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding_completed: Option<bool>,
 }
 
 impl DesktopUiState {
@@ -909,6 +914,10 @@ impl DesktopUiState {
         if let Some(window_bounds) = patch.window_bounds {
             self.window_bounds = window_bounds;
         }
+
+        if let Some(onboarding_completed) = patch.onboarding_completed {
+            self.onboarding_completed = onboarding_completed;
+        }
     }
 }
 
@@ -936,7 +945,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        AppPreferences, AppPreferencesPatch, FrameRateLimit, HIDDEN_PUBLISHER_COALESCE_MS,
+        AppPreferences, AppPreferencesPatch, DesktopUiState, DesktopUiStatePatch, FrameRateLimit,
+        HIDDEN_PUBLISHER_COALESCE_MS,
     };
 
     #[test]
@@ -1105,5 +1115,32 @@ mod tests {
                 variant.publisher_coalesce_ms_for_display(hz_144)
             );
         }
+    }
+
+    #[test]
+    fn desktop_ui_onboarding_completed_defaults_false_and_patches() {
+        let mut ui = DesktopUiState::default();
+
+        assert!(!ui.onboarding_completed);
+
+        ui.apply_patch(DesktopUiStatePatch {
+            onboarding_completed: Some(true),
+            ..DesktopUiStatePatch::default()
+        });
+
+        assert!(ui.onboarding_completed);
+
+        let mut legacy_json =
+            serde_json::to_value(DesktopUiState::default()).expect("serialize desktop ui");
+
+        legacy_json
+            .as_object_mut()
+            .expect("desktop ui object")
+            .remove("onboardingCompleted");
+
+        let legacy: DesktopUiState =
+            serde_json::from_value(legacy_json).expect("deserialize legacy desktop ui");
+
+        assert!(!legacy.onboarding_completed);
     }
 }

@@ -566,6 +566,7 @@ pub struct AppStore {
     providers: Vec<ProviderConfig>,
     global_env: Vec<ProviderEnvVar>,
     provider_model_caches: BTreeMap<ProviderId, Vec<DiscoveredProviderModel>>,
+    refreshing_model_providers: HashSet<ProviderId>,
     provider_statuses: BTreeMap<ProviderId, ProviderStatusSnapshot>,
     providers_last_checked_ms: Option<u64>,
     providers_revision: u64,
@@ -593,6 +594,7 @@ pub struct AppStore {
     system_appearance: WindowAppearance,
     system_locale: ResolvedLocale,
     window_bounds: Option<PersistedWindowBounds>,
+    onboarding_completed: bool,
     contrast: ThemeContrast,
     default_ui_font_family: SharedString,
     default_mono_font_family: SharedString,
@@ -636,6 +638,14 @@ impl AppStore {
         let sidebar_width = clamp_sidebar_width(ui_state.sidebar_width as f32);
         let terminal_drawer_height = clamp_terminal_drawer_height(ui_state.terminal_drawer_height);
         let window_bounds = ui_state.window_bounds;
+
+        let has_existing_user_data =
+            !workspaces.is_empty() || !chats.is_empty() || !provider_model_caches.is_empty();
+
+        let onboarding_completed = ui_state.onboarding_completed || has_existing_user_data;
+
+        let should_persist_legacy_onboarding =
+            !ui_state.onboarding_completed && has_existing_user_data;
 
         let collapsed_workspaces: HashSet<WorkspaceId> =
             ui_state.collapsed_workspace_ids.into_iter().collect();
@@ -716,6 +726,7 @@ impl AppStore {
             providers,
             global_env,
             provider_model_caches,
+            refreshing_model_providers: HashSet::new(),
             provider_statuses: BTreeMap::new(),
             providers_last_checked_ms: None,
             providers_revision: 0,
@@ -743,6 +754,7 @@ impl AppStore {
             system_appearance,
             system_locale: initial_system_locale(),
             window_bounds,
+            onboarding_completed,
             contrast: initial_contrast,
             default_ui_font_family,
             default_mono_font_family,
@@ -757,6 +769,13 @@ impl AppStore {
         store.apply_theme(cx);
         store.apply_locale(cx);
         store.sync_stream_coalesce();
+
+        if should_persist_legacy_onboarding {
+            store.persist_desktop_ui(DesktopUiStatePatch {
+                onboarding_completed: Some(true),
+                ..DesktopUiStatePatch::default()
+            });
+        }
 
         apply_keybindings(&store.preferences.keybindings, cx);
 
@@ -790,6 +809,33 @@ impl AppStore {
             .get(provider_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    pub fn is_provider_models_refreshing(&self, provider_id: &ProviderId) -> bool {
+        self.refreshing_model_providers.contains(provider_id)
+    }
+
+    pub fn onboarding_completed(&self) -> bool {
+        self.onboarding_completed
+    }
+
+    pub fn should_show_onboarding_on_startup(&self) -> bool {
+        !self.onboarding_completed
+    }
+
+    pub fn set_onboarding_completed(&mut self, completed: bool, cx: &mut Context<Self>) {
+        if self.onboarding_completed == completed {
+            return;
+        }
+
+        self.onboarding_completed = completed;
+
+        self.persist_desktop_ui(DesktopUiStatePatch {
+            onboarding_completed: Some(completed),
+            ..DesktopUiStatePatch::default()
+        });
+
+        self.notify_if_visible(cx);
     }
 
     pub fn provider_statuses(&self) -> &BTreeMap<ProviderId, ProviderStatusSnapshot> {
@@ -4817,6 +4863,7 @@ impl AppStore {
         self.providers.retain(|entry| &entry.id != provider_id);
         self.provider_statuses.remove(provider_id);
         self.provider_model_caches.remove(provider_id);
+        self.refreshing_model_providers.remove(provider_id);
 
         self.providers_revision = self.providers_revision.wrapping_add(1);
 
@@ -4919,6 +4966,25 @@ impl AppStore {
         }
 
         self.notify_if_visible(cx);
+    }
+
+    pub fn set_provider_models_refreshing(
+        &mut self,
+        provider_id: ProviderId,
+        refreshing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if refreshing {
+            self.refreshing_model_providers.insert(provider_id)
+        } else {
+            self.refreshing_model_providers.remove(&provider_id)
+        };
+
+        if changed {
+            self.providers_revision = self.providers_revision.wrapping_add(1);
+
+            self.notify_if_visible(cx);
+        }
     }
 
     pub fn set_provider_discovered_models(

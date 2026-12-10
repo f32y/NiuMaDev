@@ -18,6 +18,7 @@ use nmd_ui::{
 use nmd_updater::GITHUB_RELEASES_URL;
 
 use super::ShellOverlayState;
+use super::onboarding_dialog::OnboardingMode;
 use crate::app_store::AppStore;
 use crate::update::UpdaterController;
 
@@ -140,6 +141,27 @@ impl AboutSettingsPanel {
                     }),
             );
         }
+
+        let overlays_onboarding = self.overlays.clone();
+
+        actions = actions.child(
+            div()
+                .debug_selector(|| "about-rerun-onboarding".to_string())
+                .child(
+                    Button::new(
+                        "about-rerun-onboarding-btn",
+                        tr!(cx, "about.rerun_onboarding"),
+                    )
+                    .size(UiSize::Sm)
+                    .secondary()
+                    .icon(IconName::Sparkles)
+                    .on_click(move |_event, _window, cx| {
+                        overlays_onboarding.update(cx, |overlays, cx| {
+                            overlays.open_onboarding(OnboardingMode::Rerun, cx);
+                        });
+                    }),
+                ),
+        );
 
         div()
             .debug_selector(|| "settings-about-identity".to_string())

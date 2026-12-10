@@ -9,6 +9,7 @@ mod completion_popup;
 mod composer_view;
 mod content_view;
 mod feed_view;
+mod onboarding_dialog;
 mod project_history_dialog;
 mod prompt_cards;
 mod quick_search_dialog;
@@ -72,6 +73,7 @@ use tracing::warn;
 use self::cache_expiry::{format_cache_minutes_label, format_elapsed_cache_duration};
 use self::content_view::ContentView;
 use self::feed_view::FeedView;
+use self::onboarding_dialog::{OnboardingDialog, OnboardingMode};
 use self::project_history_dialog::ProjectHistoryDialog;
 use self::quick_search_dialog::QuickSearchDialog;
 use self::resume_session_dialog::ResumeSessionDialog;
@@ -186,6 +188,7 @@ pub(crate) struct ShellOverlayState {
     resume_session: AnimatedPresence<WorkspaceId>,
     project_history: AnimatedPresence<WorkspaceId>,
     settings: AnimatedPresence<()>,
+    onboarding: AnimatedPresence<OnboardingMode>,
     settings_provider_request: Option<(u64, ProviderId)>,
     settings_workspace_request: Option<(u64, WorkspaceId)>,
     settings_sessions_request: Option<(u64, Option<WorkspaceId>)>,
@@ -209,6 +212,7 @@ impl ShellOverlayState {
             resume_session: AnimatedPresence::closed(),
             project_history: AnimatedPresence::closed(),
             settings: AnimatedPresence::closed(),
+            onboarding: AnimatedPresence::closed(),
             settings_provider_request: None,
             settings_workspace_request: None,
             settings_sessions_request: None,
@@ -249,6 +253,18 @@ impl ShellOverlayState {
 
     pub fn is_settings_open(&self) -> bool {
         self.settings.is_open()
+    }
+
+    pub fn is_onboarding_open(&self) -> bool {
+        self.onboarding.is_open()
+    }
+
+    pub fn onboarding_mode(&self) -> Option<OnboardingMode> {
+        self.onboarding.current().map(|(mode, _)| *mode)
+    }
+
+    fn is_first_launch_onboarding_open(&self) -> bool {
+        self.onboarding.is_open() && self.onboarding_mode() == Some(OnboardingMode::FirstLaunch)
     }
 
     pub fn is_confirm_open(&self) -> bool {
@@ -296,10 +312,15 @@ impl ShellOverlayState {
     }
 
     pub fn open_terminal_settings(&mut self, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
 
@@ -341,6 +362,7 @@ impl ShellOverlayState {
             || self.resume_session.is_open()
             || self.project_history.is_open()
             || self.settings.is_open()
+            || self.onboarding.is_open()
             || self.image_lightbox.is_open()
             || self.confirm_delete.is_open()
     }
@@ -364,60 +386,109 @@ impl ShellOverlayState {
     }
 
     pub fn open_add_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.add_workspace.open((), cx);
     }
 
     pub fn open_quick_search(&mut self, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.quick_search.open((), cx);
     }
 
     pub fn open_resume_session(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.project_history.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.resume_session.open(workspace_id, cx);
     }
 
     pub fn open_project_history(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.settings.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.project_history.open(workspace_id, cx);
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
         self.settings.open((), cx);
     }
 
-    pub fn open_provider_settings(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
+    pub fn open_onboarding(&mut self, mode: OnboardingMode, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+        self.onboarding.open(mode, cx);
+    }
+
+    pub fn dismiss_onboarding(&mut self, cx: &mut Context<Self>) {
+        self.onboarding.close(
+            OverlayMotion::DIALOG_EXIT_DURATION,
+            |state| &mut state.onboarding,
+            cx,
+        );
+    }
+
+    pub fn open_provider_settings(&mut self, provider_id: ProviderId, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -428,10 +499,15 @@ impl ShellOverlayState {
     }
 
     pub fn open_workspace_settings(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -446,10 +522,15 @@ impl ShellOverlayState {
         workspace_id: Option<WorkspaceId>,
         cx: &mut Context<Self>,
     ) {
+        if self.is_first_launch_onboarding_open() {
+            return;
+        }
+
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
         self.resume_session.close_immediately(cx);
         self.project_history.close_immediately(cx);
+        self.onboarding.close_immediately(cx);
         self.image_lightbox.close_immediately(cx);
         self.confirm_delete.close_immediately(cx);
 
@@ -822,6 +903,14 @@ impl ShellOverlayState {
             cx,
         );
 
+        if self.onboarding_mode() == Some(OnboardingMode::Rerun) {
+            self.onboarding.close(
+                OverlayMotion::DIALOG_EXIT_DURATION,
+                |state| &mut state.onboarding,
+                cx,
+            );
+        }
+
         self.image_lightbox.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
             |state| &mut state.image_lightbox,
@@ -866,6 +955,7 @@ pub struct MainView {
     resume_session: Entity<ResumeSessionDialog>,
     project_history: Entity<ProjectHistoryDialog>,
     settings_dialog: Entity<SettingsDialog>,
+    onboarding_dialog: Entity<OnboardingDialog>,
     image_lightbox: Entity<ImageLightboxView>,
     ws_path_input: Entity<TextInputView>,
     ws_name_input: Entity<TextInputView>,
@@ -874,6 +964,7 @@ pub struct MainView {
     resume_session_was_open: bool,
     project_history_was_open: bool,
     settings_was_open: bool,
+    onboarding_was_open: bool,
     image_lightbox_was_open: bool,
     image_lightbox_was_mounted: bool,
     confirm_was_open: bool,
@@ -967,6 +1058,9 @@ impl MainView {
             )
         });
 
+        let onboarding_dialog =
+            cx.new(|cx| OnboardingDialog::new(store.clone(), overlays.clone(), cx));
+
         let lightbox_loader = bridge.image_byte_loader();
         let image_lightbox = cx.new(|cx| ImageLightboxView::new(Some(lightbox_loader), cx));
 
@@ -1028,6 +1122,8 @@ impl MainView {
                 history_open,
                 history_ws_id,
                 settings_open,
+                onboarding_open,
+                onboarding_mode,
                 lightbox_open,
                 lightbox_mounted,
                 lightbox_req,
@@ -1043,6 +1139,8 @@ impl MainView {
                     state.is_project_history_open(),
                     state.project_history_workspace_id().cloned(),
                     state.is_settings_open(),
+                    state.is_onboarding_open(),
+                    state.onboarding_mode(),
                     state.is_image_lightbox_open(),
                     state.is_image_lightbox_mounted(),
                     state.image_lightbox_payload().cloned(),
@@ -1086,6 +1184,15 @@ impl MainView {
                 });
             }
 
+            if onboarding_open
+                && !this.onboarding_was_open
+                && let Some(mode) = onboarding_mode
+            {
+                this.onboarding_dialog.update(cx, |dialog, cx| {
+                    dialog.open_and_focus(mode, window, cx);
+                });
+            }
+
             if lightbox_open && !this.image_lightbox_was_open {
                 if let Some(payload) = lightbox_req {
                     this.image_lightbox.update(cx, |lightbox, cx| {
@@ -1117,6 +1224,7 @@ impl MainView {
                 || this.resume_session_was_open
                 || this.project_history_was_open
                 || this.settings_was_open
+                || this.onboarding_was_open
                 || this.image_lightbox_was_open
                 || this.confirm_was_open;
 
@@ -1125,6 +1233,7 @@ impl MainView {
                 || resume_open
                 || history_open
                 || settings_open
+                || onboarding_open
                 || lightbox_open
                 || confirm_open;
 
@@ -1137,6 +1246,7 @@ impl MainView {
             this.resume_session_was_open = resume_open;
             this.project_history_was_open = history_open;
             this.settings_was_open = settings_open;
+            this.onboarding_was_open = onboarding_open;
             this.image_lightbox_was_open = lightbox_open;
             this.image_lightbox_was_mounted = lightbox_mounted;
             this.confirm_was_open = confirm_open;
@@ -1424,6 +1534,24 @@ impl MainView {
             .detach();
         }
 
+        #[cfg(not(test))]
+        let onboarding_was_open = if store.read(cx).should_show_onboarding_on_startup() {
+            overlays.update(cx, |overlays, cx| {
+                overlays.open_onboarding(OnboardingMode::FirstLaunch, cx);
+            });
+
+            onboarding_dialog.update(cx, |dialog, cx| {
+                dialog.open_and_focus(OnboardingMode::FirstLaunch, window, cx);
+            });
+
+            true
+        } else {
+            false
+        };
+
+        #[cfg(test)]
+        let onboarding_was_open = false;
+
         Self {
             focus_handle,
             confirm_focus_handle,
@@ -1441,6 +1569,7 @@ impl MainView {
             resume_session,
             project_history,
             settings_dialog,
+            onboarding_dialog,
             image_lightbox,
             ws_path_input,
             ws_name_input,
@@ -1449,6 +1578,7 @@ impl MainView {
             resume_session_was_open: false,
             project_history_was_open: false,
             settings_was_open: false,
+            onboarding_was_open,
             image_lightbox_was_open: false,
             image_lightbox_was_mounted: false,
             confirm_was_open: false,
@@ -1772,6 +1902,11 @@ impl MainView {
     }
 
     #[cfg(test)]
+    pub(crate) fn onboarding_dialog(&self) -> &Entity<OnboardingDialog> {
+        &self.onboarding_dialog
+    }
+
+    #[cfg(test)]
     pub(crate) fn image_lightbox(&self) -> &Entity<ImageLightboxView> {
         &self.image_lightbox
     }
@@ -1898,6 +2033,7 @@ impl MainView {
         let resume_session_mounted = overlays_ref.resume_session.is_mounted();
         let project_history_mounted = overlays_ref.project_history.is_mounted();
         let settings_mounted = overlays_ref.settings.is_mounted();
+        let onboarding_mounted = overlays_ref.onboarding.is_mounted();
         let lightbox_mounted = overlays_ref.image_lightbox.is_mounted();
         let add_workspace = overlays_ref.add_workspace.current().map(|(_, open)| open);
 
@@ -1908,7 +2044,9 @@ impl MainView {
 
         let mut host = OverlayHost::new();
 
-        if quick_search_mounted {
+        if onboarding_mounted {
+            host = host.mount(OverlayLayer::Dialog, self.onboarding_dialog.clone());
+        } else if quick_search_mounted {
             host = host.mount(OverlayLayer::Dialog, self.quick_search.clone());
         } else if resume_session_mounted {
             host = host.mount(OverlayLayer::Dialog, self.resume_session.clone());
