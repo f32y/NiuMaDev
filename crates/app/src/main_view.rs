@@ -82,6 +82,8 @@ use crate::app_store::{
     ActiveSurface, AppStore, SIDEBAR_DEFAULT_WIDTH, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH,
     ShellLayoutSlice, TerminalSummary, display_chat_title, is_chat_busy,
 };
+#[cfg(not(test))]
+use crate::notifications::subscribe_notification_activations;
 use crate::runtime_bridge::RuntimeBridge;
 use crate::shortcuts::{
     AddWorkspace, CloseTab, CloseWindow, ImportSessions, NavigateBack, NavigateForward, NewChat,
@@ -1349,6 +1351,29 @@ impl MainView {
                 store_profiles.update(cx, |store, cx| {
                     store.set_detected_terminal_profiles(detected, cx);
                 });
+            })
+            .detach();
+        }
+
+        #[cfg(not(test))]
+        {
+            let mut activation_rx = subscribe_notification_activations();
+
+            let store_notify = store.clone();
+
+            cx.spawn_in(window, async move |_weak, cx| {
+                while let Some(chat_id) = activation_rx.recv().await {
+                    let _ = cx.update(|window, cx| {
+                        if let Some(chat_id) = chat_id {
+                            store_notify.update(cx, |store, cx| {
+                                store.select_chat(&chat_id, cx);
+                            });
+                        }
+
+                        window.activate_window();
+                        cx.activate(true);
+                    });
+                }
             })
             .detach();
         }

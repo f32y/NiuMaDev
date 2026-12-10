@@ -16,7 +16,9 @@ pub use crate::markdown_export::{
 };
 pub use crate::menus::{build_app_menus, refresh_app_menus, register_app_actions};
 pub use crate::notifications::{
-    DesktopNotification, DesktopNotificationKind, DesktopNotificationSink, deliver_os_notification,
+    APP_NOTIFICATION_IDENTITY, DesktopNotification, DesktopNotificationKind,
+    DesktopNotificationSink, deliver_os_notification, dismiss_os_notification,
+    init_os_notifications, submit_os_notification,
 };
 pub use crate::runtime_bridge::{DEFAULT_HISTORY_TAIL_SIZE, RuntimeBridge, resolve_data_dir};
 pub use crate::shortcuts::{
@@ -74,6 +76,10 @@ static TEST_ALLOCATOR: ProfilingAllocator<MiMalloc> = ProfilingAllocator::new(Mi
 
 /// Boots the GPUI desktop event loop, Tokio executor bridge, and main window.
 pub fn run_application(started_at: Instant) {
+    // Set the Windows AppUserModelID before GPUI creates any window so taskbar grouping and
+    // native Toast notifications share the NiuMaDev identity and embedded icon.
+    notifications::init_os_notifications();
+
     if env::var_os("NMT_FRAME_STATS").is_some() {
         frame_stats::set_enabled(true);
         nmd_profiling::set_enabled(true);

@@ -50,12 +50,12 @@ use nmd_ui::{
 use uuid::Uuid;
 
 use crate::menus::refresh_app_menus;
-#[cfg(not(test))]
-use crate::notifications::deliver_os_notification;
 use crate::notifications::{
     DesktopNotification, DesktopNotificationKind, DesktopNotificationSink, PhaseNotificationInput,
     evaluate_phase_notification,
 };
+#[cfg(not(test))]
+use crate::notifications::{dismiss_os_notification, submit_os_notification};
 use crate::runtime_bridge::{HydratedShellState, RuntimeBridge, now_ms};
 use crate::shortcuts::{apply_keybindings, normalize_shortcut_spec};
 use crate::terminal_format::{find_terminal_profile, resolve_terminal_display_title};
@@ -1330,6 +1330,9 @@ impl AppStore {
             return false;
         };
 
+        #[cfg(not(test))]
+        dismiss_os_notification(active_chat_id);
+
         let Some(chat) = self
             .chats
             .iter_mut()
@@ -1848,6 +1851,9 @@ impl AppStore {
         if let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) {
             chat.activity.has_unread = false;
         }
+
+        #[cfg(not(test))]
+        dismiss_os_notification(chat_id);
 
         self.nav_history.push(self.current_nav_target());
 
@@ -3658,7 +3664,15 @@ impl AppStore {
                 }
             };
 
-            self.dispatch_desktop_notification(DesktopNotification { kind, title, body }, cx);
+            self.dispatch_desktop_notification(
+                DesktopNotification {
+                    kind,
+                    chat_id: Some(chat_id.clone()),
+                    title,
+                    body,
+                },
+                cx,
+            );
         }
 
         self.notify_if_visible(cx);
@@ -3690,6 +3704,9 @@ impl AppStore {
 
     /// Clears the unread indicator on `chat_id`.
     pub fn mark_chat_read(&mut self, chat_id: &ChatId, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
+        dismiss_os_notification(chat_id);
+
         let Some(chat) = self.chats.iter_mut().find(|c| &c.chat_id == chat_id) else {
             return;
         };
@@ -3716,11 +3733,9 @@ impl AppStore {
 
         #[cfg(not(test))]
         {
-            cx.background_executor()
-                .spawn(async move {
-                    deliver_os_notification(&notification);
-                })
-                .detach();
+            let _ = cx;
+
+            submit_os_notification(notification);
         }
 
         #[cfg(test)]
