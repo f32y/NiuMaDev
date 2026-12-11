@@ -51,7 +51,7 @@ const MAX_DSH_SUMMARY_CHARS: usize = 4_000;
 
 struct ChildFollowEntry {
     stream: Option<DshStreamHandle>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
 }
 
 struct ActiveDshTurn {
@@ -1359,7 +1359,9 @@ impl AgentClient for DshClient {
                     stream.cancel();
                 }
 
-                entry.task.abort();
+                if let Some(task) = entry.task {
+                    task.abort();
+                }
             }
 
             self.server.unregister_child_sessions(self.subscriber_id);
@@ -2480,11 +2482,46 @@ fn spawn_child_follow_stream(
     events_tx: mpsc::UnboundedSender<ClientEvent>,
     child_session_id: String,
 ) {
+    {
+        let mut guard = state.lock();
+
+        if guard.closed
+            || guard.child_follows.contains_key(&child_session_id)
+            || guard.child_follows.len() >= MAX_CONCURRENT_CHILD_FOLLOWS
+        {
+            return;
+        }
+
+        guard.child_follows.insert(
+            child_session_id.clone(),
+            ChildFollowEntry {
+                stream: None,
+                task: None,
+            },
+        );
+    }
+
     let sid_clone = child_session_id.clone();
     let srv = Arc::clone(&server);
     let st = Arc::clone(&state);
 
     let task = tokio::spawn(async move {
+        struct ChildFollowCleanupGuard {
+            state: Arc<Mutex<DshClientState>>,
+            session_id: String,
+        }
+
+        impl Drop for ChildFollowCleanupGuard {
+            fn drop(&mut self) {
+                self.state.lock().child_follows.remove(&self.session_id);
+            }
+        }
+
+        let _cleanup_guard = ChildFollowCleanupGuard {
+            state: Arc::clone(&st),
+            session_id: sid_clone.clone(),
+        };
+
         let Ok((stream_handle, mut stream_rx)) = srv
             .open_stream(
                 "session/follow",
@@ -2499,8 +2536,6 @@ fn spawn_child_follow_stream(
             )
             .await
         else {
-            st.lock().child_follows.remove(&sid_clone);
-
             return;
         };
 
@@ -2629,14 +2664,25 @@ fn spawn_child_follow_stream(
                 DshStreamEvent::Error(_) | DshStreamEvent::End => break,
             }
         }
-
-        st.lock().child_follows.remove(&sid_clone);
     });
 
-    state
-        .lock()
-        .child_follows
-        .insert(child_session_id, ChildFollowEntry { stream: None, task });
+    let should_abort = {
+        let mut guard = state.lock();
+
+        if guard.closed {
+            true
+        } else if let Some(entry) = guard.child_follows.get_mut(&child_session_id) {
+            entry.task = Some(task);
+
+            return;
+        } else {
+            false
+        }
+    };
+
+    if should_abort {
+        task.abort();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

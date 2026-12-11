@@ -41,7 +41,7 @@ use nmd_storage::secret_cipher::{
 };
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
@@ -476,6 +476,23 @@ pub struct RewindRuntimeRequest {
 struct ChatLifecycleState {
     lock: Arc<AsyncMutex<()>>,
     epoch: u64,
+    pending_hibernate_epoch: Option<u64>,
+}
+
+struct ChatLifecycleGuard<'a> {
+    runtime: &'a AppRuntime,
+    chat_id: ChatId,
+    lock: Arc<AsyncMutex<()>>,
+    _guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for ChatLifecycleGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self._guard.take();
+
+        self.runtime
+            .prune_unused_lifecycle_state(&self.chat_id, &self.lock);
+    }
 }
 
 /// Top-level runtime host coordinating active chats, SQLite persistence, built-in MCP server,
@@ -489,6 +506,7 @@ pub struct AppRuntime {
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
+    next_lifecycle_epoch: AtomicU64,
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     host_events: HostEventBus,
@@ -535,6 +553,7 @@ impl AppRuntime {
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
+            next_lifecycle_epoch: AtomicU64::new(1),
             thought_level_memory,
             mcp_approvals,
             host_events: HostEventBus::new(),
@@ -606,7 +625,15 @@ impl AppRuntime {
         self.host_events.subscribe()
     }
 
+    fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
+        TokioHandle::try_current()
+            .ok()
+            .or_else(|| self.tokio_handle.clone())
+    }
+
     fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
+        active.set_tokio_handle(self.resolve_tokio_handle());
+
         spawn_chat_event_observer(
             Arc::clone(&active),
             self.host_events.clone(),
@@ -1695,8 +1722,7 @@ impl AppRuntime {
         &self,
         request: ResumeChatRequest,
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
-        let lock = self.chat_lifecycle_lock(&request.chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(&request.chat_id).await;
 
         self.resume_chat_locked(request).await
     }
@@ -2455,13 +2481,34 @@ impl AppRuntime {
             auto_allow_mcp_in_auto_mode,
         });
 
+        dormant.set_tokio_handle(self.resolve_tokio_handle());
         dormant.set_external_sync_monitoring_enabled(self.is_external_sync_monitoring_enabled());
 
-        let attached = dormant.attach(page_size);
+        let (registered, was_inserted) = {
+            let mut chats = self.active_chats.lock();
 
-        self.register_active_chat(chat_id.clone(), dormant);
+            if let Some(existing) = chats.get(chat_id) {
+                (Arc::clone(existing), false)
+            } else {
+                chats.insert(chat_id.clone(), Arc::clone(&dormant));
 
-        Ok(attached)
+                (dormant, true)
+            }
+        };
+
+        if was_inserted {
+            spawn_chat_event_observer(
+                Arc::clone(&registered),
+                self.host_events.clone(),
+                self.tokio_handle.clone(),
+            );
+
+            self.host_events.emit(HostEvent::ChatSummaryChanged {
+                chat_id: chat_id.clone(),
+            });
+        }
+
+        Ok(registered.attach(page_size))
     }
 
     pub fn open_subagent(
@@ -2474,11 +2521,11 @@ impl AppRuntime {
             && let Some((snapshot, handle, needs_history_load)) =
                 active.open_subagent(&subagent_id, page_size)
         {
-            if needs_history_load {
+            if needs_history_load && let Some(runtime_handle) = self.resolve_tokio_handle() {
                 let target_active = Arc::clone(&active);
                 let target_id = subagent_id;
 
-                tokio::spawn(async move {
+                runtime_handle.spawn(async move {
                     let _ = target_active
                         .load_subagent_history_if_needed(target_id)
                         .await;
@@ -2724,12 +2771,27 @@ impl AppRuntime {
                 .or_insert_with(|| ChatLifecycleState {
                     lock: Arc::new(AsyncMutex::new(())),
                     epoch: 0,
+                    pending_hibernate_epoch: None,
                 })
                 .lock,
         )
     }
 
-    fn bump_chat_lifecycle_epoch(&self, chat_id: &ChatId) -> u64 {
+    async fn lock_chat_lifecycle(&self, chat_id: &ChatId) -> ChatLifecycleGuard<'_> {
+        let lock = self.chat_lifecycle_lock(chat_id);
+        let guard = Arc::clone(&lock).lock_owned().await;
+
+        ChatLifecycleGuard {
+            runtime: self,
+            chat_id: chat_id.clone(),
+            lock,
+            _guard: Some(guard),
+        }
+    }
+
+    fn bump_chat_lifecycle_epoch(&self, chat_id: &ChatId, pending_hibernate: bool) -> u64 {
+        let next_epoch = self.next_lifecycle_epoch.fetch_add(1, Ordering::AcqRel);
+
         let mut states = self.chat_lifecycle_states.lock();
 
         let state = states
@@ -2737,25 +2799,40 @@ impl AppRuntime {
             .or_insert_with(|| ChatLifecycleState {
                 lock: Arc::new(AsyncMutex::new(())),
                 epoch: 0,
+                pending_hibernate_epoch: None,
             });
 
-        state.epoch = state.epoch.saturating_add(1);
+        state.epoch = next_epoch;
+        state.pending_hibernate_epoch = pending_hibernate.then_some(next_epoch);
 
-        state.epoch
+        next_epoch
     }
 
-    fn current_chat_lifecycle_epoch(&self, chat_id: &ChatId) -> u64 {
-        self.chat_lifecycle_states
-            .lock()
-            .get(chat_id)
-            .map_or(0, |state| state.epoch)
+    fn consume_pending_hibernate_epoch(&self, chat_id: &ChatId, expected_epoch: u64) -> bool {
+        let mut states = self.chat_lifecycle_states.lock();
+
+        let Some(state) = states.get_mut(chat_id) else {
+            return false;
+        };
+
+        if state.epoch != expected_epoch {
+            return false;
+        }
+
+        if state.pending_hibernate_epoch == Some(expected_epoch) {
+            state.pending_hibernate_epoch = None;
+        }
+
+        true
     }
 
     fn prune_unused_lifecycle_state(&self, chat_id: &ChatId, held_lock: &Arc<AsyncMutex<()>>) {
         let mut states = self.chat_lifecycle_states.lock();
 
         let should_remove = states.get(chat_id).is_some_and(|state| {
-            Arc::ptr_eq(&state.lock, held_lock) && Arc::strong_count(&state.lock) == 2
+            Arc::ptr_eq(&state.lock, held_lock)
+                && Arc::strong_count(&state.lock) == 2
+                && state.pending_hibernate_epoch.is_none()
         });
 
         if should_remove {
@@ -2767,7 +2844,7 @@ impl AppRuntime {
     /// [`Self::finish_hibernate_chat`], preventing out-of-order teardown if the user resumes
     /// before the async hibernation task starts.
     pub fn begin_hibernate_chat(&self, chat_id: &ChatId) -> u64 {
-        let epoch = self.bump_chat_lifecycle_epoch(chat_id);
+        let epoch = self.bump_chat_lifecycle_epoch(chat_id, true);
 
         let _ = self.db.lock().update_chat(
             chat_id,
@@ -2787,7 +2864,7 @@ impl AppRuntime {
     /// Synchronously clears the persisted hibernation flag and advances the lifecycle epoch
     /// so any queued hibernation teardown for an older epoch becomes a no-op.
     pub fn begin_resume_chat(&self, chat_id: &ChatId) -> u64 {
-        let epoch = self.bump_chat_lifecycle_epoch(chat_id);
+        let epoch = self.bump_chat_lifecycle_epoch(chat_id, false);
 
         let _ = self.db.lock().update_chat(
             chat_id,
@@ -2807,10 +2884,9 @@ impl AppRuntime {
     /// Completes async hibernation teardown for `expected_epoch`: revokes MCP access, stops the
     /// agent process, checkpoints SQLite state, and evicts the `ActiveChat` from memory.
     pub async fn finish_hibernate_chat(&self, chat_id: &ChatId, expected_epoch: u64) {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
-        if self.current_chat_lifecycle_epoch(chat_id) != expected_epoch {
+        if !self.consume_pending_hibernate_epoch(chat_id, expected_epoch) {
             return;
         }
 
@@ -2843,8 +2919,7 @@ impl AppRuntime {
     ) -> Result<Arc<ActiveChat>, RuntimeError> {
         let chat_id = request.chat_id.clone();
         let provider_id = request.provider.id.clone();
-        let lock = self.chat_lifecycle_lock(&chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(&chat_id).await;
 
         self.mcp_server.revoke_chat(&chat_id);
 
@@ -2891,8 +2966,7 @@ impl AppRuntime {
     }
 
     pub async fn close_chat(&self, chat_id: &ChatId) {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
         self.close_chat_locked(chat_id, true).await;
 
@@ -2901,25 +2975,16 @@ impl AppRuntime {
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
         });
-
-        drop(_guard);
-
-        self.prune_unused_lifecycle_state(chat_id, &lock);
     }
 
     pub async fn close_chat_without_db(&self, chat_id: &ChatId, persist_checkpoint: bool) {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
         self.close_chat_locked(chat_id, persist_checkpoint).await;
-
-        drop(_guard);
-
-        self.prune_unused_lifecycle_state(chat_id, &lock);
     }
 
     async fn close_chat_locked(&self, chat_id: &ChatId, persist_checkpoint: bool) {
-        self.bump_chat_lifecycle_epoch(chat_id);
+        self.bump_chat_lifecycle_epoch(chat_id, false);
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
@@ -2934,10 +2999,9 @@ impl AppRuntime {
     }
 
     pub async fn archive_chat(&self, chat_id: &ChatId) {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
-        self.bump_chat_lifecycle_epoch(chat_id);
+        self.bump_chat_lifecycle_epoch(chat_id, false);
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
@@ -2951,17 +3015,12 @@ impl AppRuntime {
         self.host_events.emit(HostEvent::ChatSummaryChanged {
             chat_id: chat_id.clone(),
         });
-
-        drop(_guard);
-
-        self.prune_unused_lifecycle_state(chat_id, &lock);
     }
 
     pub async fn delete_chat(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
-        self.bump_chat_lifecycle_epoch(chat_id);
+        self.bump_chat_lifecycle_epoch(chat_id, false);
         self.mcp_server.revoke_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
@@ -2974,10 +3033,6 @@ impl AppRuntime {
             .db
             .lock()
             .delete_chat(chat_id, &ChatDeleteOptions::default())?;
-
-        drop(_guard);
-
-        self.prune_unused_lifecycle_state(chat_id, &lock);
 
         if deleted {
             self.host_events.emit(HostEvent::ChatDeleted {
@@ -3194,8 +3249,7 @@ impl AppRuntime {
         provider: Option<ProviderConfig>,
         mcp_servers: Vec<McpServerConfig>,
     ) -> Result<(ChatRecord, ExternalChatSyncStatus), RuntimeError> {
-        let lock = self.chat_lifecycle_lock(chat_id);
-        let _guard = lock.lock().await;
+        let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
         let was_live = self
             .get_active_chat(chat_id)
@@ -3273,10 +3327,6 @@ impl AppRuntime {
 
         let final_record = self.db.lock().get_chat(chat_id)?.unwrap_or(updated_record);
         let sync_status = inspect_chat_external_sync(&final_record, now_ms());
-
-        drop(_guard);
-
-        self.prune_unused_lifecycle_state(chat_id, &lock);
 
         Ok((final_record, sync_status))
     }
@@ -3825,5 +3875,109 @@ mod tests {
         assert_eq!(generic_launch.unset_env, vec!["SECRET_KEY"]);
         assert_eq!(generic_launch.debug_log_path, None);
         assert!(!generic_launch.args.iter().any(|arg| arg == "--add-dir"));
+    }
+
+    #[tokio::test]
+    async fn attach_chat_preserves_live_chat_and_lifecycle_state_prunes_cleanly() {
+        use nmd_protocol::workspace::WorkspaceConfig;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().expect("temp dir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-lifecycle"),
+            name: "Lifecycle WS".to_string(),
+            root_path: dir.path().to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: Default::default(),
+            default_provider_id: None,
+            temporary: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        db.lock().upsert_workspace(&ws, None).expect("insert ws");
+
+        let runtime =
+            AppRuntime::start(AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders))
+                .await
+                .expect("start runtime");
+
+        let claude_provider = runtime
+            .ensure_default_providers()
+            .expect("seed default providers")
+            .into_iter()
+            .find(|p| p.kind() == ProviderKind::Claude)
+            .expect("claude builtin");
+
+        let record = runtime
+            .create_local_chat(
+                &ws.id,
+                &claude_provider,
+                ws.root_path.clone(),
+                Some("Lifecycle Test".to_string()),
+            )
+            .expect("create local chat");
+
+        let chat_id = record.chat_id.clone();
+
+        // 1. attach_chat inserts dormant once; second attach returns the same ActiveChat instance.
+        let _ = runtime
+            .attach_chat(&chat_id, Some(20))
+            .expect("first attach");
+
+        let first_active = runtime.get_active_chat(&chat_id).expect("registered");
+
+        let _ = runtime
+            .attach_chat(&chat_id, Some(20))
+            .expect("second attach");
+
+        let second_active = runtime.get_active_chat(&chat_id).expect("still registered");
+
+        assert!(Arc::ptr_eq(&first_active, &second_active));
+
+        // 2. begin_hibernate_chat -> finish_hibernate_chat prunes lifecycle map cleanly.
+        let epoch1 = runtime.begin_hibernate_chat(&chat_id);
+
+        assert_eq!(runtime.chat_lifecycle_states.lock().len(), 1);
+
+        runtime.finish_hibernate_chat(&chat_id, epoch1).await;
+
+        assert!(
+            runtime.chat_lifecycle_states.lock().is_empty(),
+            "finish_hibernate_chat must prune unused lifecycle state"
+        );
+
+        // 3. Monotonic epochs never collide even after pruning: stale epoch1 is ignored after new hibernate.
+        let epoch2 = runtime.begin_hibernate_chat(&chat_id);
+
+        assert!(epoch2 > epoch1);
+
+        runtime.finish_hibernate_chat(&chat_id, epoch1).await;
+
+        // Pending epoch2 must STILL be preserved so real finish_hibernate_chat(epoch2) runs.
+        assert_eq!(
+            runtime
+                .chat_lifecycle_states
+                .lock()
+                .get(&chat_id)
+                .and_then(|s| s.pending_hibernate_epoch),
+            Some(epoch2)
+        );
+
+        runtime.finish_hibernate_chat(&chat_id, epoch2).await;
+
+        assert!(runtime.chat_lifecycle_states.lock().is_empty());
+
+        runtime.shutdown().await;
     }
 }

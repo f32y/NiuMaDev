@@ -872,6 +872,17 @@ impl ActiveChat {
         self: &Arc<Self>,
         subagent_id: SubagentId,
     ) -> Option<SubagentViewSnapshot> {
+        struct InFlightSubagentLoadGuard<'a> {
+            in_flight: &'a Mutex<HashSet<SubagentId>>,
+            subagent_id: SubagentId,
+        }
+
+        impl Drop for InFlightSubagentLoadGuard<'_> {
+            fn drop(&mut self) {
+                self.in_flight.lock().remove(&self.subagent_id);
+            }
+        }
+
         {
             let mut in_flight = self.in_flight_subagent_loads.lock();
 
@@ -879,6 +890,11 @@ impl ActiveChat {
                 return None;
             }
         }
+
+        let in_flight_guard = InFlightSubagentLoadGuard {
+            in_flight: &self.in_flight_subagent_loads,
+            subagent_id: subagent_id.clone(),
+        };
 
         let (client, external_chat_id, cwd) = {
             let core = self.core.lock();
@@ -900,7 +916,7 @@ impl ActiveChat {
             None
         };
 
-        self.in_flight_subagent_loads.lock().remove(&subagent_id);
+        drop(in_flight_guard);
 
         let mut history = result?;
 
@@ -1235,6 +1251,18 @@ impl ActiveChat {
         }
     }
 
+    pub(crate) fn set_tokio_handle(&self, handle: Option<TokioHandle>) {
+        if let Some(handle) = handle {
+            *self.tokio_handle.lock() = Some(handle);
+        }
+    }
+
+    fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
+        TokioHandle::try_current()
+            .ok()
+            .or_else(|| self.tokio_handle.lock().clone())
+    }
+
     fn schedule_external_watermark_followup(&self, chat_id: ChatId) {
         self.cancel_external_watermark_followup();
 
@@ -1246,7 +1274,7 @@ impl ActiveChat {
             return;
         }
 
-        let Ok(handle) = TokioHandle::try_current() else {
+        let Some(handle) = self.resolve_tokio_handle() else {
             return;
         };
 
@@ -3227,6 +3255,10 @@ impl ActiveChat {
         attachments: Vec<BlobRef>,
         references: Vec<FileReference>,
     ) -> Result<(), RuntimeError> {
+        let runtime_handle = self
+            .resolve_tokio_handle()
+            .ok_or_else(|| RuntimeError::not_ready("Tokio runtime is unavailable"))?;
+
         self.cancel_reactive_settle();
         self.cancel_background_work_poller();
 
@@ -3328,7 +3360,7 @@ impl ActiveChat {
 
         let active = Arc::clone(self);
 
-        let handle = tokio::spawn(async move {
+        let handle = runtime_handle.spawn(async move {
             // Wait for any in-flight model/effort/mode update to complete before dispatching the
             // prompt so sending a message right after switching models never uses the old model.
             let config_barrier = active.config_mutation_lock.lock().await;
@@ -3365,9 +3397,13 @@ impl ActiveChat {
     fn start_background_work_poller(self: &Arc<Self>) {
         self.cancel_background_work_poller();
 
+        let Some(runtime_handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
         let active = Arc::clone(self);
 
-        let handle = tokio::spawn(async move {
+        let handle = runtime_handle.spawn(async move {
             loop {
                 sleep(Duration::from_millis(BACKGROUND_WORK_POLL_INTERVAL_MS)).await;
 
@@ -3413,9 +3449,13 @@ impl ActiveChat {
     fn schedule_reactive_settle(self: &Arc<Self>, expected_epoch: u64, delay_ms: u64) {
         self.cancel_reactive_settle();
 
+        let Some(runtime_handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
         let active = Arc::clone(self);
 
-        let handle = tokio::spawn(async move {
+        let handle = runtime_handle.spawn(async move {
             sleep(Duration::from_millis(delay_ms)).await;
 
             active.try_settle_reactive_turn(expected_epoch);
@@ -3783,11 +3823,15 @@ impl ActiveChat {
             *self.tokio_handle.lock() = Some(handle);
         }
 
+        let Some(runtime_handle) = self.resolve_tokio_handle() else {
+            return;
+        };
+
         let active = Arc::clone(self);
 
         let (sync_tx, mut sync_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
 
-        let task = tokio::spawn(async move {
+        let task = runtime_handle.spawn(async move {
             loop {
                 tokio::select! {
                     biased;
@@ -4475,12 +4519,13 @@ impl ActiveChat {
 
             if let Some(wait_ms) = schedule_metrics_delay_ms
                 && !core.metrics_emit_scheduled
+                && let Some(runtime_handle) = self.resolve_tokio_handle()
             {
                 core.metrics_emit_scheduled = true;
 
                 let active = Arc::clone(self);
 
-                tokio::spawn(async move {
+                runtime_handle.spawn(async move {
                     sleep(Duration::from_millis(wait_ms)).await;
 
                     active.flush_throttled_metrics();
@@ -4496,16 +4541,18 @@ impl ActiveChat {
 
                 if delay_ms == 0 {
                     core.publisher.flush();
-                } else {
+                } else if let Some(runtime_handle) = self.resolve_tokio_handle() {
                     core.flush_scheduled = true;
 
                     let active = Arc::clone(self);
 
-                    tokio::spawn(async move {
+                    runtime_handle.spawn(async move {
                         sleep(Duration::from_millis(delay_ms)).await;
 
                         active.flush_now();
                     });
+                } else {
+                    core.publisher.flush();
                 }
             }
         }
@@ -9930,6 +9977,301 @@ mod tests {
             prompt_models_seen.lock().as_slice(),
             &["new-model".to_string()],
             "prompt sent immediately after switching model must execute with new-model"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_subagent_history_load_releases_in_flight_slot_and_non_tokio_submit_uses_stored_handle()
+     {
+        use std::future::pending;
+        use std::sync::atomic::AtomicUsize;
+        use std::thread;
+
+        use nmd_protocol::chat::ChatBackendMeta;
+        use nmd_protocol::workspace::{ChatKind, ChatLifecycle};
+        use tokio::sync::Notify;
+
+        use crate::agent_client::LoadedSubagentHistory;
+
+        struct CancellableHistoryClient {
+            load_calls: Arc<AtomicUsize>,
+            first_call_entered: Arc<Notify>,
+            prompts_received: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl AgentClient for CancellableHistoryClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: Some("Mock".to_string()),
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-guard"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn fork_chat(
+                &self,
+                _source_external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async { Err(RuntimeError::invalid_request("unused")) })
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                self.prompts_received.lock().push(submission.text);
+
+                Box::pin(async {
+                    Ok(PromptOutcome {
+                        stop_reason: PromptStopReason::EndTurn,
+                        usage: None,
+                    })
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _config_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn load_subagent_history(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _subagent_id: SubagentId,
+                _cwd: String,
+            ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
+                let call_idx = self.load_calls.fetch_add(1, Ordering::SeqCst);
+                let entered = Arc::clone(&self.first_call_entered);
+
+                Box::pin(async move {
+                    if call_idx == 0 {
+                        entered.notify_one();
+
+                        pending::<()>().await;
+                    }
+
+                    Ok(Some(LoadedSubagentHistory {
+                        events: vec![TranscriptEvent::AssistantTextDelta(
+                            "recovered history".to_string(),
+                        )],
+                        summary_patch: None,
+                        refresh_on_reopen: false,
+                    }))
+                })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blob store"));
+
+        let record = ChatRecord {
+            chat_id: ChatId::from("chat-phase0-guards"),
+            workspace_id: WorkspaceId::from("ws-phase0"),
+            provider_id: Some(ProviderId::from("claude")),
+            provider_kind: ProviderKind::Claude,
+            external_chat_id: ExternalChatId::from("ext-guard"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Phase 0 Guards".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            plan: Vec::new(),
+            usage: None,
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        let load_calls = Arc::new(AtomicUsize::new(0));
+        let first_call_entered = Arc::new(Notify::new());
+        let prompts_received = Arc::new(Mutex::new(Vec::new()));
+
+        let client: SharedAgentClient = Arc::new(CancellableHistoryClient {
+            load_calls: Arc::clone(&load_calls),
+            first_call_entered: Arc::clone(&first_call_entered),
+            prompts_received: Arc::clone(&prompts_received),
+        });
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig {
+                coalesce_ms: 0,
+                ..ViewPublisherConfig::default()
+            },
+            db,
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        // Register a subagent via event so apply_loaded_history has a target entry.
+        let sub_id = SubagentId::from("sub-cancel-test");
+
+        let mut delta = SubagentDelta::new(sub_id.clone());
+
+        delta.label = Some("Worker".to_string());
+        delta.status = Some(SubagentStatus::Completed);
+        delta.has_transcript = Some(true);
+
+        let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
+
+        active.drain_pending_events().await;
+
+        // 1. Start and cancel the first history load mid-await.
+        let active_first = Arc::clone(&active);
+        let sub_first = sub_id.clone();
+
+        let task = tokio::spawn(async move {
+            let _ = active_first
+                .load_subagent_history_if_needed(sub_first)
+                .await;
+        });
+
+        first_call_entered.notified().await;
+        task.abort();
+
+        let _ = task.await;
+
+        // 2. Subsequent load must NOT be permanently blocked by the cancelled load.
+        let snap = active
+            .load_subagent_history_if_needed(sub_id)
+            .await
+            .expect("second load must succeed after first was cancelled");
+
+        assert_eq!(load_calls.load(Ordering::SeqCst), 2);
+        assert!(!snap.view.items.is_empty());
+
+        // 3. Submitting a prompt from a non-Tokio OS thread must use stored tokio_handle without panicking.
+        let active_off_thread = Arc::clone(&active);
+
+        let submit_result = thread::spawn(move || {
+            active_off_thread.submit_prompt("from ui thread".to_string(), Vec::new(), Vec::new())
+        })
+        .join()
+        .expect("non-tokio thread must not panic");
+
+        assert!(submit_result.is_ok());
+
+        for _ in 0..50 {
+            if !prompts_received.lock().is_empty() && active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        assert_eq!(
+            prompts_received.lock().as_slice(),
+            &["from ui thread".to_string()]
         );
     }
 }

@@ -569,17 +569,26 @@ impl CodexSharedServer {
             requires_auth: false,
         };
 
-        let (old_rpc, old_process, old_router) = {
+        let commit_outcome = {
             let mut guard = self.inner.lock();
 
-            let prev_rpc = guard.rpc.replace(rpc);
-            let prev_proc = guard.process.take();
-            let prev_router = guard.router_task.replace(router_task);
+            if guard.disposed {
+                Err((Some(rpc), connected.process, Some(router_task)))
+            } else {
+                let prev_rpc = guard.rpc.replace(rpc);
+                let prev_proc = guard.process.take();
+                let prev_router = guard.router_task.replace(router_task);
 
-            guard.process = connected.process;
-            guard.catalog = Some(catalog.clone());
+                guard.process = connected.process;
+                guard.catalog = Some(catalog.clone());
 
-            (prev_rpc, prev_proc, prev_router)
+                Ok((prev_rpc, prev_proc, prev_router))
+            }
+        };
+
+        let (disposed, (old_rpc, old_process, old_router)) = match commit_outcome {
+            Ok(old) => (false, old),
+            Err(new_resources) => (true, new_resources),
         };
 
         if let Some(handle) = old_router {
@@ -592,6 +601,12 @@ impl CodexSharedServer {
 
         if let Some(prev_proc) = old_process {
             prev_proc.terminate(DEFAULT_TERMINATE_GRACE).await;
+        }
+
+        if disposed {
+            return Err(RuntimeError::not_ready(
+                "Codex shared server has been shut down",
+            ));
         }
 
         Ok(catalog)
@@ -1057,5 +1072,140 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn codex_shared_server_shutdown_during_bootstrap_disposes_new_process() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex, split};
+        use tokio::sync::Notify;
+
+        struct BlockingCodexConnector {
+            entered: Arc<Notify>,
+            release: Arc<Notify>,
+        }
+
+        impl CodexServerConnector for BlockingCodexConnector {
+            fn connect(
+                &self,
+                _config: &CodexServerConfig,
+            ) -> BoxFuture<'_, Result<ConnectedCodexServer, RuntimeError>> {
+                let entered = Arc::clone(&self.entered);
+                let release = Arc::clone(&self.release);
+
+                Box::pin(async move {
+                    let (client_io, server_io) = duplex(64 * 1024);
+                    let (client_read, client_write) = split(client_io);
+
+                    let (server_read, mut server_write) = split(server_io);
+
+                    // Spawn fake Codex server replying to initialize, account/read, model/list.
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(server_read).lines();
+
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                                continue;
+                            };
+
+                            let Some(id) = msg.get("id").cloned() else {
+                                continue;
+                            };
+
+                            let method = msg
+                                .get("method")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+
+                            let result = match method {
+                                "initialize" => json!({ "userAgent": "codex/1.0.0" }),
+                                "account/read" => json!({
+                                    "requiresOpenaiAuth": false,
+                                    "account": { "id": "acct-1" }
+                                }),
+                                "model/list" => json!({ "data": [] }),
+                                _ => json!({}),
+                            };
+
+                            let reply = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": result,
+                            })
+                            .to_string();
+
+                            if server_write
+                                .write_all(format!("{reply}\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+
+                            let _ = server_write.flush().await;
+                        }
+                    });
+
+                    entered.notify_one();
+                    release.notified().await;
+
+                    let (transport, incoming_rx) = StdioLineTransport::start(
+                        client_read,
+                        client_write,
+                        StdioTransportConfig::default(),
+                    );
+
+                    Ok(ConnectedCodexServer {
+                        transport,
+                        incoming_rx,
+                        process: None,
+                    })
+                })
+            }
+        }
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let connector: Arc<dyn CodexServerConnector> = Arc::new(BlockingCodexConnector {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+
+        let pool = CodexProcessPool::new(connector);
+
+        let server = pool.acquire(CodexPoolKey {
+            provider_id: ProviderId::from("codex"),
+            binary_path: "codex".to_string(),
+            home_path: String::new(),
+            allow_bypass_permissions: false,
+            extra_args: Vec::new(),
+            env_overrides: BTreeMap::new(),
+            unset_env: Vec::new(),
+            debug_log: false,
+        });
+
+        let server_for_boot = Arc::clone(&server);
+
+        let boot_task = tokio::spawn(async move { server_for_boot.ensure_ready().await });
+
+        entered.notified().await;
+
+        // Shutdown while ensure_ready is mid-connect, then release connect so handshake completes.
+        server.shutdown().await;
+        release.notify_one();
+
+        let outcome = boot_task.await.expect("boot task joined");
+
+        assert!(
+            outcome.is_err(),
+            "ensure_ready must fail if server was shut down during bootstrap"
+        );
+
+        let guard = server.inner.lock();
+
+        assert!(guard.disposed);
+        assert!(guard.rpc.is_none());
+        assert!(guard.catalog.is_none());
+        assert!(guard.router_task.is_none());
     }
 }

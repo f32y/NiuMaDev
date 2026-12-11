@@ -86,7 +86,39 @@ struct WorkspaceCacheEntry {
 }
 
 struct InFlightBuild {
+    id: u64,
     rx: watch::Receiver<Option<WorkspaceCacheEntry>>,
+}
+
+struct InFlightBuildGuard<'a> {
+    state: &'a Mutex<IndexState>,
+    workspace_id: WorkspaceId,
+    id: u64,
+    armed: bool,
+}
+
+impl InFlightBuildGuard<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for InFlightBuildGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+
+        let mut guard = self.state.lock();
+
+        if guard
+            .in_flight
+            .get(&self.workspace_id)
+            .is_some_and(|entry| entry.id == self.id)
+        {
+            guard.in_flight.remove(&self.workspace_id);
+        }
+    }
 }
 
 struct IndexState {
@@ -101,6 +133,7 @@ struct IndexState {
 pub struct WorkspaceFileIndex {
     options: WorkspaceFileIndexOptions,
     generation: AtomicU64,
+    next_in_flight_id: AtomicU64,
     build_count: AtomicU64,
     state: Mutex<IndexState>,
 }
@@ -119,6 +152,7 @@ impl WorkspaceFileIndex {
                 max_index_entries,
             },
             generation: AtomicU64::new(0),
+            next_in_flight_id: AtomicU64::new(1),
             build_count: AtomicU64::new(0),
             state: Mutex::new(IndexState {
                 cache: HashMap::new(),
@@ -264,7 +298,7 @@ impl WorkspaceFileIndex {
         enum LookupOutcome {
             Hit(WorkspaceCacheEntry),
             Wait(watch::Receiver<Option<WorkspaceCacheEntry>>),
-            Build(watch::Sender<Option<WorkspaceCacheEntry>>, u64),
+            Build(watch::Sender<Option<WorkspaceCacheEntry>>, u64, u64),
         }
 
         let outcome = {
@@ -283,12 +317,13 @@ impl WorkspaceFileIndex {
             } else {
                 let (tx, rx) = watch::channel(None);
                 let build_gen = self.generation.load(AtomicOrdering::SeqCst);
+                let build_id = self.next_in_flight_id.fetch_add(1, AtomicOrdering::Relaxed);
 
                 guard
                     .in_flight
-                    .insert(workspace.id.clone(), InFlightBuild { rx });
+                    .insert(workspace.id.clone(), InFlightBuild { id: build_id, rx });
 
-                LookupOutcome::Build(tx, build_gen)
+                LookupOutcome::Build(tx, build_gen, build_id)
             }
         };
 
@@ -308,14 +343,29 @@ impl WorkspaceFileIndex {
                 // Fallback build if the leader was invalidated/dropped before publishing.
                 self.build_index_snapshot(workspace).await
             }
-            LookupOutcome::Build(tx, build_gen) => {
+            LookupOutcome::Build(tx, build_gen, build_id) => {
+                let mut in_flight_guard = InFlightBuildGuard {
+                    state: &self.state,
+                    workspace_id: workspace.id.clone(),
+                    id: build_id,
+                    armed: true,
+                };
+
                 let built = self.build_index_snapshot(workspace).await;
                 let current_gen = self.generation.load(AtomicOrdering::SeqCst);
 
                 {
                     let mut guard = self.state.lock();
 
-                    guard.in_flight.remove(&workspace.id);
+                    if guard
+                        .in_flight
+                        .get(&workspace.id)
+                        .is_some_and(|entry| entry.id == build_id)
+                    {
+                        guard.in_flight.remove(&workspace.id);
+                    }
+
+                    in_flight_guard.disarm();
 
                     if current_gen == build_gen {
                         guard.cache.insert(workspace.id.clone(), built.clone());
@@ -894,5 +944,61 @@ fn prune_cache(state: &mut IndexState, now: Instant, max_entries: usize) {
         };
 
         state.cache.remove(&oldest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_flight_build_guard_cleans_up_on_drop_and_preserves_newer_entry() {
+        let index = WorkspaceFileIndex::default();
+        let ws_id = WorkspaceId::from("ws-cancel");
+
+        let (_tx1, rx1) = watch::channel(None);
+
+        index
+            .state
+            .lock()
+            .in_flight
+            .insert(ws_id.clone(), InFlightBuild { id: 1, rx: rx1 });
+
+        {
+            let _guard = InFlightBuildGuard {
+                state: &index.state,
+                workspace_id: ws_id.clone(),
+                id: 1,
+                armed: true,
+            };
+        }
+
+        assert!(
+            !index.state.lock().in_flight.contains_key(&ws_id),
+            "dropped guard must remove its own in_flight build"
+        );
+
+        let (_tx2, rx2) = watch::channel(None);
+
+        index
+            .state
+            .lock()
+            .in_flight
+            .insert(ws_id.clone(), InFlightBuild { id: 2, rx: rx2 });
+
+        {
+            let _stale_guard = InFlightBuildGuard {
+                state: &index.state,
+                workspace_id: ws_id.clone(),
+                id: 1,
+                armed: true,
+            };
+        }
+
+        assert_eq!(
+            index.state.lock().in_flight.get(&ws_id).map(|e| e.id),
+            Some(2),
+            "stale guard must not evict a newer in_flight build"
+        );
     }
 }

@@ -3,7 +3,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use nmd_protocol::id::WorkspaceId;
 use nmd_protocol::provider::ProviderKind;
@@ -17,6 +17,7 @@ use nmd_storage::records::RepoScriptTrustRecord;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use tracing::warn;
 use uuid::Uuid;
 
 pub const WORKSPACE_PRETRUST_TARGET_KEY: &str = "workspace-pretrust-scripts";
@@ -439,10 +440,25 @@ pub fn prepare_workspace_pre_trust(
         };
     }
 
-    let _ = grant_workspace_trust_for_preset(preset, &allowed_dirs, options);
+    let mut skipped_dirs = skipped_dirs;
+
+    let pre_trusted_dirs = match grant_workspace_trust_for_preset(preset, &allowed_dirs, options) {
+        TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => allowed_dirs,
+        TrustWriteOutcome::Skipped => {
+            warn!(
+                ?preset,
+                dirs = ?allowed_dirs,
+                "Native CLI workspace pre-trust write was skipped or failed"
+            );
+
+            skipped_dirs.extend(allowed_dirs);
+
+            Vec::new()
+        }
+    };
 
     WorkspaceTrustPrepareResult::Trusted {
-        pre_trusted_dirs: allowed_dirs,
+        pre_trusted_dirs,
         skipped_dirs,
         bundle_hash: scanned.bundle_hash,
         file_count: scanned.files.len() as u64,
@@ -531,12 +547,27 @@ where
         }
     }
 
-    let _ = grant_workspace_trust_for_preset(preset, &allowed_dirs, options);
+    let mut skipped_dirs = skipped_dirs;
+
+    let pre_trusted_dirs = match grant_workspace_trust_for_preset(preset, &allowed_dirs, options) {
+        TrustWriteOutcome::Granted | TrustWriteOutcome::Unchanged => allowed_dirs,
+        TrustWriteOutcome::Skipped => {
+            warn!(
+                ?preset,
+                dirs = ?allowed_dirs,
+                "Native CLI workspace pre-trust write after approval was skipped or failed"
+            );
+
+            skipped_dirs.extend(allowed_dirs);
+
+            Vec::new()
+        }
+    };
 
     WorkspaceTrustApproveResult {
         approved: true,
         always_trust: next_record.always_trust,
-        pre_trusted_dirs: allowed_dirs,
+        pre_trusted_dirs,
         skipped_dirs,
     }
 }
@@ -1277,18 +1308,48 @@ fn with_path_lock<T, F>(path: &Path, operation: F) -> T
 where
     F: FnOnce() -> T,
 {
-    static PATH_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    static PATH_LOCKS: OnceLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
+
+    struct PathLockCleanupGuard {
+        locks: &'static Mutex<HashMap<String, Weak<Mutex<()>>>>,
+        key: String,
+    }
+
+    impl Drop for PathLockCleanupGuard {
+        fn drop(&mut self) {
+            let mut guard = self.locks.lock();
+
+            if guard
+                .get(&self.key)
+                .is_some_and(|weak| weak.strong_count() == 0)
+            {
+                guard.remove(&self.key);
+            }
+        }
+    }
 
     let locks = PATH_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = normalize_comparison_key(&path.to_string_lossy());
+
+    // Declared before `entry_lock` so Rust's reverse drop order drops `_guard`,
+    // then `entry_lock` (releasing the final strong reference), and finally prunes the map.
+    let _cleanup = PathLockCleanupGuard {
+        locks,
+        key: key.clone(),
+    };
 
     let entry_lock = {
         let mut guard = locks.lock();
 
-        Arc::clone(
-            guard
-                .entry(path.to_path_buf())
-                .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
+        if let Some(existing) = guard.get(&key).and_then(Weak::upgrade) {
+            existing
+        } else {
+            let created = Arc::new(Mutex::new(()));
+
+            guard.insert(key, Arc::downgrade(&created));
+
+            created
+        }
     };
 
     let _guard = entry_lock.lock();
@@ -1635,5 +1696,104 @@ mod path_normalization_tests {
         let forms = collect_path_forms(r"\\?\C:\Projects\NonExistentRepo");
 
         assert!(forms.iter().all(|path| !path.contains("?")));
+    }
+
+    #[test]
+    fn skipped_native_trust_write_is_not_reported_as_pre_trusted() {
+        use std::collections::BTreeMap;
+        use std::fs;
+
+        use nmd_protocol::id::WorkspaceId;
+        use nmd_protocol::provider::ProviderKind;
+        use nmd_protocol::trust::{
+            RepoScriptApprovalMode, WorkspaceTrustPolicy, WorkspaceTrustPrepareResult,
+        };
+        use nmd_protocol::workspace::WorkspaceConfig;
+        use tempfile::TempDir;
+
+        use super::{
+            WorkspaceTrustEnvOptions, approve_workspace_scripts_and_pre_trust,
+            prepare_workspace_pre_trust, with_path_lock,
+        };
+
+        let temp = TempDir::new().expect("temp dir");
+        let fake_home = temp.path().join("home");
+        let project = temp.path().join("project");
+
+        fs::create_dir_all(fake_home.join(".gemini/antigravity-cli")).expect("create agy dir");
+        fs::create_dir_all(&project).expect("create project");
+
+        // Write invalid JSON so grant_antigravity_workspace_trust returns TrustWriteOutcome::Skipped.
+        fs::write(
+            fake_home.join(".gemini/antigravity-cli/settings.json"),
+            "{not valid json",
+        )
+        .expect("write corrupt settings");
+
+        let ws = WorkspaceConfig {
+            id: WorkspaceId::from("ws-skip-test"),
+            name: "Skip Test".to_string(),
+            root_path: project.to_string_lossy().to_string(),
+            additional_dirs: Vec::new(),
+            trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
+            default_provider_id: None,
+            temporary: false,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        };
+
+        let env_opts = WorkspaceTrustEnvOptions {
+            env: BTreeMap::new(),
+            agent_home: Some(fake_home.clone()),
+        };
+
+        let prep =
+            prepare_workspace_pre_trust(&ws, ProviderKind::Antigravity, true, None, &env_opts);
+
+        match prep {
+            WorkspaceTrustPrepareResult::Trusted {
+                pre_trusted_dirs,
+                skipped_dirs,
+                ..
+            } => {
+                assert!(
+                    pre_trusted_dirs.is_empty(),
+                    "failed native trust write must not report dirs as pre-trusted"
+                );
+                assert_eq!(skipped_dirs.len(), 1);
+            }
+            other => panic!("expected Trusted with skipped_dirs, got {other:?}"),
+        }
+
+        let approve = approve_workspace_scripts_and_pre_trust(
+            &ws,
+            Some(ProviderKind::Antigravity),
+            true,
+            None,
+            "hash-1".to_string(),
+            Vec::new(),
+            RepoScriptApprovalMode::Always,
+            100,
+            |_| {},
+            &env_opts,
+        );
+
+        assert!(approve.approved);
+        assert!(approve.pre_trusted_dirs.is_empty());
+        assert_eq!(approve.skipped_dirs.len(), 1);
+
+        // Verify with_path_lock runs cleanly and normalizes path case.
+        let mixed_a = temp.path().join("LockFile.JSON");
+        let mixed_b = temp.path().join("lockfile.json");
+
+        let val = with_path_lock(&mixed_a, || {
+            with_path_lock(&temp.path().join("other"), || 42)
+        });
+
+        assert_eq!(val, 42);
+
+        let val_b = with_path_lock(&mixed_b, || 7);
+
+        assert_eq!(val_b, 7);
     }
 }

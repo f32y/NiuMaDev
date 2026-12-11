@@ -115,12 +115,38 @@ pub fn persist_dirty_subagents(
 struct SubagentHotStream {
     reducer: TranscriptReducer,
     subscribers: Arc<AtomicUsize>,
+    merged_subscribers: Vec<Arc<AtomicUsize>>,
     last_access_seq: u64,
 }
 
 impl SubagentHotStream {
     fn subscriber_count(&self) -> usize {
         self.subscribers.load(Ordering::Acquire)
+            + self
+                .merged_subscribers
+                .iter()
+                .map(|counter| counter.load(Ordering::Acquire))
+                .sum::<usize>()
+    }
+
+    fn absorb_subscribers_from(&mut self, old_stream: &SubagentHotStream) {
+        self.prune_drained_merged_subscribers();
+
+        if old_stream.subscribers.load(Ordering::Acquire) > 0 {
+            self.merged_subscribers
+                .push(Arc::clone(&old_stream.subscribers));
+        }
+
+        for counter in &old_stream.merged_subscribers {
+            if counter.load(Ordering::Acquire) > 0 {
+                self.merged_subscribers.push(Arc::clone(counter));
+            }
+        }
+    }
+
+    fn prune_drained_merged_subscribers(&mut self) {
+        self.merged_subscribers
+            .retain(|counter| counter.load(Ordering::Acquire) > 0);
     }
 }
 
@@ -540,13 +566,7 @@ impl SubagentCoordinator {
 
             if let Some(old_stream) = old_entry.stream {
                 if let Some(target_stream) = target.stream.as_mut() {
-                    let old_subs = old_stream.subscriber_count();
-
-                    if old_subs > 0 {
-                        target_stream
-                            .subscribers
-                            .fetch_add(old_subs, Ordering::AcqRel);
-                    }
+                    target_stream.absorb_subscribers_from(&old_stream);
 
                     let mut combined = old_stream.reducer.items().to_vec();
 
@@ -640,6 +660,7 @@ impl SubagentCoordinator {
         let entry = self.entries.get_mut(subagent_id)?;
         let stream = entry.stream.as_mut()?;
 
+        stream.prune_drained_merged_subscribers();
         stream.subscribers.fetch_add(1, Ordering::AcqRel);
 
         let subscribers = Arc::clone(&stream.subscribers);
@@ -1073,6 +1094,7 @@ impl SubagentCoordinator {
             entry.stream = Some(SubagentHotStream {
                 reducer,
                 subscribers: Arc::new(AtomicUsize::new(0)),
+                merged_subscribers: Vec::new(),
                 last_access_seq: seq,
             });
         }
@@ -1658,6 +1680,84 @@ mod tests {
         assert!(
             dormant.view.items.len() >= 3,
             "expected prompt + assistant + grandchild card in dormant DB"
+        );
+    }
+
+    #[test]
+    fn rebind_preserves_subscriber_drop_tracking_for_lru_eviction() {
+        let chat_id = ChatId::from("chat-rebind-subs");
+        let (db, _dir) = test_db(&chat_id);
+
+        let mut main = TranscriptReducer::new(
+            chat_id.clone(),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        let mut coord = SubagentCoordinator::new(chat_id.clone());
+
+        let prov_id = SubagentId::from("prov-rebind");
+        let target_id = SubagentId::from("canon-rebind");
+
+        let mut prov_delta = SubagentDelta::new(prov_id.clone());
+
+        prov_delta.label = Some("Provisional".to_string());
+        prov_delta.status = Some(SubagentStatus::Running);
+        prov_delta.started_at_ms = Some(1_000);
+
+        coord.upsert(prov_delta, 1, 1_000, &mut main, &db);
+
+        let mut target_delta = SubagentDelta::new(target_id.clone());
+
+        target_delta.label = Some("Canonical".to_string());
+        target_delta.status = Some(SubagentStatus::Running);
+        target_delta.started_at_ms = Some(1_100);
+
+        coord.upsert(target_delta, 1, 1_100, &mut main, &db);
+
+        // Open handles on BOTH streams before rebinding prov -> target.
+        let (_snap_a, handle_prov, _) = coord
+            .open_stream(&prov_id, Some(20), false, &db)
+            .expect("open provisional stream");
+
+        let (_snap_b, handle_target, _) = coord
+            .open_stream(&target_id, Some(20), false, &db)
+            .expect("open target stream");
+
+        coord.rebind(&prov_id, &target_id, 1_200, &mut main, &db);
+
+        assert_eq!(
+            coord.entries[&target_id]
+                .stream
+                .as_ref()
+                .expect("merged stream")
+                .subscriber_count(),
+            2
+        );
+
+        // Drop provisional handle first: count must drop to 1.
+        drop(handle_prov);
+
+        assert_eq!(
+            coord.entries[&target_id]
+                .stream
+                .as_ref()
+                .expect("merged stream")
+                .subscriber_count(),
+            1
+        );
+
+        // Drop canonical handle: count must drop cleanly to 0 so LRU eviction is unblocked.
+        drop(handle_target);
+
+        assert_eq!(
+            coord.entries[&target_id]
+                .stream
+                .as_ref()
+                .expect("merged stream")
+                .subscriber_count(),
+            0
         );
     }
 }
