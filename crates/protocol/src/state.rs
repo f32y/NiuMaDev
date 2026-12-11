@@ -53,8 +53,8 @@ pub enum LocalePreference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
-    System,
     #[default]
+    System,
     Light,
     Dark,
 }
@@ -485,7 +485,7 @@ impl Default for AppPreferences {
 pub fn create_default_preferences() -> AppPreferences {
     AppPreferences {
         locale: LocalePreference::System,
-        theme: ThemePreference::Light,
+        theme: ThemePreference::System,
         theme_contrast: ThemeContrastPreference::Default,
         light_theme_id: ThemeId::from(DEFAULT_THEME_ID),
         dark_theme_id: ThemeId::from(DEFAULT_THEME_ID),
