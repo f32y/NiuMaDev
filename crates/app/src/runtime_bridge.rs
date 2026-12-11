@@ -75,7 +75,8 @@ use nmd_runtime::provider_ops::{
     OnboardingHarnessCandidate, PendingChatOptions, apply_driver_dir_env, apply_resolved_env,
     detect_onboarding_harnesses as run_detect_onboarding_harnesses, is_provider_runtime_equal,
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
-    resolve_saved_model_choice, verify_provider_draft as run_verify_provider_draft,
+    resolve_saved_model_choice, sanitize_endpoint_for_log,
+    verify_provider_draft as run_verify_provider_draft,
 };
 use nmd_runtime::subagent_coordinator::{
     SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
@@ -102,8 +103,9 @@ use nmd_storage::records::{
     StorageStats, TranscriptPage, TranscriptSliceFilter,
 };
 use nmd_storage::secret_cipher::{
-    SecretCipher, SecretScope, load_or_create_secret_key, prepare_custom_api_for_storage,
-    prepare_env_vars_for_storage, redact_custom_api_for_client, redact_env_vars_for_client,
+    PROVIDER_CUSTOM_API_KEY_SECRET_NAME, SecretCipher, SecretScope, load_or_create_secret_key,
+    prepare_custom_api_for_storage, prepare_env_vars_for_storage, redact_custom_api_for_client,
+    redact_env_vars_for_client,
 };
 use nmd_storage::theme_store::{ThemeDeleteResult, ThemeImportResult, ThemeStore};
 use nmd_terminal::TerminalRuntimeRegistry;
@@ -112,7 +114,7 @@ use tokio::net::TcpStream;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio::time::timeout;
-use tracing::warn;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
@@ -1020,6 +1022,47 @@ impl RuntimeBridge {
             db.upsert_provider(&sanitized, now)?;
             db.replace_provider_secrets(&submitted.id, &prepared.encrypted_secrets, now)?;
 
+            let custom_api_key_submitted = submitted
+                .options
+                .custom_api()
+                .is_some_and(|api| !api.api_key.trim().is_empty());
+
+            let custom_api_key_stored = prepared
+                .encrypted_secrets
+                .contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME);
+
+            let custom_models: Vec<&str> = sanitized
+                .models
+                .as_ref()
+                .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
+                .unwrap_or_default();
+
+            let env_keys: Vec<String> = sanitized
+                .env
+                .iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| {
+                    if entry.unset == Some(true) {
+                        format!("!{}", entry.name)
+                    } else {
+                        entry.name.clone()
+                    }
+                })
+                .collect();
+
+            debug!(
+                provider_id = sanitized.id.as_str(),
+                provider_kind = sanitized.kind().as_str(),
+                custom_api_endpoint = %sanitize_endpoint_for_log(sanitized.options.custom_api_endpoint()),
+                custom_api_key_submitted,
+                custom_api_key_stored,
+                default_model = ?sanitized.models.as_ref().and_then(|m| m.default_model.as_deref()),
+                custom_models = ?custom_models,
+                env_keys = ?env_keys,
+                runtime_changed,
+                "saved provider configuration"
+            );
+
             let prev_models = previous.and_then(|prev| prev.models);
 
             let mut redacted = sanitized;
@@ -1650,47 +1693,70 @@ impl RuntimeBridge {
         cwd: String,
         title: Option<String>,
     ) -> Result<ChatRecord> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.create_local_chat(workspace_id, provider, cwd, title)?);
-        }
-
-        let now = now_ms();
-        let chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-        let resolved_title = title
-            .as_deref()
-            .map(normalize_chat_title)
+        let custom_models: Vec<&str> = provider
+            .models
+            .as_ref()
+            .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
             .unwrap_or_default();
 
-        let record = ChatRecord {
-            chat_id: chat_id.clone(),
-            workspace_id: workspace_id.clone(),
-            provider_id: Some(provider.id.clone()),
-            provider_kind: provider.kind(),
-            external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
-            cwd,
-            title: resolved_title,
-            custom_title: None,
-            lifecycle: ChatLifecycle::Open,
-            hibernated: false,
-            chat_kind: ChatKind::Main,
-            parent_chat_id: None,
-            forked_from_turn: None,
-            forked_from_item_id: None,
-            pending_handoff_text: None,
-            tab_order: now as i64,
-            last_mode_id: None,
-            last_model_id: None,
-            last_thought_level: None,
-            usage: None,
-            plan: Vec::new(),
-            backend_meta: ChatBackendMeta::default(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            archived_at_ms: None,
+        let record = if let Some(runtime) = self.runtime() {
+            runtime.create_local_chat(workspace_id, provider, cwd, title)?
+        } else {
+            let now = now_ms();
+            let chat_id = ChatId::from(Uuid::new_v4().to_string());
+
+            let resolved_title = title
+                .as_deref()
+                .map(normalize_chat_title)
+                .unwrap_or_default();
+
+            let record = ChatRecord {
+                chat_id: chat_id.clone(),
+                workspace_id: workspace_id.clone(),
+                provider_id: Some(provider.id.clone()),
+                provider_kind: provider.kind(),
+                external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
+                cwd,
+                title: resolved_title,
+                custom_title: None,
+                lifecycle: ChatLifecycle::Open,
+                hibernated: false,
+                chat_kind: ChatKind::Main,
+                parent_chat_id: None,
+                forked_from_turn: None,
+                forked_from_item_id: None,
+                pending_handoff_text: None,
+                tab_order: now as i64,
+                last_mode_id: None,
+                last_model_id: None,
+                last_thought_level: None,
+                usage: None,
+                plan: Vec::new(),
+                backend_meta: ChatBackendMeta::default(),
+                created_at_ms: now,
+                updated_at_ms: now,
+                archived_at_ms: None,
+            };
+
+            self.inner.db.lock().upsert_chat(&record)?;
+
+            record
         };
 
-        self.inner.db.lock().upsert_chat(&record)?;
+        debug!(
+            chat_id = record.chat_id.as_str(),
+            provider_id = provider.id.as_str(),
+            provider_kind = provider.kind().as_str(),
+            default_model = ?provider.models.as_ref().and_then(|m| m.default_model.as_deref()),
+            custom_models = ?custom_models,
+            custom_api_endpoint = %sanitize_endpoint_for_log(provider.options.custom_api_endpoint()),
+            custom_api_key_redacted = provider
+                .options
+                .custom_api()
+                .and_then(|api| api.api_key_redacted)
+                .unwrap_or(false),
+            "created local chat"
+        );
 
         Ok(record)
     }
@@ -2164,6 +2230,13 @@ impl RuntimeBridge {
     }
 
     pub fn queue_pending_config_option(&self, chat_id: &ChatId, config_id: String, value: String) {
+        debug!(
+            chat_id = chat_id.as_str(),
+            config_id = config_id.as_str(),
+            value = value.as_str(),
+            "queued pre-start config option"
+        );
+
         self.inner
             .pending_options
             .lock()
@@ -2375,7 +2448,7 @@ impl RuntimeBridge {
                                 false,
                                 &pending_options_map,
                             )
-                            .await;
+                            .await?;
                         }
 
                         chat
@@ -2399,6 +2472,27 @@ impl RuntimeBridge {
                     }
                 }
             };
+
+            let active_model = active
+                .config_options()
+                .into_iter()
+                .find(|opt| {
+                    opt.id.eq_ignore_ascii_case("model")
+                        || opt
+                            .category
+                            .as_deref()
+                            .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+                })
+                .map(|opt| opt.current_value);
+
+            debug!(
+                chat_id = chat_id.as_str(),
+                provider_id = provider.id.as_str(),
+                provider_kind = provider.kind().as_str(),
+                active_model = ?active_model,
+                steer,
+                "submitting prompt to active chat"
+            );
 
             if steer
                 && matches!(
@@ -2633,6 +2727,13 @@ impl RuntimeBridge {
                 .get_active_chat(&chat_id)
                 .is_some_and(|chat| chat.is_live())
             {
+                debug!(
+                    chat_id = chat_id.as_str(),
+                    config_id = config_id.as_str(),
+                    value = value.as_str(),
+                    "set_config_option deferred to pending_options (chat not live)"
+                );
+
                 pending_options_map
                     .lock()
                     .entry(chat_id)
@@ -2642,10 +2743,30 @@ impl RuntimeBridge {
                 return Ok(());
             }
 
-            runtime
-                .set_config_option(&chat_id, config_id, value)
+            debug!(
+                chat_id = chat_id.as_str(),
+                config_id = config_id.as_str(),
+                value = value.as_str(),
+                "dispatching live set_config_option"
+            );
+
+            match runtime
+                .set_config_option(&chat_id, config_id.clone(), value.clone())
                 .await
-                .map_err(|err| err.to_string())
+            {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    warn!(
+                        chat_id = chat_id.as_str(),
+                        config_id = config_id.as_str(),
+                        value = value.as_str(),
+                        error = %err,
+                        "live set_config_option failed"
+                    );
+
+                    Err(err.to_string())
+                }
+            }
         });
 
         cx.spawn(async move |cx| {
@@ -4034,11 +4155,29 @@ fn resolve_startup_mode_target(
     Some(desired)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupModelSource {
+    /// Historical `last_model_id` persisted on a resumed chat (best-effort; old models may be retired).
+    SavedChat,
+    /// Explicit `provider.models.default_model` configured in Provider Settings.
+    ProviderDefault,
+}
+
+#[cfg(test)]
 fn resolve_startup_model_target(
     provider: &ProviderConfig,
     pre_start: &PreStartChatOptions,
     live_options: &[ChatConfigOption],
 ) -> Option<String> {
+    resolve_startup_model_target_with_source(provider, pre_start, live_options)
+        .map(|(model, _)| model)
+}
+
+fn resolve_startup_model_target_with_source(
+    provider: &ProviderConfig,
+    pre_start: &PreStartChatOptions,
+    live_options: &[ChatConfigOption],
+) -> Option<(String, StartupModelSource)> {
     let live_model_opt = live_options.iter().find(|opt| {
         opt.id.eq_ignore_ascii_case("model")
             || opt
@@ -4074,11 +4213,11 @@ fn resolve_startup_model_target(
             && let Some(matched) =
                 resolve_saved_model_choice(provider.kind(), saved, &model_opt.options)
         {
-            return Some(matched.to_string());
+            return Some((matched.to_string(), StartupModelSource::SavedChat));
         }
 
         if is_allowed(saved) {
-            return Some(saved.to_string());
+            return Some((saved.to_string(), StartupModelSource::SavedChat));
         }
     }
 
@@ -4089,7 +4228,12 @@ fn resolve_startup_model_target(
         .map(str::trim)
         .filter(|val| !val.is_empty())?;
 
-    is_allowed(configured_default).then(|| configured_default.to_string())
+    is_allowed(configured_default).then(|| {
+        (
+            configured_default.to_string(),
+            StartupModelSource::ProviderDefault,
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4104,6 +4248,37 @@ async fn start_or_reconnect_chat(
     force_reconnect: bool,
 ) -> Result<Arc<ActiveChat>, PromptActionError> {
     let pre_start = load_prestart_chat_options(db, chat_id);
+
+    let queued_snapshot: Vec<(String, String)> = pending_options_map
+        .lock()
+        .get(chat_id)
+        .map(PendingChatOptions::ordered_config_options)
+        .unwrap_or_default();
+
+    let custom_models: Vec<&str> = provider
+        .models
+        .as_ref()
+        .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
+        .unwrap_or_default();
+
+    debug!(
+        chat_id = chat_id.as_str(),
+        provider_id = provider.id.as_str(),
+        provider_kind = provider.kind().as_str(),
+        force_reconnect,
+        custom_api_endpoint = %sanitize_endpoint_for_log(provider.options.custom_api_endpoint()),
+        custom_api_key_redacted = provider
+            .options
+            .custom_api()
+            .and_then(|api| api.api_key_redacted)
+            .unwrap_or(false),
+        default_model = ?provider.models.as_ref().and_then(|m| m.default_model.as_deref()),
+        custom_models = ?custom_models,
+        pre_start_saved_model = ?pre_start.saved_model,
+        pre_start_saved_mode = ?pre_start.saved_mode,
+        queued_config_options = ?queued_snapshot,
+        "starting or reconnecting chat session"
+    );
 
     let mcp_servers = runtime
         .effective_mcp_servers(workspace_id)
@@ -4128,7 +4303,29 @@ async fn start_or_reconnect_chat(
             .map_err(PromptActionError::from_runtime)?
     };
 
-    flush_pending_options_after_start(
+    let initial_options = started.config_options();
+
+    let initial_model_opt = initial_options.iter().find(|opt| {
+        opt.id.eq_ignore_ascii_case("model")
+            || opt
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+    });
+
+    let initial_model_choices: Vec<&str> = initial_model_opt
+        .map(|opt| opt.options.iter().map(|c| c.value.as_str()).collect())
+        .unwrap_or_default();
+
+    debug!(
+        chat_id = chat_id.as_str(),
+        provider_id = provider.id.as_str(),
+        live_model_current = ?initial_model_opt.map(|opt| opt.current_value.as_str()),
+        live_model_choices = ?initial_model_choices,
+        "chat session live before pending option flush"
+    );
+
+    let flush_result = flush_pending_options_after_start(
         &started,
         chat_id,
         provider,
@@ -4142,11 +4339,31 @@ async fn start_or_reconnect_chat(
 
     let final_options = started.config_options();
 
+    let final_model_current = final_options
+        .iter()
+        .find(|opt| {
+            opt.id.eq_ignore_ascii_case("model")
+                || opt
+                    .category
+                    .as_deref()
+                    .is_some_and(|cat| cat.eq_ignore_ascii_case("model"))
+        })
+        .map(|opt| opt.current_value.as_str());
+
+    debug!(
+        chat_id = chat_id.as_str(),
+        provider_id = provider.id.as_str(),
+        final_model_current = ?final_model_current,
+        "chat session ready after pending option flush"
+    );
+
     if !final_options.is_empty() {
         template_cache
             .lock()
             .insert(provider.id.clone(), final_options);
     }
+
+    flush_result?;
 
     Ok(started)
 }
@@ -4158,7 +4375,7 @@ async fn flush_pending_options_after_start(
     pre_start: &PreStartChatOptions,
     reconcile_defaults: bool,
     pending_options_map: &Arc<Mutex<HashMap<ChatId, PendingChatOptions>>>,
-) {
+) -> Result<(), PromptActionError> {
     let mut applied_defaults = !reconcile_defaults;
     let mut applied_default_thought = !reconcile_defaults;
 
@@ -4168,7 +4385,7 @@ async fn flush_pending_options_after_start(
             .remove(chat_id)
             .unwrap_or_default();
 
-        let mut auto_injected_default_model = false;
+        let mut auto_injected_model_source: Option<StartupModelSource> = None;
 
         if !applied_defaults {
             applied_defaults = true;
@@ -4187,13 +4404,24 @@ async fn flush_pending_options_after_start(
                 .iter()
                 .any(|(id, _)| id.eq_ignore_ascii_case("model"));
 
-            if !has_queued_model
-                && let Some(target_model) =
-                    resolve_startup_model_target(provider, pre_start, &live_options)
-            {
-                pending.set_config_option("model".to_string(), target_model);
+            if !has_queued_model {
+                let resolved_target =
+                    resolve_startup_model_target_with_source(provider, pre_start, &live_options);
 
-                auto_injected_default_model = true;
+                debug!(
+                    chat_id = chat_id.as_str(),
+                    provider_id = provider.id.as_str(),
+                    saved_model = ?pre_start.saved_model,
+                    configured_default_model = ?provider.models.as_ref().and_then(|m| m.default_model.as_deref()),
+                    resolved_startup_model = ?resolved_target,
+                    "resolved startup default model target"
+                );
+
+                if let Some((target_model, source)) = resolved_target {
+                    pending.set_config_option("model".to_string(), target_model);
+
+                    auto_injected_model_source = Some(source);
+                }
             }
         }
 
@@ -4257,9 +4485,30 @@ async fn flush_pending_options_after_start(
             };
 
             let is_model_opt = config_id.eq_ignore_ascii_case("model");
-            let is_auto_model = is_model_opt && auto_injected_default_model;
+            let is_auto_model = is_model_opt && auto_injected_model_source.is_some();
+
+            let require_model_switch = is_model_opt
+                && !matches!(
+                    auto_injected_model_source,
+                    Some(StartupModelSource::SavedChat)
+                );
+
             let record_manual = !is_auto_model;
             let sync_thought = is_model_opt && !is_auto_model && !had_explicit_thought;
+
+            let live_current = matched.map(|opt| opt.current_value.as_str());
+
+            debug!(
+                chat_id = chat_id.as_str(),
+                config_id = config_id.as_str(),
+                target_id = target_id.as_str(),
+                value = value.as_str(),
+                live_current = ?live_current,
+                already_matches,
+                is_auto_model,
+                require_model_switch,
+                "evaluating queued pre-start config option"
+            );
 
             if !already_matches {
                 match active
@@ -4272,6 +4521,14 @@ async fn flush_pending_options_after_start(
                     .await
                 {
                     Ok(()) => {
+                        debug!(
+                            chat_id = chat_id.as_str(),
+                            config_id = target_id.as_str(),
+                            value = value.as_str(),
+                            is_auto_model,
+                            "applied queued pre-start config option"
+                        );
+
                         if sync_thought {
                             synced_thought_during_model_switch = true;
                         }
@@ -4281,9 +4538,16 @@ async fn flush_pending_options_after_start(
                             chat_id = chat_id.as_str(),
                             config_id = target_id.as_str(),
                             value = value.as_str(),
+                            live_current = ?live_current,
+                            is_auto_model,
+                            require_model_switch,
                             error = %err,
                             "failed to apply queued pre-start config option"
                         );
+
+                        if require_model_switch {
+                            return Err(PromptActionError::from_runtime(err));
+                        }
                     }
                 }
             }
@@ -4307,6 +4571,8 @@ async fn flush_pending_options_after_start(
             break;
         }
     }
+
+    Ok(())
 }
 
 async fn apply_configured_default_thought_level(
@@ -4768,5 +5034,411 @@ mod tests {
 
         assert_eq!(fallback_snap.chunks.len(), 1);
         assert_eq!(fallback_snap.chunks[0].text, "fallback preview");
+    }
+
+    #[tokio::test]
+    async fn startup_model_switch_failure_aborts_explicit_and_default_models_but_tolerates_stale_saved_model()
+     {
+        use nmd_protocol::mcp::McpServerConfig;
+        use nmd_protocol::provider::{ClaudeProviderOptions, CustomModelEntry};
+        use nmd_runtime::agent_client::{
+            AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent,
+            InitializeOutcome, ListedExternalChat, PromptOutcome, PromptSubmission,
+            SharedAgentClient,
+        };
+        use nmd_runtime::app_runtime::{AgentClientFactory, ClientSpawnRequest};
+        use nmd_runtime::error::RuntimeError;
+        use tokio::sync::mpsc;
+
+        struct RejectingModelClient {
+            reject_error: Arc<Mutex<Option<(bool, String)>>>,
+            model_calls: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl AgentClient for RejectingModelClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: Some("Claude Code".to_string()),
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-claude-1"),
+                        config_options: vec![ChatConfigOption {
+                            id: "model".to_string(),
+                            name: "Model".to_string(),
+                            category: Some("model".to_string()),
+                            description: None,
+                            option_type: ChatConfigOptionType::Select,
+                            current_value: "default".to_string(),
+                            options: vec![ConfigSelectOption {
+                                value: "default".to_string(),
+                                name: "Default (recommended)".to_string(),
+                                description: None,
+                                is_custom: None,
+                                is_favorite: None,
+                            }],
+                        }],
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                let _ = external_chat_id;
+
+                self.start_chat(cwd, additional_dirs, mcp_servers)
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                let _ = source_external_chat_id;
+
+                self.start_chat(cwd, additional_dirs, mcp_servers)
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Err(RuntimeError::internal(
+                        "send_prompt must not be invoked when startup model switch fails",
+                    ))
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                config_id: String,
+                value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                let reject_error = Arc::clone(&self.reject_error);
+                let model_calls = Arc::clone(&self.model_calls);
+
+                Box::pin(async move {
+                    if config_id.eq_ignore_ascii_case("model") {
+                        model_calls.lock().push(value.clone());
+
+                        if let Some((is_auth, msg)) = reject_error.lock().clone() {
+                            return Err(if is_auth {
+                                RuntimeError::auth_required(msg)
+                            } else {
+                                RuntimeError::internal(msg)
+                            });
+                        }
+                    }
+
+                    Ok(Vec::new())
+                })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        struct RejectingFactory {
+            reject_error: Arc<Mutex<Option<(bool, String)>>>,
+            model_calls: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl AgentClientFactory for RejectingFactory {
+            fn spawn_client(
+                &self,
+                _request: ClientSpawnRequest,
+            ) -> BoxFuture<
+                '_,
+                Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+            > {
+                let reject_error = Arc::clone(&self.reject_error);
+                let model_calls = Arc::clone(&self.model_calls);
+
+                Box::pin(async move {
+                    let (_tx, rx) = mpsc::unbounded_channel();
+
+                    let client: SharedAgentClient = Arc::new(RejectingModelClient {
+                        reject_error,
+                        model_calls,
+                    });
+
+                    Ok((client, rx))
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().expect("db")));
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+
+        let html_renders =
+            Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+        let reject_error = Arc::new(Mutex::new(Some((
+            false,
+            "Model 'deepseek-flash' not found".to_string(),
+        ))));
+
+        let model_calls = Arc::new(Mutex::new(Vec::new()));
+
+        let mut config = AppRuntimeConfig::new(Arc::clone(&db), blobs, html_renders);
+
+        config.client_factory = Some(Arc::new(RejectingFactory {
+            reject_error: Arc::clone(&reject_error),
+            model_calls: Arc::clone(&model_calls),
+        }));
+
+        let runtime = AppRuntime::start(config).await.expect("start runtime");
+
+        let ws_id = WorkspaceId::from("ws-claude-model-err");
+        let ws_dir = dir.path().join("repo");
+
+        fs::create_dir_all(&ws_dir).expect("create repo dir");
+
+        db.lock()
+            .upsert_workspace(
+                &WorkspaceConfig {
+                    id: ws_id.clone(),
+                    name: "Repo".to_string(),
+                    root_path: ws_dir.to_string_lossy().to_string(),
+                    additional_dirs: Vec::new(),
+                    trust_policy: None,
+                    default_provider_id: None,
+                    temporary: false,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                },
+                Some(0),
+            )
+            .expect("insert workspace");
+
+        let mut provider = ProviderConfig {
+            id: ProviderId::from("claude-custom"),
+            name: "Claude Custom".to_string(),
+            icon: "claudecode".to_string(),
+            accent_color: None,
+            enabled: true,
+            is_builtin: false,
+            options: ProviderOptions::Claude(ClaudeProviderOptions {
+                binary_path: "claude".to_string(),
+                config_dir: String::new(),
+                allow_bypass_permissions: true,
+                extra_args: Vec::new(),
+                debug_log: false,
+                custom_api: None,
+            }),
+            env: Vec::new(),
+            models: Some(ProviderModelSettings {
+                custom_models: vec![CustomModelEntry {
+                    slug: "deepseek-flash".to_string(),
+                    name: Some("deepseek-flash".to_string()),
+                    options: None,
+                }],
+                ..ProviderModelSettings::default()
+            }),
+            prompt_cache_ttl: None,
+            sort_order: 1,
+        };
+
+        db.lock()
+            .upsert_provider(&provider, 1)
+            .expect("save provider");
+
+        let pending_map: Arc<Mutex<HashMap<ChatId, PendingChatOptions>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        let template_cache: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        // 1. Queued custom model failure aborts startup instead of falling back to default.
+        let chat_explicit = runtime
+            .create_local_chat(
+                &ws_id,
+                &provider,
+                ws_dir.to_string_lossy().to_string(),
+                None,
+            )
+            .expect("create explicit chat");
+
+        pending_map
+            .lock()
+            .entry(chat_explicit.chat_id.clone())
+            .or_default()
+            .set_config_option("model".to_string(), "deepseek-flash".to_string());
+
+        let err = match start_or_reconnect_chat(
+            &runtime,
+            &db,
+            &pending_map,
+            &template_cache,
+            &chat_explicit.chat_id,
+            &ws_id,
+            &provider,
+            false,
+        )
+        .await
+        {
+            Ok(_) => panic!("explicit queued model failure must abort start_or_reconnect_chat"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.message, "Model 'deepseek-flash' not found");
+        assert!(!err.is_auth_required);
+        assert!(
+            !pending_map.lock().contains_key(&chat_explicit.chat_id),
+            "failed pending model entry must be drained"
+        );
+        assert!(template_cache.lock().contains_key(&provider.id));
+        assert_eq!(*model_calls.lock(), vec!["deepseek-flash".to_string()]);
+
+        // 2. Explicit provider default_model failure on a fresh chat also aborts startup and preserves AuthRequired.
+        *reject_error.lock() = Some((
+            true,
+            "Authentication failed. Please check your API credentials.".to_string(),
+        ));
+
+        model_calls.lock().clear();
+
+        provider.models.as_mut().expect("models").default_model =
+            Some("deepseek-flash".to_string());
+
+        db.lock()
+            .upsert_provider(&provider, 2)
+            .expect("update provider default_model");
+
+        let chat_default = runtime
+            .create_local_chat(
+                &ws_id,
+                &provider,
+                ws_dir.to_string_lossy().to_string(),
+                None,
+            )
+            .expect("create default-model chat");
+
+        let auth_err = match start_or_reconnect_chat(
+            &runtime,
+            &db,
+            &pending_map,
+            &template_cache,
+            &chat_default.chat_id,
+            &ws_id,
+            &provider,
+            false,
+        )
+        .await
+        {
+            Ok(_) => panic!("configured provider default_model failure must abort startup"),
+            Err(err) => err,
+        };
+
+        assert!(auth_err.is_auth_required);
+        assert_eq!(*model_calls.lock(), vec!["deepseek-flash".to_string()]);
+
+        // 3. Stale historical saved_model on a resumed chat falls back gracefully without aborting.
+        *reject_error.lock() = Some((false, "Model 'retired-model' not found".to_string()));
+
+        model_calls.lock().clear();
+
+        provider
+            .models
+            .as_mut()
+            .expect("models")
+            .custom_models
+            .push(CustomModelEntry {
+                slug: "retired-model".to_string(),
+                name: None,
+                options: None,
+            });
+
+        let chat_resumed = runtime
+            .create_local_chat(
+                &ws_id,
+                &provider,
+                ws_dir.to_string_lossy().to_string(),
+                None,
+            )
+            .expect("create resumed chat");
+
+        db.lock()
+            .update_chat(
+                &chat_resumed.chat_id,
+                &ChatRecordPatch {
+                    last_model_id: Some(Some("retired-model".to_string())),
+                    ..ChatRecordPatch::default()
+                },
+            )
+            .expect("persist stale saved model");
+
+        let resumed_active = start_or_reconnect_chat(
+            &runtime,
+            &db,
+            &pending_map,
+            &template_cache,
+            &chat_resumed.chat_id,
+            &ws_id,
+            &provider,
+            false,
+        )
+        .await
+        .expect("stale saved_model on resumed chat should fall back gracefully");
+
+        assert!(resumed_active.is_live());
+        assert_eq!(*model_calls.lock(), vec!["retired-model".to_string()]);
     }
 }

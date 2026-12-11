@@ -14,11 +14,13 @@ use nmd_protocol::provider::{
     format_thought_level_label, is_valid_provider_env_name,
 };
 use nmd_storage::secret_cipher::{
-    SecretCipher, SecretScope, resolve_stored_custom_api_key, resolve_stored_env_vars,
+    PROVIDER_CUSTOM_API_KEY_SECRET_NAME, SecretCipher, SecretScope, resolve_stored_custom_api_key,
+    resolve_stored_env_vars,
 };
 use tokio::process::Command;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::active_chat::now_ms;
@@ -39,6 +41,29 @@ use crate::thought_level_memory::{
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;
+
+/// Sanitizes an endpoint URL for diagnostic logs by removing userinfo, query string, and fragment
+/// so embedded tokens or credentials are never emitted to log files.
+pub fn sanitize_endpoint_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let without_query_or_frag = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+
+    if let Some((scheme, rest)) = without_query_or_frag.split_once("://") {
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(authority_end);
+
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return format!("{scheme}://***@{host}{path}");
+        }
+    }
+
+    without_query_or_frag.to_string()
+}
 
 /// Returns whether two environment variable names refer to the same variable on this platform
 /// (case-insensitive on Windows, case-sensitive on Unix).
@@ -219,6 +244,7 @@ pub fn resolve_effective_provider_env(
     }
 
     let (endpoint_env_name, key_env_name) = provider_custom_api_env_names(&provider.options);
+    let custom_api = provider.options.custom_api();
     let custom_endpoint = provider.options.custom_api_endpoint();
 
     if !custom_endpoint.is_empty()
@@ -228,21 +254,48 @@ pub fn resolve_effective_provider_env(
         set_env_key(&mut overrides, var_name, custom_endpoint);
     }
 
-    if let Some(var_name) = key_env_name
-        && let Some(api_key) = resolve_stored_custom_api_key(
-            provider_scope,
-            provider.options.custom_api(),
-            provider_secrets,
-            cipher,
-        )
-    {
-        remove_unset_key(&mut unset_set, var_name);
-        set_env_key(&mut overrides, var_name, api_key);
+    let mut custom_api_key_resolved_len: Option<usize> = None;
+
+    if let Some(var_name) = key_env_name {
+        if let Some(api_key) =
+            resolve_stored_custom_api_key(provider_scope, custom_api, provider_secrets, cipher)
+        {
+            custom_api_key_resolved_len = Some(api_key.len());
+
+            remove_unset_key(&mut unset_set, var_name);
+            set_env_key(&mut overrides, var_name, api_key);
+        } else if custom_api.is_some_and(|cfg| cfg.api_key_redacted == Some(true)) {
+            warn!(
+                provider_id = provider.id.as_str(),
+                provider_kind = provider.kind().as_str(),
+                secret_blob_present =
+                    provider_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME),
+                "custom API key marked redacted on provider config but could not be resolved from stored secrets"
+            );
+        }
     }
+
+    let override_keys: Vec<&str> = overrides.keys().map(String::as_str).collect();
+    let unset_env: Vec<String> = unset_set.into_iter().collect();
+
+    debug!(
+        provider_id = provider.id.as_str(),
+        provider_kind = provider.kind().as_str(),
+        endpoint_env = endpoint_env_name.unwrap_or("<none>"),
+        custom_endpoint = %sanitize_endpoint_for_log(custom_endpoint),
+        key_env = key_env_name.unwrap_or("<none>"),
+        custom_api_present = custom_api.is_some(),
+        custom_api_key_redacted = custom_api.and_then(|cfg| cfg.api_key_redacted).unwrap_or(false),
+        custom_api_secret_present = provider_secrets.contains_key(PROVIDER_CUSTOM_API_KEY_SECRET_NAME),
+        custom_api_key_resolved_len = ?custom_api_key_resolved_len,
+        override_keys = ?override_keys,
+        unset_env = ?unset_env,
+        "resolved effective provider environment"
+    );
 
     EffectiveProviderEnv {
         overrides,
-        unset_env: unset_set.into_iter().collect(),
+        unset_env,
     }
 }
 

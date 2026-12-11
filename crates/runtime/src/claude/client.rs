@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,7 +48,9 @@ use crate::claude::subagent_tracker::{
 use crate::error::RuntimeError;
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
-use crate::provider_ops::{contains_env_key, env_key_eq, set_env_key};
+use crate::provider_ops::{
+    contains_env_key, env_key_eq, get_env_value, sanitize_endpoint_for_log, set_env_key,
+};
 use crate::stdio_transport::{
     StdioIncoming, StdioLineTransport, StdioTransportConfig, WriteCancelOutcome, WriteCancelToken,
 };
@@ -162,6 +165,16 @@ impl ClaudeStreamConnector for ProcessClaudeConnector {
             } else {
                 (resolved, cli_args)
             };
+
+            log_claude_process_launch(
+                &program,
+                &final_args,
+                &cwd,
+                &env,
+                &launch.env_overrides,
+                &launch.unset_env,
+                launch.config_dir.as_deref(),
+            );
 
             let (process, stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
                 program,
@@ -463,7 +476,41 @@ impl ClaudeClient {
 
         let models = parse_discovered_models(init_response.get("models"));
 
-        let (session_id, config_options, commands) = {
+        let raw_model_summaries: Vec<String> = init_response
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_object)
+                    .map(|obj| {
+                        let value = obj.get("value").and_then(Value::as_str).unwrap_or("");
+
+                        let resolved = obj
+                            .get("resolvedModel")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+
+                        let display = obj.get("displayName").and_then(Value::as_str).unwrap_or("");
+
+                        if resolved.is_empty() {
+                            format!("{value} ({display})")
+                        } else {
+                            format!("{value} => {resolved} ({display})")
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let claude_version = init_response
+            .get("claude_code_version")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let account_summary = summarize_claude_account_for_log(init_response.get("account"));
+
+        let (session_id, config_options, commands, selected_current_model) = {
             let mut core = self.core.lock();
 
             let init_commands = parse_commands_list(init_response.get("commands"));
@@ -506,9 +553,19 @@ impl ClaudeClient {
 
             let options = build_claude_config_options(&core.config);
             let known_commands = core.known_commands.clone();
+            let current_model = core.config.current_model.clone();
 
-            (resolved_sid, options, known_commands)
+            (resolved_sid, options, known_commands, current_model)
         };
+
+        tracing::debug!(
+            session_id = session_id.as_str(),
+            claude_code_version = claude_version,
+            account = %account_summary,
+            discovered_models = ?raw_model_summaries,
+            current_model = ?selected_current_model,
+            "Claude session initialized"
+        );
 
         Ok(ChatSessionStart {
             external_chat_id: ExternalChatId::from(session_id),
@@ -758,7 +815,7 @@ impl AgentClient for ClaudeClient {
         submission: PromptSubmission,
     ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
         Box::pin(async move {
-            let (transport, session_id) = {
+            let (transport, session_id, current_model, permission_mode, current_effort) = {
                 let core = self.core.lock();
 
                 if core.closed {
@@ -779,8 +836,22 @@ impl AgentClient for ClaudeClient {
                     core.session_id.clone()
                 };
 
-                (transport, sid)
+                (
+                    transport,
+                    sid,
+                    core.config.current_model.clone(),
+                    core.config.permission_mode.clone(),
+                    core.config.current_effort.clone(),
+                )
             };
+
+            tracing::debug!(
+                session_id = session_id.as_str(),
+                current_model = ?current_model,
+                permission_mode = permission_mode.as_str(),
+                current_effort = ?current_effort,
+                "sending prompt to Claude CLI"
+            );
 
             let title_prompt = submission.title_prompt.clone();
             let user_msg = build_claude_user_message(&session_id, &submission);
@@ -918,11 +989,50 @@ impl AgentClient for ClaudeClient {
                         return Err(RuntimeError::invalid_request("Model slug cannot be empty"));
                     }
 
-                    self.send_control_request(json!({
-                        "subtype": "set_model",
-                        "model": trimmed,
-                    }))
-                    .await?;
+                    let (session_id, previous_model) = {
+                        let core = self.core.lock();
+
+                        (core.session_id.clone(), core.config.current_model.clone())
+                    };
+
+                    tracing::debug!(
+                        session_id = session_id.as_str(),
+                        previous_model = ?previous_model,
+                        requested_model = trimmed,
+                        "sending Claude set_model control request"
+                    );
+
+                    let response = match self
+                        .send_control_request(json!({
+                            "subtype": "set_model",
+                            "model": trimmed,
+                        }))
+                        .await
+                    {
+                        Ok(resp) => {
+                            tracing::debug!(
+                                session_id = session_id.as_str(),
+                                requested_model = trimmed,
+                                response = %resp,
+                                "Claude set_model succeeded"
+                            );
+
+                            resp
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                session_id = session_id.as_str(),
+                                previous_model = ?previous_model,
+                                requested_model = trimmed,
+                                error = %err,
+                                "Claude set_model failed"
+                            );
+
+                            return Err(err);
+                        }
+                    };
+
+                    let _ = response;
 
                     let mut core = self.core.lock();
 
@@ -1414,6 +1524,17 @@ fn handle_control_response(core: &Arc<Mutex<ClaudeClientCore>>, message: &Value)
             .and_then(Value::as_str)
             .unwrap_or("Claude control request failed");
 
+        let error_code = resp.get("error_code").and_then(Value::as_str);
+        let resp_model = resp.get("model").and_then(Value::as_str);
+
+        tracing::warn!(
+            request_id,
+            error = err_msg,
+            error_code = ?error_code,
+            model = ?resp_model,
+            "Claude control_response returned error"
+        );
+
         let _ = waiter.send(Err(RuntimeError::internal(err_msg)));
     } else {
         let body = resp.get("response").cloned().unwrap_or(Value::Null);
@@ -1795,8 +1916,10 @@ fn handle_system_message(
 
             let has_command_update = !slash_commands.is_empty() || !skills.is_empty();
 
-            let (updated_options, merged_commands) = {
+            let (updated_options, merged_commands, prev_model, sid_for_log) = {
                 let mut guard = core.lock();
+
+                let prev_model = guard.config.current_model.clone();
 
                 if let Some(sid) = message
                     .get("session_id")
@@ -1850,8 +1973,26 @@ fn handle_system_message(
                 (
                     config_changed.then(|| build_claude_config_options(&guard.config)),
                     merged,
+                    prev_model,
+                    guard.session_id.clone(),
                 )
             };
+
+            let init_model = message.get("model").and_then(Value::as_str);
+            let api_key_source = message.get("apiKeySource").and_then(Value::as_str);
+            let permission_mode = message.get("permissionMode").and_then(Value::as_str);
+            let effort = message.get("effort").and_then(Value::as_str);
+
+            tracing::debug!(
+                session_id = sid_for_log.as_str(),
+                init_model = ?init_model,
+                api_key_source = ?api_key_source,
+                permission_mode = ?permission_mode,
+                effort = ?effort,
+                prev_current_model = ?prev_model,
+                config_changed,
+                "received Claude system/init frame"
+            );
 
             if let Some(options) = updated_options {
                 let _ = events_tx.send(ClientEvent::ConfigOptionsUpdated(options));
@@ -2501,7 +2642,21 @@ fn handle_assistant_message(
         let content_text = extract_assistant_text_blocks(message);
         let detail = content_text.unwrap_or_else(|| err_str.to_string());
 
+        let message_model = message
+            .get("message")
+            .and_then(|inner| inner.get("model"))
+            .and_then(Value::as_str);
+
         let mut guard = core.lock();
+
+        tracing::warn!(
+            session_id = guard.session_id.as_str(),
+            current_model = ?guard.config.current_model,
+            message_model = ?message_model,
+            error_code = err_str,
+            detail = detail.as_str(),
+            "received Claude assistant error message"
+        );
 
         if is_claude_auth_error(err_str) || is_claude_auth_error(&detail) {
             guard.stream_tracker.last_auth_error = Some(detail.clone());
@@ -3077,7 +3232,15 @@ fn handle_result_message(
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let (usage, active_turn, auth_error, assistant_error) = {
+    let (
+        usage,
+        active_turn,
+        auth_error,
+        assistant_error,
+        sid_for_log,
+        current_model_for_log,
+        recent_stderr,
+    ) = {
         let mut guard = core.lock();
 
         let usage = extract_claude_context_usage(
@@ -3093,11 +3256,32 @@ fn handle_result_message(
 
         let auth_err = guard.stream_tracker.last_auth_error.clone();
         let assistant_err = guard.stream_tracker.last_assistant_error.clone();
+        let sid = guard.session_id.clone();
+        let current_model = guard.config.current_model.clone();
+
+        let stderr_tail = if is_error || subtype.starts_with("error") {
+            guard.process.as_ref().map(|proc| {
+                let lines = proc.recent_stderr();
+                let start = lines.len().saturating_sub(5);
+
+                lines[start..].to_vec()
+            })
+        } else {
+            None
+        };
 
         guard.stream_tracker.reset_turn();
         guard.subagents.reset_turn_streams();
 
-        (usage, guard.active_turn.take(), auth_err, assistant_err)
+        (
+            usage,
+            guard.active_turn.take(),
+            auth_err,
+            assistant_err,
+            sid,
+            current_model,
+            stderr_tail,
+        )
     };
 
     if let Some(usage) = usage {
@@ -3150,6 +3334,23 @@ fn handle_result_message(
             .or(auth_error)
             .or(assistant_error)
             .unwrap_or_else(|| format!("Claude turn failed ({subtype})"));
+
+        let model_usage_keys: Vec<&str> = message
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .map(|obj| obj.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+
+        tracing::warn!(
+            session_id = sid_for_log.as_str(),
+            current_model = ?current_model_for_log,
+            subtype,
+            is_error,
+            error = error_text.as_str(),
+            model_usage_keys = ?model_usage_keys,
+            recent_stderr = ?recent_stderr,
+            "Claude turn ended with error result"
+        );
 
         let err = if had_auth_error || is_claude_auth_error(&error_text) {
             RuntimeError::auth_required(error_text)
@@ -3272,6 +3473,175 @@ fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
             let _ = responder.send(Err(RuntimeError::not_ready(reason)));
         }
     }
+}
+
+fn sanitize_claude_cli_args_for_log(args: &[String]) -> Vec<String> {
+    let mut sanitized = Vec::with_capacity(args.len());
+    let mut redact_next = false;
+
+    for arg in args {
+        if redact_next {
+            sanitized.push("<redacted>".to_string());
+
+            redact_next = false;
+
+            continue;
+        }
+
+        if arg == "--mcp-config" {
+            sanitized.push(arg.clone());
+
+            redact_next = true;
+        } else if arg.starts_with("--mcp-config=") {
+            sanitized.push("--mcp-config=<redacted>".to_string());
+        } else {
+            sanitized.push(arg.clone());
+        }
+    }
+
+    sanitized
+}
+
+fn secret_env_summary(env: &BTreeMap<String, String>, key: &str) -> String {
+    match get_env_value(env, key) {
+        Some(val) if !val.is_empty() => format!("<set len={}>", val.len()),
+        Some(_) => "<empty>".to_string(),
+        None => "<unset>".to_string(),
+    }
+}
+
+fn inspect_claude_settings_json_for_log(env: &BTreeMap<String, String>) -> String {
+    let config_dir = get_env_value(env, "CLAUDE_CONFIG_DIR")
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            get_env_value(env, "HOME")
+                .or_else(|| get_env_value(env, "USERPROFILE"))
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+                .map(|home| PathBuf::from(home).join(".claude"))
+        });
+
+    let Some(dir) = config_dir else {
+        return "<unknown-config-dir>".to_string();
+    };
+
+    let settings_path = dir.join("settings.json");
+
+    let Ok(raw) = fs::read_to_string(&settings_path) else {
+        return format!("missing ({})", settings_path.display());
+    };
+
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return format!("invalid-json ({})", settings_path.display());
+    };
+
+    let model = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>");
+
+    let env_keys: Vec<&str> = parsed
+        .get("env")
+        .and_then(Value::as_object)
+        .map(|obj| obj.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+
+    let api_key_helper = parsed
+        .get("apiKeyHelper")
+        .and_then(Value::as_str)
+        .is_some_and(|val| !val.trim().is_empty());
+
+    format!(
+        "present ({}) model={} apiKeyHelper={} env_keys={:?}",
+        settings_path.display(),
+        model,
+        api_key_helper,
+        env_keys
+    )
+}
+
+fn summarize_claude_account_for_log(raw: Option<&Value>) -> String {
+    let Some(obj) = raw.and_then(Value::as_object) else {
+        return "<none>".to_string();
+    };
+
+    let api_key_source = obj
+        .get("apiKeySource")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>");
+
+    let billing_type = obj
+        .get("billingType")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>");
+
+    let subscription_type = obj
+        .get("subscriptionType")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>");
+
+    let token_source = obj
+        .get("tokenSource")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>");
+
+    format!(
+        "apiKeySource={api_key_source} tokenSource={token_source} billingType={billing_type} subscriptionType={subscription_type}"
+    )
+}
+
+fn log_claude_process_launch(
+    program: &Path,
+    final_args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    launch_overrides: &BTreeMap<String, String>,
+    launch_unset_env: &[String],
+    config_dir: Option<&str>,
+) {
+    let sanitized_args = sanitize_claude_cli_args_for_log(final_args);
+
+    let anthropic_base_url = get_env_value(env, "ANTHROPIC_BASE_URL")
+        .map(sanitize_endpoint_for_log)
+        .unwrap_or_else(|| "<unset>".to_string());
+
+    let anthropic_api_key = secret_env_summary(env, "ANTHROPIC_API_KEY");
+    let anthropic_auth_token = secret_env_summary(env, "ANTHROPIC_AUTH_TOKEN");
+    let anthropic_model = get_env_value(env, "ANTHROPIC_MODEL").unwrap_or("<unset>");
+    let default_opus = get_env_value(env, "ANTHROPIC_DEFAULT_OPUS_MODEL").unwrap_or("<unset>");
+    let default_sonnet = get_env_value(env, "ANTHROPIC_DEFAULT_SONNET_MODEL").unwrap_or("<unset>");
+    let default_haiku = get_env_value(env, "ANTHROPIC_DEFAULT_HAIKU_MODEL").unwrap_or("<unset>");
+    let claude_config_dir = get_env_value(env, "CLAUDE_CONFIG_DIR").unwrap_or("<unset>");
+    let use_bedrock = get_env_value(env, "CLAUDE_CODE_USE_BEDROCK").unwrap_or("<unset>");
+    let use_vertex = get_env_value(env, "CLAUDE_CODE_USE_VERTEX").unwrap_or("<unset>");
+    let use_foundry = get_env_value(env, "CLAUDE_CODE_USE_FOUNDRY").unwrap_or("<unset>");
+
+    let override_keys: Vec<&str> = launch_overrides.keys().map(String::as_str).collect();
+    let settings_summary = inspect_claude_settings_json_for_log(env);
+
+    tracing::debug!(
+        program = %program.display(),
+        args = ?sanitized_args,
+        cwd = %cwd.display(),
+        config_dir_option = ?config_dir,
+        claude_config_dir,
+        anthropic_base_url = anthropic_base_url.as_str(),
+        anthropic_api_key = anthropic_api_key.as_str(),
+        anthropic_auth_token = anthropic_auth_token.as_str(),
+        anthropic_model,
+        anthropic_default_opus_model = default_opus,
+        anthropic_default_sonnet_model = default_sonnet,
+        anthropic_default_haiku_model = default_haiku,
+        use_bedrock,
+        use_vertex,
+        use_foundry,
+        launch_override_keys = ?override_keys,
+        launch_unset_env = ?launch_unset_env,
+        settings_json = settings_summary.as_str(),
+        "spawning Claude CLI process"
+    );
 }
 
 #[cfg(test)]
