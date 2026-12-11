@@ -1,6 +1,7 @@
 //! Desktop v3 remote host service coordinating LAN WS, mDNS, Relay, pairing, push, and RPCs.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,6 +73,8 @@ const RELAY_HOST_TOKEN_AAD: &[u8] = b"remote:relay_host_token";
 const DEFAULT_CHAT_PAGE_SIZE: usize = 80;
 const STATUS_BROADCAST_CAP: usize = 64;
 const WT_ROTATION_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const WT_BIND_RETRY_ATTEMPTS: usize = 10;
+const WT_BIND_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 struct ConnectedClient {
     conn_id: u64,
@@ -89,7 +92,9 @@ struct ActiveHostTransport {
     lan_server: Option<LanWebSocketServer>,
     lan_wt_server: Option<LanWebTransportServer>,
     announcer: Option<LanAnnouncer>,
+    announcer_key: Option<(String, u16)>,
     relay_client: Option<RelayHostClient>,
+    relay_key: Option<(String, String, String)>,
     relay_status_rx: watch::Receiver<RelayRuntimeStatus>,
     bound_lan_addr: Option<SocketAddr>,
     bound_lan_wt_addr: Option<SocketAddr>,
@@ -103,6 +108,7 @@ struct HostInner {
     allow_mdns: bool,
     pairing: Mutex<PairingSessionManager>,
     clients: Mutex<HashMap<DeviceId, Vec<ConnectedClient>>>,
+    reconcile_lock: tokio::sync::Mutex<()>,
     transport: Mutex<ActiveHostTransport>,
     unread_chats: Mutex<HashSet<ChatId>>,
     next_conn_id: AtomicU64,
@@ -166,11 +172,14 @@ impl RemoteHostService {
             allow_mdns,
             pairing: Mutex::new(PairingSessionManager::default()),
             clients: Mutex::new(HashMap::new()),
+            reconcile_lock: tokio::sync::Mutex::new(()),
             transport: Mutex::new(ActiveHostTransport {
                 lan_server: None,
                 lan_wt_server: None,
                 announcer: None,
+                announcer_key: None,
                 relay_client: None,
+                relay_key: None,
                 relay_status_rx,
                 bound_lan_addr: None,
                 bound_lan_wt_addr: None,
@@ -633,7 +642,9 @@ impl RemoteHostService {
         transport.lan_server = None;
         transport.lan_wt_server = None;
         transport.announcer = None;
+        transport.announcer_key = None;
         transport.relay_client = None;
+        transport.relay_key = None;
         transport.bound_lan_addr = None;
         transport.bound_lan_wt_addr = None;
     }
@@ -725,98 +736,204 @@ impl RemoteHostService {
     }
 
     async fn reconcile_transports(&self) -> Result<(), RemoteTransportError> {
-        let mut cfg = self.load_stored_config();
+        let _reconcile_guard = self.inner.reconcile_lock.lock().await;
 
-        {
-            let mut transport = self.inner.transport.lock();
-
-            transport.lan_server = None;
-            transport.lan_wt_server = None;
-            transport.announcer = None;
-            transport.relay_client = None;
-            transport.bound_lan_addr = None;
-            transport.bound_lan_wt_addr = None;
-        }
-
-        if !cfg.enabled {
+        if *self.inner.shutdown_tx.borrow() {
             return Ok(());
         }
 
-        let mut bound_lan_addr = None;
-        let mut bound_lan_wt_addr = None;
-        let mut lan_server = None;
-        let mut lan_wt_server = None;
-        let mut announcer = None;
+        let mut cfg = self.load_stored_config();
 
-        if cfg.lan_enabled {
-            let bind_ip = self
-                .inner
-                .bind_ip_override
-                .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let bind_ip = self
+            .inner
+            .bind_ip_override
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
 
-            let requested = SocketAddr::new(bind_ip, cfg.lan_port);
+        let desired_lan_addr =
+            (cfg.enabled && cfg.lan_enabled).then(|| SocketAddr::new(bind_ip, cfg.lan_port));
 
-            let server = match LanWebSocketServer::bind(
-                requested,
-                self.inner.lan_incoming_tx.clone(),
-            )
-            .await
-            {
-                Ok(server) => server,
-                Err(err) if self.inner.bind_ip_override.is_none() => {
-                    warn!(port = cfg.lan_port, error = %err, "configured LAN port busy, binding ephemeral port");
+        let desired_relay = if cfg.enabled {
+            match (
+                self.decrypt_relay_hint(&cfg),
+                self.decrypt_relay_host_token(&cfg),
+            ) {
+                (Some(hint), Some(host_token)) => Some((hint.url, hint.access_key, host_token)),
+                _ => None,
+            }
+        } else {
+            None
+        };
 
-                    LanWebSocketServer::bind(
-                        SocketAddr::new(bind_ip, 0),
-                        self.inner.lan_incoming_tx.clone(),
-                    )
-                    .await?
-                }
-                Err(err) => return Err(err),
+        let (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay) = {
+            let mut transport = self.inner.transport.lock();
+
+            let keep_lan = desired_lan_addr.is_some_and(|want| {
+                transport.lan_server.is_some() && transport.bound_lan_addr == Some(want)
+            });
+
+            let keep_wt = keep_lan
+                && transport.lan_wt_server.is_some()
+                && transport.bound_lan_wt_addr == desired_lan_addr;
+
+            let keep_relay = desired_relay.is_some()
+                && transport.relay_client.is_some()
+                && transport.relay_key == desired_relay;
+
+            let old_lan = if keep_lan {
+                None
+            } else {
+                transport.bound_lan_addr = None;
+                transport.lan_server.take()
             };
 
-            let actual_addr = server.local_addr();
+            let old_wt = if keep_wt {
+                None
+            } else {
+                transport.bound_lan_wt_addr = None;
+                transport.lan_wt_server.take()
+            };
 
-            bound_lan_addr = Some(actual_addr);
-            lan_server = Some(server);
+            let old_relay = if keep_relay {
+                None
+            } else {
+                transport.relay_key = None;
 
-            // Start LAN WebTransport (HTTP/3 QUIC) on the exact same UDP port as TCP WebSocket.
-            match self.ensure_and_load_wt_identity(&mut cfg) {
-                Ok((identity, _)) => {
-                    match LanWebTransportServer::bind(
-                        actual_addr,
-                        identity,
-                        self.inner.lan_wt_incoming_tx.clone(),
-                    ) {
-                        Ok(wt) => {
-                            bound_lan_wt_addr = Some(wt.local_addr());
-                            lan_wt_server = Some(wt);
-                        }
-                        Err(err) => {
-                            warn!(addr = %actual_addr, error = %err, "LAN WebTransport UDP listener unavailable; continuing with TCP WebSocket only");
-                        }
-                    }
+                if desired_relay.is_none() {
+                    let (_tx, disabled_rx) = watch::channel(RelayRuntimeStatus {
+                        status: RemoteRelayStatus::Disabled,
+                        last_error: None,
+                    });
+
+                    transport.relay_status_rx = disabled_rx;
                 }
-                Err(err) => {
-                    warn!(error = %err, "failed to prepare LAN WebTransport certificate");
-                }
+
+                transport.relay_client.take()
+            };
+
+            if desired_lan_addr.is_none() {
+                transport.announcer = None;
+                transport.announcer_key = None;
             }
 
-            if cfg.lan_announce && self.inner.allow_mdns {
-                announcer =
-                    LanAnnouncer::start(&self.host_id(), &cfg.device_name, actual_addr.port());
+            (keep_lan, keep_wt, keep_relay, old_lan, old_wt, old_relay)
+        };
+
+        // Always await clean socket teardown before rebinding the same TCP/UDP port.
+        if let Some(wt) = old_wt {
+            wt.shutdown().await;
+        }
+
+        if let Some(lan) = old_lan {
+            lan.shutdown().await;
+        }
+
+        drop(old_relay);
+
+        if !cfg.enabled || *self.inner.shutdown_tx.borrow() {
+            return Ok(());
+        }
+
+        let mut new_lan_server = None;
+        let mut new_bound_lan_addr = None;
+        let mut new_lan_wt_server = None;
+        let mut new_bound_lan_wt_addr = None;
+        let mut active_lan_addr = desired_lan_addr.filter(|_| keep_lan);
+
+        if let Some(requested) = desired_lan_addr {
+            if !keep_lan {
+                let server = match LanWebSocketServer::bind(
+                    requested,
+                    self.inner.lan_incoming_tx.clone(),
+                )
+                .await
+                {
+                    Ok(server) => server,
+                    Err(err) if self.inner.bind_ip_override.is_none() => {
+                        warn!(port = cfg.lan_port, error = %err, "configured LAN port busy, binding ephemeral port");
+
+                        LanWebSocketServer::bind(
+                            SocketAddr::new(bind_ip, 0),
+                            self.inner.lan_incoming_tx.clone(),
+                        )
+                        .await?
+                    }
+                    Err(err) => return Err(err),
+                };
+
+                let actual_addr = server.local_addr();
+
+                active_lan_addr = Some(actual_addr);
+                new_bound_lan_addr = Some(actual_addr);
+                new_lan_server = Some(server);
+            }
+
+            if !keep_wt && let Some(actual_addr) = active_lan_addr {
+                // Start LAN WebTransport (HTTP/3 QUIC) on the exact same UDP port as TCP WebSocket.
+                match self.ensure_and_load_wt_identity(&mut cfg) {
+                    Ok((identity, _)) => {
+                        let mut bind_result = None;
+
+                        for attempt in 0..WT_BIND_RETRY_ATTEMPTS {
+                            match LanWebTransportServer::bind(
+                                actual_addr,
+                                identity.clone_identity(),
+                                self.inner.lan_wt_incoming_tx.clone(),
+                            ) {
+                                Ok(wt) => {
+                                    bind_result = Some(Ok(wt));
+
+                                    break;
+                                }
+                                Err(RemoteTransportError::Io(ref err))
+                                    if err.kind() == io::ErrorKind::AddrInUse
+                                        && attempt + 1 < WT_BIND_RETRY_ATTEMPTS =>
+                                {
+                                    sleep(WT_BIND_RETRY_DELAY).await;
+                                }
+                                Err(err) => {
+                                    bind_result = Some(Err(err));
+
+                                    break;
+                                }
+                            }
+                        }
+
+                        match bind_result {
+                            Some(Ok(wt)) => {
+                                new_bound_lan_wt_addr = Some(wt.local_addr());
+                                new_lan_wt_server = Some(wt);
+                            }
+                            Some(Err(err)) => {
+                                warn!(addr = %actual_addr, error = %err, "LAN WebTransport UDP listener unavailable; continuing with TCP WebSocket only");
+                            }
+                            None => {}
+                        }
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "failed to prepare LAN WebTransport certificate");
+                    }
+                }
             }
         }
 
-        let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
-            status: RemoteRelayStatus::Disabled,
-            last_error: None,
-        });
+        let desired_announcer_key = if cfg.lan_announce && self.inner.allow_mdns {
+            active_lan_addr.map(|addr| (cfg.device_name.clone(), addr.port()))
+        } else {
+            None
+        };
 
-        let relay_client = if let (Some(relay_hint), Some(host_token)) = (
-            self.decrypt_relay_hint(&cfg),
-            self.decrypt_relay_host_token(&cfg),
-        ) {
+        let mut new_relay: Option<(
+            RelayHostClient,
+            (String, String, String),
+            watch::Receiver<RelayRuntimeStatus>,
+        )> = None;
+
+        if !keep_relay && let Some((relay_url, access_key, host_token)) = desired_relay {
+            let (relay_status_tx, relay_status_rx) = watch::channel(RelayRuntimeStatus {
+                status: RemoteRelayStatus::Disabled,
+                last_error: None,
+            });
+
             let status_watcher_service = self.clone();
 
             let mut status_rx_clone = relay_status_rx.clone();
@@ -843,33 +960,64 @@ impl RemoteHostService {
             });
 
             match RelayHostClient::start(
-                relay_hint.url,
-                relay_hint.access_key,
-                host_token,
+                relay_url.clone(),
+                access_key.clone(),
+                host_token.clone(),
                 self.host_id(),
                 self.inner.relay_incoming_tx.clone(),
                 relay_status_tx,
             ) {
-                Ok(client) => Some(client),
+                Ok(client) => {
+                    new_relay =
+                        Some((client, (relay_url, access_key, host_token), relay_status_rx));
+                }
                 Err(err) => {
                     warn!(error = %err, "failed to start Cloudflare Relay client");
-
-                    None
                 }
             }
-        } else {
-            None
-        };
+        }
+
+        if *self.inner.shutdown_tx.borrow() {
+            if let Some(wt) = new_lan_wt_server {
+                wt.shutdown().await;
+            }
+
+            if let Some(lan) = new_lan_server {
+                lan.shutdown().await;
+            }
+
+            drop(new_relay);
+
+            return Ok(());
+        }
 
         let mut transport = self.inner.transport.lock();
 
-        transport.lan_server = lan_server;
-        transport.lan_wt_server = lan_wt_server;
-        transport.announcer = announcer;
-        transport.relay_client = relay_client;
-        transport.relay_status_rx = relay_status_rx;
-        transport.bound_lan_addr = bound_lan_addr;
-        transport.bound_lan_wt_addr = bound_lan_wt_addr;
+        if !keep_lan {
+            transport.lan_server = new_lan_server;
+            transport.bound_lan_addr = new_bound_lan_addr;
+        }
+
+        if !keep_wt {
+            transport.lan_wt_server = new_lan_wt_server;
+            transport.bound_lan_wt_addr = new_bound_lan_wt_addr;
+        }
+
+        if transport.announcer_key != desired_announcer_key {
+            transport.announcer = None;
+            transport.announcer_key = None;
+
+            if let Some((ref name, port)) = desired_announcer_key {
+                transport.announcer = LanAnnouncer::start(&self.host_id(), name, port);
+                transport.announcer_key = Some((name.clone(), port));
+            }
+        }
+
+        if !keep_relay && let Some((client, key, status_rx)) = new_relay {
+            transport.relay_client = Some(client);
+            transport.relay_key = Some(key);
+            transport.relay_status_rx = status_rx;
+        }
 
         Ok(())
     }

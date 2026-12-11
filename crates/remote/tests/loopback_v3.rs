@@ -474,3 +474,113 @@ async fn end_to_end_v3_lan_webtransport_cert_hash_pairing_and_rpc() {
 
     host.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconcile_transports_preserves_and_cleanly_rebinds_configured_lan_port() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+        Arc::clone(&db),
+        Arc::clone(&blobs),
+        Arc::clone(&html_renders),
+    ))
+    .await
+    .unwrap();
+
+    let host = RemoteHostService::start_with_options(
+        Arc::clone(&runtime),
+        "3.0.0-test".to_string(),
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let port_a = {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        sock.local_addr().unwrap().port()
+    };
+    let port_b = {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        sock.local_addr().unwrap().port()
+    };
+
+    let status = host
+        .update_config(RemoteHostConfigPatch {
+            enabled: Some(true),
+            device_name: Some("Rebind Mac".to_string()),
+            lan_enabled: Some(true),
+            lan_port: Some(port_a),
+            lan_announce: Some(false),
+            ..RemoteHostConfigPatch::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(status.lan_port, port_a);
+    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
+    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+
+    // Unrelated config updates must not tear down or shift the bound LAN TCP/UDP port.
+    for i in 0..5 {
+        let updated = host
+            .update_config(RemoteHostConfigPatch {
+                device_name: Some(format!("Rebind Mac {i}")),
+                web_app_url: Some(Some(format!("https://example.test/{i}"))),
+                ..RemoteHostConfigPatch::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(updated.lan_port, port_a);
+        assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
+        assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+    }
+
+    // Rapidly toggling LAN off/on must cleanly await TCP & WebTransport teardown before rebinding.
+    for _ in 0..5 {
+        host.update_config(RemoteHostConfigPatch {
+            lan_enabled: Some(false),
+            ..RemoteHostConfigPatch::default()
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(host.bound_lan_addr(), None);
+        assert_eq!(host.bound_lan_wt_addr(), None);
+
+        host.update_config(RemoteHostConfigPatch {
+            lan_enabled: Some(true),
+            ..RemoteHostConfigPatch::default()
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
+        assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+    }
+
+    // Switching ports and immediately switching back must rebind port_a cleanly.
+    host.update_config(RemoteHostConfigPatch {
+        lan_port: Some(port_b),
+        ..RemoteHostConfigPatch::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_b));
+    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_b));
+
+    host.update_config(RemoteHostConfigPatch {
+        lan_port: Some(port_a),
+        ..RemoteHostConfigPatch::default()
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.bound_lan_addr().map(|a| a.port()), Some(port_a));
+    assert_eq!(host.bound_lan_wt_addr().map(|a| a.port()), Some(port_a));
+
+    host.shutdown();
+}

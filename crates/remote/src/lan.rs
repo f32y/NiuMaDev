@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use if_addrs::get_if_addrs;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -103,6 +104,7 @@ pub struct IncomingLanSocket {
 pub struct LanWebSocketServer {
     bound_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl LanWebSocketServer {
@@ -117,9 +119,11 @@ impl LanWebSocketServer {
 
         let active_handshakes = Arc::new(AtomicUsize::new(0));
 
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 tokio::select! {
+                    biased;
+
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
                             break;
@@ -192,6 +196,7 @@ impl LanWebSocketServer {
         Ok(Self {
             bound_addr,
             shutdown_tx,
+            task: Some(task),
         })
     }
 
@@ -202,10 +207,23 @@ impl LanWebSocketServer {
     pub fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
     }
+
+    /// Stops the accept loop and waits for the underlying `TcpListener` to be dropped.
+    pub async fn shutdown(mut self) {
+        self.stop();
+
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
 }
 
 impl Drop for LanWebSocketServer {
     fn drop(&mut self) {
         self.stop();
+
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }

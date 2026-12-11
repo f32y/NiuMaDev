@@ -15,6 +15,7 @@ use nmd_storage::records::StoredWebTransportCert;
 use nmd_storage::secret_cipher::SecretCipher;
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tracing::debug;
 use wtransport::endpoint::endpoint_side;
@@ -220,9 +221,10 @@ pub struct IncomingWebTransportStream {
 
 /// Running LAN WebTransport (HTTP/3 QUIC) server sharing the configured UDP `lan_port`.
 pub struct LanWebTransportServer {
-    endpoint: Arc<Endpoint<endpoint_side::Server>>,
+    endpoint: Option<Arc<Endpoint<endpoint_side::Server>>>,
     bound_addr: SocketAddr,
     shutdown_tx: watch::Sender<bool>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl LanWebTransportServer {
@@ -234,9 +236,10 @@ impl LanWebTransportServer {
         let config = build_server_config(bind_addr, identity);
 
         let endpoint = Endpoint::server(config).map_err(|err| {
-            RemoteTransportError::Io(io::Error::other(format!(
-                "WebTransport UDP bind {bind_addr} failed: {err}"
-            )))
+            RemoteTransportError::Io(io::Error::new(
+                err.kind(),
+                format!("WebTransport UDP bind {bind_addr} failed: {err}"),
+            ))
         })?;
 
         let bound_addr = endpoint.local_addr()?;
@@ -248,9 +251,11 @@ impl LanWebTransportServer {
 
         let accept_endpoint = Arc::clone(&endpoint);
 
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             loop {
                 tokio::select! {
+                    biased;
+
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
                             break;
@@ -314,20 +319,29 @@ impl LanWebTransportServer {
         });
 
         Ok(Self {
-            endpoint,
+            endpoint: Some(endpoint),
             bound_addr,
             shutdown_tx,
+            task: Some(task),
         })
     }
 
     /// Hot-reloads the server TLS certificate on Day-12 cutover without interrupting active sessions.
     pub fn reload_identity(&self, identity: Identity) -> Result<(), RemoteTransportError> {
+        let Some(endpoint) = self.endpoint.as_ref() else {
+            return Err(RemoteTransportError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "WebTransport endpoint already shut down",
+            )));
+        };
+
         let config = build_server_config(self.bound_addr, identity);
 
-        self.endpoint.reload_config(config, false).map_err(|err| {
-            RemoteTransportError::Io(io::Error::other(format!(
-                "WebTransport certificate reload failed: {err}"
-            )))
+        endpoint.reload_config(config, false).map_err(|err| {
+            RemoteTransportError::Io(io::Error::new(
+                err.kind(),
+                format!("WebTransport certificate reload failed: {err}"),
+            ))
         })
     }
 
@@ -337,14 +351,36 @@ impl LanWebTransportServer {
 
     pub fn stop(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
 
-        self.endpoint.close(VarInt::from_u32(1000), b"shutdown");
+    /// Stops the accept task before closing the QUIC endpoint so `wtransport::Endpoint::accept`
+    /// never panics on a closed endpoint, then waits for the UDP socket to be released.
+    pub async fn shutdown(mut self) {
+        self.stop();
+
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+
+        if let Some(endpoint) = self.endpoint.take() {
+            endpoint.close(VarInt::from_u32(1000), b"shutdown");
+
+            let _ = timeout(Duration::from_millis(500), endpoint.wait_idle()).await;
+
+            drop(endpoint);
+        }
+
+        tokio::task::yield_now().await;
     }
 }
 
 impl Drop for LanWebTransportServer {
     fn drop(&mut self) {
         self.stop();
+
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
     }
 }
 
