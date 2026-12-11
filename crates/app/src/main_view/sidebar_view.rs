@@ -1351,12 +1351,11 @@ impl SidebarView {
 
         let is_temporary = workspace.temporary;
 
-        let folder_icon = if is_temporary {
-            IconName::FolderClock
-        } else if collapsed {
-            IconName::Folder
-        } else {
-            IconName::FolderOpen
+        let folder_icon = match (is_temporary, collapsed) {
+            (true, true) => IconName::FolderClock,
+            (true, false) => IconName::FolderOpenClock,
+            (false, true) => IconName::Folder,
+            (false, false) => IconName::FolderOpen,
         };
 
         let ws_header = if is_editing_ws {

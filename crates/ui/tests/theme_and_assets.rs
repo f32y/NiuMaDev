@@ -10,7 +10,7 @@ use nmd_ui::theme::{Theme, ThemeContrast, contrast_foreground, hex_hsla, parse_c
 fn all_embedded_svg_assets_load_and_contain_svg_markup() {
     let assets = UiAssets;
 
-    assert_eq!(IconName::ALL.len(), 75);
+    assert_eq!(IconName::ALL.len(), 76);
     assert_eq!(ProviderLogo::ALL.len(), 14);
 
     for icon in IconName::ALL {
