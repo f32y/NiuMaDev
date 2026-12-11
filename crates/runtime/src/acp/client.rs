@@ -186,7 +186,7 @@ impl AcpClient {
         apply_env_overrides_and_unsets(&mut env, &config.env_overrides, &config.unset_env);
 
         let resolved = LoginShellEnv::resolve_executable(&config.command, &env)
-            .unwrap_or_else(|| PathBuf::from(&config.command));
+            .unwrap_or_else(|| PathBuf::from(config.command.trim()));
 
         let (program, args) = if let Some((node_bin, script_path)) =
             LoginShellEnv::unwrap_windows_npm_shim_with_env(&resolved, &env)

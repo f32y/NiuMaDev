@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 #[cfg(windows)]
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -15,7 +15,6 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-#[cfg(windows)]
 use tracing::warn;
 
 use crate::error::RuntimeError;
@@ -106,6 +105,42 @@ impl ManagedProcess {
     pub fn spawn(
         spec: &ProcessLaunchSpec,
     ) -> Result<(Self, ChildStdin, ChildStdout), RuntimeError> {
+        if spec.program.as_os_str().is_empty() {
+            return Err(RuntimeError::invalid_request(
+                "Executable path cannot be empty",
+            ));
+        }
+
+        if let Some(cwd) = &spec.cwd {
+            match fs::metadata(cwd) {
+                Ok(meta) if !meta.is_dir() => {
+                    warn!(
+                        program = %spec.program.display(),
+                        cwd = %cwd.display(),
+                        "cannot spawn managed process: working directory is not a directory"
+                    );
+
+                    return Err(RuntimeError::invalid_request(format!(
+                        "Working directory is not a directory: {}",
+                        cwd.display()
+                    )));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    warn!(
+                        program = %spec.program.display(),
+                        cwd = %cwd.display(),
+                        "cannot spawn managed process: working directory does not exist"
+                    );
+
+                    return Err(RuntimeError::not_found(format!(
+                        "Working directory does not exist: {}",
+                        cwd.display()
+                    )));
+                }
+                _ => {}
+            }
+        }
+
         let mut command = Command::new(&spec.program);
 
         command
@@ -159,7 +194,16 @@ impl ManagedProcess {
             }
         };
 
-        let mut child = command.spawn()?;
+        let mut child = command.spawn().map_err(|error| {
+            warn!(
+                program = %spec.program.display(),
+                cwd = ?spec.cwd.as_ref().map(|path| path.display().to_string()),
+                %error,
+                "failed to spawn managed process"
+            );
+
+            map_spawn_error(&spec.program, error)
+        })?;
 
         let pid = child.id();
 
@@ -340,6 +384,26 @@ pub(crate) fn configure_background_command(command: &mut Command) {
     nmd_process::configure_no_window(command.as_std_mut());
 }
 
+fn map_spawn_error(program: &Path, error: io::Error) -> RuntimeError {
+    if error.kind() == io::ErrorKind::NotFound {
+        let has_explicit_path = program.is_absolute() || program.components().count() > 1;
+
+        if has_explicit_path && program.is_file() {
+            return RuntimeError::internal(format!(
+                "Failed to launch '{}' (missing interpreter or runtime dependency): {error}",
+                program.display()
+            ));
+        }
+
+        return RuntimeError::not_found(format!(
+            "Executable '{}' could not be found (check PATH or Settings -> Providers)",
+            program.display()
+        ));
+    }
+
+    RuntimeError::internal(format!("Failed to launch '{}': {error}", program.display()))
+}
+
 #[cfg(unix)]
 fn send_unix_group_signal(pid: u32, signal: libc::c_int) {
     let Ok(pgid) = libc::pid_t::try_from(pid) else {
@@ -349,6 +413,165 @@ fn send_unix_group_signal(pid: u32, signal: libc::c_int) {
     // Negative PID targets the entire process group created via `process_group(0)`.
     unsafe {
         libc::kill(-pgid, signal);
+    }
+}
+
+#[cfg(test)]
+mod spawn_validation_tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use nmd_protocol::error::DomainErrorCode;
+    use tempfile::TempDir;
+
+    use super::{ManagedProcess, ProcessLaunchSpec};
+
+    fn empty_spec(program: PathBuf, cwd: Option<PathBuf>) -> ProcessLaunchSpec {
+        ProcessLaunchSpec {
+            program,
+            args: Vec::new(),
+            cwd,
+            env: BTreeMap::new(),
+            unset_env: Vec::new(),
+            debug_log_path: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_reports_empty_executable_path() {
+        let err = match ManagedProcess::spawn(&empty_spec(PathBuf::new(), None)) {
+            Ok(_) => panic!("empty executable should fail"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+        assert!(
+            err.user_message().contains("cannot be empty"),
+            "unexpected error: {}",
+            err.user_message()
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_reports_missing_working_directory_with_path() {
+        let temp = TempDir::new().expect("temp dir");
+        let missing_cwd = temp.path().join("renamed-away-workspace");
+
+        let err = match ManagedProcess::spawn(&empty_spec(
+            PathBuf::from("agy"),
+            Some(missing_cwd.clone()),
+        )) {
+            Ok(_) => panic!("missing cwd should fail"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code(), DomainErrorCode::NotFound);
+
+        let message = err.user_message();
+
+        assert!(
+            message.contains("Working directory does not exist"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains(&missing_cwd.display().to_string()),
+            "error should include missing cwd path: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_reports_file_passed_as_working_directory() {
+        let temp = TempDir::new().expect("temp dir");
+        let file_path = temp.path().join("not-a-dir.txt");
+
+        fs::write(&file_path, "hello").expect("write file");
+
+        let err =
+            match ManagedProcess::spawn(&empty_spec(PathBuf::from("agy"), Some(file_path.clone())))
+            {
+                Ok(_) => panic!("file cwd should fail"),
+                Err(err) => err,
+            };
+
+        assert_eq!(err.code(), DomainErrorCode::InvalidRequest);
+
+        let message = err.user_message();
+
+        assert!(
+            message.contains("Working directory is not a directory"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains(&file_path.display().to_string()),
+            "error should include cwd path: {message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_reports_missing_executable_distinct_from_missing_cwd() {
+        let temp = TempDir::new().expect("temp dir");
+        let missing_bin = temp.path().join("nmd-definitely-missing-cli");
+
+        let err = match ManagedProcess::spawn(&empty_spec(
+            missing_bin.clone(),
+            Some(temp.path().to_path_buf()),
+        )) {
+            Ok(_) => panic!("missing executable should fail"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code(), DomainErrorCode::NotFound);
+
+        let message = err.user_message();
+
+        assert!(
+            message.contains("could not be found"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains(&missing_bin.display().to_string()),
+            "error should include program path: {message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_reports_missing_script_interpreter_distinct_from_missing_executable() {
+        let temp = TempDir::new().expect("temp dir");
+        let script = temp.path().join("broken-shebang.sh");
+
+        fs::write(&script, "#!/nonexistent/nmd-missing-interpreter\necho hi\n")
+            .expect("write script");
+
+        let mut perms = fs::metadata(&script).expect("metadata").permissions();
+
+        perms.set_mode(0o755);
+
+        fs::set_permissions(&script, perms).expect("chmod");
+
+        let err = match ManagedProcess::spawn(&empty_spec(
+            script.clone(),
+            Some(temp.path().to_path_buf()),
+        )) {
+            Ok(_) => panic!("broken shebang should fail"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code(), DomainErrorCode::Internal);
+
+        let message = err.user_message();
+
+        assert!(
+            message.contains("missing interpreter or runtime dependency"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains(&script.display().to_string()),
+            "error should include script path: {message}"
+        );
     }
 }
 

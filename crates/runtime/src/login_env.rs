@@ -66,12 +66,14 @@ impl LoginShellEnv {
 
         let mut merged: BTreeMap<String, String> = env::vars().collect();
 
-        if platform != "windows"
-            && let Some(shell_vars) = capture_unix_login_shell_env()
-        {
-            for (key, value) in shell_vars {
-                merged.insert(key, value);
+        if platform != "windows" {
+            if let Some(shell_vars) = capture_unix_login_shell_env() {
+                for (key, value) in shell_vars {
+                    merged.insert(key, value);
+                }
             }
+
+            augment_unix_fallback_path(&mut merged, platform);
         }
 
         let mut state = LOGIN_ENV_CACHE.lock();
@@ -106,9 +108,11 @@ impl LoginShellEnv {
             return None;
         }
 
-        let candidate = Path::new(trimmed);
+        let expanded = expand_leading_tilde(trimmed, env_map);
+        let candidate_str = expanded.as_deref().unwrap_or(trimmed);
+        let candidate = Path::new(candidate_str);
 
-        if candidate.is_absolute() || trimmed.contains('/') || trimmed.contains('\\') {
+        if candidate.is_absolute() || candidate_str.contains('/') || candidate_str.contains('\\') {
             return resolve_candidate_path(candidate);
         }
 
@@ -220,6 +224,109 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
     let stdout = run_command_with_timeout(&mut command, UNIX_SHELL_PROBE_TIMEOUT, &shell)?;
 
     Some(parse_nul_delimited_env(&stdout))
+}
+
+fn expand_leading_tilde(raw: &str, env_map: &BTreeMap<String, String>) -> Option<String> {
+    let rest = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\"))?;
+
+    let home = env_map
+        .get("HOME")
+        .or_else(|| env_map.get("USERPROFILE"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())?;
+
+    Some(Path::new(home).join(rest).to_string_lossy().into_owned())
+}
+
+/// Appends standard user/macOS CLI install directories (such as `~/.local/bin` where Antigravity
+/// and Claude installers register in `~/.zshrc`, which non-interactive login shells skip) when
+/// those directories exist on disk and are not already present in `PATH`.
+fn augment_unix_fallback_path(env_map: &mut BTreeMap<String, String>, platform: &str) {
+    let home = env_map
+        .get("HOME")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from);
+
+    let candidates = unix_fallback_path_dirs(home.as_deref(), platform);
+
+    augment_path_with_existing_dirs(env_map, &candidates);
+}
+
+fn unix_fallback_path_dirs(home: Option<&Path>, platform: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+
+    if let Some(home) = home {
+        dirs.push(home.join(".local").join("bin"));
+        dirs.push(home.join(".gemini").join("antigravity").join("bin"));
+        dirs.push(home.join(".antigravity").join("antigravity").join("bin"));
+
+        if platform == "macos" {
+            dirs.push(
+                home.join("Library")
+                    .join("Application Support")
+                    .join("Antigravity")
+                    .join("bin"),
+            );
+            dirs.push(home.join("Library").join("pnpm"));
+            dirs.push(home.join("Library").join("pnpm").join("bin"));
+        } else {
+            dirs.push(home.join(".local").join("share").join("pnpm"));
+        }
+
+        dirs.push(home.join(".cargo").join("bin"));
+        dirs.push(home.join(".npm-global").join("bin"));
+        dirs.push(home.join(".volta").join("bin"));
+        dirs.push(home.join(".fnm").join("current").join("bin"));
+        dirs.push(home.join(".local").join("share").join("mise").join("shims"));
+        dirs.push(home.join(".asdf").join("shims"));
+    }
+
+    if platform == "macos" {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/sbin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/sbin"));
+    } else {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+    }
+
+    dirs
+}
+
+fn augment_path_with_existing_dirs(env_map: &mut BTreeMap<String, String>, candidates: &[PathBuf]) {
+    let mut entries: Vec<PathBuf> = env_map
+        .get("PATH")
+        .map(|raw| {
+            env::split_paths(raw)
+                .filter(|path| !path.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let initial_len = entries.len();
+
+    for candidate in candidates {
+        if !candidate.is_dir() {
+            continue;
+        }
+
+        if entries.iter().any(|existing| existing == candidate) {
+            continue;
+        }
+
+        entries.push(candidate.clone());
+    }
+
+    if entries.len() == initial_len {
+        return;
+    }
+
+    if let Ok(joined) = env::join_paths(&entries) {
+        env_map.insert("PATH".to_string(), joined.to_string_lossy().into_owned());
+    }
 }
 
 fn run_command_with_timeout(
@@ -416,7 +523,6 @@ fn is_executable_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
     use tempfile::TempDir;
 
     use super::*;
@@ -470,6 +576,103 @@ mod tests {
 
         assert!(result.is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn augment_unix_fallback_path_appends_existing_dirs_without_reordering_or_duplicating() {
+        let temp = TempDir::new().expect("temp dir");
+        let existing_custom = temp.path().join("custom-first");
+        let local_bin = temp.path().join(".local").join("bin");
+        let agy_bin = temp.path().join(".gemini").join("antigravity").join("bin");
+        let app_support_agy = temp
+            .path()
+            .join("Library")
+            .join("Application Support")
+            .join("Antigravity")
+            .join("bin");
+
+        fs::create_dir_all(&existing_custom).expect("create custom dir");
+        fs::create_dir_all(&local_bin).expect("create local bin");
+        fs::create_dir_all(&agy_bin).expect("create agy bin");
+        fs::create_dir_all(&app_support_agy).expect("create app support agy bin");
+
+        let initial_path = env::join_paths([&existing_custom, &agy_bin])
+            .expect("join initial PATH")
+            .to_string_lossy()
+            .into_owned();
+
+        let mut env_map = BTreeMap::new();
+
+        env_map.insert(
+            "HOME".to_string(),
+            temp.path().to_string_lossy().into_owned(),
+        );
+        env_map.insert("PATH".to_string(), initial_path);
+
+        augment_unix_fallback_path(&mut env_map, "macos");
+
+        let resolved: Vec<PathBuf> = env::split_paths(env_map.get("PATH").expect("PATH")).collect();
+
+        assert_eq!(resolved[0], existing_custom);
+        assert_eq!(resolved[1], agy_bin);
+        assert!(resolved.contains(&local_bin));
+        assert!(resolved.contains(&app_support_agy));
+        assert_eq!(
+            resolved.iter().filter(|entry| **entry == agy_bin).count(),
+            1,
+            "existing fallback dir must not be duplicated"
+        );
+        assert!(
+            !resolved.contains(&temp.path().join(".cargo").join("bin")),
+            "non-existent fallback dir must not be added"
+        );
+    }
+
+    #[test]
+    fn resolve_executable_expands_leading_tilde_against_home() {
+        let temp = TempDir::new().expect("temp dir");
+        let local_bin = temp.path().join(".local").join("bin");
+
+        fs::create_dir_all(&local_bin).expect("create local bin");
+
+        #[cfg(windows)]
+        let bin_path = {
+            let path = local_bin.join("agy.cmd");
+
+            fs::write(&path, "@ECHO off\r\n").expect("write cmd");
+
+            path
+        };
+
+        #[cfg(not(windows))]
+        let bin_path = {
+            let path = local_bin.join("agy");
+
+            fs::write(&path, "#!/bin/sh\necho 1.0.0\n").expect("write script");
+
+            #[cfg(unix)]
+            {
+                let mut perms = fs::metadata(&path).expect("metadata").permissions();
+
+                perms.set_mode(0o755);
+
+                fs::set_permissions(&path, perms).expect("chmod");
+            }
+
+            path
+        };
+
+        let mut env_map = BTreeMap::new();
+
+        env_map.insert(
+            "HOME".to_string(),
+            temp.path().to_string_lossy().into_owned(),
+        );
+
+        assert_eq!(
+            LoginShellEnv::resolve_executable("~/.local/bin/agy", &env_map),
+            Some(bin_path)
+        );
     }
 
     #[cfg(windows)]

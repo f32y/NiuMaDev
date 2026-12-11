@@ -2145,12 +2145,32 @@ impl RuntimeBridge {
                 return active
                     .steer_prompt(text, attachments, references)
                     .await
-                    .map_err(PromptActionError::from_runtime);
+                    .map_err(|err| {
+                        warn!(
+                            chat_id = chat_id.as_str(),
+                            provider_id = provider.id.as_str(),
+                            provider_kind = provider.kind().as_str(),
+                            error = %err,
+                            "failed to steer prompt on active chat"
+                        );
+
+                        PromptActionError::from_runtime(err)
+                    });
             }
 
             active
                 .submit_prompt(text, attachments, references)
-                .map_err(PromptActionError::from_runtime)
+                .map_err(|err| {
+                    warn!(
+                        chat_id = chat_id.as_str(),
+                        provider_id = provider.id.as_str(),
+                        provider_kind = provider.kind().as_str(),
+                        error = %err,
+                        "failed to submit prompt to active chat"
+                    );
+
+                    PromptActionError::from_runtime(err)
+                })
         });
 
         cx.spawn(async move |cx| {
@@ -3565,16 +3585,23 @@ async fn start_or_reconnect_chat(
     };
 
     let started = if force_reconnect {
-        runtime
-            .reconnect_chat(request)
-            .await
-            .map_err(PromptActionError::from_runtime)?
+        runtime.reconnect_chat(request).await
     } else {
-        runtime
-            .resume_chat(request)
-            .await
-            .map_err(PromptActionError::from_runtime)?
-    };
+        runtime.resume_chat(request).await
+    }
+    .map_err(|err| {
+        warn!(
+            chat_id = chat_id.as_str(),
+            workspace_id = workspace_id.as_str(),
+            provider_id = provider.id.as_str(),
+            provider_kind = provider.kind().as_str(),
+            force_reconnect,
+            error = %err,
+            "failed to start or reconnect chat session"
+        );
+
+        PromptActionError::from_runtime(err)
+    })?;
 
     let initial_options = started.config_options();
 

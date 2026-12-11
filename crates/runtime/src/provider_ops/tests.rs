@@ -14,14 +14,16 @@ use nmd_protocol::provider::{
 };
 use nmd_storage::secret_cipher::{SecretCipher, SecretScope, prepare_env_vars_for_storage};
 
+#[cfg(windows)]
+use super::apply_env_overrides_and_unsets;
 use super::{
-    OnboardingDetectState, PendingChatOptions, apply_driver_dir_env,
-    apply_env_overrides_and_unsets, apply_pending_option_overlay, apply_resolved_env,
-    build_acp_preset_provider_config, build_command_preview, build_prestart_config_options,
-    detect_onboarding_harnesses_with_env, extract_discovered_models_from_config_options,
-    is_provider_runtime_equal, is_sensitive_env_name, parse_cli_version, parse_dotenv,
-    parse_shell_args, provider_custom_api_env_names, resolve_effective_provider_env,
-    resolve_provider_command, verify_provider_draft,
+    OnboardingDetectState, PendingChatOptions, apply_driver_dir_env, apply_pending_option_overlay,
+    apply_resolved_env, build_acp_preset_provider_config, build_command_preview,
+    build_prestart_config_options, detect_onboarding_harnesses_with_env,
+    extract_discovered_models_from_config_options, is_provider_runtime_equal,
+    is_sensitive_env_name, parse_cli_version, parse_dotenv, parse_shell_args,
+    provider_custom_api_env_names, resolve_effective_provider_env, resolve_provider_command,
+    verify_provider_draft,
 };
 use crate::app_runtime::default_builtin_providers;
 use crate::thought_level_memory::ModelThoughtLevelMemory;
