@@ -34,7 +34,11 @@
     "manage_terminal_profiles": "管理终端 Profiles...",
     "default_badge": "默认",
     "hibernated_all_toast": "已休眠 %{count} 个对话",
-    "closed_all_toast": "已关闭 %{count} 个对话"
+    "closed_all_toast": "已关闭 %{count} 个对话",
+    "activate": "转为正式工作区",
+    "activated": "已转为正式工作区",
+    "temporary_badge": "临时",
+    "temporary_tooltip": "临时工作区：关闭程序后不保存，右键点击“转为正式工作区”可永久保留。"
   },
   "chat": {
     "default_title": "新建对话",
@@ -57,7 +61,7 @@
     "delete": "删除",
     "none": "暂无对话",
     "welcome_title": "开始一段新对话",
-    "welcome_subtitle": "选择一个工作区与 AI 提供方即可开启会话。",
+    "welcome_subtitle": "在当前工作区中开启新对话或打开终端。",
     "hibernated_title": "会话已休眠",
     "hibernated_subtitle": "该对话当前已释放后台进程以节省内存，点击恢复可重新连接。",
     "phase_ready": "就绪",

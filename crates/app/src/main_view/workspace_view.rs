@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, WeakEntity, Window, div, point, px,
+    Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, point, px,
 };
 use nmd_chat_ui::{
     ChatView, ChatViewEvent, ForkBannerInfo, MINIMAP_OVERLAY_WIDTH_PX, MinimapEvent, MinimapView,
@@ -28,8 +28,8 @@ use nmd_protocol::chat::{
     TranscriptItem, ViewSlots, is_client_mcp_approval_option_id,
 };
 use nmd_protocol::id::{
-    BackgroundTaskId, ChatId, ProviderId, SubagentId, TerminalId, TerminalProfileId,
-    TranscriptItemId, WorkspaceId,
+    BackgroundTaskId, ChatId, SubagentId, TerminalId, TerminalProfileId, TranscriptItemId,
+    WorkspaceId,
 };
 use nmd_protocol::path::{local_path_to_native_path_buf, parse_file_uri_to_local_path};
 use nmd_protocol::provider::ProviderConfig;
@@ -58,10 +58,10 @@ use nmd_terminal_ui::{
 };
 use nmd_ui::{
     ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, AnimatedPresence, Badge, Button, Card,
-    ChoiceCard, CollapsibleReveal, Disableable, EdgeFadeMask, Icon, IconName, InsetCanvas,
-    OVERLAY_PRIORITY_POPOVER, OverlayMotion, PaneSlot, PopoverMenu, ProviderLogo, ResizableSplit,
-    Selectable, ShimmerText, SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone,
-    UiLocale, UiSize, UiTone, render_rotating_chevron, tooltip_text, tr,
+    CollapsibleReveal, ContextMenuItem, Disableable, EdgeFadeMask, Icon, IconName, InsetCanvas,
+    OVERLAY_PRIORITY_POPOVER, OverlayMotion, PaneSlot, PopoverMenu, ResizableSplit, ShimmerText,
+    SplitDirection, SurfaceRim, TerminalCaretIndicator, Theme, ToastTone, UiLocale, UiSize, UiTone,
+    render_rotating_chevron, tooltip_text, tr,
 };
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
@@ -129,7 +129,6 @@ pub(crate) struct WorkspaceView {
     store: Entity<AppStore>,
     overlays: Entity<ShellOverlayState>,
     last_slice: ActiveContentSlice,
-    selected_provider_id: Option<ProviderId>,
     minimap: Entity<MinimapView>,
     composer: Entity<ComposerView>,
     status_bar: Entity<StatusBar>,
@@ -178,7 +177,6 @@ impl WorkspaceView {
     ) -> Self {
         let last_slice = store.read(cx).active_content_slice();
         let last_terminal_prefs_revision = last_slice.terminal_prefs_revision;
-        let selected_provider_id = store.read(cx).default_provider().map(|p| p.id.clone());
         let window_handle = window.window_handle();
         let window_visible = window.is_visible();
         let window_active = window.is_window_active();
@@ -313,7 +311,6 @@ impl WorkspaceView {
             store,
             overlays,
             last_slice,
-            selected_provider_id,
             minimap,
             composer,
             status_bar,
@@ -3603,87 +3600,267 @@ impl WorkspaceView {
         let theme = cx.theme();
         let store_ref = self.store.read(cx);
         let workspaces = store_ref.workspaces().to_vec();
-        let providers = store_ref.providers().to_vec();
         let active_ws = self.last_slice.active_workspace.clone();
+        let merged_profiles = store_ref.merged_terminal_profiles();
 
-        let chosen_provider = self
-            .selected_provider_id
-            .clone()
-            .or_else(|| store_ref.default_provider().map(|p| p.id.clone()));
+        let default_profile_id = store_ref
+            .effective_default_terminal_profile()
+            .map(|profile| profile.id);
 
         let overlays_add = self.overlays.clone();
-        let store_start = self.store.clone();
-        let overlays_start = self.overlays.clone();
+        let store_start_chat = self.store.clone();
+        let overlays_start_chat = self.overlays.clone();
+        let store_start_term = self.store.clone();
+        let overlays_start_term = self.overlays.clone();
+        let store_term_menu = self.store.clone();
+        let overlays_term_menu = self.overlays.clone();
         let active_ws_id = active_ws.as_ref().map(|ws| ws.id.clone());
-        let provider_for_start = chosen_provider.clone();
 
-        let mut provider_grid = div().flex().flex_wrap().gap(px(10.0)).w_full();
+        let mut actions = div().flex().items_center().gap(px(10.0)).pt(px(4.0));
 
-        for provider in providers.iter().filter(|p| p.enabled) {
-            let is_selected = chosen_provider.as_ref() == Some(&provider.id);
-            let provider_id = provider.id.clone();
+        if let Some(ws_id) = active_ws_id {
+            let ws_id_chat = ws_id.clone();
+            let ws_id_term = ws_id.clone();
+            let ws_id_menu = ws_id;
 
-            let logo = ProviderLogo::resolve(Some(provider.kind()), Some(&provider.icon))
-                .or_else(|| ProviderLogo::resolve(Some(provider.kind()), Some(&provider.name)));
+            let split_bg = theme.bg_control;
+            let split_hover_bg = theme.bg_control_hover;
+            let split_fg = theme.fg_secondary;
+            let split_hover_fg = theme.fg_primary;
+            let split_divider = theme.border_subtle;
+            let split_height = UiSize::Md.height();
+            let split_text_size = UiSize::Md.text_size();
+            let split_icon_size = UiSize::Md.icon_size();
 
-            provider_grid = provider_grid.child(
-                div().w(px(210.0)).child(
-                    ChoiceCard::new(
-                        SharedString::from(format!("welcome-provider-{}", provider.id.as_str())),
-                        provider.name.clone(),
-                        provider.kind().as_str(),
-                    )
-                    .selected(is_selected)
-                    .provider_logo(logo)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
-                        this.selected_provider_id = Some(provider_id.clone());
+            let visible_profiles: Vec<_> = merged_profiles
+                .into_iter()
+                .filter(|profile| !profile.hidden)
+                .collect();
 
-                        cx.notify();
-                    })),
-                ),
-            );
-        }
+            let term_main_btn = div()
+                .id("welcome-start-terminal")
+                .debug_selector(|| "welcome-start-terminal".to_string())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .h_full()
+                .pl(px(14.0))
+                .pr(px(11.0))
+                .rounded_l_full()
+                .cursor_pointer()
+                .text_size(split_text_size)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(split_fg)
+                .hover(move |style| style.bg(split_hover_bg).text_color(split_hover_fg))
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .size(split_icon_size)
+                        .color(split_fg),
+                )
+                .child(tr!(cx, "terminal.new"))
+                .on_click(move |_event, _window, cx| {
+                    let result = store_start_term.update(cx, |store, cx| {
+                        store.create_terminal_tab(Some(ws_id_term.clone()), None, None, cx)
+                    });
 
-        let mut actions = div().flex().items_center().gap(px(10.0)).pt(px(8.0));
+                    if let Err(err) = result {
+                        overlays_start_term.update(cx, |overlays, cx| {
+                            overlays.push_toast(
+                                ToastTone::Error,
+                                tr!(cx, "terminal.new"),
+                                Some(err.to_string().into()),
+                                cx,
+                            );
+                        });
+                    }
+                });
 
-        if active_ws_id.is_some() {
+            let term_profiles_menu = PopoverMenu::new("welcome-terminal-profiles-menu")
+                .attach(Anchor::BottomRight)
+                .anchor(Anchor::TopRight)
+                .offset(point(px(0.0), px(4.0)))
+                .min_width(px(220.0))
+                .trigger_with_open(move |is_open, _window, cx| {
+                    let trigger_theme = cx.theme();
+
+                    let active_bg = if is_open {
+                        trigger_theme.bg_control_hover
+                    } else {
+                        Hsla::transparent_black()
+                    };
+
+                    let icon_color = if is_open {
+                        trigger_theme.fg_primary
+                    } else {
+                        trigger_theme.fg_secondary
+                    };
+
+                    div()
+                        .id("welcome-terminal-profiles-trigger")
+                        .debug_selector(|| "welcome-terminal-profiles-trigger".to_string())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(split_height)
+                        .pl(px(8.0))
+                        .pr(px(10.0))
+                        .rounded_r_full()
+                        .bg(active_bg)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(split_hover_bg))
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(14.0))
+                                .color(icon_color),
+                        )
+                })
+                .items(move |_window, cx| {
+                    let mut items = Vec::new();
+
+                    if visible_profiles.is_empty() {
+                        let store_item = store_term_menu.clone();
+                        let overlays_item = overlays_term_menu.clone();
+                        let ws_item = ws_id_menu.clone();
+
+                        items.push(
+                            ContextMenuItem::action(
+                                tr!(cx, "terminal.default_title"),
+                                move |_window, cx| {
+                                    let result = store_item.update(cx, |store, cx| {
+                                        store.create_terminal_tab(
+                                            Some(ws_item.clone()),
+                                            None,
+                                            None,
+                                            cx,
+                                        )
+                                    });
+
+                                    if let Err(err) = result {
+                                        overlays_item.update(cx, |overlays, cx| {
+                                            overlays.push_toast(
+                                                ToastTone::Error,
+                                                tr!(cx, "terminal.new"),
+                                                Some(err.to_string().into()),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                },
+                            )
+                            .with_icon(IconName::Terminal)
+                            .with_debug_selector("welcome-terminal-profile:default"),
+                        );
+                    } else {
+                        for profile in &visible_profiles {
+                            let store_item = store_term_menu.clone();
+                            let overlays_item = overlays_term_menu.clone();
+                            let ws_item = ws_id_menu.clone();
+                            let profile_id = profile.id.clone();
+                            let icon = terminal_profile_icon(Some(profile.icon));
+                            let is_default = default_profile_id.as_ref() == Some(&profile.id);
+
+                            let mut item = ContextMenuItem::action(
+                                profile.name.clone(),
+                                move |_window, cx| {
+                                    let result = store_item.update(cx, |store, cx| {
+                                        store.create_terminal_tab(
+                                            Some(ws_item.clone()),
+                                            Some(profile_id.clone()),
+                                            None,
+                                            cx,
+                                        )
+                                    });
+
+                                    if let Err(err) = result {
+                                        overlays_item.update(cx, |overlays, cx| {
+                                            overlays.push_toast(
+                                                ToastTone::Error,
+                                                tr!(cx, "terminal.new"),
+                                                Some(err.to_string().into()),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                },
+                            )
+                            .with_icon(icon)
+                            .with_debug_selector(format!(
+                                "welcome-terminal-profile:{}",
+                                profile.id.as_str()
+                            ));
+
+                            if is_default {
+                                item = item.with_badge(tr!(cx, "workspace.default_badge"));
+                            }
+
+                            items.push(item);
+                        }
+                    }
+
+                    items.push(ContextMenuItem::Separator);
+
+                    let overlays_manage = overlays_term_menu.clone();
+
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "workspace.manage_terminal_profiles"),
+                            move |_window, cx| {
+                                overlays_manage.update(cx, |overlays, cx| {
+                                    overlays.open_terminal_settings(cx);
+                                });
+                            },
+                        )
+                        .with_icon(IconName::Settings)
+                        .with_debug_selector("welcome-manage-terminal-profiles"),
+                    );
+
+                    items
+                });
+
+            let term_split_button = div()
+                .debug_selector(|| "welcome-terminal-split-button".to_string())
+                .flex()
+                .items_center()
+                .h(split_height)
+                .rounded_full()
+                .bg(split_bg)
+                .child(term_main_btn)
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(16.0))
+                        .bg(split_divider)
+                        .flex_shrink_0(),
+                )
+                .child(term_profiles_menu);
+
             actions = actions
                 .child(
-                    Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
-                        .primary()
-                        .icon(IconName::Plus)
-                        .on_click(move |_event, _window, cx| {
-                            let result = store_start.update(cx, |store, cx| {
-                                store.create_chat(
-                                    active_ws_id.clone(),
-                                    provider_for_start.clone(),
-                                    None,
-                                    cx,
-                                )
-                            });
+                    div()
+                        .debug_selector(|| "welcome-start-chat".to_string())
+                        .child(
+                            Button::new("welcome-start-chat", tr!(cx, "nav.new_chat"))
+                                .primary()
+                                .icon(IconName::Plus)
+                                .on_click(move |_event, _window, cx| {
+                                    let result = store_start_chat.update(cx, |store, cx| {
+                                        store.create_chat(Some(ws_id_chat.clone()), None, None, cx)
+                                    });
 
-                            if let Err(err) = result {
-                                overlays_start.update(cx, |overlays, cx| {
-                                    overlays.push_toast(
-                                        ToastTone::Error,
-                                        "Could not start conversation",
-                                        Some(err.to_string().into()),
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
+                                    if let Err(err) = result {
+                                        overlays_start_chat.update(cx, |overlays, cx| {
+                                            overlays.push_toast(
+                                                ToastTone::Error,
+                                                "Could not start conversation",
+                                                Some(err.to_string().into()),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        ),
                 )
-                .child(
-                    Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
-                        .secondary()
-                        .icon(IconName::Folder)
-                        .on_click(move |_event, _window, cx| {
-                            overlays_add.update(cx, |overlays, cx| {
-                                overlays.open_add_workspace(cx);
-                            });
-                        }),
-                );
+                .child(term_split_button);
         } else {
             actions = actions.child(
                 Button::new("welcome-add-workspace", tr!(cx, "workspace.add"))
@@ -3724,6 +3901,50 @@ impl WorkspaceView {
             );
 
         if let Some(ws) = &active_ws {
+            let ws_icon = if ws.temporary {
+                IconName::FolderClock
+            } else {
+                IconName::Folder
+            };
+
+            let mut card_trailing = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+
+            if ws.temporary {
+                let ws_id_activate = ws.id.clone();
+                let store_activate = self.store.clone();
+                let overlays_activate = self.overlays.clone();
+
+                card_trailing = card_trailing
+                    .child(Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral))
+                    .child(
+                        Button::new("welcome-activate-workspace", tr!(cx, "workspace.activate"))
+                            .soft()
+                            .size(UiSize::Sm)
+                            .icon(IconName::Check)
+                            .on_click(move |_event, _window, cx| {
+                                let result = store_activate.update(cx, |store, cx| {
+                                    store.activate_workspace(&ws_id_activate, cx)
+                                });
+
+                                if let Ok(true) = result {
+                                    overlays_activate.update(cx, |overlays, cx| {
+                                        overlays.push_toast(
+                                            ToastTone::Success,
+                                            tr!(cx, "workspace.activated"),
+                                            None,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }),
+                    );
+            } else {
+                card_trailing = card_trailing.child(
+                    Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
+                        .tone(UiTone::Neutral),
+                );
+            }
+
             content = content.child(
                 Card::new().padding(14.0).child(
                     div()
@@ -3737,11 +3958,7 @@ impl WorkspaceView {
                                 .items_center()
                                 .gap(px(8.0))
                                 .min_w_0()
-                                .child(
-                                    Icon::new(IconName::Folder)
-                                        .size(px(15.0))
-                                        .color(theme.fg_muted),
-                                )
+                                .child(Icon::new(ws_icon).size(px(15.0)).color(theme.fg_muted))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -3753,10 +3970,7 @@ impl WorkspaceView {
                                         .child(format!("{}  ({})", ws.name, ws.root_path)),
                                 ),
                         )
-                        .child(
-                            Badge::new(tr!(cx, "workspace.count", count = workspaces.len()))
-                                .tone(UiTone::Neutral),
-                        ),
+                        .child(card_trailing),
                 ),
             );
         }
@@ -3768,7 +3982,7 @@ impl WorkspaceView {
             .justify_center()
             .size_full()
             .p(px(28.0))
-            .child(content.child(provider_grid).child(actions))
+            .child(content.child(actions))
     }
 
     fn render_hibernated(

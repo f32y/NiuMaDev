@@ -2,12 +2,15 @@ use std::fs;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext, VisualTestContext, WindowAppearance};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowAppearance};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::ChatViewEvent;
-use nmd_protocol::id::TerminalId;
+use nmd_protocol::id::{TerminalId, TerminalProfileId};
 use nmd_protocol::state::ResolvedLocale;
-use nmd_protocol::terminal::TerminalPlacement;
+use nmd_protocol::terminal::{
+    TerminalPlacement, TerminalPreferencesPatch, TerminalProfile, TerminalProfileIcon,
+    TerminalProfileSource,
+};
 use nmd_terminal::{MockPty, MockPtyController, PtySize, SessionConfig, TerminalSession};
 use nmd_terminal_ui::{TerminalPane, TerminalPaneEvent, create_wake_hook};
 use serde_json::{Value, from_str};
@@ -930,4 +933,291 @@ fn terminal_locales_have_matching_keys_between_en_and_zh_cn() {
             "locale key mismatch in section {section:?}"
         );
     }
+}
+
+#[gpui::test]
+async fn temporary_shell_workspace_shows_badge_activates_and_purges_on_cleanup(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let perm_dir = temp_dir.path().join("perm-repo");
+    let temp_keep_dir = temp_dir.path().join("temp-keep");
+    let temp_drop_dir = temp_dir.path().join("temp-drop");
+
+    fs::create_dir_all(&perm_dir).expect("perm dir");
+    fs::create_dir_all(&temp_keep_dir).expect("temp keep dir");
+    fs::create_dir_all(&temp_drop_dir).expect("temp drop dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    let (perm_ws, temp_keep_ws, temp_drop_ws) = view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            let perm = store
+                .add_workspace(perm_dir.to_string_lossy().into_owned(), None, cx)
+                .expect("permanent workspace");
+
+            let keep = store
+                .open_directory_from_shell(&temp_keep_dir, cx)
+                .expect("temporary workspace to activate");
+
+            let drop_ws = store
+                .open_directory_from_shell(&temp_drop_dir, cx)
+                .expect("temporary workspace to purge");
+
+            store
+                .create_terminal_tab(Some(drop_ws.id.clone()), None, None, cx)
+                .expect("temporary terminal");
+
+            (perm, keep, drop_ws)
+        })
+    });
+
+    assert!(!perm_ws.temporary);
+    assert!(temp_keep_ws.temporary);
+    assert!(temp_drop_ws.temporary);
+
+    visual_cx.run_until_parked();
+
+    let keep_badge_sel: &'static str =
+        Box::leak(format!("ws-temp-badge:{}", temp_keep_ws.id.as_str()).into_boxed_str());
+
+    let perm_badge_sel: &'static str =
+        Box::leak(format!("ws-temp-badge:{}", perm_ws.id.as_str()).into_boxed_str());
+
+    let keep_header_sel: &'static str =
+        Box::leak(format!("ws-header:{}", temp_keep_ws.id.as_str()).into_boxed_str());
+
+    assert!(
+        visual_cx.debug_bounds(keep_badge_sel).is_some(),
+        "temporary workspace should render sidebar badge"
+    );
+    assert!(
+        visual_cx.debug_bounds(perm_badge_sel).is_none(),
+        "permanent workspace should not render temporary badge"
+    );
+
+    // Right-click the temporary workspace header and choose Activate.
+    let header_bounds = visual_cx
+        .debug_bounds(keep_header_sel)
+        .expect("temp workspace header bounds");
+
+    visual_cx.simulate_mouse_down(
+        header_bounds.center(),
+        MouseButton::Right,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    let activate_item = visual_cx
+        .debug_bounds("sidebar-ws-menu-activate")
+        .expect("Activate item should appear for temporary workspace");
+
+    visual_cx.simulate_click(activate_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let keep_is_temp = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .workspaces()
+            .iter()
+            .find(|ws| ws.id == temp_keep_ws.id)
+            .expect("activated workspace")
+            .temporary
+    });
+
+    assert!(!keep_is_temp, "activated workspace must become permanent");
+    assert!(
+        visual_cx.debug_bounds(keep_badge_sel).is_none(),
+        "temporary badge should disappear after Activate"
+    );
+
+    // Purging on exit or next startup removes remaining temporary workspaces and their tabs.
+    let purge = bridge
+        .cleanup_temporary_workspaces()
+        .expect("purge temporary workspaces");
+
+    assert_eq!(purge.workspace_ids, vec![temp_drop_ws.id.clone()]);
+    assert_eq!(purge.terminal_ids.len(), 1);
+
+    let hydrated = bridge.hydrate_initial_state().expect("re-hydrate state");
+    let remaining_ids: Vec<_> = hydrated.workspaces.iter().map(|ws| ws.id.clone()).collect();
+
+    assert!(remaining_ids.contains(&perm_ws.id));
+    assert!(remaining_ids.contains(&temp_keep_ws.id));
+    assert!(!remaining_ids.contains(&temp_drop_ws.id));
+    assert!(hydrated.terminals.is_empty());
+    assert_ne!(
+        hydrated.persisted_app_state.desktop_ui.active_workspace_id,
+        Some(temp_drop_ws.id)
+    );
+}
+
+#[gpui::test]
+async fn welcome_panel_shows_chat_and_terminal_split_menu_respecting_hidden_profiles(
+    cx: &mut TestAppContext,
+) {
+    let temp_dir = TempDir::new().expect("temp data dir");
+    let workspace_dir = temp_dir.path().join("welcome-repo");
+
+    fs::create_dir_all(&workspace_dir).expect("workspace dir");
+
+    let bridge = RuntimeBridge::open_at(temp_dir.path().to_path_buf()).expect("open bridge");
+
+    init_terminal_test_app(cx);
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    view.update(visual_cx, |main_view, cx| {
+        main_view.store().update(cx, |store, cx| {
+            let visible_default = TerminalProfile {
+                id: TerminalProfileId::from("profile-pwsh"),
+                name: "PowerShell".to_string(),
+                command: "pwsh".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                starting_directory: None,
+                icon: TerminalProfileIcon::Powershell,
+                color_scheme_id: None,
+                source: TerminalProfileSource::Custom,
+                hidden: false,
+            };
+
+            let visible_bash = TerminalProfile {
+                id: TerminalProfileId::from("profile-bash"),
+                name: "Git Bash".to_string(),
+                command: "bash".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                starting_directory: None,
+                icon: TerminalProfileIcon::Bash,
+                color_scheme_id: None,
+                source: TerminalProfileSource::Custom,
+                hidden: false,
+            };
+
+            let hidden_cmd = TerminalProfile {
+                id: TerminalProfileId::from("profile-hidden"),
+                name: "Hidden Shell".to_string(),
+                command: "cmd".to_string(),
+                args: Vec::new(),
+                env: Default::default(),
+                starting_directory: None,
+                icon: TerminalProfileIcon::Cmd,
+                color_scheme_id: None,
+                source: TerminalProfileSource::Custom,
+                hidden: true,
+            };
+
+            store.patch_terminal_preferences(
+                TerminalPreferencesPatch {
+                    profiles: Some(vec![visible_default, visible_bash, hidden_cmd]),
+                    default_profile_id: Some(Some(TerminalProfileId::from("profile-pwsh"))),
+                    ..TerminalPreferencesPatch::default()
+                },
+                cx,
+            );
+
+            store
+                .open_directory_from_shell(&workspace_dir, cx)
+                .expect("open temp workspace");
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("welcome-start-chat").is_some(),
+        "New Chat button should render on welcome panel"
+    );
+    assert!(
+        visual_cx.debug_bounds("welcome-start-terminal").is_some(),
+        "New Terminal main button should render on welcome panel"
+    );
+
+    let dropdown_trigger = visual_cx
+        .debug_bounds("welcome-terminal-profiles-trigger")
+        .expect("New Terminal dropdown trigger should render");
+
+    visual_cx.simulate_mouse_down(
+        dropdown_trigger.center(),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("welcome-terminal-profile:profile-pwsh")
+            .is_some(),
+        "visible default profile should appear in dropdown"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("welcome-terminal-profile:profile-bash")
+            .is_some(),
+        "visible secondary profile should appear in dropdown"
+    );
+    assert!(
+        visual_cx
+            .debug_bounds("welcome-terminal-profile:profile-hidden")
+            .is_none(),
+        "hidden profile must be excluded from dropdown"
+    );
+
+    let manage_item = visual_cx
+        .debug_bounds("welcome-manage-terminal-profiles")
+        .expect("Manage Terminal Profiles item should appear in dropdown");
+
+    visual_cx.simulate_click(manage_item.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let settings_open = view.read_with(visual_cx, |main_view, cx| {
+        main_view.overlays().read(cx).is_settings_open()
+    });
+
+    assert!(
+        settings_open,
+        "clicking Manage Terminal Profiles should open Settings"
+    );
+
+    // Close settings and verify clicking the main New Terminal button opens the default profile.
+    view.update(visual_cx, |main_view, cx| {
+        main_view.overlays().update(cx, |overlays, cx| {
+            overlays.close_non_onboarding_modals(cx);
+        });
+    });
+
+    visual_cx.run_until_parked();
+
+    let term_btn = visual_cx
+        .debug_bounds("welcome-start-terminal")
+        .expect("New Terminal main button");
+
+    visual_cx.simulate_click(term_btn.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    let launched_profile = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .active_terminal()
+            .and_then(|term| term.profile_id.clone())
+    });
+
+    assert_eq!(
+        launched_profile,
+        Some(TerminalProfileId::from("profile-pwsh")),
+        "clicking New Terminal should launch the default profile"
+    );
 }

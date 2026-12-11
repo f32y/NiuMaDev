@@ -34,7 +34,11 @@
     "manage_terminal_profiles": "Manage Terminal Profiles...",
     "default_badge": "Default",
     "hibernated_all_toast": "Hibernated %{count} conversation(s)",
-    "closed_all_toast": "Closed %{count} conversation(s)"
+    "closed_all_toast": "Closed %{count} conversation(s)",
+    "activate": "Activate",
+    "activated": "Converted to permanent workspace",
+    "temporary_badge": "Temp",
+    "temporary_tooltip": "Temporary workspace (not saved on exit). Right-click and choose Activate to keep it."
   },
   "chat": {
     "default_title": "New Chat",
@@ -57,7 +61,7 @@
     "delete": "Delete",
     "none": "No conversations yet",
     "welcome_title": "Start a conversation",
-    "welcome_subtitle": "Pick a workspace and provider to open a new session.",
+    "welcome_subtitle": "Open a new chat or launch a terminal in this workspace.",
     "hibernated_title": "Session hibernated",
     "hibernated_subtitle": "This conversation is resting to save memory. Resume to reconnect the agent.",
     "phase_ready": "Ready",

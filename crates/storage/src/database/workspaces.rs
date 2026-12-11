@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use nmd_protocol::id::{ChatId, ProviderId, WorkspaceId};
+use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_protocol::trust::{RepoScriptFileDigest, WorkspaceTrustPolicy};
 use nmd_protocol::workspace::WorkspaceConfig;
 use rusqlite::{OptionalExtension, Result as SqliteResult, Row, params};
@@ -12,7 +12,15 @@ use crate::error::StorageError;
 use crate::records::RepoScriptTrustRecord;
 
 const WORKSPACE_SELECT_COLUMNS: &str = "id, name, root_path, additional_dirs_json, trust_policy,
-  default_provider_id, created_at_ms, updated_at_ms";
+  default_provider_id, temporary, created_at_ms, updated_at_ms";
+
+/// Identifiers removed when purging temporary workspaces from SQLite.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TemporaryWorkspacePurge {
+    pub workspace_ids: Vec<WorkspaceId>,
+    pub chat_ids: Vec<ChatId>,
+    pub terminal_ids: Vec<TerminalId>,
+}
 
 const REPO_SCRIPT_TRUST_COLUMNS: &str = "workspace_id, target_key, latest_hash,
   previous_hashes_json, always_trust, approved_files_json, approved_at_ms, updated_at_ms";
@@ -69,8 +77,9 @@ fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
     let additional_dirs_json: Option<String> = row.get(3)?;
     let trust_policy: Option<String> = row.get(4)?;
     let default_provider_id: Option<String> = row.get(5)?;
-    let created_at_ms: i64 = row.get(6)?;
-    let updated_at_ms: i64 = row.get(7)?;
+    let temporary: i64 = row.get(6)?;
+    let created_at_ms: i64 = row.get(7)?;
+    let updated_at_ms: i64 = row.get(8)?;
 
     Ok(WorkspaceConfig {
         id: WorkspaceId::from(id),
@@ -86,6 +95,7 @@ fn map_workspace_row(row: &Row<'_>) -> SqliteResult<WorkspaceConfig> {
         default_provider_id: default_provider_id
             .filter(|value| !value.is_empty())
             .map(ProviderId::from),
+        temporary: temporary != 0,
         created_at_ms: i64_to_u64(created_at_ms),
         updated_at_ms: i64_to_u64(updated_at_ms),
     })
@@ -190,8 +200,8 @@ impl SqliteDatabase {
         let mut statement = self.conn.prepare_cached(
             "INSERT INTO workspaces (
                id, name, root_path, root_path_key, additional_dirs_json, trust_policy,
-               default_provider_id, sort_order, created_at_ms, updated_at_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+               default_provider_id, temporary, sort_order, created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                root_path = excluded.root_path,
@@ -199,6 +209,7 @@ impl SqliteDatabase {
                additional_dirs_json = excluded.additional_dirs_json,
                trust_policy = excluded.trust_policy,
                default_provider_id = excluded.default_provider_id,
+               temporary = excluded.temporary,
                sort_order = excluded.sort_order,
                updated_at_ms = excluded.updated_at_ms",
         )?;
@@ -211,6 +222,7 @@ impl SqliteDatabase {
             additional_dirs_json,
             workspace.trust_policy.map(WorkspaceTrustPolicy::as_str),
             workspace.default_provider_id.as_deref(),
+            i64::from(workspace.temporary),
             resolved_sort_order,
             u64_to_i64(workspace.created_at_ms),
             u64_to_i64(workspace.updated_at_ms),
@@ -281,6 +293,94 @@ impl SqliteDatabase {
         self.incremental_vacuum(200);
 
         Ok(chat_ids)
+    }
+
+    pub fn set_workspace_temporary(
+        &self,
+        workspace_id: &WorkspaceId,
+        temporary: bool,
+        updated_at_ms: u64,
+    ) -> Result<bool, StorageError> {
+        let mut statement = self.conn.prepare_cached(
+            "UPDATE workspaces SET temporary = ?1, updated_at_ms = ?2 WHERE id = ?3",
+        )?;
+
+        let affected = statement.execute(params![
+            i64::from(temporary),
+            u64_to_i64(updated_at_ms),
+            workspace_id.as_str(),
+        ])?;
+
+        Ok(affected > 0)
+    }
+
+    pub fn delete_temporary_workspaces(&self) -> Result<TemporaryWorkspacePurge, StorageError> {
+        let purge = self.savepoint(|| {
+            let workspace_ids: Vec<WorkspaceId> = {
+                let mut statement = self
+                    .conn
+                    .prepare_cached("SELECT id FROM workspaces WHERE temporary = 1")?;
+
+                let rows = statement.query_map([], |row| {
+                    let raw: String = row.get(0)?;
+
+                    Ok(WorkspaceId::from(raw))
+                })?;
+
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+
+            if workspace_ids.is_empty() {
+                return Ok(TemporaryWorkspacePurge::default());
+            }
+
+            let chat_ids: Vec<ChatId> = {
+                let mut statement = self.conn.prepare_cached(
+                    "SELECT chat_id
+                     FROM chats
+                     WHERE workspace_id IN (SELECT id FROM workspaces WHERE temporary = 1)",
+                )?;
+
+                let rows = statement.query_map([], |row| {
+                    let raw: String = row.get(0)?;
+
+                    Ok(ChatId::from(raw))
+                })?;
+
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+
+            let terminal_ids: Vec<TerminalId> = {
+                let mut statement = self.conn.prepare_cached(
+                    "SELECT id
+                     FROM terminals
+                     WHERE workspace_id IN (SELECT id FROM workspaces WHERE temporary = 1)",
+                )?;
+
+                let rows = statement.query_map([], |row| {
+                    let raw: String = row.get(0)?;
+
+                    Ok(TerminalId::from(raw))
+                })?;
+
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+
+            self.conn
+                .execute("DELETE FROM workspaces WHERE temporary = 1", [])?;
+
+            Ok(TemporaryWorkspacePurge {
+                workspace_ids,
+                chat_ids,
+                terminal_ids,
+            })
+        })?;
+
+        if !purge.workspace_ids.is_empty() {
+            self.incremental_vacuum(200);
+        }
+
+        Ok(purge)
     }
 
     pub fn get_repo_script_trust(

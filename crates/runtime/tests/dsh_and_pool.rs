@@ -1548,6 +1548,7 @@ async fn setup_dsh_runtime(
                 additional_dirs: Vec::new(),
                 trust_policy: None,
                 default_provider_id: Some(ProviderId::from("dsh")),
+                temporary: false,
                 created_at_ms: 1,
                 updated_at_ms: 1,
             },

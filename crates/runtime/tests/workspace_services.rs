@@ -35,6 +35,7 @@ fn make_workspace(id: &str, root: PathBuf, additional_dirs: Vec<String>) -> Work
         additional_dirs,
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: None,
+        temporary: false,
         created_at_ms: 1,
         updated_at_ms: 1,
     }

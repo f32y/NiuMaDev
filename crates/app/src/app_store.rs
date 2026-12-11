@@ -1650,7 +1650,40 @@ impl AppStore {
             return Ok(existing);
         }
 
+        self.add_workspace_with_mode(path.to_string_lossy().into_owned(), None, true, cx)
+    }
+
+    pub fn open_permanent_directory(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
         self.add_workspace(path.to_string_lossy().into_owned(), None, cx)
+    }
+
+    pub fn activate_workspace(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Result<bool> {
+        let Some(index) = self.workspaces.iter().position(|ws| &ws.id == workspace_id) else {
+            bail!("workspace not found");
+        };
+
+        if !self.workspaces[index].temporary {
+            return Ok(false);
+        }
+
+        let now = now_ms();
+
+        self.bridge.activate_workspace(workspace_id, now)?;
+
+        self.workspaces[index].temporary = false;
+        self.workspaces[index].updated_at_ms = now;
+
+        self.notify_if_visible(cx);
+
+        Ok(true)
     }
 
     pub fn add_workspace(
@@ -1659,18 +1692,42 @@ impl AppStore {
         raw_name: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<WorkspaceConfig> {
+        self.add_workspace_with_mode(raw_root_path, raw_name, false, cx)
+    }
+
+    fn add_workspace_with_mode(
+        &mut self,
+        raw_root_path: String,
+        raw_name: Option<String>,
+        temporary: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<WorkspaceConfig> {
         let trimmed_path = raw_root_path.trim().to_string();
 
         if trimmed_path.is_empty() {
             bail!("workspace path must not be empty");
         }
 
-        if let Some(existing) = self
+        let normalized_target = normalize_workspace_path_key(&trimmed_path);
+
+        if let Some(existing_idx) = self
             .workspaces
             .iter()
-            .find(|ws| ws.root_path == trimmed_path)
-            .cloned()
+            .position(|ws| normalize_workspace_path_key(&ws.root_path) == normalized_target)
         {
+            let existing_id = self.workspaces[existing_idx].id.clone();
+
+            if !temporary && self.workspaces[existing_idx].temporary {
+                let now = now_ms();
+
+                self.bridge.activate_workspace(&existing_id, now)?;
+
+                self.workspaces[existing_idx].temporary = false;
+                self.workspaces[existing_idx].updated_at_ms = now;
+            }
+
+            let existing = self.workspaces[existing_idx].clone();
+
             self.select_workspace(&existing.id, cx);
 
             return Ok(existing);
@@ -1699,6 +1756,7 @@ impl AppStore {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            temporary,
             created_at_ms: now,
             updated_at_ms: now,
         };

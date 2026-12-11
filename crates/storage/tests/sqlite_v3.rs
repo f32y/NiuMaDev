@@ -99,6 +99,7 @@ fn make_workspace(id: &str, path: &str, default_provider: Option<&str>) -> Works
         additional_dirs: vec!["/extra/dir".to_string()],
         trust_policy: Some(WorkspaceTrustPolicy::PreTrust),
         default_provider_id: default_provider.map(ProviderId::from),
+        temporary: false,
         created_at_ms: 100,
         updated_at_ms: 200,
     }
@@ -1387,4 +1388,75 @@ fn count_deleted_tombstones_contiguous_check_and_incremental_transcript_delta() 
         !db.transcript_matches_contiguous_len(&chat.chat_id, 3)
             .unwrap()
     );
+}
+
+#[test]
+fn temporary_workspaces_activate_and_purge_cascade() {
+    let db = SqliteDatabase::open_in_memory().unwrap();
+
+    let mut perm_ws = make_workspace("ws-perm", "/repo/perm", None);
+    let mut temp_keep = make_workspace("ws-temp-keep", "/repo/temp-keep", None);
+    let mut temp_drop = make_workspace("ws-temp-drop", "/repo/temp-drop", None);
+
+    perm_ws.temporary = false;
+    temp_keep.temporary = true;
+    temp_drop.temporary = true;
+
+    db.upsert_workspace(&perm_ws, None).unwrap();
+    db.upsert_workspace(&temp_keep, None).unwrap();
+    db.upsert_workspace(&temp_drop, None).unwrap();
+
+    let chat_perm = make_chat("chat-perm", "ws-perm", None);
+    let chat_keep = make_chat("chat-keep", "ws-temp-keep", None);
+    let chat_drop = make_chat("chat-drop", "ws-temp-drop", None);
+
+    db.upsert_chat(&chat_perm).unwrap();
+    db.upsert_chat(&chat_keep).unwrap();
+    db.upsert_chat(&chat_drop).unwrap();
+
+    let term_drop = TerminalRecord {
+        id: TerminalId::from("term-drop"),
+        workspace_id: WorkspaceId::from("ws-temp-drop"),
+        placement: TerminalPlacement::WorkspaceTab,
+        profile_id: None,
+        cwd: "/repo/temp-drop".to_string(),
+        shell: "pwsh".to_string(),
+        title: "Temp Shell".to_string(),
+        custom_title: None,
+        hibernated: false,
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    };
+
+    db.upsert_terminal(&term_drop).unwrap();
+
+    // Promoting a temporary workspace persists it across temporary workspace purges.
+    assert!(
+        db.set_workspace_temporary(&WorkspaceId::from("ws-temp-keep"), false, 500)
+            .unwrap()
+    );
+
+    let purge = db.delete_temporary_workspaces().unwrap();
+
+    assert_eq!(purge.workspace_ids, vec![WorkspaceId::from("ws-temp-drop")]);
+    assert_eq!(purge.chat_ids, vec![ChatId::from("chat-drop")]);
+    assert_eq!(purge.terminal_ids, vec![TerminalId::from("term-drop")]);
+
+    let remaining_ws: Vec<String> = db
+        .list_workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|ws| ws.id.to_string())
+        .collect();
+
+    assert_eq!(remaining_ws, vec!["ws-perm", "ws-temp-keep"]);
+    assert!(
+        !db.get_workspace(&WorkspaceId::from("ws-temp-keep"))
+            .unwrap()
+            .unwrap()
+            .temporary
+    );
+    assert!(db.get_chat(&ChatId::from("chat-keep")).unwrap().is_some());
+    assert!(db.get_chat(&ChatId::from("chat-drop")).unwrap().is_none());
+    assert!(db.list_terminals().unwrap().is_empty());
 }

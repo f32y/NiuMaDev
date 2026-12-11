@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StorageError;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 const REQUIRED_CORE_TABLES: &[&str] = &[
     "providers",
@@ -73,6 +73,7 @@ CREATE TABLE workspaces (
   additional_dirs_json TEXT NOT NULL DEFAULT '[]',
   trust_policy         TEXT CHECK (trust_policy IS NULL OR trust_policy IN ('pre-trust', 'agent-asks')),
   default_provider_id  TEXT REFERENCES providers(id) ON DELETE SET NULL,
+  temporary            INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1)),
   sort_order           INTEGER NOT NULL DEFAULT 0,
   created_at_ms        INTEGER NOT NULL,
   updated_at_ms        INTEGER NOT NULL
@@ -465,8 +466,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v2_to_v3_migration(conn)?;
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
+            apply_v5_to_v6_migration(conn)?;
 
-            apply_v5_to_v6_migration(conn)
+            apply_v6_to_v7_migration(conn)
         });
     }
 
@@ -475,8 +477,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
             apply_v2_to_v3_migration(conn)?;
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
+            apply_v5_to_v6_migration(conn)?;
 
-            apply_v5_to_v6_migration(conn)
+            apply_v6_to_v7_migration(conn)
         });
     }
 
@@ -484,21 +487,31 @@ pub fn run_migrations(conn: &Connection) -> Result<(), StorageError> {
         return run_transaction(conn, |conn| {
             apply_v3_to_v4_migration(conn)?;
             apply_v4_to_v5_migration(conn)?;
+            apply_v5_to_v6_migration(conn)?;
 
-            apply_v5_to_v6_migration(conn)
+            apply_v6_to_v7_migration(conn)
         });
     }
 
     if current == 4 {
         return run_transaction(conn, |conn| {
             apply_v4_to_v5_migration(conn)?;
+            apply_v5_to_v6_migration(conn)?;
 
-            apply_v5_to_v6_migration(conn)
+            apply_v6_to_v7_migration(conn)
         });
     }
 
     if current == 5 {
-        return run_transaction(conn, apply_v5_to_v6_migration);
+        return run_transaction(conn, |conn| {
+            apply_v5_to_v6_migration(conn)?;
+
+            apply_v6_to_v7_migration(conn)
+        });
+    }
+
+    if current == 6 {
+        return run_transaction(conn, apply_v6_to_v7_migration);
     }
 
     if current != 0 {
@@ -680,6 +693,18 @@ fn apply_v5_to_v6_migration(conn: &Connection) -> Result<(), StorageError> {
          ALTER TABLE remote_paired_devices_v6 RENAME TO remote_paired_devices;
          PRAGMA foreign_keys = ON;",
     )?;
+
+    conn.pragma_update(None, "user_version", 6_i64)?;
+
+    Ok(())
+}
+
+fn apply_v6_to_v7_migration(conn: &Connection) -> Result<(), StorageError> {
+    if !has_column(conn, "workspaces", "temporary")? {
+        conn.execute_batch(
+            "ALTER TABLE workspaces ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0 CHECK (temporary IN (0, 1));",
+        )?;
+    }
 
     conn.pragma_update(None, "user_version", i64::from(CURRENT_SCHEMA_VERSION))?;
 

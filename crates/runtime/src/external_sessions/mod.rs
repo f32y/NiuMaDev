@@ -59,6 +59,7 @@ mod tests {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            temporary: false,
             created_at_ms: 1_000,
             updated_at_ms: 1_000,
         }

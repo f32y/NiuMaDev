@@ -568,7 +568,6 @@ impl ShellOverlayState {
             .open(LightboxPayload::Mermaid(request), cx);
     }
 
-    #[cfg(not(test))]
     pub fn close_non_onboarding_modals(&mut self, cx: &mut Context<Self>) {
         self.add_workspace.close_immediately(cx);
         self.quick_search.close_immediately(cx);
@@ -1433,7 +1432,13 @@ impl MainView {
             }
 
             if allow_close_hook.get() {
-                store_for_close.read(cx).bridge().shutdown_all_terminals();
+                let bridge = store_for_close.read(cx).bridge();
+
+                bridge.shutdown_all_terminals();
+
+                if cx.platform_info().os != OperatingSystem::Mac {
+                    let _ = bridge.cleanup_temporary_workspaces();
+                }
 
                 return true;
             }
@@ -1448,7 +1453,13 @@ impl MainView {
             };
 
             if busy_count == 0 && !confirm_pref {
-                store_for_close.read(cx).bridge().shutdown_all_terminals();
+                let bridge = store_for_close.read(cx).bridge();
+
+                bridge.shutdown_all_terminals();
+
+                if cx.platform_info().os != OperatingSystem::Mac {
+                    let _ = bridge.cleanup_temporary_workspaces();
+                }
 
                 return true;
             }
@@ -1458,6 +1469,16 @@ impl MainView {
             });
 
             false
+        });
+
+        let quit_sub = cx.on_app_quit(|this, cx| {
+            let bridge = this.store.read(cx).bridge().clone();
+
+            bridge.shutdown_all_terminals();
+
+            let _ = bridge.cleanup_temporary_workspaces();
+
+            async {}
         });
 
         let focus_handle = cx.focus_handle();
@@ -1618,6 +1639,7 @@ impl MainView {
                 display_sub,
                 activation_sub,
                 bounds_sub,
+                quit_sub,
             ],
         }
     }
@@ -1825,7 +1847,15 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.flush_window_bounds(window, cx);
-        self.store.read(cx).bridge().shutdown_all_terminals();
+
+        let bridge = self.store.read(cx).bridge();
+
+        bridge.shutdown_all_terminals();
+
+        if quit_app || cx.platform_info().os != OperatingSystem::Mac {
+            let _ = bridge.cleanup_temporary_workspaces();
+        }
+
         self.allow_window_close.set(true);
 
         if quit_app {

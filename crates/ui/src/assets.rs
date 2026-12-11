@@ -67,6 +67,7 @@ define_svg_enum!(
     FileCode => "file-code",
     FileText => "file-text",
     Folder => "folder",
+    FolderClock => "folder-clock",
     FolderOpen => "folder-open",
     GitBranch => "git-branch",
     GitFork => "git-fork",

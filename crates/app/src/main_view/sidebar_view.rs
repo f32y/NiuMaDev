@@ -1349,7 +1349,11 @@ impl SidebarView {
         let hover_fg = theme.fg_secondary;
         let primary_fg = theme.fg_primary;
 
-        let folder_icon = if collapsed {
+        let is_temporary = workspace.temporary;
+
+        let folder_icon = if is_temporary {
+            IconName::FolderClock
+        } else if collapsed {
             IconName::Folder
         } else {
             IconName::FolderOpen
@@ -1520,7 +1524,76 @@ impl SidebarView {
             let ws_id_drag_over = workspace.id.clone();
             let ws_id_on_drop = workspace.id.clone();
 
-            div()
+            let temp_badge_bg = theme.bg_control;
+            let temp_badge_border = theme.border_subtle;
+            let temp_badge_fg = theme.fg_muted;
+            let temp_tooltip = tr!(cx, "workspace.temporary_tooltip");
+
+            let mut ws_label_row = div()
+                .debug_selector({
+                    let ws_id = workspace.id.clone();
+
+                    move || format!("ws-toggle:{}", ws_id.as_str())
+                })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl(px(8.0))
+                .pr(px(8.0))
+                .child(
+                    svg()
+                        .path(folder_icon.path())
+                        .size(px(16.0))
+                        .flex_shrink_0()
+                        .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
+                        .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg)),
+                )
+                .child(
+                    div()
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-name:{}", ws_id.as_str())
+                        })
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(13.0))
+                        .line_height(px(18.0))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
+                        .group_hover(ws_group.clone(), move |style| style.text_color(hover_fg))
+                        .child(workspace.name.clone()),
+                );
+
+            if is_temporary {
+                ws_label_row = ws_label_row.child(
+                    div()
+                        .debug_selector({
+                            let ws_id = workspace.id.clone();
+
+                            move || format!("ws-temp-badge:{}", ws_id.as_str())
+                        })
+                        .flex_shrink_0()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(temp_badge_bg)
+                        .border_1()
+                        .border_color(temp_badge_border)
+                        .text_size(px(10.0))
+                        .line_height(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(temp_badge_fg)
+                        .child(tr!(cx, "workspace.temporary_badge")),
+                );
+            }
+
+            let mut header_row = div()
                 .id(SharedString::from(format!(
                     "ws-header-{}",
                     workspace.id.as_str()
@@ -1610,52 +1683,7 @@ impl SidebarView {
                         }
                     }),
                 )
-                .child(
-                    div()
-                        .debug_selector({
-                            let ws_id = workspace.id.clone();
-
-                            move || format!("ws-toggle:{}", ws_id.as_str())
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pl(px(8.0))
-                        .pr(px(8.0))
-                        .child(
-                            svg()
-                                .path(folder_icon.path())
-                                .size(px(16.0))
-                                .flex_shrink_0()
-                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                                .group_hover(ws_group.clone(), move |style| {
-                                    style.text_color(hover_fg)
-                                }),
-                        )
-                        .child(
-                            div()
-                                .debug_selector({
-                                    let ws_id = workspace.id.clone();
-
-                                    move || format!("ws-name:{}", ws_id.as_str())
-                                })
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(13.0))
-                                .line_height(px(18.0))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(if is_ws_menu_open { hover_fg } else { base_fg })
-                                .group_hover(ws_group.clone(), move |style| {
-                                    style.text_color(hover_fg)
-                                })
-                                .child(workspace.name.clone()),
-                        ),
-                )
+                .child(ws_label_row)
                 .child(
                     // Stop left mouse-down and click propagation on the hover action strip
                     // instead of occluding hitboxes so the parent row keeps `group_hover` active.
@@ -1685,8 +1713,13 @@ impl SidebarView {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(ws_more_btn)
                         .child(ws_add_btn),
-                )
-                .into_any_element()
+                );
+
+            if is_temporary {
+                header_row = header_row.tooltip(tooltip_text(temp_tooltip));
+            }
+
+            header_row.into_any_element()
         };
 
         let ws_key = workspace_disclosure_key(&workspace.id);
@@ -2798,6 +2831,14 @@ impl SidebarView {
 
                 let non_hibernated_count = non_hibernated_chat_count + non_hibernated_term_count;
 
+                let is_temporary = self
+                    .last_slice
+                    .workspaces
+                    .iter()
+                    .find(|ws| &ws.id == workspace_id)
+                    .is_some_and(|ws| ws.temporary);
+
+                let this_activate = cx.entity().clone();
                 let this_new = cx.entity().clone();
                 let this_new_term = cx.entity().clone();
                 let this_history = cx.entity().clone();
@@ -2808,6 +2849,7 @@ impl SidebarView {
                 let this_close_all = cx.entity().clone();
                 let this_del = cx.entity().clone();
 
+                let ws_id_activate = workspace_id.clone();
                 let ws_id_new = workspace_id.clone();
                 let ws_id_new_term = workspace_id.clone();
                 let ws_id_history = workspace_id.clone();
@@ -2823,7 +2865,52 @@ impl SidebarView {
                 let ws_id_del = workspace_id.clone();
                 let ws_name_del = name.clone();
 
-                let items = vec![
+                let mut items = Vec::new();
+
+                if is_temporary {
+                    items.push(
+                        ContextMenuItem::action(
+                            tr!(cx, "workspace.activate"),
+                            move |_window, cx| {
+                                this_activate.update(cx, |this, cx| {
+                                    let result = this.store.update(cx, |store, cx| {
+                                        store.activate_workspace(&ws_id_activate, cx)
+                                    });
+
+                                    match result {
+                                        Ok(true) => {
+                                            this.overlays.update(cx, |overlays, cx| {
+                                                overlays.push_toast(
+                                                    ToastTone::Success,
+                                                    tr!(cx, "workspace.activated"),
+                                                    None,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        Ok(false) => {}
+                                        Err(err) => {
+                                            this.overlays.update(cx, |overlays, cx| {
+                                                overlays.push_toast(
+                                                    ToastTone::Error,
+                                                    tr!(cx, "workspace.activate"),
+                                                    Some(err.to_string().into()),
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }
+                                });
+                            },
+                        )
+                        .with_icon(IconName::Check)
+                        .with_debug_selector("sidebar-ws-menu-activate"),
+                    );
+
+                    items.push(ContextMenuItem::Separator);
+                }
+
+                items.extend([
                     ContextMenuItem::action(tr!(cx, "nav.new_chat"), move |_window, cx| {
                         this_new.update(cx, |this, cx| {
                             this.create_chat_or_prompt_workspace(Some(ws_id_new.clone()), None, cx);
@@ -2940,7 +3027,7 @@ impl SidebarView {
                     .with_icon(IconName::Trash)
                     .with_debug_selector("sidebar-ws-menu-delete")
                     .danger(),
-                ];
+                ]);
 
                 ("sidebar-ws-context-menu", *anchor, items)
             }

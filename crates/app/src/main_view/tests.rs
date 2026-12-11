@@ -10628,6 +10628,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            temporary: false,
             created_at_ms: now,
             updated_at_ms: now,
         };
@@ -22011,6 +22012,7 @@ async fn onboarding_fresh_vs_existing_user_hydration(cx: &mut TestAppContext) {
             additional_dirs: Vec::new(),
             trust_policy: None,
             default_provider_id: None,
+            temporary: false,
             created_at_ms: 1,
             updated_at_ms: 1,
         })

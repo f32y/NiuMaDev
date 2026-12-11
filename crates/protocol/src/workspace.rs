@@ -33,6 +33,10 @@ impl ExternalChatSource {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceConfig {
@@ -45,6 +49,8 @@ pub struct WorkspaceConfig {
     pub trust_policy: Option<WorkspaceTrustPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider_id: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub temporary: bool,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }

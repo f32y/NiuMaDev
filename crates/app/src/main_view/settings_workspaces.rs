@@ -495,6 +495,12 @@ impl WorkspacesSettingsPanel {
                         .child(ws.name.clone()),
                 );
 
+                if ws.temporary {
+                    title_row = title_row.child(
+                        Badge::new(tr!(cx, "workspace.temporary_badge")).tone(UiTone::Neutral),
+                    );
+                }
+
                 if is_active {
                     title_row = title_row.child(
                         Badge::new(tr!(cx, "settings.workspace_active_badge")).tone(UiTone::Accent),
@@ -521,13 +527,17 @@ impl WorkspacesSettingsPanel {
                         this.select_workspace(ws_id_select.clone(), cx);
                     }))
                     .child(
-                        Icon::new(IconName::Folder)
-                            .size(px(15.0))
-                            .color(if selected {
-                                theme.fg_primary
-                            } else {
-                                theme.fg_muted
-                            }),
+                        Icon::new(if ws.temporary {
+                            IconName::FolderClock
+                        } else {
+                            IconName::Folder
+                        })
+                        .size(px(15.0))
+                        .color(if selected {
+                            theme.fg_primary
+                        } else {
+                            theme.fg_muted
+                        }),
                     )
                     .child(
                         div()
@@ -736,6 +746,63 @@ impl WorkspacesSettingsPanel {
         let rename_tooltip = tr!(cx, "settings.workspace_rename");
         let delete_tooltip = tr!(cx, "settings.workspace_delete");
 
+        let ws_for_activate = ws_id.clone();
+        let store_activate = self.store.clone();
+        let overlays_activate = self.overlays.clone();
+
+        let mut header_actions = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+
+        if ws.temporary {
+            header_actions = header_actions.child(
+                Button::new("settings-activate-ws", tr!(cx, "workspace.activate"))
+                    .soft()
+                    .size(UiSize::Sm)
+                    .icon(IconName::Check)
+                    .on_click(move |_event, _window, cx| {
+                        let result = store_activate.update(cx, |store, cx| {
+                            store.activate_workspace(&ws_for_activate, cx)
+                        });
+
+                        if let Ok(true) = result {
+                            overlays_activate.update(cx, |overlays, cx| {
+                                overlays.push_toast(
+                                    ToastTone::Success,
+                                    tr!(cx, "workspace.activated"),
+                                    None,
+                                    cx,
+                                );
+                            });
+                        }
+                    }),
+            );
+        }
+
+        header_actions = header_actions
+            .child(
+                IconButton::new("settings-rename-ws", IconName::Pencil)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .tooltip(tooltip_text(rename_tooltip))
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.begin_rename(&ws_for_rename, window, cx);
+                    })),
+            )
+            .child(
+                IconButton::new("settings-delete-ws", IconName::Trash)
+                    .size(UiSize::Sm)
+                    .ghost()
+                    .tooltip(tooltip_text(delete_tooltip))
+                    .on_click(move |_event, _window, cx| {
+                        overlays_del.update(cx, |overlays, cx| {
+                            overlays.confirm_delete_workspace(
+                                ws_for_del.clone(),
+                                ws_name.clone(),
+                                cx,
+                            );
+                        });
+                    }),
+            );
+
         let header = div()
             .flex()
             .items_start()
@@ -745,37 +812,7 @@ impl WorkspacesSettingsPanel {
             .border_b_1()
             .border_color(theme.border_subtle)
             .child(header_left)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
-                    .child(
-                        IconButton::new("settings-rename-ws", IconName::Pencil)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_text(rename_tooltip))
-                            .on_click(cx.listener(move |this, _event, window, cx| {
-                                this.begin_rename(&ws_for_rename, window, cx);
-                            })),
-                    )
-                    .child(
-                        IconButton::new("settings-delete-ws", IconName::Trash)
-                            .size(UiSize::Sm)
-                            .ghost()
-                            .tooltip(tooltip_text(delete_tooltip))
-                            .on_click(move |_event, _window, cx| {
-                                overlays_del.update(cx, |overlays, cx| {
-                                    overlays.confirm_delete_workspace(
-                                        ws_for_del.clone(),
-                                        ws_name.clone(),
-                                        cx,
-                                    );
-                                });
-                            }),
-                    ),
-            );
+            .child(header_actions);
 
         // 1. Agent defaults group (Provider, Model, Thought level).
         let mut provider_values: Vec<Option<ProviderId>> = vec![None];

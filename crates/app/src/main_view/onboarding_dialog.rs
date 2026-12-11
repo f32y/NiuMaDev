@@ -675,7 +675,7 @@ impl OnboardingDialog {
 
             let _ = cx.update(|_window, cx| {
                 let result =
-                    store.update(cx, |store, cx| store.open_directory_from_shell(&chosen, cx));
+                    store.update(cx, |store, cx| store.open_permanent_directory(&chosen, cx));
 
                 if let Err(err) = result {
                     overlays.update(cx, |overlays, cx| {

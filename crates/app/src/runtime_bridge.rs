@@ -95,6 +95,7 @@ use nmd_runtime::workspace::{
 };
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::database::SqliteDatabase;
+use nmd_storage::database::workspaces::TemporaryWorkspacePurge;
 use nmd_storage::html_render_store::HtmlRenderStore;
 use nmd_storage::records::{
     ChatDeleteOptions, ChatListFilter, ChatRecord, ChatRecordPatch, RepoScriptTrustRecord,
@@ -621,6 +622,15 @@ impl RuntimeBridge {
     }
 
     pub fn hydrate_initial_state(&self) -> Result<HydratedShellState> {
+        // Purge any temporary workspaces left behind by an earlier crash or forced exit before
+        // hydrating the shell state so ephemeral directories never survive across restarts.
+        if let Err(err) = self.cleanup_temporary_workspaces() {
+            warn!(
+                ?err,
+                "failed to purge stale temporary workspaces on startup"
+            );
+        }
+
         let db = self.inner.db.lock();
         let workspaces = db.list_workspaces()?;
 
@@ -1514,6 +1524,119 @@ impl RuntimeBridge {
         }
 
         Ok(self.inner.db.lock().delete_workspace(workspace_id)?)
+    }
+
+    pub fn activate_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        updated_at_ms: u64,
+    ) -> Result<bool> {
+        Ok(self
+            .inner
+            .db
+            .lock()
+            .set_workspace_temporary(workspace_id, false, updated_at_ms)?)
+    }
+
+    pub fn cleanup_temporary_workspaces(&self) -> Result<TemporaryWorkspacePurge> {
+        let purge = {
+            let db = self.inner.db.lock();
+            let purge = db.delete_temporary_workspaces()?;
+
+            if !purge.workspace_ids.is_empty() {
+                let removed_ws: HashSet<&WorkspaceId> = purge.workspace_ids.iter().collect();
+                let removed_chats: HashSet<&ChatId> = purge.chat_ids.iter().collect();
+                let removed_terms: HashSet<&TerminalId> = purge.terminal_ids.iter().collect();
+
+                if let Ok(app_state) = db.get_persisted_app_state() {
+                    let ui = app_state.desktop_ui;
+
+                    let mut patch = DesktopUiStatePatch::default();
+                    let mut changed = false;
+
+                    if ui
+                        .active_workspace_id
+                        .as_ref()
+                        .is_some_and(|id| removed_ws.contains(id))
+                    {
+                        patch.active_workspace_id = Some(None);
+                        changed = true;
+                    }
+
+                    if ui
+                        .active_chat_id
+                        .as_ref()
+                        .is_some_and(|id| removed_chats.contains(id))
+                    {
+                        patch.active_chat_id = Some(None);
+                        changed = true;
+                    }
+
+                    if ui
+                        .active_terminal_id
+                        .as_ref()
+                        .is_some_and(|id| removed_terms.contains(id))
+                    {
+                        patch.active_terminal_id = Some(None);
+                        changed = true;
+                    }
+
+                    let filtered_collapsed: Vec<WorkspaceId> = ui
+                        .collapsed_workspace_ids
+                        .iter()
+                        .filter(|id| !removed_ws.contains(id))
+                        .cloned()
+                        .collect();
+
+                    if filtered_collapsed.len() != ui.collapsed_workspace_ids.len() {
+                        patch.collapsed_workspace_ids = Some(filtered_collapsed);
+                        changed = true;
+                    }
+
+                    let filtered_tab_order: BTreeMap<WorkspaceId, Vec<String>> = ui
+                        .workspace_tab_order
+                        .iter()
+                        .filter(|(id, _)| !removed_ws.contains(id))
+                        .map(|(id, order)| (id.clone(), order.clone()))
+                        .collect();
+
+                    if filtered_tab_order.len() != ui.workspace_tab_order.len() {
+                        patch.workspace_tab_order = Some(filtered_tab_order);
+                        changed = true;
+                    }
+
+                    if changed {
+                        let _ = db.patch_persisted_app_state(None, Some(patch), now_ms());
+                    }
+                }
+            }
+
+            purge
+        };
+
+        if purge.workspace_ids.is_empty() {
+            return Ok(purge);
+        }
+
+        for workspace_id in &purge.workspace_ids {
+            self.inner.file_index.invalidate(Some(workspace_id));
+
+            if let Some(runtime) = self.runtime() {
+                runtime.file_index().invalidate(Some(workspace_id));
+            }
+        }
+
+        if let Some(registry) = self.terminal_registry() {
+            for terminal_id in &purge.terminal_ids {
+                registry.remove_and_shutdown(terminal_id);
+            }
+        }
+
+        if !purge.chat_ids.is_empty() {
+            let _ = self.prune_orphan_blobs();
+        }
+
+        Ok(purge)
     }
 
     pub fn reorder_workspaces(&self, workspace_ids: &[WorkspaceId]) -> Result<()> {
