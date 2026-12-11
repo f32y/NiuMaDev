@@ -75,4 +75,4 @@ cf deploy
   pnpm build
   cf deploy ./dist
   ```
-- **CI/CD**: Add repository secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts & Custom Domains edit permissions) and `CLOUDFLARE_ACCOUNT_ID`. Pushing to `main` runs `.github/workflows/web-deploy.yml` (`cf deploy ./dist`), and PRs run `cf deploy ./dist --dry-run` (plus `cf previews deploy ./dist` when secrets are configured).
+- **CI/CD**: Add repository secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts & Custom Domains edit permissions) and `CLOUDFLARE_ACCOUNT_ID`. Pushing a `vx.x.x` release tag (or manually dispatching the workflow) runs `.github/workflows/web-deploy.yml` (`cf deploy ./dist`).
