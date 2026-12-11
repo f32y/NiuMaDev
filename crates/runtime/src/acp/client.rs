@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -85,6 +84,87 @@ struct NegotiatedState {
 
 type BrainSubagentFingerprint = (Option<SubagentStatus>, Option<u64>, Option<String>);
 
+#[derive(Default)]
+struct AcpSharedState {
+    replaying: bool,
+    active_session_id: Option<String>,
+    background_observer: AntigravityBackgroundTaskObserver,
+    subagent_observer: AntigravitySubagentObserver,
+    baseline_brain_subagents: HashSet<String>,
+    last_brain_subagent_snapshots: HashMap<String, BrainSubagentFingerprint>,
+    had_live_subagent_activity: bool,
+    brain_scan_in_flight: bool,
+    last_emitted_title: Option<String>,
+    tool_call_mcp_targets: HashMap<ToolCallId, McpPermissionTarget>,
+}
+
+impl AcpSharedState {
+    fn reset_for_session(&mut self, session_id: &str, clear_baseline: bool) {
+        self.active_session_id = Some(session_id.to_string());
+
+        self.last_brain_subagent_snapshots.clear();
+        self.tool_call_mcp_targets.clear();
+
+        self.last_emitted_title = None;
+        self.had_live_subagent_activity = false;
+
+        if clear_baseline {
+            self.baseline_brain_subagents.clear();
+        }
+    }
+
+    fn clear_on_close(&mut self) {
+        self.background_observer.clear();
+        self.subagent_observer.clear();
+        self.last_brain_subagent_snapshots.clear();
+        self.tool_call_mcp_targets.clear();
+
+        self.last_emitted_title = None;
+    }
+
+    fn record_mcp_target(&mut self, tool_call_id: ToolCallId, target: McpPermissionTarget) {
+        if self.tool_call_mcp_targets.len() >= 512 {
+            self.tool_call_mcp_targets.clear();
+        }
+
+        self.tool_call_mcp_targets.insert(tool_call_id, target);
+    }
+}
+
+#[derive(Default)]
+struct AcpRuntimeState {
+    negotiated: NegotiatedState,
+    antigravity_title_task: Option<JoinHandle<()>>,
+    process: Option<ManagedProcess>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    driver_task: Option<JoinHandle<()>>,
+}
+
+struct ReplayResetGuard<'a> {
+    shared: &'a Mutex<AcpSharedState>,
+}
+
+impl Drop for ReplayResetGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+
+        state.replaying = false;
+
+        state.background_observer.clear();
+        state.subagent_observer.clear();
+    }
+}
+
+struct BrainScanGuard {
+    shared: Arc<Mutex<AcpSharedState>>,
+}
+
+impl Drop for BrainScanGuard {
+    fn drop(&mut self) {
+        self.shared.lock().brain_scan_in_flight = false;
+    }
+}
+
 /// ACP provider client powered by the official `agent-client-protocol` Rust SDK.
 /// Covers Antigravity and all generic ACP CLI presets over stdio or in-memory streams.
 pub struct AcpClient {
@@ -93,20 +173,8 @@ pub struct AcpClient {
     dialect: AcpDialect,
     mcp_bridge_binary: Option<String>,
     env_overrides: BTreeMap<String, String>,
-    negotiated: Mutex<NegotiatedState>,
-    replaying: Arc<AtomicBool>,
-    active_session_id: Arc<Mutex<Option<String>>>,
-    background_observer: Arc<Mutex<AntigravityBackgroundTaskObserver>>,
-    subagent_observer: Arc<Mutex<AntigravitySubagentObserver>>,
-    baseline_brain_subagents: Arc<Mutex<HashSet<String>>>,
-    last_brain_subagent_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
-    had_live_subagent_activity: Arc<AtomicBool>,
-    last_emitted_title: Arc<Mutex<Option<String>>>,
-    tool_call_mcp_targets: Arc<Mutex<HashMap<ToolCallId, McpPermissionTarget>>>,
-    antigravity_title_task: Mutex<Option<JoinHandle<()>>>,
-    process: Mutex<Option<ManagedProcess>>,
-    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
-    driver_task: Mutex<Option<JoinHandle<()>>>,
+    shared: Arc<Mutex<AcpSharedState>>,
+    runtime: Mutex<AcpRuntimeState>,
 }
 
 impl AcpClient {
@@ -204,38 +272,9 @@ impl AcpClient {
         let client_events_tx = events_tx.clone();
         let close_tx = events_tx;
 
-        let replaying = Arc::new(AtomicBool::new(false));
-        let active_session_id = Arc::new(Mutex::new(None::<String>));
-
-        let background_observer =
-            Arc::new(Mutex::new(AntigravityBackgroundTaskObserver::default()));
-
-        let subagent_observer = Arc::new(Mutex::new(AntigravitySubagentObserver::default()));
-        let baseline_brain_subagents = Arc::new(Mutex::new(HashSet::<String>::new()));
-
-        let last_brain_subagent_snapshots = Arc::new(Mutex::new(HashMap::<
-            String,
-            BrainSubagentFingerprint,
-        >::new()));
-
-        let had_live_subagent_activity = Arc::new(AtomicBool::new(false));
-        let last_emitted_title = Arc::new(Mutex::new(None::<String>));
-
-        let tool_call_mcp_targets =
-            Arc::new(Mutex::new(HashMap::<ToolCallId, McpPermissionTarget>::new()));
-
-        let notif_scan_guard = Arc::new(AtomicBool::new(false));
-
-        let perm_mcp_targets = Arc::clone(&tool_call_mcp_targets);
-        let notif_mcp_targets = Arc::clone(&tool_call_mcp_targets);
-        let notif_replaying = Arc::clone(&replaying);
-        let notif_session = Arc::clone(&active_session_id);
-        let notif_observer = Arc::clone(&background_observer);
-        let notif_subagent_observer = Arc::clone(&subagent_observer);
-        let notif_baseline_subagents = Arc::clone(&baseline_brain_subagents);
-        let notif_brain_snapshots = Arc::clone(&last_brain_subagent_snapshots);
-        let notif_live_activity = Arc::clone(&had_live_subagent_activity);
-        let notif_last_title = Arc::clone(&last_emitted_title);
+        let shared = Arc::new(Mutex::new(AcpSharedState::default()));
+        let perm_shared = Arc::clone(&shared);
+        let notif_shared = Arc::clone(&shared);
         let notif_ag_roots = Arc::new(resolve_antigravity_roots(&env_overrides));
 
         let driver_task = tokio::spawn(async move {
@@ -250,8 +289,11 @@ impl AcpClient {
                         let mut prompt = normalize_permission_request(&request);
 
                         if prompt.mcp_target.is_none()
-                            && let Some(cached) =
-                                perm_mcp_targets.lock().get(&prompt.tool_call_id).cloned()
+                            && let Some(cached) = perm_shared
+                                .lock()
+                                .tool_call_mcp_targets
+                                .get(&prompt.tool_call_id)
+                                .cloned()
                         {
                             prompt.mcp_target = Some(cached);
                         }
@@ -337,26 +379,18 @@ impl AcpClient {
                             &notification.method,
                             &notification.params,
                             dialect,
-                            notif_replaying.load(Ordering::Relaxed),
-                            &notif_observer,
-                            &notif_subagent_observer,
-                            &notif_baseline_subagents,
-                            &notif_live_activity,
-                            &notif_last_title,
-                            &notif_mcp_targets,
+                            &notif_shared,
                             &notif_tx,
                         );
 
                         if should_scan && dialect == AcpDialect::Antigravity {
-                            let session_id = notif_session.lock().clone();
+                            let session_id = notif_shared.lock().active_session_id.clone();
 
                             if let Some(sid) = session_id {
                                 trigger_antigravity_brain_scan(
                                     Arc::clone(&notif_ag_roots),
                                     sid,
-                                    Arc::clone(&notif_baseline_subagents),
-                                    Arc::clone(&notif_brain_snapshots),
-                                    Arc::clone(&notif_scan_guard),
+                                    Arc::clone(&notif_shared),
                                     notif_tx.clone(),
                                 );
                             }
@@ -402,20 +436,14 @@ impl AcpClient {
                 dialect,
                 mcp_bridge_binary,
                 env_overrides,
-                negotiated: Mutex::new(NegotiatedState::default()),
-                replaying,
-                active_session_id,
-                background_observer,
-                subagent_observer,
-                baseline_brain_subagents,
-                last_brain_subagent_snapshots,
-                had_live_subagent_activity,
-                last_emitted_title,
-                tool_call_mcp_targets,
-                antigravity_title_task: Mutex::new(None),
-                process: Mutex::new(process),
-                shutdown_tx: Mutex::new(Some(shutdown_tx)),
-                driver_task: Mutex::new(Some(driver_task)),
+                shared,
+                runtime: Mutex::new(AcpRuntimeState {
+                    negotiated: NegotiatedState::default(),
+                    antigravity_title_task: None,
+                    process,
+                    shutdown_tx: Some(shutdown_tx),
+                    driver_task: Some(driver_task),
+                }),
             }),
             events_rx,
         ))
@@ -426,23 +454,17 @@ impl AcpClient {
     }
 
     async fn record_session_and_capture_baseline(&self, session_id: &str, capture_baseline: bool) {
-        *self.active_session_id.lock() = Some(session_id.to_string());
+        let should_capture = capture_baseline && self.dialect == AcpDialect::Antigravity;
 
-        self.last_brain_subagent_snapshots.lock().clear();
-        self.tool_call_mcp_targets.lock().clear();
+        self.shared
+            .lock()
+            .reset_for_session(session_id, !should_capture);
 
-        *self.last_emitted_title.lock() = None;
-
-        if let Some(task) = self.antigravity_title_task.lock().take() {
+        if let Some(task) = self.runtime.lock().antigravity_title_task.take() {
             task.abort();
         }
 
-        self.had_live_subagent_activity
-            .store(false, Ordering::Release);
-
-        if !capture_baseline || self.dialect != AcpDialect::Antigravity {
-            self.baseline_brain_subagents.lock().clear();
-
+        if !should_capture {
             return;
         }
 
@@ -454,7 +476,7 @@ impl AcpClient {
                 .await
                 .unwrap_or_default();
 
-        *self.baseline_brain_subagents.lock() = existing;
+        self.shared.lock().baseline_brain_subagents = existing;
     }
 
     async fn reconcile_antigravity_background_work(&self, external_chat_id: &ExternalChatId) {
@@ -462,20 +484,25 @@ impl AcpClient {
             return;
         }
 
-        let check_subagents = self.had_live_subagent_activity.load(Ordering::Acquire);
-        let check_bg_tasks = self.background_observer.lock().has_active_awaited_tasks();
+        let (check_subagents, check_bg_tasks, sid) = {
+            let state = self.shared.lock();
 
-        if !check_subagents && !check_bg_tasks {
-            return;
-        }
+            let check_subagents = state.had_live_subagent_activity;
+            let check_bg_tasks = state.background_observer.has_active_awaited_tasks();
+
+            if !check_subagents && !check_bg_tasks {
+                return;
+            }
+
+            let sid = state
+                .active_session_id
+                .clone()
+                .unwrap_or_else(|| external_chat_id.as_str().to_string());
+
+            (check_subagents, check_bg_tasks, sid)
+        };
 
         let roots = resolve_antigravity_roots(&self.env_overrides);
-
-        let sid = self
-            .active_session_id
-            .lock()
-            .clone()
-            .unwrap_or_else(|| external_chat_id.as_str().to_string());
 
         let (discovered_subagents, session_notifications) = spawn_blocking(move || {
             let subagents = if check_subagents {
@@ -496,22 +523,17 @@ impl AcpClient {
         .unwrap_or_default();
 
         if check_subagents {
-            emit_changed_brain_subagents(
-                discovered_subagents,
-                &self.baseline_brain_subagents,
-                &self.last_brain_subagent_snapshots,
-                &self.events_tx,
-            );
+            emit_changed_brain_subagents(discovered_subagents, &self.shared, &self.events_tx);
         }
 
         if check_bg_tasks && !session_notifications.is_empty() {
             let mut settled_tasks = Vec::new();
 
             {
-                let mut observer = self.background_observer.lock();
+                let mut state = self.shared.lock();
 
                 for text in &session_notifications {
-                    settled_tasks.extend(observer.observe_notification_text(text));
+                    settled_tasks.extend(state.background_observer.observe_notification_text(text));
                 }
             }
 
@@ -524,17 +546,24 @@ impl AcpClient {
     }
 
     async fn reconcile_antigravity_session_title(&self, external_chat_id: &ExternalChatId) {
-        if self.dialect != AcpDialect::Antigravity || self.last_emitted_title.lock().is_some() {
+        if self.dialect != AcpDialect::Antigravity {
             return;
         }
 
-        let roots = resolve_antigravity_roots(&self.env_overrides);
+        let sid = {
+            let state = self.shared.lock();
 
-        let sid = self
-            .active_session_id
-            .lock()
-            .clone()
-            .unwrap_or_else(|| external_chat_id.as_str().to_string());
+            if state.last_emitted_title.is_some() {
+                return;
+            }
+
+            state
+                .active_session_id
+                .clone()
+                .unwrap_or_else(|| external_chat_id.as_str().to_string())
+        };
+
+        let roots = resolve_antigravity_roots(&self.env_overrides);
 
         let immediate = {
             let roots_clone = roots.clone();
@@ -547,21 +576,21 @@ impl AcpClient {
         };
 
         if let Some(title) = immediate {
-            emit_antigravity_fallback_title(&self.last_emitted_title, &self.events_tx, title);
+            emit_antigravity_fallback_title(&self.shared, &self.events_tx, title);
 
             return;
         }
 
         // Antigravity may persist generated titles to conversation_metadata.json slightly after
         // prompt completion; schedule a short bounded follow-up that yields to live ACP updates.
-        let last_title = Arc::clone(&self.last_emitted_title);
+        let shared = Arc::clone(&self.shared);
         let events_tx = self.events_tx.clone();
 
         let task = tokio::spawn(async move {
             for delay_ms in ANTIGRAVITY_TITLE_POLL_DELAYS_MS {
                 sleep(Duration::from_millis(*delay_ms)).await;
 
-                if last_title.lock().is_some() {
+                if shared.lock().last_emitted_title.is_some() {
                     return;
                 }
 
@@ -576,20 +605,26 @@ impl AcpClient {
                 .flatten();
 
                 if let Some(title) = found {
-                    emit_antigravity_fallback_title(&last_title, &events_tx, title);
+                    emit_antigravity_fallback_title(&shared, &events_tx, title);
 
                     return;
                 }
             }
         });
 
-        if let Some(prev) = self.antigravity_title_task.lock().replace(task) {
+        if let Some(prev) = self.runtime.lock().antigravity_title_task.replace(task) {
             prev.abort();
         }
     }
 
     fn map_additional_directories(&self, cwd: &str, additional_dirs: &[String]) -> Vec<PathBuf> {
-        if !self.negotiated.lock().capabilities.supports_additional_dirs {
+        if !self
+            .runtime
+            .lock()
+            .negotiated
+            .capabilities
+            .supports_additional_dirs
+        {
             return Vec::new();
         }
 
@@ -601,9 +636,9 @@ impl AcpClient {
 
     fn map_mcp_servers(&self, servers: &[McpServerConfig]) -> Vec<acp::McpServer> {
         let (supports_http, supports_sse) = {
-            let state = self.negotiated.lock();
+            let state = self.runtime.lock();
 
-            (state.mcp_http, state.mcp_sse)
+            (state.negotiated.mcp_http, state.negotiated.mcp_sse)
         };
 
         let mut mapped = Vec::new();
@@ -723,11 +758,11 @@ impl AgentClient for AcpClient {
             };
 
             {
-                let mut state = self.negotiated.lock();
+                let mut state = self.runtime.lock();
 
-                state.capabilities = capabilities.clone();
-                state.mcp_http = agent_caps.mcp_capabilities.http;
-                state.mcp_sse = agent_caps.mcp_capabilities.sse;
+                state.negotiated.capabilities = capabilities.clone();
+                state.negotiated.mcp_http = agent_caps.mcp_capabilities.http;
+                state.negotiated.mcp_sse = agent_caps.mcp_capabilities.sse;
             }
 
             let agent_name = response.agent_info.as_ref().map(|info| info.name.clone());
@@ -789,7 +824,11 @@ impl AgentClient for AcpClient {
         mcp_servers: Vec<McpServerConfig>,
     ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
         Box::pin(async move {
-            self.replaying.store(true, Ordering::Relaxed);
+            self.shared.lock().replaying = true;
+
+            let replay_guard = ReplayResetGuard {
+                shared: &self.shared,
+            };
 
             let request = acp::LoadSessionRequest::new(
                 acp::SessionId::new(external_chat_id.as_str()),
@@ -805,9 +844,7 @@ impl AgentClient for AcpClient {
                 .await
                 .map_err(map_acp_error);
 
-            self.replaying.store(false, Ordering::Relaxed);
-            self.background_observer.lock().clear();
-            self.subagent_observer.lock().clear();
+            drop(replay_guard);
 
             let response = result?;
 
@@ -1085,8 +1122,9 @@ impl AgentClient for AcpClient {
         let env_overrides = self.env_overrides.clone();
 
         let parent_session_id = self
-            .active_session_id
+            .shared
             .lock()
+            .active_session_id
             .clone()
             .unwrap_or_else(|| external_chat_id.as_str().to_string());
 
@@ -1120,26 +1158,25 @@ impl AgentClient for AcpClient {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.background_observer.lock().clear();
-            self.subagent_observer.lock().clear();
-            self.last_brain_subagent_snapshots.lock().clear();
-            self.tool_call_mcp_targets.lock().clear();
+            self.shared.lock().clear_on_close();
 
-            *self.last_emitted_title.lock() = None;
+            let process = {
+                let mut runtime = self.runtime.lock();
 
-            if let Some(task) = self.antigravity_title_task.lock().take() {
-                task.abort();
-            }
+                if let Some(task) = runtime.antigravity_title_task.take() {
+                    task.abort();
+                }
 
-            if let Some(tx) = self.shutdown_tx.lock().take() {
-                let _ = tx.send(());
-            }
+                if let Some(tx) = runtime.shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
 
-            if let Some(task) = self.driver_task.lock().take() {
-                task.abort();
-            }
+                if let Some(task) = runtime.driver_task.take() {
+                    task.abort();
+                }
 
-            let process = self.process.lock().take();
+                runtime.process.take()
+            };
 
             if let Some(child) = process {
                 child.terminate(DEFAULT_TERMINATE_GRACE).await;
@@ -1150,29 +1187,36 @@ impl AgentClient for AcpClient {
 
 fn emit_changed_brain_subagents(
     discovered: Vec<SubagentDelta>,
-    baseline_subagents: &Mutex<HashSet<String>>,
-    last_snapshots: &Mutex<HashMap<String, BrainSubagentFingerprint>>,
+    shared: &Mutex<AcpSharedState>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) {
-    let skipped = baseline_subagents.lock().clone();
+    let mut to_emit = Vec::new();
 
-    let mut snapshots = last_snapshots.lock();
+    {
+        let mut state = shared.lock();
 
-    for delta in discovered {
-        let id = delta.subagent_id.as_str();
+        for delta in discovered {
+            let id = delta.subagent_id.as_str();
 
-        if skipped.contains(id) {
-            continue;
+            if state.baseline_brain_subagents.contains(id) {
+                continue;
+            }
+
+            let fingerprint = (delta.status, delta.tokens, delta.last_message.clone());
+
+            if state.last_brain_subagent_snapshots.get(id) == Some(&fingerprint) {
+                continue;
+            }
+
+            state
+                .last_brain_subagent_snapshots
+                .insert(id.to_string(), fingerprint);
+
+            to_emit.push(delta);
         }
+    }
 
-        let fingerprint = (delta.status, delta.tokens, delta.last_message.clone());
-
-        if snapshots.get(id) == Some(&fingerprint) {
-            continue;
-        }
-
-        snapshots.insert(id.to_string(), fingerprint);
-
+    for delta in to_emit {
         let _ = events_tx.send(ClientEvent::SubagentUpserted(delta));
     }
 }
@@ -1180,45 +1224,50 @@ fn emit_changed_brain_subagents(
 fn trigger_antigravity_brain_scan(
     roots: Arc<Vec<PathBuf>>,
     parent_session_id: String,
-    baseline_subagents: Arc<Mutex<HashSet<String>>>,
-    last_snapshots: Arc<Mutex<HashMap<String, BrainSubagentFingerprint>>>,
-    in_flight: Arc<AtomicBool>,
+    shared: Arc<Mutex<AcpSharedState>>,
     events_tx: mpsc::UnboundedSender<ClientEvent>,
 ) {
-    if in_flight
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
     {
-        return;
+        let mut state = shared.lock();
+
+        if state.brain_scan_in_flight {
+            return;
+        }
+
+        state.brain_scan_in_flight = true;
     }
 
     tokio::spawn(async move {
+        let _scan_guard = BrainScanGuard {
+            shared: Arc::clone(&shared),
+        };
+
         let discovered = spawn_blocking(move || {
             discover_antigravity_brain_subagents(&roots, &parent_session_id)
         })
         .await
         .unwrap_or_default();
 
-        in_flight.store(false, Ordering::Release);
+        drop(_scan_guard);
 
-        emit_changed_brain_subagents(discovered, &baseline_subagents, &last_snapshots, &events_tx);
+        emit_changed_brain_subagents(discovered, &shared, &events_tx);
     });
 }
 
 fn emit_antigravity_fallback_title(
-    last_emitted_title: &Mutex<Option<String>>,
+    shared: &Mutex<AcpSharedState>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
     title: String,
 ) {
-    let mut guard = last_emitted_title.lock();
+    {
+        let mut state = shared.lock();
 
-    if guard.is_some() {
-        return;
+        if state.last_emitted_title.is_some() {
+            return;
+        }
+
+        state.last_emitted_title = Some(title.clone());
     }
-
-    *guard = Some(title.clone());
-
-    drop(guard);
 
     let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
         title: Some(title),
@@ -1226,35 +1275,24 @@ fn emit_antigravity_fallback_title(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_untyped_notification(
     method: &str,
     params: &Value,
     dialect: AcpDialect,
-    is_replay: bool,
-    background_observer: &Mutex<AntigravityBackgroundTaskObserver>,
-    subagent_observer: &Mutex<AntigravitySubagentObserver>,
-    baseline_subagents: &Mutex<HashSet<String>>,
-    had_live_subagent_activity: &AtomicBool,
-    last_emitted_title: &Mutex<Option<String>>,
-    tool_call_mcp_targets: &Mutex<HashMap<ToolCallId, McpPermissionTarget>>,
+    shared: &Mutex<AcpSharedState>,
     events_tx: &mpsc::UnboundedSender<ClientEvent>,
 ) -> bool {
     match method {
         "session/update" => {
-            if let Some((tool_call_id, target)) = extract_mcp_target_from_session_update(params) {
-                let mut cache = tool_call_mcp_targets.lock();
-
-                if cache.len() >= 512 {
-                    cache.clear();
-                }
-
-                cache.insert(tool_call_id, target);
-            }
+            let mcp_target = extract_mcp_target_from_session_update(params);
 
             if let Some(update) = params.get("update").and_then(Value::as_object)
                 && let Some(bg_task) = normalize_summary_only_acp_background_task(update)
             {
+                if let Some((tool_call_id, target)) = mcp_target {
+                    shared.lock().record_mcp_target(tool_call_id, target);
+                }
+
                 let _ = events_tx.send(ClientEvent::BackgroundTaskUpserted(bg_task));
 
                 return false;
@@ -1262,21 +1300,56 @@ fn handle_untyped_notification(
 
             let normalized = normalize_session_update_params(params);
 
-            let (before, after, subagent_observed, should_scan_brain) = if dialect
-                == AcpDialect::Antigravity
-                && let Some(update) = params.get("update").and_then(Value::as_object)
-            {
-                let (before, after) = background_observer.lock().observe_session_update(
-                    update,
-                    &normalized,
-                    is_replay,
-                );
+            let (before, after, subagent_observed, should_scan_brain) = {
+                let mut state = shared.lock();
 
-                let observed = subagent_observer.lock().observe_session_update(update);
+                if let Some((tool_call_id, target)) = mcp_target {
+                    state.record_mcp_target(tool_call_id, target);
+                }
 
-                (before, after, observed.events, observed.should_scan_brain)
-            } else {
-                (Vec::new(), Vec::new(), Vec::new(), false)
+                let (before, after, subagent_observed, should_scan_brain) = if dialect
+                    == AcpDialect::Antigravity
+                    && let Some(update) = params.get("update").and_then(Value::as_object)
+                {
+                    let is_replay = state.replaying;
+
+                    let (before, after) = state.background_observer.observe_session_update(
+                        update,
+                        &normalized,
+                        is_replay,
+                    );
+
+                    let observed = state.subagent_observer.observe_session_update(update);
+
+                    (before, after, observed.events, observed.should_scan_brain)
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new(), false)
+                };
+
+                for event in &normalized {
+                    if let ClientEvent::SessionInfoUpdated {
+                        title: Some(title), ..
+                    } = event
+                    {
+                        state.last_emitted_title = Some(title.clone());
+                    }
+                }
+
+                for event in &subagent_observed {
+                    if let ClientEvent::SubagentUpserted(delta) = event {
+                        state
+                            .baseline_brain_subagents
+                            .remove(delta.subagent_id.as_str());
+                    }
+
+                    state.had_live_subagent_activity = true;
+                }
+
+                if should_scan_brain {
+                    state.had_live_subagent_activity = true;
+                }
+
+                (before, after, subagent_observed, should_scan_brain)
             };
 
             for event in before {
@@ -1284,14 +1357,6 @@ fn handle_untyped_notification(
             }
 
             for event in normalized {
-                if let ClientEvent::SessionInfoUpdated {
-                    title: Some(ref title),
-                    ..
-                } = event
-                {
-                    *last_emitted_title.lock() = Some(title.clone());
-                }
-
                 let _ = events_tx.send(event);
             }
 
@@ -1300,17 +1365,7 @@ fn handle_untyped_notification(
             }
 
             for event in subagent_observed {
-                if let ClientEvent::SubagentUpserted(ref delta) = event {
-                    baseline_subagents.lock().remove(delta.subagent_id.as_str());
-                }
-
-                had_live_subagent_activity.store(true, Ordering::Release);
-
                 let _ = events_tx.send(event);
-            }
-
-            if should_scan_brain {
-                had_live_subagent_activity.store(true, Ordering::Release);
             }
 
             should_scan_brain
@@ -1382,24 +1437,13 @@ mod tests {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
 
-        let observer = Mutex::new(AntigravityBackgroundTaskObserver::default());
-        let sub_observer = Mutex::new(AntigravitySubagentObserver::default());
-        let baseline = Mutex::new(HashSet::new());
-        let live_activity = AtomicBool::new(false);
-        let last_title = Mutex::new(None);
-        let mcp_targets = Mutex::new(HashMap::new());
+        let shared = Mutex::new(AcpSharedState::default());
 
         handle_untyped_notification(
             "elicitation/complete",
             &json!({ "elicitationId": "elicit-42" }),
             AcpDialect::Generic,
-            false,
-            &observer,
-            &sub_observer,
-            &baseline,
-            &live_activity,
-            &last_title,
-            &mcp_targets,
+            &shared,
             &tx,
         );
 
@@ -1414,13 +1458,7 @@ mod tests {
             "session/complete_elicitation",
             &json!({ "elicitationId": "legacy-ignored" }),
             AcpDialect::Generic,
-            false,
-            &observer,
-            &sub_observer,
-            &baseline,
-            &live_activity,
-            &last_title,
-            &mcp_targets,
+            &shared,
             &tx,
         );
 
@@ -1437,13 +1475,7 @@ mod tests {
                 }
             }),
             AcpDialect::OpenCode,
-            false,
-            &observer,
-            &sub_observer,
-            &baseline,
-            &live_activity,
-            &last_title,
-            &mcp_targets,
+            &shared,
             &tx,
         );
 

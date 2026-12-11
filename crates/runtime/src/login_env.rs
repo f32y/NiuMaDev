@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
-#[cfg(windows)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{env, fs, str};
+use std::{env, fs, str, thread};
 
 use parking_lot::Mutex;
+use tracing::warn;
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
+const UNIX_SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 struct CachedEnv {
     platform: &'static str,
@@ -18,7 +20,18 @@ struct CachedEnv {
     values: BTreeMap<String, String>,
 }
 
-static LOGIN_ENV_CACHE: Mutex<Option<CachedEnv>> = Mutex::new(None);
+struct LoginEnvCacheState {
+    generation: u64,
+    entry: Option<CachedEnv>,
+}
+
+static LOGIN_ENV_CACHE: Mutex<LoginEnvCacheState> = Mutex::new(LoginEnvCacheState {
+    generation: 0,
+    entry: None,
+});
+
+// Serializes cold-start and expired login-shell probes so concurrent callers share one subprocess.
+static LOGIN_ENV_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Resolves and caches the user's login-shell environment variables for spawning CLI agents.
 pub struct LoginShellEnv;
@@ -32,16 +45,24 @@ impl LoginShellEnv {
     /// Resolves environment variables for the specified platform key, reusing the cache
     /// when the caller targets the active host platform.
     pub fn resolve_for_platform(platform: &'static str) -> BTreeMap<String, String> {
-        {
-            let guard = LOGIN_ENV_CACHE.lock();
+        if let Some(cached) = cached_env_for_platform(platform) {
+            return cached;
+        }
 
-            if let Some(cached) = guard.as_ref()
+        let _probe_guard = LOGIN_ENV_PROBE_LOCK.lock();
+
+        let observed_generation = {
+            let state = LOGIN_ENV_CACHE.lock();
+
+            if let Some(cached) = state.entry.as_ref()
                 && cached.platform == platform
                 && cached.captured_at.elapsed() < CACHE_TTL
             {
                 return cached.values.clone();
             }
-        }
+
+            state.generation
+        };
 
         let mut merged: BTreeMap<String, String> = env::vars().collect();
 
@@ -53,20 +74,25 @@ impl LoginShellEnv {
             }
         }
 
-        let mut guard = LOGIN_ENV_CACHE.lock();
+        let mut state = LOGIN_ENV_CACHE.lock();
 
-        *guard = Some(CachedEnv {
-            platform,
-            captured_at: Instant::now(),
-            values: merged.clone(),
-        });
+        if state.generation == observed_generation {
+            state.entry = Some(CachedEnv {
+                platform,
+                captured_at: Instant::now(),
+                values: merged.clone(),
+            });
+        }
 
         merged
     }
 
     /// Clears the cached login-shell environment snapshot.
     pub fn invalidate() {
-        *LOGIN_ENV_CACHE.lock() = None;
+        let mut state = LOGIN_ENV_CACHE.lock();
+
+        state.generation = state.generation.wrapping_add(1);
+        state.entry = None;
     }
 
     /// Locates an executable by absolute path or by scanning `PATH` in `env_map`.
@@ -158,6 +184,18 @@ impl LoginShellEnv {
     }
 }
 
+fn cached_env_for_platform(platform: &'static str) -> Option<BTreeMap<String, String>> {
+    let state = LOGIN_ENV_CACHE.lock();
+
+    let cached = state.entry.as_ref()?;
+
+    if cached.platform == platform && cached.captured_at.elapsed() < CACHE_TTL {
+        Some(cached.values.clone())
+    } else {
+        None
+    }
+}
+
 fn current_platform() -> &'static str {
     if cfg!(target_os = "macos") {
         "macos"
@@ -175,15 +213,82 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
 
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
 
-    let output = Command::new(&shell).args(["-lc", "env -0"]).output().ok()?;
+    let mut command = Command::new(&shell);
 
-    if !output.status.success() {
-        return None;
+    command.args(["-lc", "env -0"]);
+
+    let stdout = run_command_with_timeout(&mut command, UNIX_SHELL_PROBE_TIMEOUT, &shell)?;
+
+    Some(parse_nul_delimited_env(&stdout))
+}
+
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Option<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let mut stdout_pipe = child.stdout.take()?;
+
+    // Drain stdout on a helper thread so a large shell environment cannot fill the OS pipe buffer
+    // and deadlock `try_wait`.
+    let reader_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+
+        let _ = stdout_pipe.read_to_end(&mut buf);
+
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+
+                return reader_handle.join().ok();
+            }
+            Ok(None) => {
+                let now = Instant::now();
+
+                if now >= deadline {
+                    warn!(
+                        command = label,
+                        timeout_ms = timeout.as_millis() as u64,
+                        "login shell environment probe timed out; terminating subprocess"
+                    );
+
+                    let _ = child.kill();
+                    let _ = child.wait();
+
+                    return None;
+                }
+
+                thread::sleep(PROBE_WAIT_POLL_INTERVAL.min(deadline - now));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+
+                return None;
+            }
+        }
     }
+}
 
+fn parse_nul_delimited_env(bytes: &[u8]) -> BTreeMap<String, String> {
     let mut parsed = BTreeMap::new();
 
-    for entry in output.stdout.split(|&byte| byte == 0) {
+    for entry in bytes.split(|&byte| byte == 0) {
         if entry.is_empty() {
             continue;
         }
@@ -199,7 +304,7 @@ fn capture_unix_login_shell_env() -> Option<BTreeMap<String, String>> {
         }
     }
 
-    Some(parsed)
+    parsed
 }
 
 fn extract_dp0_js_target(line: &str) -> Option<&str> {
@@ -309,12 +414,65 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use tempfile::TempDir;
 
     use super::*;
 
+    #[test]
+    fn parse_nul_delimited_env_handles_values_with_equals_and_invalid_entries() {
+        let raw = b"FOO=bar\0EMPTY=\0=missing_key\0COMPLEX=a=b=c\0\xFF\xFE=bad\0\0";
+
+        let parsed = parse_nul_delimited_env(raw);
+
+        assert_eq!(parsed.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(parsed.get("EMPTY").map(String::as_str), Some(""));
+        assert_eq!(parsed.get("COMPLEX").map(String::as_str), Some("a=b=c"));
+        assert_eq!(parsed.len(), 3);
+    }
+
+    #[test]
+    fn invalidate_clears_cached_entry_and_bumps_generation() {
+        let before = LOGIN_ENV_CACHE.lock().generation;
+
+        let _ = LoginShellEnv::resolve_for_platform("windows");
+
+        assert!(LOGIN_ENV_CACHE.lock().entry.is_some());
+
+        LoginShellEnv::invalidate();
+
+        let state = LOGIN_ENV_CACHE.lock();
+
+        assert!(state.entry.is_none());
+        assert_ne!(state.generation, before);
+    }
+
+    #[test]
+    fn run_command_with_timeout_returns_none_when_subprocess_exceeds_deadline() {
+        let mut command = if cfg!(windows) {
+            let mut cmd = Command::new("powershell");
+
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 5"]);
+
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+
+            cmd.args(["-c", "sleep 5"]);
+
+            cmd
+        };
+
+        let started = Instant::now();
+        let result = run_command_with_timeout(&mut command, Duration::from_millis(120), "sleep");
+
+        assert!(result.is_none());
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(windows)]
     fn env_with_path(dirs: &[&Path]) -> BTreeMap<String, String> {
         let joined = env::join_paths(dirs).expect("join PATH");
 
@@ -325,6 +483,7 @@ mod tests {
         map
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_resolve_skips_extensionless_posix_npm_shim_for_cmd() {
         let temp = TempDir::new().expect("temp dir");
@@ -359,6 +518,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_resolve_prefers_exe_and_skips_posix_only_earlier_path_dir() {
         let temp = TempDir::new().expect("temp dir");
@@ -383,6 +543,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_resolve_handles_dotted_names_and_unwraps_npm_shim_with_path_node() {
         let temp = TempDir::new().expect("temp dir");
