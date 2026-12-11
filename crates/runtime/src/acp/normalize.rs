@@ -4,9 +4,9 @@ use agent_client_protocol::v1::schema as acp;
 use nmd_protocol::chat::{
     ArtifactKind, ArtifactStatus, ChatConfigOption, ChatConfigOptionType, ConfigSelectOption,
     ContextUsage, PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep,
-    PlanStepPriority, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
-    QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolLocation, UrlPrompt, fold_optional_freeform_fields, format_assistant_reply_preview,
+    PlanStepPriority, PlanStepStatus, QuestionPrompt, QuestionPromptSource, SlashCommand,
+    ToolCallKind, ToolCallStatus, ToolDiff, ToolLocation, UrlPrompt,
+    format_assistant_reply_preview,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::McpPermissionTarget;
@@ -29,6 +29,9 @@ use crate::external_sessions::paths::parse_timestamp_ms;
 use crate::mcp_approvals::{
     extract_mcp_input_summary_and_text, extract_mcp_target_from_acp_fields,
     extract_shell_command_input, format_mcp_tool_display,
+};
+use crate::normalize_common::{
+    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
 };
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 128_000;
@@ -423,7 +426,7 @@ pub fn normalize_elicitation_request(
     match &request.mode {
         acp::ElicitationMode::Form(form) => {
             let schema_json = serde_json::to_value(&form.requested_schema).unwrap_or(Value::Null);
-            let fields = parse_elicitation_form_fields(&schema_json);
+            let fields = parse_json_schema_form_fields(&schema_json);
 
             if fields.is_empty() {
                 return NormalizedElicitation::Unsupported;
@@ -1620,168 +1623,6 @@ fn extract_elicitation_tool_call_id(scope: &acp::ElicitationScope) -> Option<Too
         .map(ToolCallId::from)
 }
 
-fn parse_elicitation_form_fields(schema: &Value) -> Vec<QuestionField> {
-    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
-    let required_keys: Vec<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-
-    let mut fields = Vec::new();
-
-    for (field_id, field_schema) in props {
-        let Some(obj) = field_schema.as_object() else {
-            continue;
-        };
-
-        let prompt = obj
-            .get("description")
-            .or_else(|| obj.get("title"))
-            .and_then(Value::as_str)
-            .filter(|val| !val.trim().is_empty())
-            .unwrap_or(field_id)
-            .to_string();
-
-        let header = obj.get("title").and_then(Value::as_str).map(str::to_string);
-
-        let schema_type = obj.get("type").and_then(Value::as_str).unwrap_or("string");
-
-        let (input_kind, options) = match schema_type {
-            "boolean" => (QuestionFieldKind::Boolean, Vec::new()),
-            "integer" => (QuestionFieldKind::Integer, Vec::new()),
-            "number" => (QuestionFieldKind::Number, Vec::new()),
-            "array" => {
-                let choices = obj
-                    .get("items")
-                    .and_then(Value::as_object)
-                    .map(extract_schema_choices)
-                    .unwrap_or_default();
-
-                (QuestionFieldKind::MultiSelect, choices)
-            }
-            _ => {
-                let choices = extract_schema_choices(obj);
-
-                if choices.is_empty() {
-                    (QuestionFieldKind::Text, Vec::new())
-                } else {
-                    (QuestionFieldKind::SingleSelect, choices)
-                }
-            }
-        };
-
-        let default_value = obj.get("default").and_then(|val| match val {
-            Value::String(s) => Some(s.clone()),
-            Value::Bool(b) => Some(b.to_string()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        });
-
-        let min_length = obj
-            .get("minLength")
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok());
-
-        let min_items = obj
-            .get("minItems")
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok());
-
-        let max_items = obj
-            .get("maxItems")
-            .and_then(Value::as_u64)
-            .and_then(|val| u32::try_from(val).ok());
-
-        fields.push(QuestionField {
-            id: field_id.clone(),
-            header,
-            prompt,
-            input_kind,
-            options,
-            required: required_keys.contains(&field_id.as_str()),
-            allow_other: false,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value,
-            min_length,
-            min_items,
-            max_items,
-        });
-    }
-
-    fold_optional_freeform_fields(fields)
-}
-
-fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {
-    if let Some(one_of) = obj
-        .get("oneOf")
-        .or_else(|| obj.get("anyOf"))
-        .and_then(Value::as_array)
-    {
-        let mut parsed = Vec::new();
-
-        for item in one_of {
-            let Some(item_obj) = item.as_object() else {
-                continue;
-            };
-
-            let Some(const_val) = item_obj.get("const").and_then(Value::as_str) else {
-                continue;
-            };
-
-            let label = item_obj
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(const_val)
-                .to_string();
-
-            parsed.push(QuestionOption {
-                id: const_val.to_string(),
-                label,
-                description: item_obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                recommended: None,
-            });
-        }
-
-        if !parsed.is_empty() {
-            return parsed;
-        }
-    }
-
-    let Some(values) = obj.get("enum").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    let labels = obj.get("enumNames").and_then(Value::as_array);
-
-    values
-        .iter()
-        .enumerate()
-        .filter_map(|(index, val)| {
-            let id = val.as_str()?;
-
-            let label = labels
-                .and_then(|arr| arr.get(index))
-                .and_then(Value::as_str)
-                .unwrap_or(id);
-
-            Some(QuestionOption {
-                id: id.to_string(),
-                label: label.to_string(),
-                description: None,
-                recommended: None,
-            })
-        })
-        .collect()
-}
-
 fn json_to_elicitation_value(value: &Value) -> Option<acp::ElicitationContentValue> {
     match value {
         Value::String(s) => Some(acp::ElicitationContentValue::String(s.clone())),
@@ -1805,37 +1646,8 @@ fn json_to_elicitation_value(value: &Value) -> Option<acp::ElicitationContentVal
     }
 }
 
-fn validate_http_url_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| format!("{h}]"))?
-    } else {
-        host_port.split(':').next()?.to_string()
-    };
-
-    if host.trim().is_empty() {
-        None
-    } else {
-        Some(host)
-    }
-}
-
 fn normalize_path_uri(raw: &str) -> String {
     normalize_local_path(raw)
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }
 
 #[cfg(test)]

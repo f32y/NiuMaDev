@@ -26,6 +26,7 @@ use crate::diff_builder::build_precomputed_tool_diff;
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
 };
+use crate::normalize_common::truncate_chars;
 use crate::provider_ops::parse_shell_args;
 
 pub const DSH_PLAN_MODE_ID: &str = "plan";
@@ -2474,14 +2475,6 @@ fn normalize_dsh_server_name(raw: &str, used: &mut HashSet<String>, index: usize
 
 fn yaml_quote(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }
 
 #[cfg(test)]

@@ -135,7 +135,41 @@ struct ChatCore {
     closed: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ProviderChatPolicy {
+    auto_allows_mcp_in_auto_mode: bool,
+    supports_reactive_background_activity: bool,
+    supports_client_side_full_access_overlay: bool,
+    force_refresh_unsettled_subagents_on_open: bool,
+    awaits_background_work_after_turn: bool,
+    cancel_turn_stops_only_non_background_work: bool,
+}
+
+impl ProviderChatPolicy {
+    const fn for_kind(kind: ProviderKind) -> Self {
+        let is_antigravity = matches!(kind, ProviderKind::Antigravity);
+
+        let supports_client_side_full_access_overlay = !matches!(
+            kind,
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
+        );
+
+        Self {
+            auto_allows_mcp_in_auto_mode: is_antigravity,
+            supports_reactive_background_activity: is_antigravity,
+            supports_client_side_full_access_overlay,
+            force_refresh_unsettled_subagents_on_open: is_antigravity,
+            awaits_background_work_after_turn: is_antigravity,
+            cancel_turn_stops_only_non_background_work: !is_antigravity,
+        }
+    }
+}
+
 impl ChatCore {
+    fn policy(&self) -> ProviderChatPolicy {
+        ProviderChatPolicy::for_kind(self.provider_kind)
+    }
+
     fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
         let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
 
@@ -174,7 +208,7 @@ impl ChatCore {
     }
 
     fn should_auto_allow_all_mcp(&self) -> bool {
-        self.provider_kind == ProviderKind::Antigravity
+        self.policy().auto_allows_mcp_in_auto_mode
             && self.auto_allow_mcp_in_auto_mode
             && self.is_in_auto_mode()
     }
@@ -426,7 +460,7 @@ impl ChatCore {
         }
 
         if !self.waiting_for_background_work {
-            if self.provider_kind != ProviderKind::Antigravity
+            if !self.policy().supports_reactive_background_activity
                 || self.publisher.slots().phase != ChatPhase::Ready
             {
                 return ReactiveSettleAction::None;
@@ -724,10 +758,8 @@ impl ActiveChat {
             config_options_have_native_full_access(&initial_slots.config_options);
 
         let mut full_access_active = !driver_has_native_full_access
-            && !matches!(
-                record.provider_kind,
-                ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
-            )
+            && ProviderChatPolicy::for_kind(record.provider_kind)
+                .supports_client_side_full_access_overlay
             && record.last_mode_id.as_deref() == Some("full-access");
 
         apply_client_full_access_overlay(
@@ -938,7 +970,7 @@ impl ActiveChat {
         let (result, evicted) = {
             let mut core = self.core.lock();
 
-            let force_refresh_unsettled = core.provider_kind == ProviderKind::Antigravity;
+            let force_refresh_unsettled = core.policy().force_refresh_unsettled_subagents_on_open;
 
             let res = core.subagents.open_stream(
                 subagent_id,
@@ -993,7 +1025,7 @@ impl ActiveChat {
 
         let result = if let Some(client) = client {
             client
-                .load_subagent_history(external_chat_id, subagent_id.clone(), self.cwd.clone())
+                .load_subagent_history(external_chat_id, subagent_id.clone())
                 .await
                 .ok()
                 .flatten()
@@ -2461,10 +2493,7 @@ impl ActiveChat {
 
             let use_client_side_full_access = mode_id == "full-access"
                 && !core.driver_has_native_full_access
-                && !matches!(
-                    core.provider_kind,
-                    ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Dsh
-                );
+                && core.policy().supports_client_side_full_access_overlay;
 
             let leave_plan = if use_client_side_full_access
                 && mode_opt.is_some_and(|opt| opt.current_value == "plan")
@@ -3795,7 +3824,7 @@ impl ActiveChat {
                 && !matches!(outcome.stop_reason, PromptStopReason::Cancelled)
                 && !was_cancelling
                 && core.pending_steer.is_none()
-                && core.provider_kind == ProviderKind::Antigravity
+                && core.policy().awaits_background_work_after_turn
                 && core.has_awaited_background_work()
             {
                 if let Some(usage) = outcome.usage {
@@ -3898,7 +3927,7 @@ impl ActiveChat {
                 };
 
                 if turn_outcome == TurnOutcome::Cancelled {
-                    let only_non_bg = core.provider_kind != ProviderKind::Antigravity;
+                    let only_non_bg = core.policy().cancel_turn_stops_only_non_background_work;
 
                     core.settle_active_background_work(
                         BackgroundTaskStatus::Stopped,
@@ -10348,7 +10377,6 @@ mod tests {
                 &self,
                 _external_chat_id: ExternalChatId,
                 _subagent_id: SubagentId,
-                _cwd: String,
             ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
                 let call_idx = self.load_calls.fetch_add(1, Ordering::SeqCst);
                 let entered = Arc::clone(&self.first_call_entered);

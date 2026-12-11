@@ -684,7 +684,6 @@ pub trait AgentClient: Send + Sync {
         &self,
         _external_chat_id: ExternalChatId,
         _subagent_id: SubagentId,
-        _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         Box::pin(async move { Ok(None) })
     }

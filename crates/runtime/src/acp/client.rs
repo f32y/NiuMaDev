@@ -1116,7 +1116,6 @@ impl AgentClient for AcpClient {
         &self,
         external_chat_id: ExternalChatId,
         subagent_id: SubagentId,
-        _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         let dialect = self.dialect;
         let env_overrides = self.env_overrides.clone();

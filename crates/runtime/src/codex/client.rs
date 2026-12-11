@@ -34,6 +34,7 @@ use crate::codex::normalize::{
 use crate::codex::pool::{CodexServerMessage, CodexSharedServer};
 use crate::codex::title::CodexTitleGenerator;
 use crate::error::RuntimeError;
+use crate::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction};
 use crate::json_rpc::{JsonRpcId, JsonRpcResponder};
 use crate::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
 use crate::time::now_ms;
@@ -69,7 +70,7 @@ struct CodexClientState {
     streamed_reasoning_items: HashSet<String>,
     command_output_tails: HashMap<String, String>,
     skills_by_name: HashMap<String, SlashCommand>,
-    pending_server_requests: HashMap<JsonRpcId, oneshot::Sender<()>>,
+    pending_server_requests: PendingInteractionMap<JsonRpcId>,
     child_parent_threads: HashMap<String, String>,
     child_active_turn_ids: HashMap<String, String>,
     child_streamed_agent_items: HashMap<String, HashSet<String>>,
@@ -116,7 +117,7 @@ impl CodexClient {
             streamed_reasoning_items: HashSet::new(),
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
-            pending_server_requests: HashMap::new(),
+            pending_server_requests: PendingInteractionMap::new(),
             child_parent_threads: HashMap::new(),
             child_active_turn_ids: HashMap::new(),
             child_streamed_agent_items: HashMap::new(),
@@ -1337,7 +1338,6 @@ impl AgentClient for CodexClient {
         &self,
         _external_chat_id: ExternalChatId,
         subagent_id: SubagentId,
-        _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
@@ -1440,9 +1440,7 @@ impl AgentClient for CodexClient {
                     }
                 }
 
-                for (_, cancel_tx) in guard.pending_server_requests.drain() {
-                    let _ = cancel_tx.send(());
-                }
+                guard.pending_server_requests.cancel_all();
             }
 
             self.title_gen.close();
@@ -1520,9 +1518,7 @@ fn spawn_message_pump(
                             let _ = tx.send(Err(RuntimeError::not_ready(reason.clone())));
                         }
 
-                        for (_, cancel_tx) in guard.pending_server_requests.drain() {
-                            let _ = cancel_tx.send(());
-                        }
+                        guard.pending_server_requests.cancel_all();
 
                         !guard.closed
                     };
@@ -1931,10 +1927,8 @@ fn handle_notification(
             }
         }
         "serverRequest/resolved" => {
-            if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value)
-                && let Some(cancel_tx) = state.lock().pending_server_requests.remove(&req_id)
-            {
-                let _ = cancel_tx.send(());
+            if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value) {
+                state.lock().pending_server_requests.cancel(&req_id);
             }
         }
         _ => {}
@@ -2442,10 +2436,8 @@ fn handle_child_thread_notification(
             }
         }
         "serverRequest/resolved" => {
-            if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value)
-                && let Some(cancel_tx) = state.lock().pending_server_requests.remove(&req_id)
-            {
-                let _ = cancel_tx.send(());
+            if let Some(req_id) = params.get("requestId").and_then(JsonRpcId::from_value) {
+                state.lock().pending_server_requests.cancel(&req_id);
             }
         }
         _ => {}
@@ -2476,47 +2468,18 @@ fn handle_server_request(
         } => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_server_requests
-                .insert(id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::PermissionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_server_requests.remove(&id);
-
-                let _ = responder.respond_ok(build_codex_approval_response(
-                    PermissionDecision::Cancelled,
-                    &decision_map,
-                    &kind,
-                ));
-
-                return;
-            }
-
-            let state_clone = Arc::clone(state);
-
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
-
-                    res = resp_rx => {
-                        state_clone.lock().pending_server_requests.remove(&id);
-
-                        let decision = res.unwrap_or(PermissionDecision::Cancelled);
-                        let payload = build_codex_approval_response(decision, &decision_map, &kind);
-                        let _ = responder.respond_ok(payload);
-                    }
-                }
-            });
+            bridge_cancellable_interaction(
+                state,
+                |guard| &mut guard.pending_server_requests,
+                id,
+                events_tx,
+                |responder| ClientEvent::PermissionRequested { prompt, responder },
+                PermissionDecision::Cancelled,
+                move |decision| {
+                    let payload = build_codex_approval_response(decision, &decision_map, &kind);
+                    let _ = responder.respond_ok(payload);
+                },
+            );
         }
         CodexNormalizedServerRequest::UserInput {
             mut prompt,
@@ -2524,130 +2487,50 @@ fn handle_server_request(
         } => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_server_requests
-                .insert(id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::QuestionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_server_requests.remove(&id);
-
-                let _ = responder.respond_ok(build_codex_user_input_response(
-                    QuestionDecision::Cancelled,
-                    &question_ids,
-                ));
-
-                return;
-            }
-
-            let state_clone = Arc::clone(state);
-
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
-
-                    res = resp_rx => {
-                        state_clone.lock().pending_server_requests.remove(&id);
-
-                        let decision = res.unwrap_or(QuestionDecision::Cancelled);
-                        let payload = build_codex_user_input_response(decision, &question_ids);
-                        let _ = responder.respond_ok(payload);
-                    }
-                }
-            });
+            bridge_cancellable_interaction(
+                state,
+                |guard| &mut guard.pending_server_requests,
+                id,
+                events_tx,
+                |responder| ClientEvent::QuestionRequested { prompt, responder },
+                QuestionDecision::Cancelled,
+                move |decision| {
+                    let payload = build_codex_user_input_response(decision, &question_ids);
+                    let _ = responder.respond_ok(payload);
+                },
+            );
         }
         CodexNormalizedServerRequest::McpElicitationForm(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_server_requests
-                .insert(id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::QuestionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_server_requests.remove(&id);
-
-                let _ = responder.respond_ok(build_codex_mcp_question_response(
-                    QuestionDecision::Cancelled,
-                ));
-
-                return;
-            }
-
-            let state_clone = Arc::clone(state);
-
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
-
-                    res = resp_rx => {
-                        state_clone.lock().pending_server_requests.remove(&id);
-
-                        let decision = res.unwrap_or(QuestionDecision::Cancelled);
-                        let payload = build_codex_mcp_question_response(decision);
-                        let _ = responder.respond_ok(payload);
-                    }
-                }
-            });
+            bridge_cancellable_interaction(
+                state,
+                |guard| &mut guard.pending_server_requests,
+                id,
+                events_tx,
+                |responder| ClientEvent::QuestionRequested { prompt, responder },
+                QuestionDecision::Cancelled,
+                move |decision| {
+                    let payload = build_codex_mcp_question_response(decision);
+                    let _ = responder.respond_ok(payload);
+                },
+            );
         }
         CodexNormalizedServerRequest::McpElicitationUrl(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<UrlDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_server_requests
-                .insert(id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::UrlRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_server_requests.remove(&id);
-
-                let _ = responder.respond_ok(build_codex_mcp_url_response(UrlDecision::Cancelled));
-
-                return;
-            }
-
-            let state_clone = Arc::clone(state);
-
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
-
-                    res = resp_rx => {
-                        state_clone.lock().pending_server_requests.remove(&id);
-
-                        let decision = res.unwrap_or(UrlDecision::Cancelled);
-                        let payload = build_codex_mcp_url_response(decision);
-                        let _ = responder.respond_ok(payload);
-                    }
-                }
-            });
+            bridge_cancellable_interaction(
+                state,
+                |guard| &mut guard.pending_server_requests,
+                id,
+                events_tx,
+                |responder| ClientEvent::UrlRequested { prompt, responder },
+                UrlDecision::Cancelled,
+                move |decision| {
+                    let payload = build_codex_mcp_url_response(decision);
+                    let _ = responder.respond_ok(payload);
+                },
+            );
         }
         CodexNormalizedServerRequest::Unsupported => {
             let _ =
@@ -2804,7 +2687,7 @@ mod tests {
             streamed_reasoning_items: HashSet::new(),
             command_output_tails: HashMap::new(),
             skills_by_name: HashMap::new(),
-            pending_server_requests: HashMap::new(),
+            pending_server_requests: PendingInteractionMap::new(),
             child_parent_threads: HashMap::new(),
             child_active_turn_ids: HashMap::new(),
             child_streamed_agent_items: HashMap::new(),

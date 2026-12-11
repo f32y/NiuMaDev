@@ -5,7 +5,6 @@ use nmd_protocol::chat::{
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
     SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
-    fold_optional_freeform_fields,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -20,6 +19,9 @@ use crate::agent_client::{
 use crate::diff_builder::{MAX_RAW_DIFF_INPUT_BYTES, build_precomputed_tool_diff};
 use crate::mcp_approvals::{
     extract_mcp_target_from_tool_and_input, extract_shell_command_input, format_mcp_tool_display,
+};
+use crate::normalize_common::{
+    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
 };
 use crate::provider_ops::{apply_env_overrides_and_unsets, set_env_key};
 
@@ -1207,7 +1209,7 @@ pub fn parse_claude_elicitation_request(request_obj: &Map<String, Value>) -> Cla
         return ClaudeElicitation::Unsupported;
     };
 
-    let fields = parse_form_schema_fields(schema);
+    let fields = parse_json_schema_form_fields(schema);
 
     if fields.is_empty() {
         return ClaudeElicitation::Unsupported;
@@ -1424,97 +1426,6 @@ fn extract_text_from_tool_result_content(content: Option<&Value>) -> Option<Stri
     }
 }
 
-fn parse_form_schema_fields(schema: &Value) -> Vec<QuestionField> {
-    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
-    let required_keys: Vec<&str> = schema
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-
-    let mut fields = Vec::new();
-
-    for (field_id, raw_schema) in props {
-        let Some(obj) = raw_schema.as_object() else {
-            continue;
-        };
-
-        let prompt = obj
-            .get("description")
-            .or_else(|| obj.get("title"))
-            .and_then(Value::as_str)
-            .filter(|val| !val.trim().is_empty())
-            .unwrap_or(field_id)
-            .to_string();
-
-        let header = obj.get("title").and_then(Value::as_str).map(str::to_string);
-
-        let schema_type = obj.get("type").and_then(Value::as_str).unwrap_or("string");
-
-        let (input_kind, options) = match schema_type {
-            "boolean" => (QuestionFieldKind::Boolean, Vec::new()),
-            "integer" => (QuestionFieldKind::Integer, Vec::new()),
-            "number" => (QuestionFieldKind::Number, Vec::new()),
-            "array" => {
-                let choices = obj
-                    .get("items")
-                    .and_then(Value::as_object)
-                    .map(extract_enum_options)
-                    .unwrap_or_default();
-
-                (QuestionFieldKind::MultiSelect, choices)
-            }
-            _ => {
-                let choices = extract_enum_options(obj);
-
-                if choices.is_empty() {
-                    (QuestionFieldKind::Text, Vec::new())
-                } else {
-                    (QuestionFieldKind::SingleSelect, choices)
-                }
-            }
-        };
-
-        fields.push(QuestionField {
-            id: field_id.clone(),
-            header,
-            prompt,
-            input_kind,
-            options,
-            required: required_keys.contains(&field_id.as_str()),
-            allow_other: false,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        });
-    }
-
-    fold_optional_freeform_fields(fields)
-}
-
-fn extract_enum_options(obj: &Map<String, Value>) -> Vec<QuestionOption> {
-    let Some(values) = obj.get("enum").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-
-    values
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|val| QuestionOption {
-            id: val.to_string(),
-            label: val.to_string(),
-            description: None,
-            recommended: None,
-        })
-        .collect()
-}
-
 fn normalize_anthropic_image_media_type(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "image/jpeg" | "image/jpg" => Some("image/jpeg"),
@@ -1523,35 +1434,6 @@ fn normalize_anthropic_image_media_type(raw: &str) -> Option<&'static str> {
         "image/webp" => Some("image/webp"),
         _ => None,
     }
-}
-
-fn validate_http_url_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| format!("{h}]"))?
-    } else {
-        host_port.split(':').next()?.to_string()
-    };
-
-    if host.trim().is_empty() {
-        None
-    } else {
-        Some(host)
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }
 
 pub fn build_claude_cli_args(

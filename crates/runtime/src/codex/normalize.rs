@@ -20,6 +20,9 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_unified_diff;
 use crate::mcp_approvals::format_mcp_tool_display;
+use crate::normalize_common::{
+    parse_json_schema_form_fields, truncate_chars, validate_http_url_host,
+};
 use crate::time::now_ms;
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
@@ -2090,47 +2093,11 @@ fn parse_codex_mcp_elicitation(obj: &Map<String, Value>) -> CodexNormalizedServe
         });
     }
 
-    let Some(props) = obj
-        .get("requestedSchema")
-        .and_then(|s| s.get("properties"))
-        .and_then(Value::as_object)
-    else {
+    let Some(schema) = obj.get("requestedSchema") else {
         return CodexNormalizedServerRequest::Unsupported;
     };
 
-    let mut fields = Vec::new();
-
-    for (key, raw_field) in props {
-        let Some(field_obj) = raw_field.as_object() else {
-            continue;
-        };
-
-        let prompt = field_obj
-            .get("description")
-            .or_else(|| field_obj.get("title"))
-            .and_then(Value::as_str)
-            .unwrap_or(key)
-            .to_string();
-
-        fields.push(QuestionField {
-            id: key.clone(),
-            header: field_obj
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            prompt,
-            input_kind: QuestionFieldKind::Text,
-            options: Vec::new(),
-            required: false,
-            allow_other: false,
-            other_field_id: None,
-            other_placeholder: None,
-            default_value: None,
-            min_length: None,
-            min_items: None,
-            max_items: None,
-        });
-    }
+    let fields = parse_json_schema_form_fields(schema);
 
     if fields.is_empty() {
         return CodexNormalizedServerRequest::Unsupported;
@@ -2252,35 +2219,6 @@ fn extract_mcp_tool_result_text(result: Option<&Value>, error: Option<&Value>) -
         .filter(|val| !val.is_null())
         .and_then(|val| serde_json::to_string(val).ok())
         .map(|text| truncate_chars(&text, MAX_TOOL_OUTPUT_CHARS))
-}
-
-fn validate_http_url_host(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-
-    let host = if host_port.starts_with('[') {
-        host_port.split(']').next().map(|h| format!("{h}]"))?
-    } else {
-        host_port.split(':').next()?.to_string()
-    };
-
-    if host.trim().is_empty() {
-        None
-    } else {
-        Some(host)
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }
 
 #[cfg(test)]

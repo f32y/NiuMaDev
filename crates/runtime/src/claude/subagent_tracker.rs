@@ -16,6 +16,7 @@ use crate::claude::normalize::{
 };
 use crate::external_sessions::jsonl::{for_each_jsonl_line, parse_jsonl_bytes};
 use crate::external_sessions::paths::{default_home_dir, parse_timestamp_ms};
+use crate::normalize_common::truncate_chars;
 
 pub const PROVISIONAL_SUBAGENT_PREFIX: &str = "provisional:";
 const MAX_SUBAGENT_HISTORY_LINES: usize = 5_000;
@@ -1396,12 +1397,4 @@ fn is_safe_path_segment(segment: &str) -> bool {
         && !segment.contains('/')
         && !segment.contains('\\')
         && !segment.contains("..")
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }

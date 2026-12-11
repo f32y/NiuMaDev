@@ -17,6 +17,7 @@ use crate::external_sessions::paths::{
     default_home_dir, extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
     parse_timestamp_ms,
 };
+use crate::normalize_common::truncate_chars;
 use crate::time::now_ms;
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
@@ -1316,14 +1317,6 @@ fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     }
 
     None
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ use crate::dsh::normalize::{
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::{DshRpcError, DshStreamEvent, DshStreamHandle};
 use crate::error::RuntimeError;
+use crate::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction_async};
 use crate::time::now_ms;
 
 const MAX_STREAMED_MESSAGE_SEQS: usize = 64;
@@ -71,7 +72,7 @@ struct DshClientState {
     last_turn_usage: Option<ContextUsage>,
     streamed_message_seqs: VecDeque<i64>,
     tool_calls_by_id: HashMap<String, ParsedDshToolCall>,
-    pending_waterfalls: HashMap<String, oneshot::Sender<()>>,
+    pending_waterfalls: PendingInteractionMap<String>,
     child_parent_sessions: HashMap<String, String>,
     known_child_sessions: HashSet<String>,
     child_follows: HashMap<String, ChildFollowEntry>,
@@ -193,7 +194,7 @@ impl DshClient {
             last_turn_usage: None,
             streamed_message_seqs: VecDeque::new(),
             tool_calls_by_id: HashMap::new(),
-            pending_waterfalls: HashMap::new(),
+            pending_waterfalls: PendingInteractionMap::new(),
             child_parent_sessions: HashMap::new(),
             known_child_sessions: HashSet::new(),
             child_follows: HashMap::new(),
@@ -1038,9 +1039,7 @@ impl AgentClient for DshClient {
             let should_call_remote = {
                 let mut guard = self.state.lock();
 
-                for (_, cancel_tx) in guard.pending_waterfalls.drain() {
-                    let _ = cancel_tx.send(());
-                }
+                guard.pending_waterfalls.cancel_all();
 
                 if let Some(turn) = guard.active_turn.as_mut() {
                     turn.cancel_requested = true;
@@ -1196,7 +1195,6 @@ impl AgentClient for DshClient {
         &self,
         _external_chat_id: ExternalChatId,
         subagent_id: SubagentId,
-        _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         Box::pin(async move {
             self.require_initialized()?;
@@ -1337,9 +1335,7 @@ impl AgentClient for DshClient {
                     }));
                 }
 
-                for (_, cancel_tx) in guard.pending_waterfalls.drain() {
-                    let _ = cancel_tx.send(());
-                }
+                guard.pending_waterfalls.cancel_all();
 
                 let entries: Vec<ChildFollowEntry> = guard
                     .child_follows
@@ -1620,9 +1616,7 @@ fn spawn_server_message_pump(
                     );
                 }
                 DshServerMessage::WaterfallCancelled { event_id } => {
-                    if let Some(cancel_tx) = state.lock().pending_waterfalls.remove(&event_id) {
-                        let _ = cancel_tx.send(());
-                    }
+                    state.lock().pending_waterfalls.cancel(&event_id);
                 }
                 DshServerMessage::ServerClosed { reason } => {
                     let should_emit = {
@@ -1634,9 +1628,7 @@ fn spawn_server_message_pump(
                             let _ = tx.send(Err(RuntimeError::not_ready(reason.clone())));
                         }
 
-                        for (_, cancel_tx) in guard.pending_waterfalls.drain() {
-                            let _ = cancel_tx.send(());
-                        }
+                        guard.pending_waterfalls.cancel_all();
 
                         !guard.closed
                     };
@@ -1680,104 +1672,41 @@ fn handle_waterfall_request(
         DshNormalizedWaterfall::Approval(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_waterfalls
-                .insert(event_id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::PermissionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_waterfalls.remove(&event_id);
-
-                let srv = Arc::clone(server);
-
-                tokio::spawn(async move {
-                    srv.send_waterfall_result(
-                        &event_id,
-                        build_dsh_approval_outcome(PermissionDecision::Cancelled),
-                    )
-                    .await;
-                });
-
-                return;
-            }
-
             let srv = Arc::clone(server);
-            let st = Arc::clone(state);
+            let reply_id = event_id.clone();
 
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
-
-                    res = resp_rx => {
-                        st.lock().pending_waterfalls.remove(&event_id);
-
-                        let decision = res.unwrap_or(PermissionDecision::Cancelled);
-
-                        srv.send_waterfall_result(&event_id, build_dsh_approval_outcome(decision))
-                            .await;
-                    }
-                }
-            });
+            bridge_cancellable_interaction_async(
+                state,
+                |guard| &mut guard.pending_waterfalls,
+                event_id,
+                events_tx,
+                |responder| ClientEvent::PermissionRequested { prompt, responder },
+                PermissionDecision::Cancelled,
+                move |decision| async move {
+                    srv.send_waterfall_result(&reply_id, build_dsh_approval_outcome(decision))
+                        .await;
+                },
+            );
         }
         DshNormalizedWaterfall::UserQuestions { mut prompt, specs } => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            state
-                .lock()
-                .pending_waterfalls
-                .insert(event_id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::QuestionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                state.lock().pending_waterfalls.remove(&event_id);
-
-                let srv = Arc::clone(server);
-
-                tokio::spawn(async move {
-                    srv.send_waterfall_result(
-                        &event_id,
-                        build_dsh_user_question_outcome(QuestionDecision::Cancelled, &specs),
-                    )
-                    .await;
-                });
-
-                return;
-            }
-
             let srv = Arc::clone(server);
-            let st = Arc::clone(state);
+            let reply_id = event_id.clone();
 
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = cancel_rx => {}
+            bridge_cancellable_interaction_async(
+                state,
+                |guard| &mut guard.pending_waterfalls,
+                event_id,
+                events_tx,
+                |responder| ClientEvent::QuestionRequested { prompt, responder },
+                QuestionDecision::Cancelled,
+                move |decision| async move {
+                    let outcome = build_dsh_user_question_outcome(decision, &specs);
 
-                    res = resp_rx => {
-                        st.lock().pending_waterfalls.remove(&event_id);
-
-                        let decision = res.unwrap_or(QuestionDecision::Cancelled);
-                        let outcome = build_dsh_user_question_outcome(decision, &specs);
-
-                        srv.send_waterfall_result(&event_id, outcome).await;
-                    }
-                }
-            });
+                    srv.send_waterfall_result(&reply_id, outcome).await;
+                },
+            );
         }
         DshNormalizedWaterfall::Unsupported => {
             let srv = Arc::clone(server);
@@ -1989,9 +1918,7 @@ fn handle_session_event(
                     return false;
                 }
 
-                for (_, cancel_tx) in guard.pending_waterfalls.drain() {
-                    let _ = cancel_tx.send(());
-                }
+                guard.pending_waterfalls.cancel_all();
 
                 (guard.active_turn.take(), guard.last_turn_usage)
             };
@@ -3352,7 +3279,7 @@ mod subagent_tests {
             last_turn_usage: None,
             streamed_message_seqs: VecDeque::new(),
             tool_calls_by_id: HashMap::new(),
-            pending_waterfalls: HashMap::new(),
+            pending_waterfalls: PendingInteractionMap::new(),
             child_parent_sessions: HashMap::new(),
             known_child_sessions: HashSet::new(),
             child_follows: HashMap::new(),

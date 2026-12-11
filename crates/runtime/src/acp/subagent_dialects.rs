@@ -3,6 +3,7 @@ use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
 
 use crate::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
+use crate::normalize_common::truncate_chars;
 use crate::time::now_ms;
 
 const MAX_SUMMARY_CHARS: usize = 4_000;
@@ -385,12 +386,4 @@ fn extract_str_any(obj: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     }
 
     None
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-
-    text.chars().take(max_chars).collect()
 }

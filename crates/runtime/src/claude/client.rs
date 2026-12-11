@@ -46,6 +46,7 @@ use crate::claude::subagent_tracker::{
     load_claude_subagent_history,
 };
 use crate::error::RuntimeError;
+use crate::interaction_bridge::{PendingInteractionMap, bridge_cancellable_interaction};
 use crate::login_env::LoginShellEnv;
 use crate::managed_process::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
 use crate::provider_ops::{
@@ -249,7 +250,7 @@ struct ClaudeClientCore {
     config: ClaudeConfigSnapshot,
     known_commands: Vec<SlashCommand>,
     pending_control_requests: HashMap<String, oneshot::Sender<Result<Value, RuntimeError>>>,
-    incoming_control_cancels: HashMap<String, oneshot::Sender<()>>,
+    incoming_control_cancels: PendingInteractionMap<String>,
     active_turn: Option<ActiveTurnState>,
     stream_tracker: StreamTrackerState,
     subagents: ClaudeSubagentTracker,
@@ -326,7 +327,7 @@ impl ClaudeClient {
             },
             known_commands: Vec::new(),
             pending_control_requests: HashMap::new(),
-            incoming_control_cancels: HashMap::new(),
+            incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
@@ -1328,7 +1329,6 @@ impl AgentClient for ClaudeClient {
         &self,
         external_chat_id: ExternalChatId,
         subagent_id: SubagentId,
-        _cwd: String,
     ) -> BoxFuture<'_, Result<Option<LoadedSubagentHistory>, RuntimeError>> {
         let config_dir = self.config_dir.clone();
         let env_overrides = self.env_overrides.clone();
@@ -1629,9 +1629,9 @@ fn handle_control_cancel_request(core: &Arc<Mutex<ClaudeClientCore>>, message: &
         return;
     };
 
-    if let Some(cancel_tx) = core.lock().incoming_control_cancels.remove(request_id) {
-        let _ = cancel_tx.send(());
-    }
+    core.lock()
+        .incoming_control_cancels
+        .cancel(&request_id.to_string());
 }
 
 fn handle_incoming_control_request(
@@ -1724,56 +1724,30 @@ fn handle_can_use_tool_request(
 
         prompt.subagent_id = attributed_subagent;
 
-        let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-        core.lock()
-            .incoming_control_cancels
-            .insert(request_id.clone(), cancel_tx);
-
-        if events_tx
-            .send(ClientEvent::QuestionRequested {
-                prompt,
-                responder: resp_tx,
-            })
-            .is_err()
-        {
-            core.lock().incoming_control_cancels.remove(&request_id);
-
-            let deny = build_ask_user_question_response_payload(
-                QuestionDecision::Cancelled,
-                &input,
-                &specs,
-                &tool_use_id,
-            );
-
-            send_control_reply_async(core, build_control_response_success(&request_id, deny));
-
-            return;
-        }
-
         let core_ref = Arc::clone(core);
+        let reply_id = request_id.clone();
 
-        tokio::spawn(async move {
-            let decision = tokio::select! {
-                res = resp_rx => res.unwrap_or(QuestionDecision::Cancelled),
-                _ = cancel_rx => {
-                    core_ref.lock().incoming_control_cancels.remove(&request_id);
+        bridge_cancellable_interaction(
+            core,
+            |guard| &mut guard.incoming_control_cancels,
+            request_id,
+            events_tx,
+            |responder| ClientEvent::QuestionRequested { prompt, responder },
+            QuestionDecision::Cancelled,
+            move |decision| {
+                let payload = build_ask_user_question_response_payload(
+                    decision,
+                    &input,
+                    &specs,
+                    &tool_use_id,
+                );
 
-                    return;
-                }
-            };
-
-            core_ref.lock().incoming_control_cancels.remove(&request_id);
-
-            let payload =
-                build_ask_user_question_response_payload(decision, &input, &specs, &tool_use_id);
-
-            send_control_reply_async(
-                &core_ref,
-                build_control_response_success(&request_id, payload),
-            );
-        });
+                send_control_reply_async(
+                    &core_ref,
+                    build_control_response_success(&reply_id, payload),
+                );
+            },
+        );
 
         return;
     }
@@ -1783,60 +1757,30 @@ fn handle_can_use_tool_request(
     prompt.subagent_id = attributed_subagent;
 
     let suggestions = request_obj.get("permission_suggestions").cloned();
-    let (resp_tx, resp_rx) = oneshot::channel::<PermissionDecision>();
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-    core.lock()
-        .incoming_control_cancels
-        .insert(request_id.clone(), cancel_tx);
-
-    if events_tx
-        .send(ClientEvent::PermissionRequested {
-            prompt,
-            responder: resp_tx,
-        })
-        .is_err()
-    {
-        core.lock().incoming_control_cancels.remove(&request_id);
-
-        let deny = build_claude_permission_response_payload(
-            PermissionDecision::Cancelled,
-            &input,
-            suggestions.as_ref(),
-            &tool_use_id,
-        );
-
-        send_control_reply_async(core, build_control_response_success(&request_id, deny));
-
-        return;
-    }
-
     let core_ref = Arc::clone(core);
+    let reply_id = request_id.clone();
 
-    tokio::spawn(async move {
-        let decision = tokio::select! {
-            res = resp_rx => res.unwrap_or(PermissionDecision::Cancelled),
-            _ = cancel_rx => {
-                core_ref.lock().incoming_control_cancels.remove(&request_id);
+    bridge_cancellable_interaction(
+        core,
+        |guard| &mut guard.incoming_control_cancels,
+        request_id,
+        events_tx,
+        |responder| ClientEvent::PermissionRequested { prompt, responder },
+        PermissionDecision::Cancelled,
+        move |decision| {
+            let payload = build_claude_permission_response_payload(
+                decision,
+                &input,
+                suggestions.as_ref(),
+                &tool_use_id,
+            );
 
-                return;
-            }
-        };
-
-        core_ref.lock().incoming_control_cancels.remove(&request_id);
-
-        let payload = build_claude_permission_response_payload(
-            decision,
-            &input,
-            suggestions.as_ref(),
-            &tool_use_id,
-        );
-
-        send_control_reply_async(
-            &core_ref,
-            build_control_response_success(&request_id, payload),
-        );
-    });
+            send_control_reply_async(
+                &core_ref,
+                build_control_response_success(&reply_id, payload),
+            );
+        },
+    );
 }
 
 fn handle_elicitation_control_request(
@@ -1854,106 +1798,48 @@ fn handle_elicitation_control_request(
         ClaudeElicitation::Form(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<QuestionDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            core.lock()
-                .incoming_control_cancels
-                .insert(request_id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::QuestionRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                core.lock().incoming_control_cancels.remove(&request_id);
-
-                send_control_reply_async(
-                    core,
-                    build_control_response_success(
-                        &request_id,
-                        build_claude_question_elicitation_response(QuestionDecision::Cancelled),
-                    ),
-                );
-
-                return;
-            }
-
             let core_ref = Arc::clone(core);
+            let reply_id = request_id.clone();
 
-            tokio::spawn(async move {
-                let decision = tokio::select! {
-                    res = resp_rx => res.unwrap_or(QuestionDecision::Cancelled),
-                    _ = cancel_rx => {
-                        core_ref.lock().incoming_control_cancels.remove(&request_id);
+            bridge_cancellable_interaction(
+                core,
+                |guard| &mut guard.incoming_control_cancels,
+                request_id,
+                events_tx,
+                |responder| ClientEvent::QuestionRequested { prompt, responder },
+                QuestionDecision::Cancelled,
+                move |decision| {
+                    let payload = build_claude_question_elicitation_response(decision);
 
-                        return;
-                    }
-                };
-
-                core_ref.lock().incoming_control_cancels.remove(&request_id);
-
-                let payload = build_claude_question_elicitation_response(decision);
-
-                send_control_reply_async(
-                    &core_ref,
-                    build_control_response_success(&request_id, payload),
-                );
-            });
+                    send_control_reply_async(
+                        &core_ref,
+                        build_control_response_success(&reply_id, payload),
+                    );
+                },
+            );
         }
         ClaudeElicitation::Url(mut prompt) => {
             prompt.subagent_id = attributed_subagent;
 
-            let (resp_tx, resp_rx) = oneshot::channel::<UrlDecision>();
-            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-
-            core.lock()
-                .incoming_control_cancels
-                .insert(request_id.clone(), cancel_tx);
-
-            if events_tx
-                .send(ClientEvent::UrlRequested {
-                    prompt,
-                    responder: resp_tx,
-                })
-                .is_err()
-            {
-                core.lock().incoming_control_cancels.remove(&request_id);
-
-                send_control_reply_async(
-                    core,
-                    build_control_response_success(
-                        &request_id,
-                        build_claude_url_elicitation_response(UrlDecision::Cancelled),
-                    ),
-                );
-
-                return;
-            }
-
             let core_ref = Arc::clone(core);
+            let reply_id = request_id.clone();
 
-            tokio::spawn(async move {
-                let decision = tokio::select! {
-                    res = resp_rx => res.unwrap_or(UrlDecision::Cancelled),
-                    _ = cancel_rx => {
-                        core_ref.lock().incoming_control_cancels.remove(&request_id);
+            bridge_cancellable_interaction(
+                core,
+                |guard| &mut guard.incoming_control_cancels,
+                request_id,
+                events_tx,
+                |responder| ClientEvent::UrlRequested { prompt, responder },
+                UrlDecision::Cancelled,
+                move |decision| {
+                    let payload = build_claude_url_elicitation_response(decision);
 
-                        return;
-                    }
-                };
-
-                core_ref.lock().incoming_control_cancels.remove(&request_id);
-
-                let payload = build_claude_url_elicitation_response(decision);
-
-                send_control_reply_async(
-                    &core_ref,
-                    build_control_response_success(&request_id, payload),
-                );
-            });
+                    send_control_reply_async(
+                        &core_ref,
+                        build_control_response_success(&reply_id, payload),
+                    );
+                },
+            );
         }
         ClaudeElicitation::Unsupported => {
             send_control_reply_async(
@@ -3526,9 +3412,7 @@ fn fail_pending_state(core: &Arc<Mutex<ClaudeClientCore>>, reason: &str) {
         let _ = waiter.send(Err(RuntimeError::not_ready(reason)));
     }
 
-    for (_, cancel_tx) in guard.incoming_control_cancels.drain() {
-        let _ = cancel_tx.send(());
-    }
+    guard.incoming_control_cancels.cancel_all();
 
     if let Some(mut turn) = guard.active_turn.take() {
         if let Some(token) = turn.write_cancel.take() {
@@ -3734,7 +3618,7 @@ mod error_dedup_tests {
             },
             known_commands: Vec::new(),
             pending_control_requests: HashMap::new(),
-            incoming_control_cancels: HashMap::new(),
+            incoming_control_cancels: PendingInteractionMap::new(),
             active_turn: None,
             stream_tracker: StreamTrackerState::new(),
             subagents: ClaudeSubagentTracker::new(),
