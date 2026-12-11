@@ -1181,7 +1181,7 @@ pub fn render_image_thumbnail_strip(
             Some(ImageCacheEntry::Ready(asset)) => (
                 img(Arc::clone(&asset.render_image))
                     .size_full()
-                    .object_fit(ObjectFit::Cover)
+                    .object_fit(ObjectFit::Contain)
                     .into_any_element(),
                 item.label.clone(),
             ),

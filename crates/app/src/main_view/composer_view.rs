@@ -2177,7 +2177,7 @@ impl ComposerView {
                     .child(if let Some(preview) = attachment.preview.as_ref() {
                         img(Arc::clone(preview))
                             .size_full()
-                            .object_fit(ObjectFit::Cover)
+                            .object_fit(ObjectFit::Contain)
                             .into_any_element()
                     } else {
                         div()
