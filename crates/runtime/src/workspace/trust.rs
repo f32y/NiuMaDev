@@ -17,6 +17,7 @@ use nmd_storage::records::RepoScriptTrustRecord;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use toml_edit::{DocumentMut, Item, Key, Table, value as toml_value};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -803,100 +804,126 @@ pub fn grant_codex_workspace_trust(
 }
 
 /// Surgically inserts or updates `[projects."<path>"]` `trust_level = "trusted"` in
-/// Codex `config.toml` while preserving comments, multiline strings, BOM, and line endings.
+/// Codex `config.toml` using `toml_edit`, preserving comments, multiline strings, BOM, and EOLs.
 pub fn upsert_codex_project_trust_content(existing_content: &str, project_path: &str) -> String {
     let (has_bom, existing) = match existing_content.strip_prefix('\u{feff}') {
         Some(rest) => (true, rest),
         None => (false, existing_content),
     };
 
-    let eol = if existing.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-
-    let trust_line = "trust_level = \"trusted\"";
+    let use_crlf = existing.contains("\r\n");
     let clean_project_path = strip_windows_verbatim_prefix(project_path);
     let lookup_key = normalize_comparison_key(&clean_project_path);
 
-    let updated =
-        if let Some(header_line_end) = find_codex_project_header_end(existing, &lookup_key) {
-            let tail = &existing[header_line_end..];
-            let next_header_offset = find_next_toml_table_offset(tail);
+    let Ok(mut doc) = existing.parse::<DocumentMut>() else {
+        return existing_content.to_string();
+    };
 
-            let block_end = match next_header_offset {
-                Some(off) => header_line_end + off,
-                None => existing.len(),
-            };
+    let matching_key = doc
+        .get("projects")
+        .and_then(Item::as_table_like)
+        .and_then(|projects| {
+            projects
+                .iter()
+                .find(|(key, _)| normalize_comparison_key(key) == lookup_key)
+                .map(|(key, _)| key.to_string())
+        });
 
-            let block = &existing[header_line_end..block_end];
+    if let Some(existing_key) = matching_key {
+        let already_trusted = doc
+            .get("projects")
+            .and_then(Item::as_table_like)
+            .and_then(|projects| projects.get(&existing_key))
+            .and_then(Item::as_table_like)
+            .and_then(|proj| proj.get("trust_level"))
+            .and_then(Item::as_str)
+            == Some("trusted");
 
-            if let Some((start, end)) = find_trust_level_line_range(block) {
-                if block[start..end].trim() == trust_line {
-                    return existing_content.to_string();
-                }
+        if already_trusted {
+            return existing_content.to_string();
+        }
 
-                format!(
-                    "{}{trust_line}{}",
-                    &existing[..header_line_end + start],
-                    &existing[header_line_end + end..]
-                )
-            } else {
-                format!(
-                    "{}{eol}{trust_line}{}",
-                    &existing[..header_line_end],
-                    &existing[header_line_end..]
-                )
-            }
-        } else {
-            let escaped = escape_toml_basic_string(&clean_project_path);
-            let block = format!("[projects.\"{escaped}\"]{eol}{trust_line}");
+        if let Some(projects) = doc.get_mut("projects").and_then(Item::as_table_like_mut)
+            && let Some(proj) = projects
+                .get_mut(&existing_key)
+                .and_then(Item::as_table_like_mut)
+        {
+            proj.insert("trust_level", toml_value("trusted"));
+        }
+    } else {
+        if !doc.contains_key("projects") || !doc["projects"].is_table() {
+            let mut projects = Table::new();
 
-            if existing.is_empty() {
-                format!("{block}{eol}")
-            } else {
-                let double_eol = format!("{eol}{eol}");
+            projects.set_implicit(true);
 
-                let sep = if existing.ends_with(&double_eol) {
-                    ""
-                } else if existing.ends_with(eol) {
-                    eol
-                } else {
-                    &double_eol
-                };
+            doc["projects"] = Item::Table(projects);
+        }
 
-                format!("{existing}{sep}{block}{eol}")
-            }
-        };
+        if let Some(projects) = doc["projects"].as_table_mut() {
+            let mut entry = Table::new();
+
+            entry.insert("trust_level", toml_value("trusted"));
+
+            let quoted = serde_json::to_string(&clean_project_path)
+                .unwrap_or_else(|_| format!("\"{clean_project_path}\""));
+
+            let key = quoted
+                .parse::<Key>()
+                .unwrap_or_else(|_| Key::new(&clean_project_path));
+
+            projects.insert_formatted(&key, Item::Table(entry));
+        }
+    }
+
+    let mut rendered = doc.to_string();
+
+    if !rendered.ends_with('\n') {
+        rendered.push('\n');
+    }
+
+    if use_crlf {
+        rendered = normalize_to_crlf(&rendered);
+    }
 
     if has_bom {
-        format!("\u{feff}{updated}")
+        format!("\u{feff}{rendered}")
     } else {
-        updated
+        rendered
     }
 }
 
 pub fn parse_codex_project_header_path(line: &str) -> Option<String> {
-    let trimmed = strip_toml_inline_comment(line).trim();
-
-    if !trimmed.starts_with('[') || !trimmed.ends_with(']') || trimmed.starts_with("[[") {
+    if line.contains('\n') || line.contains('\r') {
         return None;
     }
 
-    let inner = trimmed[1..trimmed.len() - 1].trim();
-    let after_projects = inner.strip_prefix("projects")?.trim_start();
-    let key_expr = after_projects.strip_prefix('.')?.trim();
+    let doc = line.parse::<DocumentMut>().ok()?;
+    let projects = doc.get("projects")?.as_table()?;
 
-    if key_expr.starts_with('"') && key_expr.ends_with('"') && key_expr.len() >= 2 {
-        return unescape_toml_basic_string(&key_expr[1..key_expr.len() - 1]);
+    if projects.len() != 1 {
+        return None;
     }
 
-    if key_expr.starts_with('\'') && key_expr.ends_with('\'') && key_expr.len() >= 2 {
-        return Some(key_expr[1..key_expr.len() - 1].to_string());
+    let (key, item) = projects.iter().next()?;
+
+    item.as_table().map(|_| key.to_string())
+}
+
+fn normalize_to_crlf(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut prev_cr = false;
+
+    for ch in text.chars() {
+        if ch == '\n' && !prev_cr {
+            out.push('\r');
+        }
+
+        out.push(ch);
+
+        prev_cr = ch == '\r';
     }
 
-    None
+    out
 }
 
 fn resolve_claude_global_config_file(
@@ -1393,263 +1420,6 @@ fn write_file_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MultilineQuote {
-    None,
-    Double,
-    Single,
-}
-
-fn update_multiline_state(mut active: MultilineQuote, line: &str) -> MultilineQuote {
-    let bytes = line.as_bytes();
-
-    let mut i = 0;
-
-    while i < bytes.len() {
-        match active {
-            MultilineQuote::None => {
-                if bytes[i] == b'#' {
-                    break;
-                }
-
-                if line[i..].starts_with("\"\"\"") {
-                    active = MultilineQuote::Double;
-                    i += 3;
-                } else if line[i..].starts_with("'''") {
-                    active = MultilineQuote::Single;
-                    i += 3;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\' {
-                            i += 2;
-                        } else if bytes[i] == b'"' {
-                            i += 1;
-
-                            break;
-                        } else {
-                            i += 1;
-                        }
-                    }
-                } else if bytes[i] == b'\'' {
-                    i += 1;
-
-                    while i < bytes.len() && bytes[i] != b'\'' {
-                        i += 1;
-                    }
-
-                    i += 1;
-                } else {
-                    i += 1;
-                }
-            }
-            MultilineQuote::Double => {
-                if bytes[i] == b'\\' {
-                    i += 2;
-                } else if line[i..].starts_with("\"\"\"") {
-                    active = MultilineQuote::None;
-                    i += 3;
-                } else {
-                    i += 1;
-                }
-            }
-            MultilineQuote::Single => {
-                if line[i..].starts_with("'''") {
-                    active = MultilineQuote::None;
-                    i += 3;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-    }
-
-    active
-}
-
-fn strip_toml_inline_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let ch = bytes[i];
-
-        match quote {
-            Some(b'"') => {
-                if ch == b'\\' {
-                    i += 2;
-
-                    continue;
-                } else if ch == b'"' {
-                    quote = None;
-                }
-            }
-            Some(b'\'') => {
-                if ch == b'\'' {
-                    quote = None;
-                }
-            }
-            _ => {
-                if ch == b'"' || ch == b'\'' {
-                    quote = Some(ch);
-                } else if ch == b'#' {
-                    return &line[..i];
-                }
-            }
-        }
-
-        i += 1;
-    }
-
-    line
-}
-
-fn find_codex_project_header_end(content: &str, lookup_key: &str) -> Option<usize> {
-    let mut cursor = 0;
-    let mut multiline = MultilineQuote::None;
-
-    while cursor < content.len() {
-        let nl = content[cursor..].find('\n').map(|off| cursor + off);
-        let line_end = nl.unwrap_or(content.len());
-        let raw_line = &content[cursor..line_end];
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-
-        if multiline == MultilineQuote::None
-            && let Some(header_path) = parse_codex_project_header_path(line)
-            && normalize_comparison_key(&header_path) == lookup_key
-        {
-            return Some(if raw_line.ends_with('\r') {
-                line_end - 1
-            } else {
-                line_end
-            });
-        }
-
-        multiline = update_multiline_state(multiline, line);
-
-        match nl {
-            Some(pos) => cursor = pos + 1,
-            None => break,
-        }
-    }
-
-    None
-}
-
-fn find_next_toml_table_offset(tail: &str) -> Option<usize> {
-    let mut cursor = 0;
-    let mut multiline = MultilineQuote::None;
-
-    while cursor < tail.len() {
-        let nl = tail[cursor..].find('\n').map(|off| cursor + off);
-        let line_end = nl.unwrap_or(tail.len());
-        let raw_line = &tail[cursor..line_end];
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-
-        if cursor > 0 && multiline == MultilineQuote::None {
-            let trimmed = strip_toml_inline_comment(line).trim();
-
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                return Some(cursor);
-            }
-        }
-
-        multiline = update_multiline_state(multiline, line);
-
-        match nl {
-            Some(pos) => cursor = pos + 1,
-            None => break,
-        }
-    }
-
-    None
-}
-
-fn find_trust_level_line_range(block: &str) -> Option<(usize, usize)> {
-    let mut cursor = 0;
-    let mut multiline = MultilineQuote::None;
-
-    while cursor < block.len() {
-        let nl = block[cursor..].find('\n').map(|off| cursor + off);
-        let line_end = nl.unwrap_or(block.len());
-        let raw_line = &block[cursor..line_end];
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-
-        if multiline == MultilineQuote::None {
-            let code = strip_toml_inline_comment(line).trim();
-
-            if let Some((lhs, _)) = code.split_once('=') {
-                let key = lhs.trim();
-
-                if matches!(key, "trust_level" | "\"trust_level\"" | "'trust_level'") {
-                    let content_end = if raw_line.ends_with('\r') {
-                        line_end - 1
-                    } else {
-                        line_end
-                    };
-
-                    return Some((cursor, content_end));
-                }
-            }
-        }
-
-        multiline = update_multiline_state(multiline, line);
-
-        match nl {
-            Some(pos) => cursor = pos + 1,
-            None => break,
-        }
-    }
-
-    None
-}
-
-fn escape_toml_basic_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            other => out.push(other),
-        }
-    }
-
-    out
-}
-
-fn unescape_toml_basic_string(raw: &str) -> Option<String> {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-
-            continue;
-        }
-
-        let next = chars.next()?;
-
-        match next {
-            '\\' => out.push('\\'),
-            '"' => out.push('"'),
-            't' => out.push('\t'),
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            other => out.push(other),
-        }
-    }
-
-    Some(out)
-}
-
 #[cfg(test)]
 mod path_normalization_tests {
     use super::{
@@ -1795,5 +1565,36 @@ mod path_normalization_tests {
         let val_b = with_path_lock(&mixed_b, || 7);
 
         assert_eq!(val_b, 7);
+    }
+
+    #[test]
+    fn codex_toml_trust_upsert_preserves_bom_crlf_comments_and_parses_headers() {
+        use super::parse_codex_project_header_path;
+
+        let raw = "\u{feff}# Keep top comment\r\n\r\nnotes = \"\"\"\r\n[projects.\"/fake\"]\r\n\"\"\"\r\n\r\n[projects.\"/existing\"]\r\ntrust_level = \"untrusted\"\r\n";
+
+        let updated = upsert_codex_project_trust_content(raw, "/existing");
+
+        assert!(updated.starts_with('\u{feff}'));
+        assert!(updated.contains("# Keep top comment\r\n"));
+        assert!(updated.contains("[projects.\"/fake\"]\r\n"));
+        assert!(updated.contains("trust_level = \"trusted\"\r\n"));
+        assert_eq!(
+            upsert_codex_project_trust_content(&updated, "/existing"),
+            updated
+        );
+
+        assert_eq!(
+            parse_codex_project_header_path("[projects.\"/work/app\"] # comment"),
+            Some("/work/app".to_string())
+        );
+        assert_eq!(
+            parse_codex_project_header_path("[projects.'C:\\work\\app']"),
+            Some(r"C:\work\app".to_string())
+        );
+        assert_eq!(
+            parse_codex_project_header_path("[[projects.\"arr\"]]"),
+            None
+        );
     }
 }

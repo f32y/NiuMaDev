@@ -9,6 +9,7 @@ use nmd_protocol::mcp::{
 use nmd_storage::database::SqliteDatabase;
 use nmd_storage::secret_cipher::SecretCipher;
 use serde_json::{Map, Value, json};
+use toml_edit::{DocumentMut, Item};
 use uuid::Uuid;
 
 use crate::error::RuntimeError;
@@ -272,116 +273,31 @@ pub fn parse_mcp_config_json(
     Ok(ParsedMcpImport { servers, warnings })
 }
 
-/// Parses `[mcp_servers.<name>]` tables (including `.env` and `.http_headers` subtables)
-/// from Codex `config.toml` files.
+/// Parses `[mcp_servers.<name>]` tables (including `.env` and `.http_headers` subtables
+/// and inline tables) from Codex `config.toml` files using `toml_edit`.
 pub fn parse_codex_mcp_toml(
     raw_toml: &str,
     scope: McpServerScope,
     workspace_id: Option<WorkspaceId>,
     now_ms: u64,
 ) -> ParsedMcpImport {
-    #[derive(Default)]
-    struct RawCodexMcp {
-        command: Option<String>,
-        args: Vec<String>,
-        url: Option<String>,
-        enabled: Option<bool>,
-        env: BTreeMap<String, String>,
-        headers: BTreeMap<String, String>,
-    }
-
     let cleaned = raw_toml.trim_start_matches('\u{feff}');
 
-    let mut section = SectionKind::Other;
-    let mut order = Vec::new();
-    let mut raw_servers: HashMap<String, RawCodexMcp> = HashMap::new();
+    let mut servers = Vec::new();
+    let mut warnings = Vec::new();
 
-    for raw_line in cleaned.lines() {
-        let line = strip_toml_comment(raw_line).trim();
+    let doc = match cleaned.parse::<DocumentMut>() {
+        Ok(doc) => doc,
+        Err(err) => {
+            warnings.push(format!("Failed to parse Codex config.toml: {err}"));
 
-        if line.is_empty() {
-            continue;
+            return ParsedMcpImport { servers, warnings };
         }
+    };
 
-        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
-            let header = line[1..line.len() - 1].trim();
-
-            section = parse_codex_mcp_section_header(header);
-
-            if let SectionKind::Server(ref name)
-            | SectionKind::ServerEnv(ref name)
-            | SectionKind::ServerHeaders(ref name) = section
-                && !raw_servers.contains_key(name)
-            {
-                order.push(name.clone());
-                raw_servers.insert(name.clone(), RawCodexMcp::default());
-            }
-
-            continue;
-        }
-
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-
-        let key = parse_toml_key(lhs.trim());
-        let val = rhs.trim();
-
-        match &section {
-            SectionKind::Other => {}
-            SectionKind::Server(name) => {
-                if let Some(entry) = raw_servers.get_mut(name) {
-                    match key.as_str() {
-                        "command" => {
-                            if let Some(s) = parse_toml_string(val) {
-                                entry.command = Some(s);
-                            }
-                        }
-                        "args" => {
-                            entry.args = parse_toml_string_array(val);
-                        }
-                        "url" => {
-                            if let Some(s) = parse_toml_string(val) {
-                                entry.url = Some(s);
-                            }
-                        }
-                        "enabled" => {
-                            if val == "true" {
-                                entry.enabled = Some(true);
-                            } else if val == "false" {
-                                entry.enabled = Some(false);
-                            }
-                        }
-                        "env" => {
-                            for (k, v) in parse_toml_inline_string_table(val) {
-                                entry.env.insert(k, v);
-                            }
-                        }
-                        "http_headers" | "headers" => {
-                            for (k, v) in parse_toml_inline_string_table(val) {
-                                entry.headers.insert(k, v);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            SectionKind::ServerEnv(name) => {
-                if let Some(entry) = raw_servers.get_mut(name)
-                    && let Some(s) = parse_toml_string(val)
-                {
-                    entry.env.insert(key, s);
-                }
-            }
-            SectionKind::ServerHeaders(name) => {
-                if let Some(entry) = raw_servers.get_mut(name)
-                    && let Some(s) = parse_toml_string(val)
-                {
-                    entry.headers.insert(key, s);
-                }
-            }
-        }
-    }
+    let Some(mcp_table) = doc.get("mcp_servers").and_then(Item::as_table_like) else {
+        return ParsedMcpImport { servers, warnings };
+    };
 
     let scoped_ws = if scope == McpServerScope::Workspace {
         workspace_id
@@ -389,19 +305,40 @@ pub fn parse_codex_mcp_toml(
         None
     };
 
-    let mut servers = Vec::new();
-    let mut warnings = Vec::new();
-
-    for name in order {
-        let Some(raw) = raw_servers.remove(&name) else {
+    for (raw_name, server_item) in mcp_table.iter() {
+        let Some(entry) = server_item.as_table_like() else {
             continue;
         };
 
-        let enabled = raw.enabled.unwrap_or(true);
+        let name = raw_name.to_string();
+        let enabled = entry.get("enabled").and_then(Item::as_bool).unwrap_or(true);
 
-        if let Some(command) = raw.command.filter(|c| !c.trim().is_empty()) {
-            let env: Vec<McpKeyValueEntry> = raw
-                .env
+        let command = entry
+            .get("command")
+            .and_then(Item::as_str)
+            .map(str::to_string);
+
+        let args: Vec<String> = entry
+            .get("args")
+            .and_then(Item::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|val| val.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let url = entry.get("url").and_then(Item::as_str).map(str::to_string);
+        let env_map = extract_toml_string_table(entry.get("env"));
+
+        let mut headers_map = extract_toml_string_table(entry.get("http_headers"));
+
+        for (key, value) in extract_toml_string_table(entry.get("headers")) {
+            headers_map.insert(key, value);
+        }
+
+        if let Some(command) = command.filter(|c| !c.trim().is_empty()) {
+            let env: Vec<McpKeyValueEntry> = env_map
                 .into_iter()
                 .map(|(k, v)| McpKeyValueEntry { name: k, value: v })
                 .collect();
@@ -414,16 +351,15 @@ pub fn parse_codex_mcp_toml(
                 enabled,
                 transport: McpTransportConfig::Stdio {
                     command,
-                    args: raw.args,
+                    args,
                     env: normalize_mcp_key_value_entries(&env),
                 },
                 updated_at_ms: now_ms,
             });
-        } else if let Some(raw_url) = raw.url {
+        } else if let Some(raw_url) = url {
             match validate_mcp_http_url(&raw_url) {
                 Ok(valid_url) => {
-                    let headers: Vec<McpKeyValueEntry> = raw
-                        .headers
+                    let headers: Vec<McpKeyValueEntry> = headers_map
                         .into_iter()
                         .map(|(k, v)| McpKeyValueEntry { name: k, value: v })
                         .collect();
@@ -453,6 +389,20 @@ pub fn parse_codex_mcp_toml(
     }
 
     ParsedMcpImport { servers, warnings }
+}
+
+fn extract_toml_string_table(item: Option<&Item>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+
+    if let Some(table) = item.and_then(Item::as_table_like) {
+        for (key, val) in table.iter() {
+            if let Some(text) = val.as_str() {
+                out.insert(key.to_string(), text.to_string());
+            }
+        }
+    }
+
+    out
 }
 
 /// Discovers external MCP server configs across Claude, Cursor, and Codex global and
@@ -856,224 +806,57 @@ fn parse_raw_key_value_map(raw: Option<&Value>) -> Vec<McpKeyValueEntry> {
     Vec::new()
 }
 
-fn parse_codex_mcp_section_header(header: &str) -> SectionKind {
-    let parts = split_toml_dotted_keys(header);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    if parts.first().map(String::as_str) != Some("mcp_servers") {
-        return SectionKind::Other;
-    }
+    #[test]
+    fn parse_codex_mcp_toml_handles_multiline_arrays_and_subtables() {
+        let raw = "\u{feff}
+[mcp_servers.docs]
+command = \"npx\"
+args = [
+    \"-y\",
+    \"@example/docs-mcp\",
+]
+env = { MODE = \"strict\" }
 
-    match parts.len() {
-        2 if !parts[1].is_empty() => SectionKind::Server(parts[1].clone()),
-        3 if !parts[1].is_empty() && parts[2] == "env" => SectionKind::ServerEnv(parts[1].clone()),
-        3 if !parts[1].is_empty() && matches!(parts[2].as_str(), "http_headers" | "headers") => {
-            SectionKind::ServerHeaders(parts[1].clone())
-        }
-        _ => SectionKind::Other,
-    }
-}
+[mcp_servers.remote]
+url = \"https://mcp.example.com/rpc\"
+enabled = false
 
-enum SectionKind {
-    Other,
-    Server(String),
-    ServerEnv(String),
-    ServerHeaders(String),
-}
+[mcp_servers.remote.http_headers]
+Authorization = \"Bearer secret\"
+";
 
-fn split_toml_dotted_keys(input: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = input.chars().peekable();
+        let parsed = parse_codex_mcp_toml(raw, McpServerScope::Global, None, 100);
 
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some('"') => {
-                if ch == '\\' {
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    }
-                } else if ch == '"' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
+        assert!(parsed.warnings.is_empty());
+        assert_eq!(parsed.servers.len(), 2);
+
+        match &parsed.servers[0].transport {
+            McpTransportConfig::Stdio { command, args, env } => {
+                assert_eq!(command, "npx");
+                assert_eq!(
+                    args,
+                    &vec!["-y".to_string(), "@example/docs-mcp".to_string()]
+                );
+                assert_eq!(env.len(), 1);
+                assert_eq!(env[0].name, "MODE");
+                assert_eq!(env[0].value, "strict");
             }
-            Some('\'') => {
-                if ch == '\'' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            _ => {
-                if ch == '"' || ch == '\'' {
-                    quote = Some(ch);
-                } else if ch == '.' {
-                    parts.push(current.trim().to_string());
-                    current.clear();
-                } else {
-                    current.push(ch);
-                }
-            }
-        }
-    }
-
-    if !current.trim().is_empty() {
-        parts.push(current.trim().to_string());
-    }
-
-    parts
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-
-    let mut quote: Option<u8> = None;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-
-        match quote {
-            Some(b'"') => {
-                if b == b'\\' {
-                    i += 2;
-
-                    continue;
-                } else if b == b'"' {
-                    quote = None;
-                }
-            }
-            Some(b'\'') => {
-                if b == b'\'' {
-                    quote = None;
-                }
-            }
-            _ => {
-                if b == b'"' || b == b'\'' {
-                    quote = Some(b);
-                } else if b == b'#' {
-                    return &line[..i];
-                }
-            }
+            other => panic!("expected stdio transport, got {other:?}"),
         }
 
-        i += 1;
-    }
+        assert!(!parsed.servers[1].enabled);
 
-    line
-}
-
-fn parse_toml_key(raw: &str) -> String {
-    parse_toml_string(raw).unwrap_or_else(|| raw.trim().to_string())
-}
-
-fn parse_toml_string(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-
-    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-        return serde_json::from_str::<String>(trimmed).ok();
-    }
-
-    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        return Some(trimmed[1..trimmed.len() - 1].to_string());
-    }
-
-    None
-}
-
-fn parse_toml_string_array(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-
-    if let Ok(arr) = serde_json::from_str::<Vec<String>>(trimmed) {
-        return arr;
-    }
-
-    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
-        return Vec::new();
-    }
-
-    let inner = &trimmed[1..trimmed.len() - 1];
-
-    split_top_level_commas(inner)
-        .into_iter()
-        .filter_map(|item| parse_toml_string(&item))
-        .collect()
-}
-
-fn parse_toml_inline_string_table(raw: &str) -> Vec<(String, String)> {
-    let trimmed = raw.trim();
-
-    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-        return Vec::new();
-    }
-
-    let inner = &trimmed[1..trimmed.len() - 1];
-
-    split_top_level_commas(inner)
-        .into_iter()
-        .filter_map(|pair| {
-            let (k, v) = pair.split_once('=')?;
-            let key = parse_toml_key(k);
-            let val = parse_toml_string(v)?;
-
-            (!key.is_empty()).then_some((key, val))
-        })
-        .collect()
-}
-
-fn split_top_level_commas(input: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some('"') => {
-                current.push(ch);
-
-                if ch == '\\' {
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    }
-                } else if ch == '"' {
-                    quote = None;
-                }
+        match &parsed.servers[1].transport {
+            McpTransportConfig::Http { url, headers } => {
+                assert_eq!(url, "https://mcp.example.com/rpc");
+                assert_eq!(headers.len(), 1);
+                assert_eq!(headers[0].name, "Authorization");
             }
-            Some('\'') => {
-                current.push(ch);
-
-                if ch == '\'' {
-                    quote = None;
-                }
-            }
-            _ => {
-                if ch == '"' || ch == '\'' {
-                    quote = Some(ch);
-
-                    current.push(ch);
-                } else if ch == ',' {
-                    let trimmed = current.trim();
-
-                    if !trimmed.is_empty() {
-                        items.push(trimmed.to_string());
-                    }
-
-                    current.clear();
-                } else {
-                    current.push(ch);
-                }
-            }
+            other => panic!("expected http transport, got {other:?}"),
         }
     }
-
-    let tail = current.trim();
-
-    if !tail.is_empty() {
-        items.push(tail.to_string());
-    }
-
-    items
 }

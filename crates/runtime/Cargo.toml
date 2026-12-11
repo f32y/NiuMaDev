@@ -19,13 +19,20 @@ workspace = true
 [dependencies]
 agent-client-protocol.workspace = true
 base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 imara-diff.workspace = true
 nmd_process.workspace = true
 nmd_protocol.workspace = true
 nmd_storage.workspace = true
 parking_lot.workspace = true
+reqwest.workspace = true
 rmcp.workspace = true
 rusqlite.workspace = true
 serde = { workspace = true }
@@ -33,8 +40,11 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tokio-util.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]

@@ -1,18 +1,25 @@
 use std::collections::HashMap;
-use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt};
+use http::header::{CONTENT_TYPE, COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
 use parking_lot::Mutex;
+use reqwest::Client as HttpClient;
+use reqwest::redirect::Policy as RedirectPolicy;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use tokio_tungstenite::connect_async_with_config;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tracing::debug;
+use url::Url;
 use uuid::Uuid;
 
 use crate::error::RuntimeError;
@@ -21,8 +28,6 @@ pub const DSH_REMOTE_STREAM_MUX_PATH: &str = "/api/remote.mux";
 pub const DEFAULT_DSH_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_DSH_FRAME_BYTES: usize = 80 * 1024 * 1024;
 
-const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
-const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const WS_WRITE_QUEUE_CAPACITY: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +124,7 @@ impl Drop for DshStreamHandle {
 
 enum WsOutgoingFrame {
     Text(String),
-    Pong(Vec<u8>),
+    Pong(Bytes),
     Close,
 }
 
@@ -127,55 +132,43 @@ enum WsOutgoingFrame {
 pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, RuntimeError> {
     let trimmed = raw.trim();
 
-    let (scheme, rest, default_port) = if let Some(after) = trimmed.strip_prefix("http://") {
-        ("http".to_string(), after, 80_u16)
-    } else if let Some(after) = trimmed.strip_prefix("https://") {
-        ("https".to_string(), after, 443_u16)
-    } else {
+    let url = Url::parse(trimmed).map_err(|err| {
+        RuntimeError::invalid_request(format!("Invalid DSH URL '{trimmed}': {err}"))
+    })?;
+
+    let scheme = url.scheme();
+
+    if scheme != "http" && scheme != "https" {
         return Err(RuntimeError::invalid_request(format!(
             "Unsupported DSH URL scheme: '{trimmed}'"
         )));
-    };
+    }
 
-    let (authority, path_and_query) = match rest.find(['/', '?']) {
-        Some(idx) => {
-            let tail = &rest[idx..];
-
-            let pq = if tail.starts_with('?') {
-                format!("/{tail}")
-            } else {
-                tail.to_string()
-            };
-
-            (&rest[..idx], pq)
-        }
-        None => (rest, "/".to_string()),
-    };
-
-    if authority.is_empty() {
+    let Some(host) = url.host_str() else {
         return Err(RuntimeError::invalid_request(format!(
             "DSH URL missing host: '{trimmed}'"
         )));
-    }
-
-    let host_port = if authority.starts_with('[') {
-        if authority.contains("]:") {
-            authority.to_string()
-        } else {
-            format!("{authority}:{default_port}")
-        }
-    } else if authority.contains(':') {
-        authority.to_string()
-    } else {
-        format!("{authority}:{default_port}")
     };
 
-    let base_url = format!("{scheme}://{authority}");
+    let default_port = url.port_or_known_default().unwrap_or(80);
+    let host_port = format!("{host}:{default_port}");
+
+    let host_header = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+
+    let base_url = format!("{scheme}://{host_header}");
+
+    let path_and_query = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    };
 
     Ok(ParsedHttpUrl {
-        scheme,
+        scheme: scheme.to_string(),
         host_port,
-        host_header: authority.to_string(),
+        host_header,
         base_url,
         path_and_query,
     })
@@ -195,36 +188,34 @@ pub async fn exchange_dsh_launch_token(
         ));
     }
 
-    let mut stream = timeout(request_timeout, TcpStream::connect(&parsed.host_port))
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out connecting to DSH web server"))?
-        .map_err(|err| {
-            RuntimeError::internal(format!("Failed connecting to DSH web server: {err}"))
-        })?;
+    // Disable redirects so we capture the `Set-Cookie` header emitted on the 302 launch response,
+    // and bypass system proxies so loopback traffic always connects directly.
+    let client = HttpClient::builder()
+        .no_proxy()
+        .redirect(RedirectPolicy::none())
+        .timeout(request_timeout)
+        .build()
+        .map_err(|err| RuntimeError::internal(format!("Failed building DSH HTTP client: {err}")))?;
 
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-        parsed.path_and_query, parsed.host_header
-    );
+    let target_url = format!("{}{}", parsed.base_url, parsed.path_and_query);
 
-    timeout(request_timeout, stream.write_all(req.as_bytes()))
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out sending DSH auth request"))??;
+    let response = client.get(&target_url).send().await.map_err(|err| {
+        RuntimeError::internal(format!("Failed connecting to DSH web server: {err}"))
+    })?;
 
-    timeout(request_timeout, stream.flush())
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out flushing DSH auth request"))??;
+    let status = response.status().as_u16();
 
-    let mut reader = BufReader::new(stream);
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|val| val.to_str().ok())
+        .map(|val| ("set-cookie".to_string(), val.to_string()))
+        .collect();
 
-    let response = timeout(request_timeout, read_http_response(&mut reader, false))
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out waiting for DSH auth response"))??;
-
-    let auth_cookie = extract_dsh_auth_cookie(&response.headers).ok_or_else(|| {
+    let auth_cookie = extract_dsh_auth_cookie(&headers).ok_or_else(|| {
         RuntimeError::internal(format!(
-            "DeepSeek Harness authentication handshake failed (HTTP {}: missing dsh-auth cookie)",
-            response.status
+            "DeepSeek Harness authentication handshake failed (HTTP {status}: missing dsh-auth cookie)"
         ))
     })?;
 
@@ -242,6 +233,7 @@ pub async fn exchange_dsh_launch_token(
 ///   `session/control`, `session/follow`).
 pub struct DshRpcClient {
     auth: DshSessionAuth,
+    http_client: HttpClient,
     next_stream_id: AtomicU64,
     mux_state: Arc<Mutex<MuxStreamState>>,
     ws_write_tx: mpsc::Sender<WsOutgoingFrame>,
@@ -254,67 +246,55 @@ impl DshRpcClient {
         auth: DshSessionAuth,
         connect_timeout: Duration,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<String>), RuntimeError> {
-        let mut stream = timeout(connect_timeout, TcpStream::connect(&auth.host_port))
-            .await
-            .map_err(|_| RuntimeError::internal("Timed out connecting to DSH stream mux"))?
-            .map_err(|err| {
-                RuntimeError::internal(format!("Failed to connect to DSH stream mux: {err}"))
-            })?;
+        let ws_scheme = if auth.base_url.starts_with("https://") {
+            "wss"
+        } else {
+            "ws"
+        };
 
-        let mut nonce = [0_u8; 16];
-
-        getrandom::fill(&mut nonce)
-            .map_err(|err| RuntimeError::internal(format!("RNG failed for WS key: {err}")))?;
-
-        let ws_key = BASE64_STANDARD.encode(nonce);
-        let expected_accept = compute_ws_accept(&ws_key);
-
-        let handshake = format!(
-            "GET {DSH_REMOTE_STREAM_MUX_PATH} HTTP/1.1\r\n\
-             Host: {}\r\n\
-             Origin: {}\r\n\
-             Cookie: {}\r\n\
-             Upgrade: websocket\r\n\
-             Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: {ws_key}\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n",
-            auth.host_header, auth.base_url, auth.auth_cookie
+        let ws_url = format!(
+            "{ws_scheme}://{}{DSH_REMOTE_STREAM_MUX_PATH}",
+            auth.host_header
         );
 
-        timeout(connect_timeout, stream.write_all(handshake.as_bytes()))
-            .await
-            .map_err(|_| RuntimeError::internal("Timed out writing DSH WS handshake"))??;
+        let mut request = ws_url.into_client_request().map_err(|err| {
+            RuntimeError::internal(format!("Failed building DSH WebSocket request: {err}"))
+        })?;
 
-        timeout(connect_timeout, stream.flush())
-            .await
-            .map_err(|_| RuntimeError::internal("Timed out flushing DSH WS handshake"))??;
+        let origin_header = HeaderValue::from_str(&auth.base_url).map_err(|err| {
+            RuntimeError::invalid_request(format!("Invalid DSH Origin header: {err}"))
+        })?;
 
-        let (read_half, write_half) = stream.into_split();
+        let cookie_header = HeaderValue::from_str(&auth.auth_cookie).map_err(|err| {
+            RuntimeError::invalid_request(format!("Invalid DSH Cookie header: {err}"))
+        })?;
 
-        let mut reader = BufReader::new(read_half);
+        request.headers_mut().insert(ORIGIN, origin_header);
+        request.headers_mut().insert(COOKIE, cookie_header);
 
-        let head = timeout(connect_timeout, read_http_head(&mut reader))
-            .await
-            .map_err(|_| RuntimeError::internal("Timed out awaiting DSH WS upgrade response"))??;
+        let ws_config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_DSH_FRAME_BYTES))
+            .max_frame_size(Some(MAX_DSH_FRAME_BYTES));
 
-        if head.status != 101 {
-            return Err(RuntimeError::internal(format!(
-                "DSH WebSocket upgrade rejected with HTTP {}",
-                head.status
-            )));
-        }
+        let (ws_stream, _response) = timeout(
+            connect_timeout,
+            connect_async_with_config(request, Some(ws_config), false),
+        )
+        .await
+        .map_err(|_| RuntimeError::internal("Timed out connecting to DSH stream mux"))?
+        .map_err(|err| {
+            RuntimeError::internal(format!("Failed to connect to DSH stream mux: {err}"))
+        })?;
 
-        let accept = head
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-accept"))
-            .map(|(_, val)| val.trim());
+        let http_client = HttpClient::builder()
+            .no_proxy()
+            .timeout(DEFAULT_DSH_HTTP_TIMEOUT)
+            .build()
+            .map_err(|err| {
+                RuntimeError::internal(format!("Failed building DSH RPC HTTP client: {err}"))
+            })?;
 
-        if accept != Some(expected_accept.as_str()) {
-            return Err(RuntimeError::internal(
-                "DSH WebSocket upgrade returned invalid Sec-WebSocket-Accept header",
-            ));
-        }
+        let (mut ws_sink, mut ws_incoming) = ws_stream.split();
 
         let (ws_write_tx, mut ws_write_rx) =
             mpsc::channel::<WsOutgoingFrame>(WS_WRITE_QUEUE_CAPACITY);
@@ -330,26 +310,20 @@ impl DshRpcClient {
         let writer_closed_tx = closed_tx.clone();
 
         let writer_task = tokio::spawn(async move {
-            let mut writer = write_half;
-
             while let Some(frame) = ws_write_rx.recv().await {
                 let res = match frame {
-                    WsOutgoingFrame::Text(text) => {
-                        write_ws_client_frame(&mut writer, 0x1, text.as_bytes()).await
-                    }
-                    WsOutgoingFrame::Pong(payload) => {
-                        write_ws_client_frame(&mut writer, 0xA, &payload).await
-                    }
+                    WsOutgoingFrame::Text(text) => ws_sink.send(WsMessage::Text(text.into())).await,
+                    WsOutgoingFrame::Pong(payload) => ws_sink.send(WsMessage::Pong(payload)).await,
                     WsOutgoingFrame::Close => {
-                        let _ = write_ws_client_frame(&mut writer, 0x8, &[]).await;
-                        let _ = writer.shutdown().await;
+                        let _ = ws_sink.send(WsMessage::Close(None)).await;
+                        let _ = ws_sink.close().await;
 
                         break;
                     }
                 };
 
                 if let Err(err) = res {
-                    let _ = writer.shutdown().await;
+                    let _ = ws_sink.close().await;
 
                     terminate_mux_streams(
                         &writer_mux_state,
@@ -366,13 +340,36 @@ impl DshRpcClient {
         let reader_write_tx = ws_write_tx.clone();
 
         let reader_task = tokio::spawn(async move {
-            let reason = run_ws_reader_loop(&mut reader, &reader_mux_state, &reader_write_tx).await;
+            let reason = loop {
+                match ws_incoming.next().await {
+                    Some(Ok(WsMessage::Text(text))) => {
+                        dispatch_ws_text_frame(text.as_bytes(), &reader_mux_state);
+                    }
+                    Some(Ok(WsMessage::Ping(payload))) => {
+                        let _ = reader_write_tx.try_send(WsOutgoingFrame::Pong(payload));
+                    }
+                    Some(Ok(WsMessage::Close(_))) | None => {
+                        let _ = reader_write_tx.try_send(WsOutgoingFrame::Close);
+
+                        break "DSH WebSocket stream mux closed by server".to_string();
+                    }
+                    Some(Ok(WsMessage::Pong(_) | WsMessage::Binary(_) | WsMessage::Frame(_))) => {}
+                    Some(Err(err)) => {
+                        break format!("DSH WebSocket read error: {err}");
+                    }
+                }
+
+                if reader_mux_state.lock().closed {
+                    break "DSH WebSocket client closed".to_string();
+                }
+            };
 
             terminate_mux_streams(&reader_mux_state, &closed_tx, reason);
         });
 
         let client = Arc::new(Self {
             auth,
+            http_client,
             next_stream_id: AtomicU64::new(1),
             mux_state,
             ws_write_tx,
@@ -436,84 +433,62 @@ impl DshRpcClient {
             });
         }
 
-        let mut stream = timeout(
-            DEFAULT_DSH_HTTP_TIMEOUT,
-            TcpStream::connect(&self.auth.host_port),
-        )
-        .await
-        .map_err(|_| DshRpcError {
-            code: "gateway/timeout".to_string(),
-            message: format!("Timed out connecting for DSH RPC '{endpoint}'"),
-            details: Value::Null,
-        })?
-        .map_err(|err| DshRpcError {
-            code: "gateway/io".to_string(),
-            message: format!("Failed connecting for DSH RPC '{endpoint}': {err}"),
-            details: Value::Null,
-        })?;
+        let url = format!("{}/api/{endpoint}", self.auth.base_url);
 
-        let header = format!(
-            "POST /api/{endpoint} HTTP/1.1\r\n\
-             Host: {}\r\n\
-             Origin: {}\r\n\
-             Cookie: {}\r\n\
-             Content-Type: application/json\r\n\
-             Content-Length: {}\r\n\
-             Connection: close\r\n\r\n",
-            self.auth.host_header,
-            self.auth.base_url,
-            self.auth.auth_cookie,
-            body_bytes.len()
-        );
+        let mut response = self
+            .http_client
+            .post(&url)
+            .header(ORIGIN, &self.auth.base_url)
+            .header(COOKIE, &self.auth.auth_cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body_bytes)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    DshRpcError {
+                        code: "gateway/timeout".to_string(),
+                        message: format!("Timed out calling DSH RPC '{endpoint}': {err}"),
+                        details: Value::Null,
+                    }
+                } else {
+                    DshRpcError {
+                        code: "gateway/io".to_string(),
+                        message: format!("Failed calling DSH RPC '{endpoint}': {err}"),
+                        details: Value::Null,
+                    }
+                }
+            })?;
 
-        timeout(DEFAULT_DSH_HTTP_TIMEOUT, async {
-            stream.write_all(header.as_bytes()).await?;
-            stream.write_all(&body_bytes).await?;
+        let status = response.status().as_u16();
 
-            stream.flush().await
-        })
-        .await
-        .map_err(|_| DshRpcError {
-            code: "gateway/timeout".to_string(),
-            message: format!("Timed out sending DSH RPC '{endpoint}'"),
-            details: Value::Null,
-        })?
-        .map_err(|err| DshRpcError {
-            code: "gateway/io".to_string(),
-            message: format!("Failed writing DSH RPC '{endpoint}': {err}"),
-            details: Value::Null,
-        })?;
-
-        let mut reader = BufReader::new(stream);
-
-        let response = timeout(
-            DEFAULT_DSH_HTTP_TIMEOUT,
-            read_http_response(&mut reader, true),
-        )
-        .await
-        .map_err(|_| DshRpcError {
-            code: "gateway/timeout".to_string(),
-            message: format!("Timed out waiting for DSH RPC '{endpoint}' response"),
-            details: Value::Null,
-        })?
-        .map_err(|err| DshRpcError {
-            code: "gateway/io".to_string(),
-            message: err.to_string(),
-            details: Value::Null,
-        })?;
-
-        if !(200..300).contains(&response.status) {
+        if !(200..300).contains(&status) {
             return Err(DshRpcError {
                 code: "gateway/http".to_string(),
-                message: format!(
-                    "DeepSeek Harness RPC '{endpoint}' failed with HTTP {}",
-                    response.status
-                ),
+                message: format!("DeepSeek Harness RPC '{endpoint}' failed with HTTP {status}"),
                 details: Value::Null,
             });
         }
 
-        let parsed: Value = serde_json::from_slice(&response.body).map_err(|err| DshRpcError {
+        let mut response_body = Vec::new();
+
+        while let Some(chunk) = response.chunk().await.map_err(|err| DshRpcError {
+            code: "gateway/io".to_string(),
+            message: format!("Failed reading DSH RPC '{endpoint}' response: {err}"),
+            details: Value::Null,
+        })? {
+            if response_body.len().saturating_add(chunk.len()) > MAX_DSH_FRAME_BYTES {
+                return Err(DshRpcError {
+                    code: "gateway/io".to_string(),
+                    message: format!("DSH RPC '{endpoint}' response exceeded byte cap"),
+                    details: Value::Null,
+                });
+            }
+
+            response_body.extend_from_slice(&chunk);
+        }
+
+        let parsed: Value = serde_json::from_slice(&response_body).map_err(|err| DshRpcError {
             code: "gateway/decode".to_string(),
             message: format!("Invalid JSON body from DSH RPC '{endpoint}': {err}"),
             details: Value::Null,
@@ -662,190 +637,6 @@ impl DshRpcClient {
     }
 }
 
-struct HttpHead {
-    status: u16,
-    headers: Vec<(String, String)>,
-}
-
-struct HttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-async fn read_http_head<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<HttpHead, RuntimeError> {
-    let mut status_line = String::new();
-
-    let read = reader.read_line(&mut status_line).await?;
-
-    if read == 0 {
-        return Err(RuntimeError::internal(
-            "HTTP connection closed before status line",
-        ));
-    }
-
-    let status = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|tok| tok.parse::<u16>().ok())
-        .ok_or_else(|| {
-            RuntimeError::internal(format!(
-                "Malformed HTTP status line: '{}'",
-                status_line.trim()
-            ))
-        })?;
-
-    let mut headers = Vec::new();
-    let mut total_bytes = read;
-
-    loop {
-        let mut line = String::new();
-
-        let n = reader.read_line(&mut line).await?;
-
-        if n == 0 {
-            break;
-        }
-
-        total_bytes += n;
-
-        if total_bytes > MAX_HTTP_HEADER_BYTES {
-            return Err(RuntimeError::internal("HTTP response headers too large"));
-        }
-
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-
-        if trimmed.is_empty() {
-            break;
-        }
-
-        if let Some((name, value)) = trimmed.split_once(':') {
-            headers.push((name.trim().to_string(), value.trim().to_string()));
-        }
-    }
-
-    Ok(HttpHead { status, headers })
-}
-
-async fn read_http_response<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    read_body: bool,
-) -> Result<HttpResponse, RuntimeError> {
-    let head = read_http_head(reader).await?;
-
-    if !read_body {
-        return Ok(HttpResponse {
-            status: head.status,
-            headers: head.headers,
-            body: Vec::new(),
-        });
-    }
-
-    let is_chunked = head.headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("transfer-encoding")
-            && value.to_ascii_lowercase().contains("chunked")
-    });
-
-    let body = if is_chunked {
-        read_chunked_body(reader).await?
-    } else if let Some(len) = head
-        .headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, val)| val.parse::<usize>().ok())
-    {
-        if len > MAX_DSH_FRAME_BYTES {
-            return Err(RuntimeError::internal(format!(
-                "HTTP response body ({len} bytes) exceeds limit"
-            )));
-        }
-
-        let mut buf = vec![0_u8; len];
-
-        reader.read_exact(&mut buf).await?;
-
-        buf
-    } else {
-        let mut buf = Vec::new();
-        let mut limited = reader.take((MAX_DSH_FRAME_BYTES as u64) + 1);
-
-        limited.read_to_end(&mut buf).await?;
-
-        if buf.len() > MAX_DSH_FRAME_BYTES {
-            return Err(RuntimeError::internal(
-                "HTTP response body exceeds maximum frame size",
-            ));
-        }
-
-        buf
-    };
-
-    Ok(HttpResponse {
-        status: head.status,
-        headers: head.headers,
-        body,
-    })
-}
-
-async fn read_chunked_body<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-) -> Result<Vec<u8>, RuntimeError> {
-    let mut out = Vec::new();
-
-    loop {
-        let mut size_line = String::new();
-
-        let n = reader.read_line(&mut size_line).await?;
-
-        if n == 0 {
-            return Err(RuntimeError::internal(
-                "Unexpected EOF reading chunked HTTP body",
-            ));
-        }
-
-        let hex_size = size_line.trim().split(';').next().unwrap_or("").trim();
-
-        let chunk_len = usize::from_str_radix(hex_size, 16)
-            .map_err(|_| RuntimeError::internal(format!("Invalid HTTP chunk size '{hex_size}'")))?;
-
-        if chunk_len == 0 {
-            // Drain trailing CRLF / optional trailers.
-            let mut trailer = String::new();
-
-            loop {
-                trailer.clear();
-
-                let r = reader.read_line(&mut trailer).await?;
-
-                if r == 0 || trailer.trim().is_empty() {
-                    break;
-                }
-            }
-
-            break;
-        }
-
-        if out.len().saturating_add(chunk_len) > MAX_DSH_FRAME_BYTES {
-            return Err(RuntimeError::internal(
-                "Chunked HTTP response exceeds maximum frame size",
-            ));
-        }
-
-        let start = out.len();
-
-        out.resize(start + chunk_len, 0);
-        reader.read_exact(&mut out[start..]).await?;
-
-        let mut crlf = [0_u8; 2];
-
-        reader.read_exact(&mut crlf).await?;
-    }
-
-    Ok(out)
-}
-
 pub fn extract_dsh_auth_cookie(headers: &[(String, String)]) -> Option<String> {
     for (name, value) in headers {
         if !name.eq_ignore_ascii_case("set-cookie") {
@@ -860,6 +651,11 @@ pub fn extract_dsh_auth_cookie(headers: &[(String, String)]) -> Option<String> {
     }
 
     None
+}
+
+/// Computes the RFC 6455 `Sec-WebSocket-Accept` digest using `tungstenite`.
+pub fn compute_ws_accept(ws_key: &str) -> String {
+    derive_accept_key(ws_key.as_bytes())
 }
 
 fn terminate_mux_streams(
@@ -890,78 +686,9 @@ fn terminate_mux_streams(
     let _ = closed_tx.send(reason);
 }
 
-async fn run_ws_reader_loop<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    mux_state: &Arc<Mutex<MuxStreamState>>,
-    ws_write_tx: &mpsc::Sender<WsOutgoingFrame>,
-) -> String {
-    let mut message_buf: Vec<u8> = Vec::new();
-    let mut message_opcode: Option<u8> = None;
-
-    loop {
-        let frame = match read_ws_frame(reader).await {
-            Ok(frame) => frame,
-            Err(reason) => return reason,
-        };
-
-        match frame.opcode {
-            0x8 => {
-                // Close frame.
-                let _ = ws_write_tx.try_send(WsOutgoingFrame::Close);
-
-                return "DSH WebSocket stream mux closed by server".to_string();
-            }
-            0x9 => {
-                // Ping -> reply with Pong echoing the same payload.
-                let _ = ws_write_tx.try_send(WsOutgoingFrame::Pong(frame.payload));
-            }
-            0xA => {
-                // Pong -> ignore.
-            }
-            0x1 | 0x2 => {
-                message_buf.clear();
-
-                if frame.fin {
-                    if frame.opcode == 0x1 {
-                        dispatch_ws_text_frame(&frame.payload, mux_state);
-                    }
-                } else {
-                    message_opcode = Some(frame.opcode);
-
-                    message_buf.extend_from_slice(&frame.payload);
-                }
-            }
-            0x0 => {
-                if let Some(opcode) = message_opcode {
-                    if message_buf.len().saturating_add(frame.payload.len()) > MAX_DSH_FRAME_BYTES {
-                        return "DSH WebSocket fragmented message exceeded frame cap".to_string();
-                    }
-
-                    message_buf.extend_from_slice(&frame.payload);
-
-                    if frame.fin {
-                        if opcode == 0x1 {
-                            dispatch_ws_text_frame(&message_buf, mux_state);
-                        }
-
-                        message_buf.clear();
-
-                        message_opcode = None;
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        if mux_state.lock().closed {
-            return "DSH WebSocket client closed".to_string();
-        }
-    }
-}
-
 fn dispatch_ws_text_frame(payload: &[u8], mux_state: &Arc<Mutex<MuxStreamState>>) {
     let Ok(parsed) = serde_json::from_slice::<Value>(payload) else {
-        tracing::debug!("Ignoring non-JSON text frame on DSH WebSocket stream mux");
+        debug!("Ignoring non-JSON text frame on DSH WebSocket stream mux");
 
         return;
     };
@@ -1027,223 +754,4 @@ fn dispatch_ws_text_frame(payload: &[u8], mux_state: &Arc<Mutex<MuxStreamState>>
         }
         _ => {}
     }
-}
-
-struct WsFrame {
-    fin: bool,
-    opcode: u8,
-    payload: Vec<u8>,
-}
-
-async fn read_ws_frame<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<WsFrame, String> {
-    let mut header = [0_u8; 2];
-
-    reader
-        .read_exact(&mut header)
-        .await
-        .map_err(|err| format!("DSH WebSocket disconnected: {err}"))?;
-
-    let fin = (header[0] & 0x80) != 0;
-    let opcode = header[0] & 0x0F;
-    let masked = (header[1] & 0x80) != 0;
-    let len_code = header[1] & 0x7F;
-
-    let payload_len: usize = match len_code {
-        0..=125 => usize::from(len_code),
-        126 => {
-            let mut ext = [0_u8; 2];
-
-            reader
-                .read_exact(&mut ext)
-                .await
-                .map_err(|err| format!("DSH WebSocket read error: {err}"))?;
-
-            usize::from(u16::from_be_bytes(ext))
-        }
-        127 => {
-            let mut ext = [0_u8; 8];
-
-            reader
-                .read_exact(&mut ext)
-                .await
-                .map_err(|err| format!("DSH WebSocket read error: {err}"))?;
-
-            let raw_len = u64::from_be_bytes(ext);
-
-            usize::try_from(raw_len)
-                .map_err(|_| "DSH WebSocket payload length overflow".to_string())?
-        }
-        _ => return Err("Invalid WebSocket frame length code".to_string()),
-    };
-
-    if payload_len > MAX_DSH_FRAME_BYTES {
-        return Err(format!(
-            "DSH WebSocket frame ({payload_len} bytes) exceeds limit"
-        ));
-    }
-
-    let mask_key = if masked {
-        let mut mask = [0_u8; 4];
-
-        reader
-            .read_exact(&mut mask)
-            .await
-            .map_err(|err| format!("DSH WebSocket read error: {err}"))?;
-
-        Some(mask)
-    } else {
-        None
-    };
-
-    let mut payload = vec![0_u8; payload_len];
-
-    if payload_len > 0 {
-        reader
-            .read_exact(&mut payload)
-            .await
-            .map_err(|err| format!("DSH WebSocket read error: {err}"))?;
-    }
-
-    if let Some(mask) = mask_key {
-        for (idx, byte) in payload.iter_mut().enumerate() {
-            *byte ^= mask[idx & 3];
-        }
-    }
-
-    Ok(WsFrame {
-        fin,
-        opcode,
-        payload,
-    })
-}
-
-async fn write_ws_client_frame<W: AsyncWrite + Unpin>(
-    writer: &mut W,
-    opcode: u8,
-    payload: &[u8],
-) -> Result<(), io::Error> {
-    let mut header = Vec::with_capacity(14);
-
-    header.push(0x80 | (opcode & 0x0F));
-
-    let len = payload.len();
-
-    if len < 126 {
-        header.push(0x80 | (len as u8));
-    } else if len <= usize::from(u16::MAX) {
-        header.push(0x80 | 126);
-        header.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        header.push(0x80 | 127);
-        header.extend_from_slice(&(len as u64).to_be_bytes());
-    }
-
-    let mut mask = [0_u8; 4];
-
-    let _ = getrandom::fill(&mut mask);
-
-    header.extend_from_slice(&mask);
-
-    writer.write_all(&header).await?;
-
-    if !payload.is_empty() {
-        let mut masked = Vec::with_capacity(payload.len());
-
-        for (idx, &byte) in payload.iter().enumerate() {
-            masked.push(byte ^ mask[idx & 3]);
-        }
-
-        writer.write_all(&masked).await?;
-    }
-
-    writer.flush().await
-}
-
-/// Computes RFC 6455 `Sec-WebSocket-Accept` from `Sec-WebSocket-Key`.
-pub fn compute_ws_accept(ws_key: &str) -> String {
-    let mut input = Vec::with_capacity(ws_key.len() + WS_GUID.len());
-
-    input.extend_from_slice(ws_key.trim().as_bytes());
-    input.extend_from_slice(WS_GUID.as_bytes());
-
-    let digest = sha1_digest(&input);
-
-    BASE64_STANDARD.encode(digest)
-}
-
-/// FIPS 180-4 SHA-1 used exclusively for RFC 6455 WebSocket handshake verification.
-fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x6745_2301;
-    let mut h1: u32 = 0xEFCD_AB89;
-    let mut h2: u32 = 0x98BA_DCFE;
-    let mut h3: u32 = 0x1032_5476;
-    let mut h4: u32 = 0xC3D2_E1F0;
-
-    let bit_len = (data.len() as u64) * 8;
-
-    let mut padded = data.to_vec();
-
-    padded.push(0x80);
-
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_chunks::<64>().0 {
-        let mut w = [0_u32; 80];
-
-        for (word, raw) in w.iter_mut().take(16).zip(chunk.as_chunks::<4>().0) {
-            *word = u32::from_be_bytes(*raw);
-        }
-
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-
-        let mut a = h0;
-        let mut b = h1;
-        let mut c = h2;
-        let mut d = h3;
-        let mut e = h4;
-
-        for (i, &word) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999_u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1_u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
-                _ => (b ^ c ^ d, 0xCA62_C1D6_u32),
-            };
-
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(word);
-
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-
-    let mut out = [0_u8; 20];
-
-    out[0..4].copy_from_slice(&h0.to_be_bytes());
-    out[4..8].copy_from_slice(&h1.to_be_bytes());
-    out[8..12].copy_from_slice(&h2.to_be_bytes());
-    out[12..16].copy_from_slice(&h3.to_be_bytes());
-    out[16..20].copy_from_slice(&h4.to_be_bytes());
-
-    out
 }

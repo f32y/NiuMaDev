@@ -1,9 +1,18 @@
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use std::{env, fs, str};
+use std::{env, fs};
 
+use bytes::Bytes;
+use http::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN};
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::{Body as HttpBody, Incoming};
+use hyper::server::conn::http1::Builder as Http1ServerBuilder;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use nmd_protocol::chat::{
     HTML_RENDER_DEFAULT_HEIGHT, HTML_RENDER_MAX_HEIGHT, HTML_RENDER_MAX_TITLE_LENGTH,
     HTML_RENDER_MIN_HEIGHT, HtmlRenderRef, clamp_html_render_height,
@@ -12,6 +21,7 @@ use nmd_protocol::id::{ChatId, McpServerId};
 use nmd_protocol::mcp::{McpKeyValueEntry, McpServerConfig, McpServerScope, McpTransportConfig};
 use nmd_storage::html_render_store::HtmlRenderStore;
 use parking_lot::Mutex;
+use reqwest::Client as HttpClient;
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -22,11 +32,11 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::transport::io::stdio;
 use rmcp::{ErrorData as McpError, ServiceExt};
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use url::Url;
 
 use crate::error::RuntimeError;
 
@@ -592,195 +602,163 @@ pub async fn post_mcp_loopback_request(
     bearer_token: &str,
     payload: &Value,
 ) -> Result<Value, RuntimeError> {
-    let (host, port, path) = parse_loopback_http_url(endpoint_url)?;
+    let parsed_url = parse_loopback_http_url(endpoint_url)?;
     let body = serde_json::to_vec(payload)?;
 
-    let mut stream = timeout(HTTP_IO_TIMEOUT, TcpStream::connect((host.as_str(), port)))
+    let client = HttpClient::builder()
+        .no_proxy()
+        .timeout(HTTP_IO_TIMEOUT)
+        .build()
+        .map_err(|err| RuntimeError::internal(format!("Failed building MCP HTTP client: {err}")))?;
+
+    let mut response = client
+        .post(parsed_url)
+        .header(AUTHORIZATION, format!("Bearer {bearer_token}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
         .await
-        .map_err(|_| RuntimeError::internal("Timed out connecting to built-in MCP server"))??;
+        .map_err(|err| {
+            RuntimeError::internal(format!("Failed connecting to built-in MCP server: {err}"))
+        })?;
 
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer {bearer_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-
-    timeout(HTTP_IO_TIMEOUT, stream.write_all(request.as_bytes()))
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out writing MCP request headers"))??;
-
-    timeout(HTTP_IO_TIMEOUT, stream.write_all(&body))
-        .await
-        .map_err(|_| RuntimeError::internal("Timed out writing MCP request body"))??;
-
-    let mut raw_response = Vec::new();
-    let mut chunk = [0u8; 4096];
-
-    loop {
-        let read_len = timeout(HTTP_IO_TIMEOUT, stream.read(&mut chunk))
-            .await
-            .map_err(|_| RuntimeError::internal("Timed out reading MCP server response"))??;
-
-        if read_len == 0 {
-            break;
-        }
-
-        raw_response.extend_from_slice(&chunk[..read_len]);
-
-        if raw_response.len() > MAX_MCP_REQUEST_BODY_BYTES + MAX_HTTP_HEADER_BYTES {
-            return Err(RuntimeError::internal(
-                "MCP server response exceeded size cap",
-            ));
-        }
-    }
-
-    let Some(header_end) = find_header_end(&raw_response) else {
-        return Err(RuntimeError::internal(
-            "Malformed HTTP response from MCP server",
-        ));
-    };
-
-    let header_text = str::from_utf8(&raw_response[..header_end])
-        .map_err(|_| RuntimeError::internal("Non-UTF-8 HTTP response header"))?;
-
-    let status_code = header_text
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().nth(1))
-        .and_then(|code| code.parse::<u16>().ok())
-        .ok_or_else(|| RuntimeError::internal("Invalid HTTP status line"))?;
-
-    let body_bytes = &raw_response[header_end + 4..];
+    let status_code = response.status().as_u16();
 
     if status_code == 202 || status_code == 204 {
         return Ok(Value::Null);
     }
 
+    let mut body_bytes = Vec::new();
+
+    let max_bytes = MAX_MCP_REQUEST_BODY_BYTES + MAX_HTTP_HEADER_BYTES;
+
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        RuntimeError::internal(format!("Failed reading MCP server response: {err}"))
+    })? {
+        if body_bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(RuntimeError::internal(
+                "MCP server response exceeded size cap",
+            ));
+        }
+
+        body_bytes.extend_from_slice(&chunk);
+    }
+
     if !(200..300).contains(&status_code) {
-        let message = String::from_utf8_lossy(body_bytes);
+        let message = String::from_utf8_lossy(&body_bytes);
 
         return Err(RuntimeError::internal(format!(
             "Built-in MCP server returned HTTP {status_code}: {message}"
         )));
     }
 
-    let parsed: Value = serde_json::from_slice(body_bytes)?;
+    let parsed: Value = serde_json::from_slice(&body_bytes)?;
 
     Ok(parsed)
 }
 
-struct ParsedHttpRequest {
-    method: String,
-    target: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-enum HttpParseError {
-    BadRequest(&'static str),
-    PayloadTooLarge,
-}
-
 async fn handle_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     listening_port: u16,
     grants: Arc<Mutex<GrantStore>>,
     html_renders: Arc<HtmlRenderStore>,
 ) -> Result<(), RuntimeError> {
-    let parsed = match read_http_request(&mut stream).await {
-        Ok(Some(req)) => req,
-        Ok(None) => return Ok(()),
-        Err(HttpParseError::PayloadTooLarge) => {
-            write_json_response(
-                &mut stream,
-                413,
-                "Payload Too Large",
-                &json_rpc_error(Value::Null, -32600, "Request body too large"),
+    let io = TokioIo::new(stream);
+
+    let service = service_fn(move |req: Request<Incoming>| {
+        let grants = Arc::clone(&grants);
+        let html_renders = Arc::clone(&html_renders);
+
+        async move {
+            Ok::<Response<Full<Bytes>>, Infallible>(
+                handle_http_request(req, listening_port, grants, html_renders).await,
             )
-            .await?;
-
-            return Ok(());
         }
-        Err(HttpParseError::BadRequest(msg)) => {
-            write_json_response(
-                &mut stream,
-                400,
-                "Bad Request",
-                &json_rpc_error(Value::Null, -32700, msg),
-            )
-            .await?;
+    });
 
-            return Ok(());
-        }
-    };
+    let _ = timeout(
+        HTTP_IO_TIMEOUT,
+        Http1ServerBuilder::new()
+            .keep_alive(false)
+            .max_buf_size(MAX_HTTP_HEADER_BYTES)
+            .serve_connection(io, service),
+    )
+    .await;
 
-    if parsed.headers.contains_key("origin") || !is_allowed_host(&parsed.headers, listening_port) {
-        write_json_response(
-            &mut stream,
-            403,
-            "Forbidden",
-            &json!({ "error": "Forbidden" }),
-        )
-        .await?;
+    Ok(())
+}
 
-        return Ok(());
+async fn handle_http_request(
+    req: Request<Incoming>,
+    listening_port: u16,
+    grants: Arc<Mutex<GrantStore>>,
+    html_renders: Arc<HtmlRenderStore>,
+) -> Response<Full<Bytes>> {
+    if req.headers().contains_key(ORIGIN) || !is_allowed_host(req.headers(), listening_port) {
+        return build_json_response(StatusCode::FORBIDDEN, &json!({ "error": "Forbidden" }));
     }
 
-    let pathname = parsed.target.split('?').next().unwrap_or("");
-
-    if pathname != MCP_PATH {
-        write_json_response(
-            &mut stream,
-            404,
-            "Not Found",
-            &json!({ "error": "Not found" }),
-        )
-        .await?;
-
-        return Ok(());
+    if req.uri().path() != MCP_PATH {
+        return build_json_response(StatusCode::NOT_FOUND, &json!({ "error": "Not found" }));
     }
 
-    let grant = parsed
-        .headers
-        .get("authorization")
-        .and_then(|value| parse_bearer_header(value))
+    let grant = req
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_bearer_header)
         .and_then(|token| grants.lock().authenticate(token));
 
     let Some(grant) = grant else {
-        write_json_response(
-            &mut stream,
-            401,
-            "Unauthorized",
+        return build_json_response(
+            StatusCode::UNAUTHORIZED,
             &json!({ "error": "Unauthorized" }),
-        )
-        .await?;
-
-        return Ok(());
+        );
     };
 
-    if parsed.method == "DELETE" {
-        write_empty_response(&mut stream, 204, "No Content", None).await?;
-
-        return Ok(());
+    if req.method() == Method::DELETE {
+        return build_empty_response(StatusCode::NO_CONTENT, None);
     }
 
-    if parsed.method != "POST" {
-        write_empty_response(&mut stream, 405, "Method Not Allowed", Some("POST, DELETE")).await?;
-
-        return Ok(());
+    if req.method() != Method::POST {
+        return build_empty_response(StatusCode::METHOD_NOT_ALLOWED, Some("POST, DELETE"));
     }
 
-    let body_json: Value = match serde_json::from_slice(&parsed.body) {
+    if req.body().size_hint().lower() > MAX_MCP_REQUEST_BODY_BYTES as u64 {
+        return build_json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json_rpc_error(Value::Null, -32600, "Request body too large"),
+        );
+    }
+
+    let body_bytes = match timeout(
+        HTTP_IO_TIMEOUT,
+        Limited::new(req.into_body(), MAX_MCP_REQUEST_BODY_BYTES).collect(),
+    )
+    .await
+    {
+        Ok(Ok(collected)) => collected.to_bytes(),
+        Ok(Err(err)) if err.downcast_ref::<LengthLimitError>().is_some() => {
+            return build_json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json_rpc_error(Value::Null, -32600, "Request body too large"),
+            );
+        }
+        Ok(Err(_)) | Err(_) => {
+            return build_json_response(
+                StatusCode::BAD_REQUEST,
+                &json_rpc_error(Value::Null, -32700, "Failed reading request body"),
+            );
+        }
+    };
+
+    let body_json: Value = match serde_json::from_slice(&body_bytes) {
         Ok(val) => val,
         Err(_) => {
-            write_json_response(
-                &mut stream,
-                400,
-                "Bad Request",
+            return build_json_response(
+                StatusCode::BAD_REQUEST,
                 &json_rpc_error(Value::Null, -32700, "Invalid JSON"),
-            )
-            .await?;
-
-            return Ok(());
+            );
         }
     };
 
@@ -793,233 +771,17 @@ async fn handle_connection(
             }
         }
 
-        if replies.is_empty() {
-            write_empty_response(&mut stream, 202, "Accepted", None).await?;
+        return if replies.is_empty() {
+            build_empty_response(StatusCode::ACCEPTED, None)
         } else {
-            write_json_response(&mut stream, 200, "OK", &Value::Array(replies)).await?;
-        }
-
-        return Ok(());
+            build_json_response(StatusCode::OK, &Value::Array(replies))
+        };
     }
 
     match dispatch_json_rpc(&body_json, &grant, &html_renders) {
-        Some(reply) => {
-            write_json_response(&mut stream, 200, "OK", &reply).await?;
-        }
-        None => {
-            write_empty_response(&mut stream, 202, "Accepted", None).await?;
-        }
+        Some(reply) => build_json_response(StatusCode::OK, &reply),
+        None => build_empty_response(StatusCode::ACCEPTED, None),
     }
-
-    Ok(())
-}
-
-async fn read_http_request(
-    stream: &mut TcpStream,
-) -> Result<Option<ParsedHttpRequest>, HttpParseError> {
-    let mut buffer = Vec::with_capacity(2048);
-    let mut temp = [0u8; 4096];
-
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buffer) {
-            break pos;
-        }
-
-        if buffer.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err(HttpParseError::BadRequest("HTTP headers exceed size limit"));
-        }
-
-        let read_len = timeout(HTTP_IO_TIMEOUT, stream.read(&mut temp))
-            .await
-            .map_err(|_| HttpParseError::BadRequest("Timed out reading request"))?
-            .map_err(|_| HttpParseError::BadRequest("Failed reading socket"))?;
-
-        if read_len == 0 {
-            if buffer.is_empty() {
-                return Ok(None);
-            }
-
-            return Err(HttpParseError::BadRequest("Unexpected EOF in HTTP headers"));
-        }
-
-        buffer.extend_from_slice(&temp[..read_len]);
-    };
-
-    let header_text = str::from_utf8(&buffer[..header_end])
-        .map_err(|_| HttpParseError::BadRequest("Invalid UTF-8 in HTTP headers"))?;
-
-    let mut lines = header_text.split("\r\n");
-
-    let request_line = lines
-        .next()
-        .ok_or(HttpParseError::BadRequest("Missing HTTP request line"))?;
-
-    let mut parts = request_line.split_whitespace();
-
-    let method = parts
-        .next()
-        .ok_or(HttpParseError::BadRequest("Missing HTTP method"))?
-        .to_string();
-
-    let target = parts
-        .next()
-        .ok_or(HttpParseError::BadRequest("Missing HTTP request target"))?
-        .to_string();
-
-    let mut headers = HashMap::new();
-
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(HttpParseError::BadRequest("Malformed HTTP header"));
-        };
-
-        headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
-    }
-
-    let body_start = header_end + 4;
-    let initial_body = buffer[body_start..].to_vec();
-
-    let is_chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|val| val.to_ascii_lowercase().contains("chunked"));
-
-    let body = if is_chunked {
-        read_chunked_body(stream, initial_body).await?
-    } else if let Some(len_str) = headers.get("content-length") {
-        let content_length = len_str
-            .parse::<usize>()
-            .map_err(|_| HttpParseError::BadRequest("Invalid Content-Length"))?;
-
-        if content_length > MAX_MCP_REQUEST_BODY_BYTES {
-            return Err(HttpParseError::PayloadTooLarge);
-        }
-
-        read_fixed_body(stream, initial_body, content_length).await?
-    } else {
-        if initial_body.len() > MAX_MCP_REQUEST_BODY_BYTES {
-            return Err(HttpParseError::PayloadTooLarge);
-        }
-
-        initial_body
-    };
-
-    Ok(Some(ParsedHttpRequest {
-        method,
-        target,
-        headers,
-        body,
-    }))
-}
-
-async fn read_fixed_body(
-    stream: &mut TcpStream,
-    mut body: Vec<u8>,
-    content_length: usize,
-) -> Result<Vec<u8>, HttpParseError> {
-    if body.len() > content_length {
-        body.truncate(content_length);
-
-        return Ok(body);
-    }
-
-    body.reserve(content_length.saturating_sub(body.len()));
-
-    let mut temp = [0u8; 4096];
-
-    while body.len() < content_length {
-        let remaining = content_length - body.len();
-        let to_read = remaining.min(temp.len());
-
-        let read_len = timeout(HTTP_IO_TIMEOUT, stream.read(&mut temp[..to_read]))
-            .await
-            .map_err(|_| HttpParseError::BadRequest("Timed out reading request body"))?
-            .map_err(|_| HttpParseError::BadRequest("Failed reading request body"))?;
-
-        if read_len == 0 {
-            return Err(HttpParseError::BadRequest("Unexpected EOF in request body"));
-        }
-
-        body.extend_from_slice(&temp[..read_len]);
-    }
-
-    Ok(body)
-}
-
-async fn read_chunked_body(
-    stream: &mut TcpStream,
-    mut raw: Vec<u8>,
-) -> Result<Vec<u8>, HttpParseError> {
-    let mut decoded = Vec::new();
-    let mut cursor = 0usize;
-    let mut temp = [0u8; 4096];
-
-    loop {
-        let line_end = loop {
-            if let Some(offset) = find_crlf(&raw[cursor..]) {
-                break cursor + offset;
-            }
-
-            let read_len = timeout(HTTP_IO_TIMEOUT, stream.read(&mut temp))
-                .await
-                .map_err(|_| HttpParseError::BadRequest("Timed out reading chunk header"))?
-                .map_err(|_| HttpParseError::BadRequest("Failed reading chunk header"))?;
-
-            if read_len == 0 {
-                return Err(HttpParseError::BadRequest("Unexpected EOF in chunked body"));
-            }
-
-            raw.extend_from_slice(&temp[..read_len]);
-
-            if raw.len().saturating_sub(cursor) > MAX_MCP_REQUEST_BODY_BYTES + 1024 {
-                return Err(HttpParseError::PayloadTooLarge);
-            }
-        };
-
-        let size_line = str::from_utf8(&raw[cursor..line_end])
-            .map_err(|_| HttpParseError::BadRequest("Invalid UTF-8 chunk size"))?;
-
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-
-        let chunk_size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| HttpParseError::BadRequest("Invalid hex chunk size"))?;
-
-        cursor = line_end + 2;
-
-        if chunk_size == 0 {
-            break;
-        }
-
-        if decoded.len().saturating_add(chunk_size) > MAX_MCP_REQUEST_BODY_BYTES {
-            return Err(HttpParseError::PayloadTooLarge);
-        }
-
-        let needed = cursor + chunk_size + 2;
-
-        while raw.len() < needed {
-            let read_len = timeout(HTTP_IO_TIMEOUT, stream.read(&mut temp))
-                .await
-                .map_err(|_| HttpParseError::BadRequest("Timed out reading chunk payload"))?
-                .map_err(|_| HttpParseError::BadRequest("Failed reading chunk payload"))?;
-
-            if read_len == 0 {
-                return Err(HttpParseError::BadRequest(
-                    "Unexpected EOF in chunk payload",
-                ));
-            }
-
-            raw.extend_from_slice(&temp[..read_len]);
-        }
-
-        decoded.extend_from_slice(&raw[cursor..cursor + chunk_size]);
-
-        cursor += chunk_size + 2;
-    }
-
-    Ok(decoded)
 }
 
 fn dispatch_json_rpc(
@@ -1256,42 +1018,44 @@ fn read_allowed_html_file(raw_path: &str, grant: &BuiltinMcpGrant) -> Result<Str
     fs::read_to_string(&canonical).map_err(|error| format!("Failed to read HTML file: {error}"))
 }
 
-async fn write_json_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    payload: &Value,
-) -> Result<(), RuntimeError> {
-    let body = serde_json::to_vec(payload)?;
+fn build_json_response(status: StatusCode, payload: &Value) -> Response<Full<Bytes>> {
+    let body = serde_json::to_vec(payload).unwrap_or_default();
 
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
-        body.len()
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+
+    *response.status_mut() = status;
+
+    let headers = response.headers_mut();
+
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
     );
 
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    stream.flush().await?;
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
 
-    Ok(())
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+
+    response
 }
 
-async fn write_empty_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    allow: Option<&str>,
-) -> Result<(), RuntimeError> {
-    let allow_line = allow.map_or_else(String::new, |val| format!("Allow: {val}\r\n"));
+fn build_empty_response(status: StatusCode, allow: Option<&'static str>) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::new()));
 
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\n{allow_line}Content-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-    );
+    *response.status_mut() = status;
 
-    stream.write_all(header.as_bytes()).await?;
-    stream.flush().await?;
+    let headers = response.headers_mut();
 
-    Ok(())
+    if let Some(allow_val) = allow {
+        headers.insert(ALLOW, HeaderValue::from_static(allow_val));
+    }
+
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+    response
 }
 
 fn json_rpc_result(id: Value, result: Value) -> Value {
@@ -1352,8 +1116,8 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-fn is_allowed_host(headers: &HashMap<String, String>, listening_port: u16) -> bool {
-    let Some(host) = headers.get("host") else {
+fn is_allowed_host(headers: &HeaderMap, listening_port: u16) -> bool {
+    let Some(host) = headers.get(HOST).and_then(|val| val.to_str().ok()) else {
         return false;
     };
 
@@ -1370,41 +1134,31 @@ fn is_allowed_host(headers: &HashMap<String, String>, listening_port: u16) -> bo
         || lower == "[::1]"
 }
 
-fn parse_loopback_http_url(url: &str) -> Result<(String, u16, String), RuntimeError> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| RuntimeError::invalid_request("MCP endpoint URL must use http://"))?;
+fn parse_loopback_http_url(raw: &str) -> Result<Url, RuntimeError> {
+    let parsed =
+        Url::parse(raw).map_err(|_| RuntimeError::invalid_request("Invalid MCP endpoint URL"))?;
 
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/"),
-    };
+    if parsed.scheme() != "http" {
+        return Err(RuntimeError::invalid_request(
+            "MCP endpoint URL must use http://",
+        ));
+    }
 
-    let (host, port_str) = authority
-        .rsplit_once(':')
-        .ok_or_else(|| RuntimeError::invalid_request("MCP endpoint URL must specify a port"))?;
+    if parsed.port().is_none() {
+        return Err(RuntimeError::invalid_request(
+            "MCP endpoint URL must specify a port",
+        ));
+    }
 
-    let lower_host = host.to_ascii_lowercase();
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
 
-    if lower_host != "127.0.0.1" && lower_host != "localhost" && lower_host != "[::1]" {
+    if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
         return Err(RuntimeError::invalid_request(
             "MCP endpoint URL must point to loopback host",
         ));
     }
 
-    let port = port_str
-        .parse::<u16>()
-        .map_err(|_| RuntimeError::invalid_request("Invalid MCP endpoint port"))?;
-
-    Ok((host.to_string(), port, path.to_string()))
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|window| window == b"\r\n\r\n")
-}
-
-fn find_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(2).position(|window| window == b"\r\n")
+    Ok(parsed)
 }
 
 #[cfg(test)]
