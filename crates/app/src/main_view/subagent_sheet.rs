@@ -17,12 +17,12 @@ use nmd_chat_ui::{
     subagent_status_icon_for, subagent_status_label,
 };
 use nmd_protocol::chat::{
-    PermissionOptionKind, PermissionPrompt, QuestionPrompt, SubagentStatus, SubagentStreamEvent,
-    SubagentSummary, TranscriptItem, UrlPrompt, is_client_mcp_approval_option_id,
+    PermissionDecision, PermissionOptionKind, PermissionPrompt, QuestionDecision, QuestionPrompt,
+    SubagentStatus, SubagentStreamEvent, SubagentSummary, TranscriptItem, UrlDecision, UrlPrompt,
+    is_client_mcp_approval_option_id,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmd_runtime::subagent_coordinator::SubagentStreamHandle;
 use nmd_ui::{
     ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, Badge, Button, Disableable, Icon,

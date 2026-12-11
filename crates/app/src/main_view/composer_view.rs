@@ -18,8 +18,9 @@ use gpui::{
 use nmd_chat_ui::{ImageGalleryItem, ImageLightboxRequest, ImageSourceRef, format_quote_block};
 use nmd_protocol::chat::{
     BlobRef, ChatConfigOption, ChatConfigOptionType, ChatPhase, ConfigSelectOption, ContextUsage,
-    FileReference, FileReferenceKind, PermissionPrompt, PlanStep, QuestionPrompt, QueuePauseReason,
-    QueuedPromptItem, SlashCommand, SlashCommandKind, UrlPrompt, ViewSlots,
+    FileReference, FileReferenceKind, PermissionDecision, PermissionPrompt, PlanStep,
+    QuestionDecision, QuestionPrompt, QueuePauseReason, QueuedPromptItem, RewoundPromptDraft,
+    SlashCommand, SlashCommandKind, UrlDecision, UrlPrompt, ViewSlots,
 };
 use nmd_protocol::id::{ChatId, ProviderId, SubagentId};
 use nmd_protocol::provider::{PromptCacheTtl, ProviderConfig, ProviderKind};
@@ -28,9 +29,6 @@ use nmd_protocol::state::{
     SendShortcut,
 };
 use nmd_protocol::workspace::WorkspaceConfig;
-use nmd_runtime::active_chat::RewoundPromptDraft;
-use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
-use nmd_runtime::provider_ops::is_chat_phase_working;
 use nmd_storage::blob_store::{
     MAX_ATTACHMENTS_PER_MESSAGE, MAX_IMAGE_BLOB_BYTES, normalize_image_media_type,
 };
@@ -3263,7 +3261,7 @@ impl ComposerView {
     }
 
     fn is_mode_locked(&self) -> bool {
-        is_chat_phase_working(self.session.phase)
+        self.session.phase.is_working()
     }
 
     fn set_dropdown_open(

@@ -56,10 +56,11 @@ use nmd_chat_ui::{
     ImageLightboxEvent, ImageLightboxRequest, ImageLightboxView, LightboxPayload,
     MermaidLightboxRequest,
 };
-use nmd_protocol::chat::{BlobRef, FileReference, RewindCapabilities, RewindScope};
+use nmd_protocol::chat::{
+    BlobRef, FileReference, RewindCapabilities, RewindRuntimeOutcome, RewindScope,
+};
 use nmd_protocol::id::{ChatId, ProviderId, TerminalId, WorkspaceId};
 use nmd_protocol::provider::ProviderConfig;
-use nmd_runtime::active_chat::RewindRuntimeOutcome;
 #[cfg(not(test))]
 use nmd_terminal::detect_terminal_profiles;
 use nmd_ui::{

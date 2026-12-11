@@ -1099,6 +1099,27 @@ pub struct ChatConfigOption {
     pub options: Vec<ConfigSelectOption>,
 }
 
+impl ChatConfigOption {
+    /// Returns whether this config option represents the reasoning / thinking effort selector.
+    pub fn is_thought_level(&self) -> bool {
+        is_thought_level_option_id(&self.id)
+            || self
+                .category
+                .as_deref()
+                .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+    }
+}
+
+/// Returns whether a config option ID denotes a reasoning / thinking effort selector across
+/// ACP, Claude, Codex, and DeepSeek Harness adapters.
+pub fn is_thought_level_option_id(id: &str) -> bool {
+    let trimmed = id.trim();
+
+    trimmed.eq_ignore_ascii_case("thought_level")
+        || trimmed.eq_ignore_ascii_case("reasoning_effort")
+        || trimmed.eq_ignore_ascii_case("effort")
+}
+
 /// Client-managed synthetic permission option ID granting session-scoped MCP server approval.
 pub const MCP_ALLOW_SESSION_OPTION_ID: &str = "__nmd_mcp_allow_session";
 
@@ -1482,6 +1503,58 @@ pub enum ChatPhase {
     AuthRequired,
     Error,
     Closed,
+}
+
+impl ChatPhase {
+    /// Returns `true` when the chat is actively running or starting a turn, during which
+    /// permission mode changes and native fork/rewind actions are blocked.
+    pub fn is_working(self) -> bool {
+        matches!(
+            self,
+            Self::Starting
+                | Self::Replaying
+                | Self::Prompting
+                | Self::AwaitingPermission
+                | Self::Cancelling
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PermissionDecision {
+    Selected { option_id: String },
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum QuestionDecision {
+    Accepted { answers: BTreeMap<String, Value> },
+    Declined,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UrlDecision {
+    Accepted,
+    Declined,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewoundPromptDraft {
+    pub text: String,
+    pub attachments: Vec<BlobRef>,
+    pub references: Vec<FileReference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewindRuntimeOutcome {
+    pub scope: RewindScope,
+    pub target_turn: u32,
+    pub restored_prompt: Option<RewoundPromptDraft>,
+    pub files_changed: Option<Vec<String>>,
+    pub insertions: Option<u64>,
+    pub deletions: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

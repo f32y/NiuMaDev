@@ -10,8 +10,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTaskOutputDelta, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
-    ChatSnapshot, PlanStepStatus, StoredComposerDraft, SubagentStreamEvent, TranscriptItem,
-    ViewCursor, ViewSlots, format_assistant_reply_preview,
+    ChatSnapshot, PermissionDecision, PlanStepStatus, QuestionDecision, StoredComposerDraft,
+    SubagentStreamEvent, TranscriptItem, UrlDecision, ViewCursor, ViewSlots,
+    format_assistant_reply_preview,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -33,7 +34,6 @@ use nmd_remote_core::{
     DeviceKey, NoiseHandshake, PrefaceKind, decode_public_key_b64, derive_device_id,
     encode_public_key_b64,
 };
-use nmd_runtime::agent_client::{PermissionDecision, QuestionDecision, UrlDecision};
 use nmd_runtime::app_runtime::{
     AppRuntime, CreateChatRequest, ForkChatRequest, ResumeChatRequest, RewindRuntimeRequest,
 };
@@ -1385,12 +1385,9 @@ impl RemoteHostService {
                 }
 
                 let (attach_result, patch_rx) = if let Some(since_rev) = since_revision
-                    && let Some(active) = rt.get_active_chat(&chat_id)
-                    && let Some(patches) = active.patches_since(since_rev)
+                    && let Some((patches, current_revision, rx)) =
+                        rt.attach_chat_since(&chat_id, since_rev)
                 {
-                    let (snap, rx) = active.attach(Some(1));
-                    let current_revision = snap.cursor.revision;
-
                     (
                         RemoteAttachResult::Catchup {
                             patches,
@@ -1627,12 +1624,9 @@ impl RemoteHostService {
                 target_index,
             } => {
                 let current_idx = rt
-                    .get_active_chat(&chat_id)
-                    .and_then(|active| {
-                        active
-                            .attach(Some(1))
-                            .0
-                            .slots
+                    .chat_slots(&chat_id)
+                    .and_then(|slots| {
+                        slots
                             .queued_prompts
                             .and_then(|list| list.iter().position(|entry| entry.id == item_id))
                     })
@@ -1651,15 +1645,7 @@ impl RemoteHostService {
                     rt.set_queued_prompt_editing(&chat_id, &id, true)
                         .map_err(runtime_err)?
                 } else {
-                    if let Some(active) = rt.get_active_chat(&chat_id)
-                        && let Some(queued) = active.attach(Some(1)).0.slots.queued_prompts
-                    {
-                        for entry in queued {
-                            if entry.editing == Some(true) {
-                                let _ = active.set_queued_prompt_editing(&entry.id, false);
-                            }
-                        }
-                    }
+                    let _ = rt.clear_queued_prompt_editing(&chat_id);
 
                     true
                 };
@@ -1712,10 +1698,7 @@ impl RemoteHostService {
                     references,
                 };
 
-                rt.db()
-                    .lock()
-                    .set_draft(&chat_id, &draft, now_ms())
-                    .map_err(|err| RemoteError::new(RemoteErrorCode::Internal, err.to_string()))?;
+                rt.set_draft(&chat_id, &draft).map_err(runtime_err)?;
 
                 Ok(json!({ "ok": true }))
             }
@@ -1731,7 +1714,12 @@ impl RemoteHostService {
 
                 match rt.respond_permission(&chat_id, &request_id, decision) {
                     Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err) if err.to_string().contains("not found") => {
+                    Err(err)
+                        if matches!(
+                            err.code(),
+                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
+                        ) =>
+                    {
                         Ok(json!({ "status": "already_resolved" }))
                     }
                     Err(err) => Err(runtime_err(err)),
@@ -1749,7 +1737,12 @@ impl RemoteHostService {
 
                 match rt.respond_question(&chat_id, &request_id, decision) {
                     Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err) if err.to_string().contains("not found") => {
+                    Err(err)
+                        if matches!(
+                            err.code(),
+                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
+                        ) =>
+                    {
                         Ok(json!({ "status": "already_resolved" }))
                     }
                     Err(err) => Err(runtime_err(err)),
@@ -1768,7 +1761,12 @@ impl RemoteHostService {
 
                 match rt.respond_url(&chat_id, &request_id, decision) {
                     Ok(()) => Ok(json!({ "status": "resolved" })),
-                    Err(err) if err.to_string().contains("not found") => {
+                    Err(err)
+                        if matches!(
+                            err.code(),
+                            DomainErrorCode::NotFound | DomainErrorCode::AlreadyResolved
+                        ) =>
+                    {
                         Ok(json!({ "status": "already_resolved" }))
                     }
                     Err(err) => Err(runtime_err(err)),
@@ -1789,8 +1787,8 @@ impl RemoteHostService {
                 let _ = rt.set_artifact_status(&chat_id, &artifact_id, target_status);
 
                 let title = rt
-                    .get_active_chat(&chat_id)
-                    .and_then(|active| active.attach(Some(1)).0.slots.latest_plan_artifact)
+                    .chat_slots(&chat_id)
+                    .and_then(|slots| slots.latest_plan_artifact)
                     .filter(|art| art.artifact_id == artifact_id)
                     .map(|art| art.title)
                     .unwrap_or(artifact_id);
@@ -1823,9 +1821,7 @@ impl RemoteHostService {
                         RemoteError::new(RemoteErrorCode::NotFound, "Subagent not found")
                     })?;
 
-                if let Some(active) = rt.get_active_chat(&chat_id) {
-                    let sub_rx = active.subscribe_subagent_events();
-
+                if let Some(sub_rx) = rt.subscribe_subagent_events(&chat_id) {
                     let handle =
                         spawn_subagent_forwarder(channel.clone(), chat_id, subagent_id, sub_rx);
 
@@ -2092,9 +2088,7 @@ impl RemoteHostService {
     async fn ensure_chat_live(&self, chat_id: &ChatId) -> Result<(), RemoteError> {
         let rt = &self.inner.runtime;
 
-        if let Some(active) = rt.get_active_chat(chat_id)
-            && active.is_live()
-        {
+        if rt.is_chat_live(chat_id) {
             return Ok(());
         }
 
@@ -2440,11 +2434,9 @@ impl RemoteHostService {
             }
         }
 
-        if let Some(active) = rt.get_active_chat(&record.chat_id) {
-            let (snap, _) = active.attach(Some(10));
-
+        if let Some(snap) = rt.chat_snapshot(&record.chat_id, Some(10)) {
             phase = snap.slots.phase;
-            is_hibernated = !active.is_live() && record.hibernated;
+            is_hibernated = !rt.is_chat_live(&record.chat_id) && record.hibernated;
             has_pending_permission = !snap.slots.pending_permissions.is_empty();
 
             has_pending_question = snap
@@ -2601,10 +2593,9 @@ impl RemoteHostService {
     }
 
     fn extract_feed_blocker(&self, chat_id: &ChatId) -> Option<RemoteFeedBlocker> {
-        let active = self.inner.runtime.get_active_chat(chat_id)?;
-        let (snap, _) = active.attach(Some(1));
+        let slots = self.inner.runtime.chat_slots(chat_id)?;
 
-        if let Some(perm) = snap.slots.pending_permissions.first() {
+        if let Some(perm) = slots.pending_permissions.first() {
             return Some(RemoteFeedBlocker::Permission {
                 request_id: perm.permission_request_id.clone(),
                 tool_name: format!("{:?}", perm.tool_kind).to_ascii_lowercase(),
@@ -2613,8 +2604,7 @@ impl RemoteHostService {
             });
         }
 
-        if let Some(question) = snap
-            .slots
+        if let Some(question) = slots
             .pending_questions
             .as_ref()
             .and_then(|list| list.first())
@@ -2632,8 +2622,7 @@ impl RemoteHostService {
             });
         }
 
-        if let Some(url_prompt) = snap
-            .slots
+        if let Some(url_prompt) = slots
             .pending_url_elicitations
             .as_ref()
             .and_then(|list| list.first())
@@ -2645,7 +2634,7 @@ impl RemoteHostService {
             });
         }
 
-        if let Some(art) = snap.slots.latest_plan_artifact.as_ref()
+        if let Some(art) = slots.latest_plan_artifact.as_ref()
             && art.request_feedback
             && art.status == ArtifactStatus::AwaitingReview
         {
@@ -2665,8 +2654,8 @@ impl RemoteHostService {
     ) -> Result<ChatSnapshot, RemoteError> {
         let rt = &self.inner.runtime;
 
-        if let Some(active) = rt.get_active_chat(chat_id) {
-            return Ok(active.attach(Some(page_size)).0);
+        if let Some(snapshot) = rt.chat_snapshot(chat_id, Some(page_size)) {
+            return Ok(snapshot);
         }
 
         let record = rt

@@ -1,5 +1,5 @@
 pub use client::{ClaudeClient, ClaudeLaunchConfig, ClaudeStreamConnector, ConnectedClaudeStreams};
 
-pub mod client;
-pub mod normalize;
-pub mod subagent_tracker;
+pub(crate) mod client;
+pub(crate) mod normalize;
+pub(crate) mod subagent_tracker;

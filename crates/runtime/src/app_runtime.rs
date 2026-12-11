@@ -8,8 +8,8 @@ use std::time::Duration;
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta, ChatConfigOption,
     ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
-    MCP_ALLOW_ALWAYS_OPTION_ID, PendingNativeFork, RewindScope, SubagentStopOutcome,
-    SubagentViewSnapshot, TranscriptItem, ViewSlots,
+    MCP_ALLOW_ALWAYS_OPTION_ID, PendingNativeFork, RewindScope, StoredComposerDraft,
+    SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem, ViewSlots,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -47,7 +47,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::acp::{AcpClient, AcpDialect, AcpLaunchConfig};
-use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome, now_ms};
+use crate::active_chat::{ActiveChat, ActiveChatInit, RewindRuntimeOutcome};
 use crate::agent_client::{
     BoxFuture, ClientCapabilities, ClientEvent, PermissionDecision, QuestionDecision,
     SharedAgentClient, UrlDecision, build_workspace_roots, normalize_chat_title,
@@ -82,6 +82,7 @@ use crate::thought_level_memory::{
     ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
     did_provider_default_thought_level_change,
 };
+use crate::time::now_ms;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
 use crate::workspace::{GitBranchReader, WorkspaceFileIndex, resolve_effective_mcp_servers};
 
@@ -1321,6 +1322,60 @@ impl AppRuntime {
 
     pub fn get_active_chat(&self, chat_id: &ChatId) -> Option<Arc<ActiveChat>> {
         self.active_chats.lock().get(chat_id).cloned()
+    }
+
+    pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {
+        self.get_active_chat(chat_id)
+            .is_some_and(|active| active.is_live())
+    }
+
+    pub fn chat_slots(&self, chat_id: &ChatId) -> Option<ViewSlots> {
+        self.get_active_chat(chat_id).map(|active| active.slots())
+    }
+
+    pub fn chat_snapshot(
+        &self,
+        chat_id: &ChatId,
+        page_size: Option<usize>,
+    ) -> Option<ChatSnapshot> {
+        self.get_active_chat(chat_id)
+            .map(|active| active.snapshot(page_size))
+    }
+
+    pub fn chat_patches_since(
+        &self,
+        chat_id: &ChatId,
+        from_revision: u64,
+    ) -> Option<Vec<ChatPatch>> {
+        self.get_active_chat(chat_id)
+            .and_then(|active| active.patches_since(from_revision))
+    }
+
+    pub fn attach_chat_since(
+        &self,
+        chat_id: &ChatId,
+        from_revision: u64,
+    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+        self.get_active_chat(chat_id)
+            .and_then(|active| active.attach_since(from_revision))
+    }
+
+    pub fn subscribe_subagent_events(
+        &self,
+        chat_id: &ChatId,
+    ) -> Option<broadcast::Receiver<SubagentStreamEvent>> {
+        self.get_active_chat(chat_id)
+            .map(|active| active.subscribe_subagent_events())
+    }
+
+    pub fn set_draft(
+        &self,
+        chat_id: &ChatId,
+        draft: &StoredComposerDraft,
+    ) -> Result<(), RuntimeError> {
+        self.db.lock().set_draft(chat_id, draft, now_ms())?;
+
+        Ok(())
     }
 
     pub fn is_chat_locally_active(&self, chat_id: &ChatId, check_now_ms: u64) -> bool {
@@ -3110,6 +3165,14 @@ impl AppRuntime {
         active.set_queued_prompt_editing(item_id, editing)
     }
 
+    pub fn clear_queued_prompt_editing(&self, chat_id: &ChatId) -> Result<bool, RuntimeError> {
+        let Some(active) = self.get_active_chat(chat_id) else {
+            return Ok(false);
+        };
+
+        active.clear_queued_prompt_editing()
+    }
+
     pub fn pause_queue(&self, chat_id: &ChatId) -> Result<(), RuntimeError> {
         let active = self.require_active_chat(chat_id)?;
 
@@ -3139,10 +3202,8 @@ impl AppRuntime {
         task_id: &BackgroundTaskId,
     ) -> Result<Option<BackgroundTaskOutputSnapshot>, RuntimeError> {
         let (task, external_chat_id) = if let Some(active) = self.get_active_chat(chat_id) {
-            let (snapshot, _) = active.attach(Some(1));
-
-            let found = snapshot
-                .slots
+            let found = active
+                .slots()
                 .background_tasks
                 .into_iter()
                 .flatten()

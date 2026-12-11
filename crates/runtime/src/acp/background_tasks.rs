@@ -10,10 +10,10 @@ use nmd_protocol::id::{BackgroundTaskId, SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
 use crate::acp::subagent_loader::is_valid_antigravity_id;
-use crate::active_chat::now_ms;
 use crate::agent_client::ClientEvent;
 use crate::external_sessions::jsonl::parse_jsonl_bytes;
 use crate::mcp_approvals::{extract_mcp_target_from_acp_fields, parse_mcp_tool_name};
+use crate::time::now_ms;
 
 const MAX_TRACKED_BG_TOOLS: usize = 128;
 const MAX_IGNORED_CALL_IDS: usize = 512;

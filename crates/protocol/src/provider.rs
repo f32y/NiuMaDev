@@ -8,6 +8,7 @@ pub const BUILTIN_ANTIGRAVITY_PROVIDER_ID: &str = "antigravity";
 pub const BUILTIN_CLAUDE_CODE_PROVIDER_ID: &str = "claude";
 pub const BUILTIN_CODEX_PROVIDER_ID: &str = "codex";
 pub const BUILTIN_DSH_PROVIDER_ID: &str = "dsh";
+pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
 pub const DEFAULT_PROVIDER_ID: &str = BUILTIN_ANTIGRAVITY_PROVIDER_ID;
 
 pub const PROMPT_CACHE_TTL_MIN_MINUTES: u32 = 1;

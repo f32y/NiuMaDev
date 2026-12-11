@@ -1,3 +1,5 @@
+pub use nmd_protocol::provider::DSH_DEFAULT_COMMAND;
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::{env, fs, io, process};
@@ -32,7 +34,6 @@ pub const DSH_DEFAULT_MODE_ID: &str = "workspace-write";
 pub const DSH_CUSTOM_MODE_ID: &str = "custom";
 pub const DSH_DEFAULT_PROVIDER_ID: &str = "deepseek-official";
 pub const DSH_DEFAULT_PACKAGE: &str = "@deepseek-ai/dsh@0.2.2-rc.5";
-pub const DSH_DEFAULT_COMMAND: &str = "npx @deepseek-ai/dsh@0.2.2-rc.5";
 
 const MAX_TOOL_OUTPUT_CHARS: usize = 256 * 1024;
 const MAX_SERVER_NAME_LEN: usize = 32;

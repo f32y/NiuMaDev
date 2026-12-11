@@ -13,7 +13,8 @@ use nmd_protocol::remote::RemotePushKind;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
-use crate::active_chat::{ActiveChat, now_ms};
+use crate::active_chat::ActiveChat;
+use crate::time::now_ms;
 
 const HOST_EVENT_CAPACITY: usize = 256;
 

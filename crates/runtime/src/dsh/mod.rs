@@ -10,7 +10,9 @@ pub use transport::{
     compute_ws_accept, exchange_dsh_launch_token, parse_http_url,
 };
 
-pub mod client;
+#[doc(hidden)]
 pub mod normalize;
-pub mod pool;
-pub mod transport;
+
+pub(crate) mod client;
+pub(crate) mod pool;
+pub(crate) mod transport;

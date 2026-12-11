@@ -5,7 +5,7 @@ pub use pool::{
     ProcessCodexConnector,
 };
 
-pub mod client;
-pub mod normalize;
-pub mod pool;
-pub mod title;
+pub(crate) mod client;
+pub(crate) mod normalize;
+pub(crate) mod pool;
+pub(crate) mod title;

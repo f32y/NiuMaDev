@@ -8,7 +8,6 @@ use nmd_protocol::chat::{SubagentStatus, ToolCallStatus};
 use nmd_protocol::id::{SubagentId, ToolCallId};
 use serde_json::{Map, Value};
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{
     ClientEvent, LoadedSubagentHistory, SubagentDelta, ToolCallUpdateData, TranscriptEvent,
     normalize_chat_title,
@@ -18,6 +17,7 @@ use crate::external_sessions::paths::{
     default_home_dir, extract_tool_input_text, extract_tool_locations, infer_tool_kind_and_title,
     parse_timestamp_ms,
 };
+use crate::time::now_ms;
 
 const MAX_DESCRIPTOR_BYTES: u64 = 256 * 1024;
 const MAX_DISCOVERED_SUBAGENTS: usize = 128;

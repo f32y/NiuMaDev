@@ -23,7 +23,6 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
 use crate::claude::normalize::CLAUDE_FULL_ACCESS_UI_MODE;
 use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CODEX_FULL_ACCESS_UI_MODE, CODEX_MODE_PRESETS,
@@ -39,6 +38,7 @@ use crate::managed_process::configure_background_command;
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, is_thought_level_option, is_thought_level_option_id,
 };
+use crate::time::now_ms;
 
 const CLI_VERIFY_TIMEOUT: Duration = Duration::from_secs(2);
 const VERSION_PROBE_MAX_BYTES: usize = 4_096;
@@ -1652,14 +1652,7 @@ pub fn extract_discovered_models_from_config_options(
 /// Returns `true` when the chat is actively running or starting a turn, during which
 /// permission mode changes are blocked.
 pub fn is_chat_phase_working(phase: ChatPhase) -> bool {
-    matches!(
-        phase,
-        ChatPhase::Starting
-            | ChatPhase::Replaying
-            | ChatPhase::Prompting
-            | ChatPhase::AwaitingPermission
-            | ChatPhase::Cancelling
-    )
+    phase.is_working()
 }
 
 /// Option mutations queued before a provider process starts and flushed right after startup.

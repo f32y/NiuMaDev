@@ -19843,8 +19843,9 @@ async fn antigravity_live_resume_and_working_turn_do_not_trigger_false_external_
 ) {
     use nmd_protocol::chat::ExternalImportMeta;
     use nmd_protocol::workspace::{ExternalChatSource, ExternalChatSyncState};
-    use nmd_runtime::external_sessions::jsonl::read_file_watermark;
-    use nmd_runtime::external_sessions::{LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync};
+    use nmd_runtime::external_sessions::{
+        LOCAL_WRITE_SUPPRESSION_MS, inspect_chat_external_sync, read_file_watermark,
+    };
     use nmd_storage::records::ChatRecordPatch;
 
     init_test_app(cx);

@@ -16,10 +16,9 @@ use nmd_chat_ui::{
     FEED_CARD_COMPLETE_UNDO_MS, FeedBlockerPreview, FeedCardAction, FeedCardData, FeedCardStatus,
     FeedPlanPreview, FeedTaskCard, FeedWorkingProgress,
 };
-use nmd_protocol::chat::ChatPhase;
+use nmd_protocol::chat::{ChatPhase, PermissionDecision};
 use nmd_protocol::id::ChatId;
 use nmd_protocol::path::local_path_to_native_path_buf;
-use nmd_runtime::agent_client::PermissionDecision;
 use nmd_ui::{
     ActiveTheme, Badge, EmptyState, Icon, IconName, InsetCanvas, ProviderLogo, Scrollbar, Theme,
     UiLocale, UiTone, tr,

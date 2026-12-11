@@ -27,7 +27,7 @@ pub use trust::{
     upsert_codex_project_trust_content,
 };
 
-pub mod external_mcp;
-pub mod file_index;
-pub mod git_branch;
-pub mod trust;
+pub(crate) mod external_mcp;
+pub(crate) mod file_index;
+pub(crate) mod git_branch;
+pub(crate) mod trust;

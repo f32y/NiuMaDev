@@ -12,7 +12,6 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
@@ -37,6 +36,7 @@ use crate::codex::title::CodexTitleGenerator;
 use crate::error::RuntimeError;
 use crate::json_rpc::{JsonRpcId, JsonRpcResponder};
 use crate::stdio_transport::{WriteCancelOutcome, WriteCancelToken};
+use crate::time::now_ms;
 
 const MAX_COMMAND_OUTPUT_TAIL_BYTES: usize = 65_536;
 

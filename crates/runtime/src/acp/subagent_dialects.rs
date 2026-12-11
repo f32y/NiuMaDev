@@ -2,8 +2,8 @@ use nmd_protocol::chat::{SubagentOperation, SubagentStatus};
 use nmd_protocol::id::SubagentId;
 use serde_json::{Map, Value};
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{ClientEvent, SubagentDelta, TranscriptEvent};
+use crate::time::now_ms;
 
 const MAX_SUMMARY_CHARS: usize = 4_000;
 const MAX_OPERATION_CHARS: usize = 160;

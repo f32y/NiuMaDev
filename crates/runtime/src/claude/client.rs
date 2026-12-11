@@ -18,7 +18,6 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
@@ -55,6 +54,7 @@ use crate::provider_ops::{
 use crate::stdio_transport::{
     StdioIncoming, StdioLineTransport, StdioTransportConfig, WriteCancelOutcome, WriteCancelToken,
 };
+use crate::time::now_ms;
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CLAUDE_FILE_CHECKPOINTING_ENV: &str = "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING";

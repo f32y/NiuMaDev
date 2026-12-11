@@ -1,9 +1,11 @@
+pub use nmd_protocol::chat::{RewindRuntimeOutcome, RewoundPromptDraft};
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use std::{fs, mem};
 
 use base64::Engine;
@@ -68,25 +70,9 @@ use crate::thought_level_memory::{
     ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
     is_thought_level_option_id, resolve_model_switch_thought_level,
 };
+use crate::time::now_ms;
 use crate::transcript_reducer::{MAX_INLINE_IMAGES_PER_ITEM, TranscriptReducer};
 use crate::view_publisher::{TranscriptPersistencePlan, ViewPublisherConfig};
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RewoundPromptDraft {
-    pub text: String,
-    pub attachments: Vec<BlobRef>,
-    pub references: Vec<FileReference>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RewindRuntimeOutcome {
-    pub scope: RewindScope,
-    pub target_turn: u32,
-    pub restored_prompt: Option<RewoundPromptDraft>,
-    pub files_changed: Option<Vec<String>>,
-    pub insertions: Option<u64>,
-    pub deletions: Option<u64>,
-}
 
 const REACTIVE_AFTER_TASK_SETTLE_MS: u64 = 3_500;
 const REACTIVE_STREAM_IDLE_SETTLE_MS: u64 = 1_500;
@@ -1376,6 +1362,28 @@ impl ActiveChat {
             core.publisher.snapshot(page_size),
             core.publisher.subscribe(),
         )
+    }
+
+    /// Atomically returns catchup patches since `from_revision`, the current revision, and a
+    /// live patch receiver under a single lock so no intermediate patch can be missed.
+    pub fn attach_since(
+        &self,
+        from_revision: u64,
+    ) -> Option<(Vec<ChatPatch>, u64, broadcast::Receiver<ChatPatch>)> {
+        let core = self.core.lock();
+        let patches = core.publisher.patches_since(from_revision)?;
+        let current_revision = core.publisher.revision();
+        let rx = core.publisher.subscribe();
+
+        Some((patches, current_revision, rx))
+    }
+
+    pub fn snapshot(&self, page_size: Option<usize>) -> ChatSnapshot {
+        self.core.lock().publisher.snapshot(page_size)
+    }
+
+    pub fn slots(&self) -> ViewSlots {
+        self.core.lock().publisher.slots().clone()
     }
 
     pub fn patches_since(&self, from_revision: u64) -> Option<Vec<ChatPatch>> {
@@ -2830,6 +2838,34 @@ impl ActiveChat {
         }
 
         Ok(updated)
+    }
+
+    pub fn clear_queued_prompt_editing(self: &Arc<Self>) -> Result<bool, RuntimeError> {
+        let editing_ids: Vec<String> = {
+            let core = self.core.lock();
+
+            core.publisher
+                .slots()
+                .queued_prompts
+                .as_ref()
+                .map(|list| {
+                    list.iter()
+                        .filter(|entry| entry.editing == Some(true))
+                        .map(|entry| entry.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let mut cleared_any = false;
+
+        for id in editing_ids {
+            if self.set_queued_prompt_editing(&id, false)? {
+                cleared_any = true;
+            }
+        }
+
+        Ok(cleared_any)
     }
 
     pub fn update_queued_prompt(
@@ -5378,12 +5414,6 @@ fn is_duplicate_error_text(assistant_text: &str, error_message: &str) -> bool {
     let error = error_message.trim();
 
     !assistant.is_empty() && !error.is_empty() && assistant == error
-}
-
-pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_millis() as u64)
 }
 
 #[cfg(test)]

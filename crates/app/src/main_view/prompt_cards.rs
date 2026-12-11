@@ -20,14 +20,13 @@ use nmd_chat_ui::{
 };
 use nmd_protocol::chat::{
     BlobRef, FileReference, MCP_ALLOW_ALWAYS_OPTION_ID, MCP_ALLOW_SESSION_OPTION_ID,
-    PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
-    QuestionFieldKind, QuestionOption, QuestionPrompt, UrlPrompt,
+    PermissionDecision, PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus,
+    QuestionField, QuestionFieldKind, QuestionOption, QuestionPrompt, UrlDecision, UrlPrompt,
 };
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId, WorkspaceId};
 use nmd_protocol::provider::{ProviderConfig, ProviderKind, ProviderOptions};
 use nmd_protocol::trust::{InspectedRepoScriptFile, RepoScriptApprovalMode, RepoScriptFileStatus};
 use nmd_protocol::workspace::WorkspaceConfig;
-use nmd_runtime::agent_client::{PermissionDecision, UrlDecision};
 use nmd_ui::{
     ActiveTheme, Badge, Button, CollapsibleMotion, CollapsibleReveal, Disableable, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, SubmitShortcut, SurfaceRim,

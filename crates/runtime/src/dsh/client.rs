@@ -16,7 +16,6 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{
     AgentClient, BoxFuture, ChatSessionStart, ClientCapabilities, ClientEvent, InitializeOutcome,
     InlineImageSource, ListedExternalChat, LoadedSubagentHistory, PermissionDecision,
@@ -38,6 +37,7 @@ use crate::dsh::normalize::{
 use crate::dsh::pool::{DshServerMessage, DshSharedServer};
 use crate::dsh::transport::{DshRpcError, DshStreamEvent, DshStreamHandle};
 use crate::error::RuntimeError;
+use crate::time::now_ms;
 
 const MAX_STREAMED_MESSAGE_SEQS: usize = 64;
 const MAX_TOOL_CALL_CACHE: usize = 256;

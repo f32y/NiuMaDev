@@ -14,8 +14,8 @@ use parking_lot::Mutex;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{LoadedSubagentHistory, SubagentDelta, TranscriptEvent};
+use crate::time::now_ms;
 use crate::transcript_reducer::TranscriptReducer;
 use crate::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE, ViewPublisherConfig};
 

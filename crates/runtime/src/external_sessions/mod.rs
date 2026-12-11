@@ -1,3 +1,4 @@
+pub use jsonl::read_file_watermark;
 pub use paths::{
     ExternalScanRootsOverride, ResolvedScanRoot, file_uri_to_local_path, is_path_in_workspace,
     normalize_path_for_compare,
@@ -16,14 +17,14 @@ pub use sync::{
     refresh_chat_sync_watermark_if_changed,
 };
 
-pub mod antigravity;
-pub mod claude;
-pub mod codex;
-pub mod images;
-pub mod jsonl;
-pub mod paths;
-pub mod service;
-pub mod sync;
+pub(crate) mod antigravity;
+pub(crate) mod claude;
+pub(crate) mod codex;
+pub(crate) mod images;
+pub(crate) mod jsonl;
+pub(crate) mod paths;
+pub(crate) mod service;
+pub(crate) mod sync;
 
 #[cfg(test)]
 mod tests {

@@ -14,11 +14,11 @@ use gpui::{App, AsyncApp};
 use gpui_tokio::Tokio;
 use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_image_file};
 use nmd_protocol::chat::{
-    ArtifactStatus, BackgroundTask, BackgroundTaskOutputChannel, BackgroundTaskOutputChunk,
-    BackgroundTaskOutputSnapshot, BackgroundTaskStatus, BlobRef, ChatBackendMeta, ChatConfigOption,
-    ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference, RewindCapabilities,
-    RewindScope, SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem,
-    ViewCursor, ViewSlots, derive_last_model_activity_at_ms,
+    ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
+    ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
+    PermissionDecision, QuestionDecision, RewindCapabilities, RewindRuntimeOutcome, RewindScope,
+    SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, UrlDecision,
+    ViewCursor, ViewSlots, derive_last_model_activity_at_ms, is_thought_level_option_id,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -26,7 +26,6 @@ use nmd_protocol::id::{
     TerminalId, ThemeId, WorkspaceId,
 };
 use nmd_protocol::mcp::{McpServerApproval, McpServerConfig, McpTransportConfig};
-use nmd_protocol::path::{local_path_to_native_path_buf, normalize_local_path};
 use nmd_protocol::provider::{
     DiscoveredProviderModel, ModelThoughtLevelsPolicy, ProviderConfig, ProviderEnvVar,
     ProviderStatusSnapshot, ProviderStatusState,
@@ -48,26 +47,22 @@ use nmd_protocol::workspace::{
     ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
 };
 use nmd_remote::RemoteHostService;
-use nmd_runtime::acp::subagent_loader::{is_valid_antigravity_id, resolve_antigravity_roots};
-use nmd_runtime::active_chat::{
-    ActiveChat, RewindRuntimeOutcome, dismiss_superseded_artifact_reviews,
-};
-use nmd_runtime::agent_client::{
-    PermissionDecision, QuestionDecision, UrlDecision, normalize_chat_title,
-};
+use nmd_runtime::active_chat::{ActiveChat, dismiss_superseded_artifact_reviews};
+use nmd_runtime::agent_client::normalize_chat_title;
 use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
     default_builtin_providers, fork_local_chat_in_db, rename_chat_in_db,
 };
 use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_runtime::error::RuntimeError;
-use nmd_runtime::external_sessions::jsonl::read_file_watermark;
 use nmd_runtime::external_sessions::{
     DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, build_local_activity_sync_status,
     commit_external_scan_cache_updates, dismiss_chat_external_sync, hydrate_external_chat_file,
     import_external_chat_into_db, inspect_chat_external_sync, load_external_scan_db_snapshot,
-    merge_remote_external_chats, preview_external_chat_file, run_parallel_external_disk_scan,
+    merge_remote_external_chats, preview_external_chat_file, read_file_watermark,
+    run_parallel_external_disk_scan,
 };
+use nmd_runtime::load_background_task_output_blocking;
 use nmd_runtime::login_env::LoginShellEnv;
 use nmd_runtime::mcp_approvals::McpApprovalStore;
 use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
@@ -83,7 +78,7 @@ use nmd_runtime::subagent_coordinator::{
 };
 use nmd_runtime::thought_level_memory::{
     ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
-    did_provider_default_thought_level_change, is_thought_level_option, is_thought_level_option_id,
+    did_provider_default_thought_level_change, is_thought_level_option,
 };
 use nmd_runtime::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE};
 use nmd_runtime::workspace::{
@@ -2394,16 +2389,12 @@ impl RuntimeBridge {
     }
 
     pub fn patches_since(&self, chat_id: &ChatId, from_revision: u64) -> Option<Vec<ChatPatch>> {
-        let runtime = self.runtime()?;
-        let active = runtime.get_active_chat(chat_id)?;
-
-        active.patches_since(from_revision)
+        self.runtime()?.chat_patches_since(chat_id, from_revision)
     }
 
     pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {
         self.runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-            .is_some_and(|active| active.is_live())
+            .is_some_and(|runtime| runtime.is_chat_live(chat_id))
     }
 
     /// Ensures the chat has a live agent process attached, then submits the prompt (or steers).
@@ -2781,33 +2772,26 @@ impl RuntimeBridge {
     }
 
     pub fn remove_queued_prompt(&self, chat_id: &ChatId, item_id: &str, cx: &App) -> bool {
-        let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        else {
+        let Some(runtime) = self.runtime() else {
             return false;
         };
 
         let _guard = Tokio::handle(cx).enter();
 
-        active.remove_queued_prompt(item_id)
+        runtime
+            .remove_queued_prompt(chat_id, item_id)
+            .unwrap_or(false)
     }
 
     pub fn pause_queue(&self, chat_id: &ChatId) {
-        if let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        {
-            active.pause_queue();
+        if let Some(runtime) = self.runtime() {
+            let _ = runtime.pause_queue(chat_id);
         }
     }
 
     pub fn clear_queue(&self, chat_id: &ChatId) {
-        if let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        {
-            active.clear_queue();
+        if let Some(runtime) = self.runtime() {
+            let _ = runtime.clear_queue(chat_id);
         }
     }
 
@@ -2818,16 +2802,17 @@ impl RuntimeBridge {
         editing: bool,
         cx: &App,
     ) -> Result<bool> {
-        let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        else {
+        let Some(runtime) = self.runtime() else {
             return Ok(false);
         };
 
         let _guard = Tokio::handle(cx).enter();
 
-        Ok(active.set_queued_prompt_editing(item_id, editing)?)
+        match runtime.set_queued_prompt_editing(chat_id, item_id, editing) {
+            Ok(updated) => Ok(updated),
+            Err(err) if err.code() == DomainErrorCode::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn update_queued_prompt(
@@ -2839,22 +2824,23 @@ impl RuntimeBridge {
         references: Vec<FileReference>,
         cx: &App,
     ) -> Result<bool> {
-        let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        else {
+        let Some(runtime) = self.runtime() else {
             return Ok(false);
         };
 
         let _guard = Tokio::handle(cx).enter();
 
-        Ok(active.update_queued_prompt(item_id, text, attachments, references)?)
+        match runtime.update_queued_prompt(chat_id, item_id, text, attachments, references) {
+            Ok(updated) => Ok(updated),
+            Err(err) if err.code() == DomainErrorCode::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn move_queued_prompt(&self, chat_id: &ChatId, item_id: &str, delta: isize) -> bool {
         self.runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-            .is_some_and(|active| active.move_queued_prompt(item_id, delta))
+            .and_then(|runtime| runtime.move_queued_prompt(chat_id, item_id, delta).ok())
+            .unwrap_or(false)
     }
 
     pub fn steer_queued_prompt(
@@ -2867,12 +2853,11 @@ impl RuntimeBridge {
         let runtime = self.runtime();
 
         let tokio_task = Tokio::spawn(cx, async move {
-            let Some(active) = runtime.and_then(|rt| rt.get_active_chat(&chat_id)) else {
+            let Some(rt) = runtime else {
                 return Err("Chat is not running".to_string());
             };
 
-            active
-                .steer_queued_prompt(&item_id)
+            rt.steer_queued_prompt(&chat_id, &item_id)
                 .await
                 .map_err(|err| err.to_string())
         });
@@ -2889,18 +2874,17 @@ impl RuntimeBridge {
     }
 
     pub fn resume_queue(&self, chat_id: &ChatId, cx: &App) -> Result<()> {
-        let Some(active) = self
-            .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
-        else {
+        let Some(runtime) = self.runtime() else {
             return Ok(());
         };
 
         let _guard = Tokio::handle(cx).enter();
 
-        active.resume_queue()?;
-
-        Ok(())
+        match runtime.resume_queue(chat_id) {
+            Ok(()) => Ok(()),
+            Err(err) if err.code() == DomainErrorCode::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn set_artifact_status(
@@ -3701,12 +3685,10 @@ impl RuntimeBridge {
     }
 
     pub fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
-        if let Some(active) = self
+        if let Some(snapshot) = self
             .runtime()
-            .and_then(|runtime| runtime.get_active_chat(chat_id))
+            .and_then(|runtime| runtime.chat_snapshot(chat_id, None))
         {
-            let (snapshot, _) = active.attach(None);
-
             return Ok(snapshot.items);
         }
 
@@ -3817,211 +3799,6 @@ impl RuntimeBridge {
             total_items,
             items: combined,
         })
-    }
-}
-
-const MAX_BG_TASK_LOG_BYTES: usize = 256 * 1024;
-
-fn normalize_local_log_path(raw: &str) -> String {
-    normalize_local_path(raw)
-}
-
-fn resolve_background_task_log_path(
-    task: &BackgroundTask,
-    external_chat_id: Option<&str>,
-) -> Option<PathBuf> {
-    let mut conv_candidates: Vec<&str> = Vec::new();
-
-    if let Some((prefix, _)) = task.task_id.as_str().split_once('/')
-        && is_valid_antigravity_id(prefix)
-    {
-        conv_candidates.push(prefix);
-    }
-
-    if let Some(ext) = external_chat_id
-        && is_valid_antigravity_id(ext)
-        && !conv_candidates.contains(&ext)
-    {
-        conv_candidates.push(ext);
-    }
-
-    if let Some(raw_file) = task
-        .output_file
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let normalized = normalize_local_log_path(raw_file);
-        let direct = local_path_to_native_path_buf(&normalized);
-
-        if direct.is_file() {
-            return Some(direct);
-        }
-
-        if let Some(cwd) = task.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let joined = Path::new(cwd).join(&normalized);
-
-            if joined.is_file() {
-                return Some(joined);
-            }
-        }
-
-        if !normalized.contains(['/', '\\']) && !conv_candidates.is_empty() {
-            let roots = resolve_antigravity_roots(&BTreeMap::new());
-
-            for root in &roots {
-                for conv_id in &conv_candidates {
-                    let candidate = root
-                        .join("brain")
-                        .join(conv_id)
-                        .join(".system_generated")
-                        .join("tasks")
-                        .join(&normalized);
-
-                    if candidate.is_file() {
-                        return Some(candidate);
-                    }
-                }
-            }
-        }
-    }
-
-    // Fallback: Antigravity task IDs follow `<conv-id>/task-<N>` with logs at `tasks/task-<N>.log`.
-    if let Some((_, suffix)) = task.task_id.as_str().split_once('/')
-        && !suffix.is_empty()
-        && !suffix.contains(['/', '\\'])
-        && !conv_candidates.is_empty()
-    {
-        let file_name = if suffix.ends_with(".log") {
-            suffix.to_string()
-        } else {
-            format!("{suffix}.log")
-        };
-
-        let roots = resolve_antigravity_roots(&BTreeMap::new());
-
-        for root in &roots {
-            for conv_id in &conv_candidates {
-                let candidate = root
-                    .join("brain")
-                    .join(conv_id)
-                    .join(".system_generated")
-                    .join("tasks")
-                    .join(&file_name);
-
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-
-    None
-}
-
-fn load_background_task_output_blocking(
-    chat_id: ChatId,
-    task: BackgroundTask,
-    external_chat_id: Option<&str>,
-) -> BackgroundTaskOutputSnapshot {
-    let streaming = matches!(
-        task.status,
-        BackgroundTaskStatus::Pending
-            | BackgroundTaskStatus::Running
-            | BackgroundTaskStatus::Stopping
-    );
-
-    let mut truncated = false;
-    let mut chunks = Vec::new();
-
-    if let Some(path) = resolve_background_task_log_path(&task, external_chat_id)
-        && let Ok(raw_bytes) = fs::read(&path)
-    {
-        let slice = if raw_bytes.len() > MAX_BG_TASK_LOG_BYTES {
-            truncated = true;
-
-            let start = raw_bytes.len() - MAX_BG_TASK_LOG_BYTES;
-
-            let mut offset = start;
-
-            while offset < raw_bytes.len() && raw_bytes[offset] != b'\n' {
-                offset += 1;
-            }
-
-            if offset < raw_bytes.len() {
-                &raw_bytes[offset + 1..]
-            } else {
-                &raw_bytes[start..]
-            }
-        } else {
-            raw_bytes.as_slice()
-        };
-
-        let text = String::from_utf8_lossy(slice).into_owned();
-
-        if !text.is_empty() {
-            chunks.push(BackgroundTaskOutputChunk {
-                text,
-                channel: Some(BackgroundTaskOutputChannel::Stdout),
-                at_ms: None,
-                gap_before: truncated.then_some(true),
-            });
-        }
-    }
-
-    if chunks.is_empty()
-        && let Some(preview) = task
-            .output_preview
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        chunks.push(BackgroundTaskOutputChunk {
-            text: preview.to_string(),
-            channel: Some(BackgroundTaskOutputChannel::Log),
-            at_ms: None,
-            gap_before: None,
-        });
-    }
-
-    if chunks.is_empty()
-        && let Some(summary) = task
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        chunks.push(BackgroundTaskOutputChunk {
-            text: summary.to_string(),
-            channel: Some(BackgroundTaskOutputChannel::Log),
-            at_ms: None,
-            gap_before: None,
-        });
-    }
-
-    if chunks.is_empty()
-        && let Some(err) = task
-            .error
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    {
-        chunks.push(BackgroundTaskOutputChunk {
-            text: err.to_string(),
-            channel: Some(BackgroundTaskOutputChannel::Stderr),
-            at_ms: None,
-            gap_before: None,
-        });
-    }
-
-    BackgroundTaskOutputSnapshot {
-        chat_id,
-        task_id: task.task_id.clone(),
-        summary: task,
-        chunks,
-        truncated,
-        streaming,
-        can_refresh: Some(streaming),
     }
 }
 
@@ -4975,7 +4752,7 @@ mod tests {
 
         fs::write(&log_path, "line 1\nline 2\n").expect("write log");
 
-        use nmd_protocol::chat::BackgroundTaskKind;
+        use nmd_protocol::chat::{BackgroundTaskKind, BackgroundTaskStatus};
 
         let direct_task = BackgroundTask {
             task_id: BackgroundTaskId::from("conv-1/task-101"),

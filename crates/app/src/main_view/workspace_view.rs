@@ -24,8 +24,9 @@ use nmd_chat_ui::{
 };
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskStatus, BlobRef, ChatPatch, ChatPhase,
-    FileReference, PermissionOptionKind, PlanStepStatus, SubagentStopOutcome, SubagentSummary,
-    TranscriptItem, ViewSlots, is_client_mcp_approval_option_id,
+    FileReference, PermissionOptionKind, PlanStepStatus, RewoundPromptDraft, SubagentStopOutcome,
+    SubagentSummary, TranscriptItem, ViewSlots, is_client_mcp_approval_option_id,
+    is_thought_level_option_id,
 };
 use nmd_protocol::id::{
     BackgroundTaskId, ChatId, SubagentId, TerminalId, TerminalProfileId, TranscriptItemId,
@@ -45,12 +46,9 @@ use nmd_protocol::trust::{
 use nmd_protocol::workspace::{
     ExternalChatSource, ExternalChatSyncState, ExternalChatSyncStatus, WorkspaceConfig,
 };
-use nmd_runtime::active_chat::RewoundPromptDraft;
 use nmd_runtime::provider_ops::{
     apply_pending_option_overlay, apply_provider_model_curation, build_prestart_config_options,
-    is_chat_phase_working,
 };
-use nmd_runtime::thought_level_memory::{is_thought_level_option, is_thought_level_option_id};
 use nmd_terminal::{LinkTarget, PtySize, SessionConfig, TerminalEvent, TerminalSession};
 use nmd_terminal_ui::{
     TerminalActionLabels, TerminalConfig, TerminalPane, TerminalPaneEvent, TerminalTheme,
@@ -1237,8 +1235,8 @@ impl WorkspaceView {
             .map(|entry| entry.pane.read(cx).slots().phase);
 
         match slot_phase {
-            Some(phase) if is_chat_phase_working(phase) => phase,
-            _ if is_chat_phase_working(chat.phase) => chat.phase,
+            Some(phase) if phase.is_working() => phase,
+            _ if chat.phase.is_working() => chat.phase,
             Some(phase) => phase,
             None => chat.phase,
         }
@@ -1938,7 +1936,7 @@ impl WorkspaceView {
                             cx,
                         );
 
-                        if is_chat_phase_working(phase) {
+                        if phase.is_working() {
                             store.clear_external_sync_modified(chat_id, cx);
                         }
                     });
@@ -2335,7 +2333,7 @@ impl WorkspaceView {
                 };
 
                 if config_id.eq_ignore_ascii_case("mode")
-                    && is_chat_phase_working(self.active_chat_effective_phase(&chat, cx))
+                    && self.active_chat_effective_phase(&chat, cx).is_working()
                 {
                     return;
                 }
@@ -2348,7 +2346,7 @@ impl WorkspaceView {
 
                     let is_thought_change = is_thought_level_option_id(config_id)
                         || current_options.iter().any(|opt| {
-                            opt.id.eq_ignore_ascii_case(config_id) && is_thought_level_option(opt)
+                            opt.id.eq_ignore_ascii_case(config_id) && opt.is_thought_level()
                         });
 
                     if is_thought_change
@@ -2404,7 +2402,7 @@ impl WorkspaceView {
                     return;
                 };
 
-                if is_chat_phase_working(self.active_chat_effective_phase(&chat, cx)) {
+                if self.active_chat_effective_phase(&chat, cx).is_working() {
                     return;
                 }
 
@@ -2892,7 +2890,7 @@ impl WorkspaceView {
         let effective_phase = self.active_chat_effective_phase(&chat, cx);
 
         let needs_start_or_reconnect = !is_live || effective_phase == ChatPhase::AuthRequired;
-        let is_running = is_chat_phase_working(effective_phase);
+        let is_running = effective_phase.is_working();
 
         if let Some(pending) = self.pending_trust_checks.get_mut(&chat.chat_id) {
             pending.followups.push(PendingAuthRetryPrompt {
@@ -5479,7 +5477,7 @@ impl WorkspaceView {
                 .collect();
 
             let subagents_docked = pane_ref.is_subagents_docked();
-            let main_idle = !is_chat_phase_working(slots.phase);
+            let main_idle = !slots.phase.is_working();
 
             if (subagents_docked && !active_subagents.is_empty()) || !active_tasks.is_empty() {
                 chat_column = chat_column.child(self.render_running_items_tray(

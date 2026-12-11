@@ -13,7 +13,6 @@ use nmd_protocol::provider::{format_thought_level_label, thought_level_descripti
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::active_chat::now_ms;
 use crate::agent_client::{
     InlineImageSource, LoadedSubagentHistory, PermissionDecision, PromptSubmission,
     QuestionDecision, SubagentDelta, ToolCallUpdateData, TranscriptEvent, TurnUsageMetricsSample,
@@ -21,6 +20,7 @@ use crate::agent_client::{
 };
 use crate::diff_builder::build_precomputed_unified_diff;
 use crate::mcp_approvals::format_mcp_tool_display;
+use crate::time::now_ms;
 
 pub const CODEX_FULL_ACCESS_UI_MODE: &str = "full-access";
 pub const CODEX_DEFAULT_MODE_ID: &str = "auto";

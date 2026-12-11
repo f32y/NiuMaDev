@@ -13,23 +13,22 @@ use gpui::{
 };
 #[cfg(test)]
 use gpui::{EntityInputHandler, point};
+use nmd_protocol::chat::is_thought_level_option_id;
 use nmd_protocol::id::ProviderId;
 use nmd_protocol::provider::{
     ACP_PRESETS, AcpPreset, AcpProviderOptions, AntigravityProviderOptions, ClaudeProviderOptions,
-    CodexProviderOptions, CustomModelEntry, DEFAULT_CUSTOM_CACHE_TTL_MINUTES, DshProviderOptions,
-    ModelOptionDescriptor, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
+    CodexProviderOptions, CustomModelEntry, DEFAULT_CUSTOM_CACHE_TTL_MINUTES, DSH_DEFAULT_COMMAND,
+    DshProviderOptions, ModelOptionDescriptor, ModelThoughtLevelSpec, ModelThoughtLevelsPolicy,
     PROMPT_CACHE_TTL_MAX_MINUTES, PROMPT_CACHE_TTL_MIN_MINUTES, PromptCacheTtl, ProviderApiConfig,
     ProviderConfig, ProviderEnvVar, ProviderKind, ProviderModelSettings, ProviderOptions,
     ProviderStatusSnapshot, ProviderStatusState, STANDARD_THOUGHT_LEVELS, ThoughtLevelOption,
     format_thought_level_label, is_valid_provider_env_name, thought_level_sort_rank,
 };
-use nmd_runtime::dsh::normalize::DSH_DEFAULT_COMMAND;
 use nmd_runtime::provider_ops::{
     build_command_preview, default_mode_option_for_provider, format_shell_args,
     is_provider_runtime_equal, is_sensitive_env_name, parse_dotenv, parse_shell_args,
     provider_custom_api_env_names, resolve_provider_default_mode,
 };
-use nmd_runtime::thought_level_memory::is_thought_level_option_id;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Checkbox, ConfirmDialog, Disableable, Divider, Icon,
     IconButton, IconName, ModalDialog, OVERLAY_PRIORITY_DIALOG, ProviderIcon, ProviderLogo,

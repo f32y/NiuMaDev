@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+pub use nmd_protocol::chat::{PermissionDecision, QuestionDecision, UrlDecision};
+
 use std::future::Future;
 use std::iter;
 use std::pin::Pin;
@@ -389,26 +390,6 @@ pub enum PromptStopReason {
 pub struct PromptOutcome {
     pub stop_reason: PromptStopReason,
     pub usage: Option<ContextUsage>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PermissionDecision {
-    Selected { option_id: String },
-    Cancelled,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum QuestionDecision {
-    Accepted { answers: BTreeMap<String, Value> },
-    Declined,
-    Cancelled,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UrlDecision {
-    Accepted,
-    Declined,
-    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

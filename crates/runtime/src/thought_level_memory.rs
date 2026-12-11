@@ -1,3 +1,5 @@
+pub use nmd_protocol::chat::is_thought_level_option_id;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -9,23 +11,9 @@ use parking_lot::Mutex;
 const MAX_RUNTIME_STICKY_ENTRIES: usize = 256;
 const MAX_SESSION_STICKY_ENTRIES: usize = 128;
 
-/// Returns whether a config option ID denotes a reasoning / thinking effort selector across
-/// ACP, Claude, Codex, and DeepSeek Harness adapters.
-pub fn is_thought_level_option_id(id: &str) -> bool {
-    let trimmed = id.trim();
-
-    trimmed.eq_ignore_ascii_case("thought_level")
-        || trimmed.eq_ignore_ascii_case("reasoning_effort")
-        || trimmed.eq_ignore_ascii_case("effort")
-}
-
 /// Returns whether a `ChatConfigOption` represents the reasoning / thinking effort selector.
 pub fn is_thought_level_option(opt: &ChatConfigOption) -> bool {
-    is_thought_level_option_id(&opt.id)
-        || opt
-            .category
-            .as_deref()
-            .is_some_and(|cat| cat.eq_ignore_ascii_case("thought_level"))
+    opt.is_thought_level()
 }
 
 /// Bounded LRU in-memory map storing the last manually chosen thinking intensity per
