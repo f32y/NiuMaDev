@@ -2135,40 +2135,15 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     assert!(harness.state.lock().title_generation_requests.is_empty());
     assert_eq!(chat.attach(None).0.slots.title, "");
 
-    // 2. Very short prompt receives null title without error and leaves chat eligible to retry.
-    harness
-        .runtime
-        .submit_prompt(&chat_id, "hi".to_string(), Vec::new(), Vec::new())
-        .expect("submit short prompt");
-
-    wait_for_turns(&chat, 2).await;
-    wait_until_phase(&chat, ChatPhase::Ready).await;
-
-    let short_deadline = Instant::now() + Duration::from_secs(3);
-
-    while Instant::now() < short_deadline {
-        if !harness.state.lock().title_generation_requests.is_empty() {
-            break;
-        }
-
-        sleep(Duration::from_millis(10)).await;
-    }
-
-    assert_eq!(
-        harness.state.lock().title_generation_requests,
-        vec![("hi".to_string(), true)]
-    );
-    assert_eq!(chat.attach(None).0.slots.title, "");
-
-    // 3. Normal prompt triggers generate_session_title(persist=true) and updates title + SQLite.
-    let prompt3 = "Help debug the Rust borrow checker error in active_chat.rs".to_string();
+    // 2. Normal prompt triggers generate_session_title(persist=true) and updates title + SQLite.
+    let prompt2 = "Help debug the Rust borrow checker error in active_chat.rs".to_string();
 
     harness
         .runtime
-        .submit_prompt(&chat_id, prompt3.clone(), Vec::new(), Vec::new())
+        .submit_prompt(&chat_id, prompt2.clone(), Vec::new(), Vec::new())
         .expect("submit naming prompt");
 
-    wait_for_turns(&chat, 3).await;
+    wait_for_turns(&chat, 2).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
     let title_deadline = Instant::now() + Duration::from_secs(5);
@@ -2182,6 +2157,10 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     }
 
     assert_eq!(chat.attach(None).0.slots.title, "Debug Rust borrow checker");
+    assert_eq!(
+        harness.state.lock().title_generation_requests,
+        vec![(prompt2, true)]
+    );
 
     let stored = harness
         .runtime
@@ -2192,7 +2171,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     assert_eq!(stored.title, "Debug Rust borrow checker");
     assert_eq!(stored.custom_title, None);
 
-    // 4. Subsequent prompt must NOT call generate_session_title again once named.
+    // 3. Subsequent prompt must NOT call generate_session_title again once named.
     let calls_after_named = harness.state.lock().title_generation_requests.len();
 
     harness
@@ -2205,7 +2184,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
         )
         .expect("submit follow-up prompt");
 
-    wait_for_turns(&chat, 4).await;
+    wait_for_turns(&chat, 3).await;
     wait_until_phase(&chat, ChatPhase::Ready).await;
 
     assert_eq!(
@@ -2213,7 +2192,7 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
         calls_after_named
     );
 
-    // 5. Manual user rename sends rename_session control request and sets custom_title.
+    // 4. Manual user rename sends rename_session control request and sets custom_title.
     harness
         .runtime
         .rename_chat(&chat_id, Some("Pinned Claude Title"))
@@ -2236,4 +2215,117 @@ async fn claude_generates_session_title_skips_slash_retries_short_and_syncs_rena
     assert_eq!(chat.attach(None).0.slots.title, "Pinned Claude Title");
 
     harness.runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn claude_title_generation_falls_back_to_provisional_title_on_null_or_error() {
+    // 1. Null title response (e.g., third-party endpoint incompatible with output_config.format)
+    //    falls back to provisional_title_from_prompt and syncs via rename_session.
+    let harness_null = setup_claude_harness().await;
+
+    harness_null.state.lock().enable_title_generation = true;
+
+    let chat_null = harness_null
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness_null.workspace_id.clone(),
+            provider: harness_null.provider.clone(),
+            cwd: harness_null.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled chat for null fallback");
+
+    let null_chat_id = chat_null.chat_id();
+
+    harness_null
+        .runtime
+        .submit_prompt(
+            &null_chat_id,
+            "查一下登录超时".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit short prompt returning null title");
+
+    wait_for_turns(&chat_null, 1).await;
+    wait_until_phase(&chat_null, ChatPhase::Ready).await;
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < deadline {
+        if chat_null.attach(None).0.slots.title == "查一下登录超时"
+            && !harness_null.state.lock().rename_session_requests.is_empty()
+        {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(chat_null.attach(None).0.slots.title, "查一下登录超时");
+    assert_eq!(
+        harness_null.state.lock().rename_session_requests,
+        vec!["查一下登录超时".to_string()]
+    );
+
+    harness_null.runtime.shutdown().await;
+
+    // 2. Control request error also falls back to provisional_title_from_prompt.
+    let harness_err = setup_claude_harness().await;
+
+    harness_err.state.lock().enable_title_generation = false;
+
+    let chat_err = harness_err
+        .runtime
+        .create_chat(CreateChatRequest {
+            workspace_id: harness_err.workspace_id.clone(),
+            provider: harness_err.provider.clone(),
+            cwd: harness_err.workspace_dir.to_string_lossy().to_string(),
+            title: None,
+            mcp_servers: Vec::new(),
+            allow_html_file_read: false,
+        })
+        .await
+        .expect("create untitled chat for error fallback");
+
+    let err_chat_id = chat_err.chat_id();
+
+    harness_err
+        .runtime
+        .submit_prompt(
+            &err_chat_id,
+            "Fix Claude custom endpoint timeout".to_string(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .expect("submit prompt when title generation errors");
+
+    wait_for_turns(&chat_err, 1).await;
+    wait_until_phase(&chat_err, ChatPhase::Ready).await;
+
+    let err_deadline = Instant::now() + Duration::from_secs(5);
+
+    while Instant::now() < err_deadline {
+        if chat_err.attach(None).0.slots.title == "Fix Claude custom endpoint timeout"
+            && !harness_err.state.lock().rename_session_requests.is_empty()
+        {
+            break;
+        }
+
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(
+        chat_err.attach(None).0.slots.title,
+        "Fix Claude custom endpoint timeout"
+    );
+    assert_eq!(
+        harness_err.state.lock().rename_session_requests,
+        vec!["Fix Claude custom endpoint timeout".to_string()]
+    );
+
+    harness_err.runtime.shutdown().await;
 }

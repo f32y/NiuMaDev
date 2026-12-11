@@ -24,7 +24,8 @@ use crate::agent_client::{
     ListedExternalChat, LoadedSubagentHistory, PermissionDecision, PromptOutcome, PromptStopReason,
     PromptSubmission, QuestionDecision, RewindChatOutcome, RewindChatRequest, ToolCallUpdateData,
     TranscriptEvent, TurnCheckpointKind, TurnUsageMetricsScope, UrlDecision,
-    extract_inline_image_from_block, normalize_chat_title, sanitize_additional_dirs,
+    extract_inline_image_from_block, normalize_chat_title, provisional_title_from_prompt,
+    sanitize_additional_dirs,
 };
 use crate::claude::normalize::{
     CLAUDE_DEFAULT_PERMISSION_MODE, ClaudeConfigSnapshot, ClaudeElicitation, ClaudeStartMode,
@@ -589,16 +590,29 @@ impl ClaudeClient {
             return;
         }
 
-        let epoch = {
+        let provisional_title = provisional_title_from_prompt(&raw_prompt);
+
+        let (epoch, session_id, current_model) = {
             let mut core = self.core.lock();
 
             if core.closed || core.transport.is_none() || core.title_generation_in_flight {
+                tracing::debug!(
+                    closed = core.closed,
+                    has_transport = core.transport.is_some(),
+                    in_flight = core.title_generation_in_flight,
+                    "skipping Claude generate_session_title"
+                );
+
                 return;
             }
 
             core.title_generation_in_flight = true;
 
-            core.title_generation_epoch
+            (
+                core.title_generation_epoch,
+                core.session_id.clone(),
+                core.config.current_model.clone(),
+            )
         };
 
         let core = Arc::clone(&self.core);
@@ -624,10 +638,15 @@ impl ClaudeClient {
             };
 
             if !still_valid {
+                tracing::debug!(
+                    session_id = session_id.as_str(),
+                    "discarding Claude generate_session_title result (session closed or renamed)"
+                );
+
                 return;
             }
 
-            match result {
+            let fallback_title = match result {
                 Ok(body) => {
                     let title = body
                         .get("title")
@@ -640,16 +659,63 @@ impl ClaudeClient {
                             title: Some(title),
                             updated_at_ms: None,
                         });
-                    } else {
-                        tracing::debug!("Claude generate_session_title returned no title");
+
+                        return;
                     }
+
+                    tracing::debug!(
+                        session_id = session_id.as_str(),
+                        current_model = ?current_model,
+                        response = %body,
+                        fallback_title = ?provisional_title,
+                        "Claude generate_session_title returned no title; falling back to provisional title"
+                    );
+
+                    provisional_title
                 }
                 Err(error) => {
                     tracing::debug!(
+                        session_id = session_id.as_str(),
+                        current_model = ?current_model,
                         error = %error,
-                        "Claude generate_session_title declined or unavailable"
+                        fallback_title = ?provisional_title,
+                        "Claude generate_session_title failed; falling back to provisional title"
                     );
+
+                    provisional_title
                 }
+            };
+
+            let Some(fallback_title) = fallback_title else {
+                return;
+            };
+
+            let _ = events_tx.send(ClientEvent::SessionInfoUpdated {
+                title: Some(fallback_title.clone()),
+                updated_at_ms: None,
+            });
+
+            let can_persist = {
+                let guard = core.lock();
+
+                !guard.closed && guard.transport.is_some() && guard.title_generation_epoch == epoch
+            };
+
+            if can_persist
+                && let Err(error) = send_claude_control_request(
+                    &core,
+                    json!({
+                        "subtype": "rename_session",
+                        "title": fallback_title,
+                    }),
+                )
+                .await
+            {
+                tracing::debug!(
+                    session_id = session_id.as_str(),
+                    error = %error,
+                    "Claude rename_session failed after provisional title fallback"
+                );
             }
         });
     }

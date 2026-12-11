@@ -177,6 +177,7 @@ impl CodexTitleGenerator {
         let mut title_thread_id: Option<String> = None;
         let mut title_turn_id: Option<String> = None;
         let mut completed = false;
+        let mut failure_reason: Option<String> = None;
 
         let start_outcome = tokio::select! {
             _ = &mut cancel_rx => {
@@ -186,130 +187,190 @@ impl CodexTitleGenerator {
             }
 
             res = timeout_at(deadline, self.server.request("thread/start", start_params)) => {
-                res.ok().and_then(Result::ok)
-            }
-        };
-
-        if !cancelled
-            && let Some(start_resp) = start_outcome
-            && let Some(ephemeral_tid) = extract_thread_id(&start_resp)
-        {
-            let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<(String, Value)>();
-
-            title_thread_id = Some(ephemeral_tid.clone());
-
-            {
-                let mut guard = self.state.lock();
-
-                if guard.closed || guard.epoch != epoch {
-                    cancelled = true;
-                } else {
-                    guard.ephemeral_thread = Some((ephemeral_tid.clone(), notif_tx));
-                }
-            }
-
-            if !cancelled {
-                self.server
-                    .register_thread(ephemeral_tid.clone(), self.subscriber_id);
-
-                let turn_params = build_codex_title_turn_start_params(&ephemeral_tid, &prompt);
-
-                let turn_outcome = tokio::select! {
-                    _ = &mut cancel_rx => {
-                        cancelled = true;
+                match res {
+                    Ok(Ok(val)) => Some(val),
+                    Ok(Err(err)) => {
+                        failure_reason = Some(format!("thread/start failed: {err}"));
 
                         None
                     }
+                    Err(_) => {
+                        failure_reason = Some("thread/start timed out".to_string());
 
-                    res = timeout_at(deadline, self.server.request("turn/start", turn_params)) => {
-                        res.ok().and_then(Result::ok)
+                        None
                     }
-                };
+                }
+            }
+        };
 
-                if !cancelled && let Some(turn_resp) = turn_outcome {
-                    title_turn_id = turn_resp
-                        .get("turn")
-                        .and_then(|val| val.get("id"))
-                        .and_then(Value::as_str)
-                        .or_else(|| turn_resp.get("turnId").and_then(Value::as_str))
-                        .map(str::to_string);
+        if !cancelled && let Some(start_resp) = start_outcome {
+            if let Some(ephemeral_tid) = extract_thread_id(&start_resp) {
+                let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<(String, Value)>();
 
-                    let mut output = String::new();
+                title_thread_id = Some(ephemeral_tid.clone());
 
-                    loop {
-                        let next_msg = tokio::select! {
-                            _ = &mut cancel_rx => {
-                                cancelled = true;
+                {
+                    let mut guard = self.state.lock();
 
-                                None
-                            }
+                    if guard.closed || guard.epoch != epoch {
+                        cancelled = true;
+                    } else {
+                        guard.ephemeral_thread = Some((ephemeral_tid.clone(), notif_tx));
+                    }
+                }
 
-                            res = timeout_at(deadline, notif_rx.recv()) => {
-                                res.ok().flatten()
-                            }
-                        };
+                if !cancelled {
+                    self.server
+                        .register_thread(ephemeral_tid.clone(), self.subscriber_id);
 
-                        let Some((method, params)) = next_msg else {
-                            break;
-                        };
+                    let turn_params = build_codex_title_turn_start_params(&ephemeral_tid, &prompt);
 
-                        match method.as_str() {
-                            "turn/started" => {
-                                if title_turn_id.is_none() {
-                                    title_turn_id = params
-                                        .get("turn")
-                                        .and_then(|val| val.get("id"))
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string);
+                    let turn_outcome = tokio::select! {
+                        _ = &mut cancel_rx => {
+                            cancelled = true;
+
+                            None
+                        }
+
+                        res = timeout_at(deadline, self.server.request("turn/start", turn_params)) => {
+                            match res {
+                                Ok(Ok(val)) => Some(val),
+                                Ok(Err(err)) => {
+                                    failure_reason = Some(format!("turn/start failed: {err}"));
+
+                                    None
+                                }
+                                Err(_) => {
+                                    failure_reason = Some("turn/start timed out".to_string());
+
+                                    None
                                 }
                             }
-                            "item/agentMessage/delta" => {
-                                if let Some(delta) = params.get("delta").and_then(Value::as_str) {
-                                    output.push_str(delta);
-                                }
-                            }
-                            "item/completed" => {
-                                if output.is_empty()
-                                    && let Some(item) =
-                                        params.get("item").and_then(Value::as_object)
-                                    && item.get("type").and_then(Value::as_str)
-                                        == Some("agentMessage")
-                                    && let Some(text) = item.get("text").and_then(Value::as_str)
-                                {
-                                    output.push_str(text);
-                                }
-                            }
-                            "turn/completed" => {
-                                let status = params
-                                    .get("turn")
-                                    .and_then(|val| val.get("status"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("completed");
+                        }
+                    };
 
-                                completed = true;
+                    if !cancelled && let Some(turn_resp) = turn_outcome {
+                        title_turn_id = turn_resp
+                            .get("turn")
+                            .and_then(|val| val.get("id"))
+                            .and_then(Value::as_str)
+                            .or_else(|| turn_resp.get("turnId").and_then(Value::as_str))
+                            .map(str::to_string);
 
-                                if status == "completed" {
-                                    generated_title = parse_codex_generated_title(&output);
+                        let mut output = String::new();
+
+                        loop {
+                            let next_msg = tokio::select! {
+                                _ = &mut cancel_rx => {
+                                    cancelled = true;
+
+                                    None
                                 }
 
+                                res = timeout_at(deadline, notif_rx.recv()) => {
+                                    match res {
+                                        Ok(Some(msg)) => Some(msg),
+                                        Ok(None) => {
+                                            failure_reason = Some("notification channel closed before turn/completed".to_string());
+
+                                            None
+                                        }
+                                        Err(_) => {
+                                            failure_reason = Some("timed out waiting for turn/completed".to_string());
+
+                                            None
+                                        }
+                                    }
+                                }
+                            };
+
+                            let Some((method, params)) = next_msg else {
                                 break;
-                            }
-                            "error" => {
-                                let will_retry = params
-                                    .get("willRetry")
-                                    .and_then(Value::as_bool)
-                                    .unwrap_or(false);
+                            };
 
-                                if !will_retry {
+                            match method.as_str() {
+                                "turn/started" => {
+                                    if title_turn_id.is_none() {
+                                        title_turn_id = params
+                                            .get("turn")
+                                            .and_then(|val| val.get("id"))
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string);
+                                    }
+                                }
+                                "item/agentMessage/delta" => {
+                                    if let Some(delta) = params.get("delta").and_then(Value::as_str)
+                                    {
+                                        output.push_str(delta);
+                                    }
+                                }
+                                "item/completed" => {
+                                    if output.is_empty()
+                                        && let Some(item) =
+                                            params.get("item").and_then(Value::as_object)
+                                        && item.get("type").and_then(Value::as_str)
+                                            == Some("agentMessage")
+                                        && let Some(text) = item.get("text").and_then(Value::as_str)
+                                    {
+                                        output.push_str(text);
+                                    }
+                                }
+                                "turn/completed" => {
+                                    let status = params
+                                        .get("turn")
+                                        .and_then(|val| val.get("status"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("completed");
+
                                     completed = true;
+
+                                    if status == "completed" {
+                                        generated_title = parse_codex_generated_title(&output);
+
+                                        if generated_title.is_none() {
+                                            let preview: String =
+                                                output.trim().chars().take(160).collect();
+
+                                            failure_reason = Some(format!(
+                                                "invalid generated title output: {preview:?}"
+                                            ));
+                                        }
+                                    } else {
+                                        let turn_err = params
+                                            .get("turn")
+                                            .and_then(|val| val.get("error"))
+                                            .map(|err| err.to_string())
+                                            .unwrap_or_default();
+
+                                        failure_reason = Some(format!(
+                                            "turn/completed with status={status} error={turn_err}"
+                                        ));
+                                    }
 
                                     break;
                                 }
+                                "error" => {
+                                    let will_retry = params
+                                        .get("willRetry")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+
+                                    if !will_retry {
+                                        completed = true;
+
+                                        failure_reason =
+                                            Some(format!("ephemeral turn error: {params}"));
+
+                                        break;
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
                 }
+            } else {
+                failure_reason = Some(format!("thread/start missing thread id: {start_resp}"));
             }
         }
 
@@ -358,6 +419,16 @@ impl CodexTitleGenerator {
 
         if !should_apply {
             return;
+        }
+
+        if generated_title.is_none() {
+            tracing::debug!(
+                thread_id = %root_thread_id,
+                model = ?model,
+                reason = failure_reason.as_deref().unwrap_or("unknown"),
+                fallback_title = %provisional_title,
+                "Codex automatic title generation failed; falling back to provisional title"
+            );
         }
 
         let resolved_title = generated_title.unwrap_or(provisional_title);
