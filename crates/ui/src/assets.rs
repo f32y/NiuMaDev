@@ -6,7 +6,7 @@ use nmd_protocol::provider::ProviderKind;
 /// Embedded brand application icon rendered in the About panel.
 pub const APP_ICON_ASSET_PATH: &str = "brand/app-icon.png";
 
-const APP_ICON_ASSET_BYTES: &[u8] = include_bytes!("../assets/brand/app-icon.png");
+const APP_ICON_ASSET_BYTES: &[u8] = include_bytes!("../../../assets/brand/app-icon.png");
 
 macro_rules! define_svg_enum {
     ($enum_name:ident, $prefix:literal, $( $variant:ident => $file:literal ),+ $(,)?) => {
@@ -26,7 +26,7 @@ macro_rules! define_svg_enum {
 
             pub const fn bytes(self) -> &'static [u8] {
                 match self {
-                    $( Self::$variant => include_bytes!(concat!("../assets/", $prefix, $file, ".svg")), )+
+                    $( Self::$variant => include_bytes!(concat!("../../../assets/", $prefix, $file, ".svg")), )+
                 }
             }
         }

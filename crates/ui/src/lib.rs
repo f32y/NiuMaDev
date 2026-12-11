@@ -113,10 +113,10 @@ use nmd_protocol::state::ResolvedLocale;
 use rust_i18n::i18n;
 
 // Register locale JSON files in rustc dep-info so every build profile re-expands `i18n!` on edit.
-const _LOCALE_EN_DEP: &str = include_str!("../locales/en.json");
-const _LOCALE_ZH_CN_DEP: &str = include_str!("../locales/zh-CN.json");
+const _LOCALE_EN_DEP: &str = include_str!("../../../assets/locales/en.json");
+const _LOCALE_ZH_CN_DEP: &str = include_str!("../../../assets/locales/zh-CN.json");
 
-i18n!("locales", fallback = "en");
+i18n!("../../assets/locales", fallback = "en");
 
 /// Initializes `nmd_ui` globals (`Theme`, `UiLocale`) and text input keybindings.
 pub fn init(cx: &mut App, appearance: WindowAppearance, locale: ResolvedLocale) {

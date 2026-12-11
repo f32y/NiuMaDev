@@ -1,5 +1,5 @@
 fn main() {
-    println!("cargo::rerun-if-changed=locales");
-    println!("cargo::rerun-if-changed=locales/en.json");
-    println!("cargo::rerun-if-changed=locales/zh-CN.json");
+    println!("cargo::rerun-if-changed=../../assets/locales");
+    println!("cargo::rerun-if-changed=../../assets/locales/en.json");
+    println!("cargo::rerun-if-changed=../../assets/locales/zh-CN.json");
 }

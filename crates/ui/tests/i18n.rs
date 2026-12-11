@@ -5,8 +5,8 @@ use nmd_protocol::state::ResolvedLocale;
 use nmd_ui::{ActiveLocale, UiLocale, tr, translate_dynamic_for, translate_shared_args_for};
 use serde_json::Value;
 
-const EN_JSON: &str = include_str!("../locales/en.json");
-const ZH_CN_JSON: &str = include_str!("../locales/zh-CN.json");
+const EN_JSON: &str = include_str!("../../../assets/locales/en.json");
+const ZH_CN_JSON: &str = include_str!("../../../assets/locales/zh-CN.json");
 
 fn flatten_locale_json(prefix: &str, value: &Value, out: &mut BTreeMap<String, String>) {
     match value {

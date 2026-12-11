@@ -908,10 +908,11 @@ async fn terminal_settings_scan_system_shells_runs_on_tokio_runtime(cx: &mut Tes
 
 #[test]
 fn terminal_locales_have_matching_keys_between_en_and_zh_cn() {
-    let en: Value = from_str(include_str!("../../../ui/locales/en.json")).expect("valid en.json");
+    let en: Value =
+        from_str(include_str!("../../../../assets/locales/en.json")).expect("valid en.json");
 
     let zh: Value =
-        from_str(include_str!("../../../ui/locales/zh-CN.json")).expect("valid zh-CN.json");
+        from_str(include_str!("../../../../assets/locales/zh-CN.json")).expect("valid zh-CN.json");
 
     for section in ["terminal", "terminal_settings", "terminal_appearance"] {
         let en_keys: Vec<&str> = en[section]
