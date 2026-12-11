@@ -21,6 +21,7 @@ use nmd_protocol::chat::{
     SubagentStatus, SubagentStopOutcome, SubagentStreamEvent, SubagentViewSnapshot, TranscriptItem,
     TurnCheckpointRecord, TurnOutcome, TurnStatusItem, UrlPrompt, UserMessageItem, ViewSlotPatch,
     ViewSlots, derive_last_model_activity_at_ms, normalize_question_receipt_entries,
+    settle_turn_plan_steps,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -151,12 +152,25 @@ struct ChatCore {
 }
 
 impl ChatCore {
-    fn take_turn_plan_snapshot(&mut self) -> Option<Vec<PlanStep>> {
+    fn take_turn_plan_snapshot(&mut self, outcome: TurnOutcome) -> Option<Vec<PlanStep>> {
         let should_attach = self.turn_plan_updated && !self.publisher.slots().plan.is_empty();
 
         self.turn_plan_updated = false;
 
-        should_attach.then(|| self.publisher.slots().plan.clone())
+        if !should_attach {
+            return None;
+        }
+
+        let settled = settle_turn_plan_steps(&self.publisher.slots().plan, outcome);
+
+        if let Cow::Owned(steps) = settled {
+            self.publisher
+                .replace_slot(ViewSlotPatch::Plan(steps.clone()));
+
+            Some(steps)
+        } else {
+            Some(self.publisher.slots().plan.clone())
+        }
     }
 
     fn is_in_auto_mode(&self) -> bool {
@@ -1611,7 +1625,7 @@ impl ActiveChat {
                 core.publisher
                     .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
-                let turn_plan = core.take_turn_plan_snapshot();
+                let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Cancelled);
 
                 core.publisher
                     .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
@@ -3439,7 +3453,7 @@ impl ActiveChat {
                 .replace_slot(ViewSlotPatch::ActiveTurnStartedAtMs(None));
 
             let clear_handoff_chat = core.handoff_in_flight.take().map(|_| core.chat_id.clone());
-            let turn_plan = core.take_turn_plan_snapshot();
+            let turn_plan = core.take_turn_plan_snapshot(TurnOutcome::Completed);
 
             core.publisher
                 .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
@@ -3656,7 +3670,7 @@ impl ActiveChat {
                     None
                 };
 
-                let turn_plan = core.take_turn_plan_snapshot();
+                let turn_plan = core.take_turn_plan_snapshot(turn_outcome);
 
                 core.publisher
                     .push_item(TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
@@ -9142,6 +9156,388 @@ mod tests {
 
         assert_eq!(turn1_after.plan.as_ref().map(Vec::len), Some(2));
         assert!(turn2_after.plan.is_none());
+    }
+
+    #[tokio::test]
+    async fn completed_turn_promotes_trailing_in_progress_plan_step_in_slot_and_snapshot() {
+        struct TrailingInProgressPlanClient {
+            events_tx: mpsc::UnboundedSender<ClientEvent>,
+            prompts: Mutex<u32>,
+        }
+
+        impl AgentClient for TrailingInProgressPlanClient {
+            fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+                Box::pin(async {
+                    Ok(InitializeOutcome {
+                        agent_name: None,
+                        agent_version: None,
+                        capabilities: ClientCapabilities::default(),
+                    })
+                })
+            }
+
+            fn start_chat(
+                &self,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async {
+                    Ok(ChatSessionStart {
+                        external_chat_id: ExternalChatId::from("ext-plan-trailing"),
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn load_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                _cwd: String,
+                _additional_dirs: Vec<String>,
+                _mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                Box::pin(async move {
+                    Ok(ChatSessionStart {
+                        external_chat_id,
+                        config_options: Vec::new(),
+                        commands: Vec::new(),
+                    })
+                })
+            }
+
+            fn resume_chat(
+                &self,
+                external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn fork_chat(
+                &self,
+                source_external_chat_id: ExternalChatId,
+                cwd: String,
+                additional_dirs: Vec<String>,
+                mcp_servers: Vec<McpServerConfig>,
+            ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+                self.load_chat(source_external_chat_id, cwd, additional_dirs, mcp_servers)
+            }
+
+            fn list_chats(
+                &self,
+                _cwd: Option<String>,
+            ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn send_prompt(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _submission: PromptSubmission,
+            ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+                let tx = self.events_tx.clone();
+
+                let turn_num = {
+                    let mut count = self.prompts.lock();
+
+                    *count += 1;
+
+                    *count
+                };
+
+                Box::pin(async move {
+                    match turn_num {
+                        1 => {
+                            let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                                PlanStep {
+                                    content: "Rename worker".to_string(),
+                                    status: PlanStepStatus::Completed,
+                                    priority: None,
+                                },
+                                PlanStep {
+                                    content: "Fix CI token permissions".to_string(),
+                                    status: PlanStepStatus::InProgress,
+                                    priority: None,
+                                },
+                            ]));
+
+                            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                                delta: "All done.".to_string(),
+                            });
+
+                            Ok(PromptOutcome {
+                                stop_reason: PromptStopReason::EndTurn,
+                                usage: None,
+                            })
+                        }
+                        2 => {
+                            let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                                PlanStep {
+                                    content: "Step 1".to_string(),
+                                    status: PlanStepStatus::Completed,
+                                    priority: None,
+                                },
+                                PlanStep {
+                                    content: "Step 2".to_string(),
+                                    status: PlanStepStatus::InProgress,
+                                    priority: None,
+                                },
+                                PlanStep {
+                                    content: "Step 3".to_string(),
+                                    status: PlanStepStatus::Pending,
+                                    priority: None,
+                                },
+                            ]));
+
+                            let _ = tx.send(ClientEvent::AssistantTextDelta {
+                                delta: "Need confirmation before step 3.".to_string(),
+                            });
+
+                            Ok(PromptOutcome {
+                                stop_reason: PromptStopReason::EndTurn,
+                                usage: None,
+                            })
+                        }
+                        _ => {
+                            let _ = tx.send(ClientEvent::PlanUpdated(vec![
+                                PlanStep {
+                                    content: "Step A".to_string(),
+                                    status: PlanStepStatus::Completed,
+                                    priority: None,
+                                },
+                                PlanStep {
+                                    content: "Step B".to_string(),
+                                    status: PlanStepStatus::InProgress,
+                                    priority: None,
+                                },
+                            ]));
+
+                            Ok(PromptOutcome {
+                                stop_reason: PromptStopReason::Cancelled,
+                                usage: None,
+                            })
+                        }
+                    }
+                })
+            }
+
+            fn cancel_turn(
+                &self,
+                _external_chat_id: ExternalChatId,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_mode(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _mode_id: String,
+            ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+
+            fn set_config_option(
+                &self,
+                _external_chat_id: ExternalChatId,
+                _option_id: String,
+                _value: String,
+            ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+
+            fn close(&self) -> BoxFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+
+        let db = Arc::new(Mutex::new(
+            SqliteDatabase::open_in_memory().expect("open db"),
+        ));
+
+        let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+        let chat_id = ChatId::from("chat-plan-trailing-settle");
+
+        let record = ChatRecord {
+            chat_id: chat_id.clone(),
+            workspace_id: WorkspaceId::from("ws-plan-trailing"),
+            provider_id: None,
+            provider_kind: ProviderKind::Antigravity,
+            external_chat_id: ExternalChatId::from("ext-plan-trailing"),
+            cwd: dir.path().to_string_lossy().to_string(),
+            title: "Trailing Plan".to_string(),
+            custom_title: None,
+            lifecycle: ChatLifecycle::Open,
+            hibernated: false,
+            chat_kind: ChatKind::Main,
+            parent_chat_id: None,
+            forked_from_turn: None,
+            forked_from_item_id: None,
+            pending_handoff_text: None,
+            tab_order: 0,
+            last_mode_id: None,
+            last_model_id: None,
+            last_thought_level: None,
+            usage: None,
+            plan: Vec::new(),
+            backend_meta: ChatBackendMeta::default(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            archived_at_ms: None,
+        };
+
+        {
+            let guard = db.lock();
+
+            guard
+                .upsert_workspace(
+                    &WorkspaceConfig {
+                        id: WorkspaceId::from("ws-plan-trailing"),
+                        name: "WS".to_string(),
+                        root_path: dir.path().to_string_lossy().to_string(),
+                        additional_dirs: Vec::new(),
+                        trust_policy: None,
+                        default_provider_id: None,
+                        created_at_ms: 1,
+                        updated_at_ms: 1,
+                    },
+                    None,
+                )
+                .expect("upsert workspace");
+
+            guard.upsert_chat(&record).expect("upsert chat");
+        }
+
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+        let client: SharedAgentClient = Arc::new(TrailingInProgressPlanClient {
+            events_tx,
+            prompts: Mutex::new(0),
+        });
+
+        let active = ActiveChat::open(ActiveChatInit {
+            record,
+            initial_items: Vec::new(),
+            initial_slots: ViewSlots {
+                phase: ChatPhase::Ready,
+                ..ViewSlots::default()
+            },
+            capabilities: ClientCapabilities::default(),
+            client: Some(client),
+            events_rx: Some(events_rx),
+            publisher_config: ViewPublisherConfig::default(),
+            db: Arc::clone(&db),
+            blobs,
+            thought_level_memory: None,
+            mcp_approvals: None,
+            auto_allow_mcp_in_auto_mode: false,
+        });
+
+        // Turn 1: completed with trailing InProgress and no Pending -> promoted to Completed.
+        active
+            .submit_prompt("Turn 1".to_string(), Vec::new(), Vec::new())
+            .expect("submit turn 1");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap1, _) = active.attach(None);
+
+        assert!(
+            snap1
+                .slots
+                .plan
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Completed),
+            "slots.plan must promote trailing InProgress steps on normal completion"
+        );
+
+        let turn1_status = snap1
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 1 => Some(status),
+                _ => None,
+            })
+            .expect("turn 1 status");
+
+        assert!(
+            turn1_status
+                .plan
+                .as_ref()
+                .expect("turn 1 plan")
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Completed),
+            "TurnStatusItem.plan must snapshot all steps as Completed"
+        );
+
+        // Turn 2: completed with a remaining Pending step -> InProgress stays untouched.
+        active
+            .submit_prompt("Turn 2".to_string(), Vec::new(), Vec::new())
+            .expect("submit turn 2");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap2, _) = active.attach(None);
+
+        let turn2_status = snap2
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 2 => Some(status),
+                _ => None,
+            })
+            .expect("turn 2 status");
+
+        let turn2_plan = turn2_status.plan.as_ref().expect("turn 2 plan");
+
+        assert_eq!(turn2_plan[1].status, PlanStepStatus::InProgress);
+        assert_eq!(turn2_plan[2].status, PlanStepStatus::Pending);
+
+        // Turn 3: cancelled with trailing InProgress -> InProgress stays untouched.
+        active
+            .submit_prompt("Turn 3".to_string(), Vec::new(), Vec::new())
+            .expect("submit turn 3");
+
+        for _ in 0..50 {
+            if active.phase() == ChatPhase::Ready {
+                break;
+            }
+
+            sleep(Duration::from_millis(10)).await;
+        }
+
+        let (snap3, _) = active.attach(None);
+
+        let turn3_status = snap3
+            .items
+            .iter()
+            .find_map(|item| match item {
+                TranscriptItem::TurnStatus(status) if status.turn == 3 => Some(status),
+                _ => None,
+            })
+            .expect("turn 3 status");
+
+        let turn3_plan = turn3_status.plan.as_ref().expect("turn 3 plan");
+
+        assert_eq!(turn3_status.status, TurnOutcome::Cancelled);
+        assert_eq!(turn3_plan[1].status, PlanStepStatus::InProgress);
     }
 
     #[tokio::test]

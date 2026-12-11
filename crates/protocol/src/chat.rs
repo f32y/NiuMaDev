@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -1187,6 +1188,45 @@ pub fn has_active_plan(steps: &[PlanStep]) -> bool {
         .any(|step| step.status != PlanStepStatus::Completed)
 }
 
+/// Promotes trailing `InProgress` steps to `Completed` when a turn finishes cleanly
+/// (`TurnOutcome::Completed`) and no `Pending` steps remain.
+///
+/// Some agent harnesses occasionally end a turn with the final assistant reply without emitting
+/// one last `update_steps` call to mark the final in-progress step(s) done. Cancelled/errored
+/// turns and plans with remaining `Pending` steps are returned unchanged so paused or incomplete
+/// checklists remain truthful.
+pub fn settle_turn_plan_steps<'a>(
+    steps: &'a [PlanStep],
+    outcome: TurnOutcome,
+) -> Cow<'a, [PlanStep]> {
+    if outcome != TurnOutcome::Completed
+        || steps.is_empty()
+        || steps
+            .iter()
+            .any(|step| step.status == PlanStepStatus::Pending)
+        || !steps
+            .iter()
+            .any(|step| step.status == PlanStepStatus::InProgress)
+    {
+        return Cow::Borrowed(steps);
+    }
+
+    let settled = steps
+        .iter()
+        .map(|step| {
+            let mut next = step.clone();
+
+            if next.status == PlanStepStatus::InProgress {
+                next.status = PlanStepStatus::Completed;
+            }
+
+            next
+        })
+        .collect();
+
+    Cow::Owned(settled)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SlashCommandKind {
@@ -2089,6 +2129,108 @@ mod tests {
         }];
 
         assert!(has_active_plan(&with_in_progress));
+    }
+
+    #[test]
+    fn settle_turn_plan_steps_promotes_trailing_in_progress_only_on_completed_turn_without_pending()
+    {
+        use std::borrow::Cow;
+
+        use super::{TurnOutcome, settle_turn_plan_steps};
+
+        let trailing_in_progress = vec![
+            PlanStep {
+                content: "Step 1".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2".to_string(),
+                status: PlanStepStatus::InProgress,
+                priority: None,
+            },
+        ];
+
+        let settled = settle_turn_plan_steps(&trailing_in_progress, TurnOutcome::Completed);
+
+        assert!(matches!(settled, Cow::Owned(_)));
+        assert!(
+            settled
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Completed)
+        );
+
+        // Parallel final steps with no pending work also settle cleanly.
+        let parallel_final = vec![
+            PlanStep {
+                content: "Step 1".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2a".to_string(),
+                status: PlanStepStatus::InProgress,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2b".to_string(),
+                status: PlanStepStatus::InProgress,
+                priority: None,
+            },
+        ];
+
+        let settled_parallel = settle_turn_plan_steps(&parallel_final, TurnOutcome::Completed);
+
+        assert!(
+            settled_parallel
+                .iter()
+                .all(|step| step.status == PlanStepStatus::Completed)
+        );
+
+        // Cancelled and errored turns keep InProgress unchanged.
+        for outcome in [TurnOutcome::Cancelled, TurnOutcome::Error] {
+            let unchanged = settle_turn_plan_steps(&trailing_in_progress, outcome);
+
+            assert!(matches!(unchanged, Cow::Borrowed(_)));
+            assert_eq!(unchanged[1].status, PlanStepStatus::InProgress);
+        }
+
+        // Plans with remaining Pending steps are left untouched even on Completed turns.
+        let with_pending = vec![
+            PlanStep {
+                content: "Step 1".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 2".to_string(),
+                status: PlanStepStatus::InProgress,
+                priority: None,
+            },
+            PlanStep {
+                content: "Step 3".to_string(),
+                status: PlanStepStatus::Pending,
+                priority: None,
+            },
+        ];
+
+        let paused = settle_turn_plan_steps(&with_pending, TurnOutcome::Completed);
+
+        assert!(matches!(paused, Cow::Borrowed(_)));
+        assert_eq!(paused[1].status, PlanStepStatus::InProgress);
+        assert_eq!(paused[2].status, PlanStepStatus::Pending);
+
+        // Already-completed plans borrow without reallocating.
+        let already_done = vec![PlanStep {
+            content: "Step 1".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        }];
+
+        assert!(matches!(
+            settle_turn_plan_steps(&already_done, TurnOutcome::Completed),
+            Cow::Borrowed(_)
+        ));
     }
 
     #[test]

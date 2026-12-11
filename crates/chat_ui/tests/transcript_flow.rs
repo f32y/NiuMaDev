@@ -2312,6 +2312,159 @@ fn live_plan_card_advances_above_trailing_work_and_prose_then_collapses_into_las
     );
 }
 
+#[test]
+fn settled_completed_turn_plan_chip_promotes_trailing_in_progress_step_for_persisted_history() {
+    let mut grouper = TranscriptGrouper::new();
+
+    let trailing_in_progress_plan = vec![
+        PlanStep {
+            content: "Check references".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Fix CI token permissions".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+    ];
+
+    let cancelled_plan = vec![
+        PlanStep {
+            content: "Check references".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Deploy worker".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+    ];
+
+    let paused_plan = vec![
+        PlanStep {
+            content: "Step 1".to_string(),
+            status: PlanStepStatus::Completed,
+            priority: None,
+        },
+        PlanStep {
+            content: "Step 2".to_string(),
+            status: PlanStepStatus::InProgress,
+            priority: None,
+        },
+        PlanStep {
+            content: "Step 3".to_string(),
+            status: PlanStepStatus::Pending,
+            priority: None,
+        },
+    ];
+
+    let items = vec![
+        // Turn 1: persisted Completed turn with trailing InProgress -> settles to 2/2.
+        user_item("u1", 1, "Fix permissions", 1000),
+        tool_item(
+            "t1",
+            1,
+            ToolCallKind::Execute,
+            ToolCallStatus::Completed,
+            "Update token",
+            None,
+            1100,
+        ),
+        assistant_item("a1", 1, "All done.", false, 1200),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts1"),
+            turn: 1,
+            status: TurnOutcome::Completed,
+            started_at_ms: 1000,
+            ended_at_ms: 1300,
+            duration_ms: 300,
+            plan: Some(trailing_in_progress_plan),
+            created_at_ms: 1300,
+        })),
+        // Turn 2: persisted Cancelled turn with trailing InProgress -> stays 1/2.
+        user_item("u2", 2, "Deploy", 2000),
+        tool_item(
+            "t2",
+            2,
+            ToolCallKind::Execute,
+            ToolCallStatus::Completed,
+            "Check",
+            None,
+            2100,
+        ),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts2"),
+            turn: 2,
+            status: TurnOutcome::Cancelled,
+            started_at_ms: 2000,
+            ended_at_ms: 2200,
+            duration_ms: 200,
+            plan: Some(cancelled_plan),
+            created_at_ms: 2200,
+        })),
+        // Turn 3: persisted Completed turn with remaining Pending step -> stays 1/3.
+        user_item("u3", 3, "Multi-step", 3000),
+        tool_item(
+            "t3",
+            3,
+            ToolCallKind::Read,
+            ToolCallStatus::Completed,
+            "Read config",
+            None,
+            3100,
+        ),
+        assistant_item("a3", 3, "Need input before step 3.", false, 3200),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts3"),
+            turn: 3,
+            status: TurnOutcome::Completed,
+            started_at_ms: 3000,
+            ended_at_ms: 3300,
+            duration_ms: 300,
+            plan: Some(paused_plan),
+            created_at_ms: 3300,
+        })),
+    ];
+
+    grouper.reconcile(&items, &[], false);
+
+    let wg_for = |turn: u32| -> &WorkGroupRow {
+        grouper
+            .rows()
+            .iter()
+            .find_map(|row| match row.as_ref() {
+                PreparedRow::WorkGroup(wg) if wg.turn == turn => Some(wg),
+                _ => None,
+            })
+            .expect("work group for turn")
+    };
+
+    let wg1 = wg_for(1);
+
+    assert_eq!(wg1.plan_completed, 2);
+    assert_eq!(wg1.plan_total, 2);
+    assert!(
+        wg1.plan_steps
+            .iter()
+            .all(|step| step.status == PlanStepStatus::Completed)
+    );
+
+    let wg2 = wg_for(2);
+
+    assert_eq!(wg2.plan_completed, 1);
+    assert_eq!(wg2.plan_total, 2);
+    assert_eq!(wg2.plan_steps[1].status, PlanStepStatus::InProgress);
+
+    let wg3 = wg_for(3);
+
+    assert_eq!(wg3.plan_completed, 1);
+    assert_eq!(wg3.plan_total, 3);
+    assert_eq!(wg3.plan_steps[1].status, PlanStepStatus::InProgress);
+    assert_eq!(wg3.plan_steps[2].status, PlanStepStatus::Pending);
+}
+
 #[gpui::test]
 async fn chat_view_docks_plan_bar_only_when_inline_plan_card_scrolls_out_of_view(
     cx: &mut TestAppContext,

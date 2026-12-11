@@ -1,5 +1,6 @@
 //! Incremental transcript grouping and reference reconciliation for `ListState`.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -13,7 +14,7 @@ use nmd_protocol::chat::{
     NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem, QuestionAnswerOutcome,
     QuestionAnswerReceiptEntry, SubagentItem, SubagentSummary, ThoughtItem, ToolCallItem,
     ToolCallKind, ToolCallStatus, TranscriptItem, TurnOutcome, UserMessageItem,
-    normalize_question_receipt_entries,
+    normalize_question_receipt_entries, settle_turn_plan_steps,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, TranscriptItemId};
 
@@ -416,7 +417,7 @@ impl TranscriptGrouper {
         }
 
         let mut turn_outcomes: HashMap<u32, TurnOutcome> = HashMap::new();
-        let mut turn_plans: BTreeMap<u32, &[PlanStep]> = BTreeMap::new();
+        let mut turn_plans: BTreeMap<u32, Cow<'_, [PlanStep]>> = BTreeMap::new();
 
         for item in items {
             if let TranscriptItem::TurnStatus(status) = item {
@@ -425,7 +426,7 @@ impl TranscriptGrouper {
                 if let Some(steps) = status.plan.as_deref()
                     && !steps.is_empty()
                 {
-                    turn_plans.insert(status.turn, steps);
+                    turn_plans.insert(status.turn, settle_turn_plan_steps(steps, status.status));
                 }
             }
         }
@@ -451,7 +452,12 @@ impl TranscriptGrouper {
             && let Some(settled_turn) = last_item_turn
             && (!turn_active || turn_outcomes.contains_key(&settled_turn))
         {
-            turn_plans.entry(settled_turn).or_insert(plan);
+            let settled = match turn_outcomes.get(&settled_turn).copied() {
+                Some(outcome) => settle_turn_plan_steps(plan, outcome),
+                None => Cow::Borrowed(plan),
+            };
+
+            turn_plans.entry(settled_turn).or_insert(settled);
         }
 
         let active_plan_step = if show_live_plan_card {
@@ -670,7 +676,7 @@ impl TranscriptGrouper {
                     let turn_is_live_latest = is_latest_turn && show_live_plan_card;
 
                     let attached_turn_plan = if is_last_work_in_turn && !turn_is_live_latest {
-                        turn_plans.get(&item_turn).copied()
+                        turn_plans.get(&item_turn).map(Cow::as_ref)
                     } else {
                         None
                     };
@@ -936,12 +942,12 @@ impl TranscriptGrouper {
 
         // Settled turns that recorded a plan without any WorkGroup still surface a standalone
         // collapsible plan chip above their trailing assistant reply.
-        for (&turn, &steps) in &turn_plans {
+        for (&turn, steps) in &turn_plans {
             if turn_plan_attached.contains(&turn) {
                 continue;
             }
 
-            let chip_cached = build_or_reuse_plan_chip(turn, steps, &prev_by_key);
+            let chip_cached = build_or_reuse_plan_chip(turn, steps.as_ref(), &prev_by_key);
             let insert_pos = find_settled_plan_chip_insert_index(&next_cached, turn);
 
             next_cached.insert(insert_pos, chip_cached);
