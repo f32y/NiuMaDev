@@ -679,7 +679,9 @@ def publish(
 
     staged = False
     try:
-        cargo_toml_path.write_text(updated_toml_text, encoding="utf-8")
+        # Preserve original line endings verbatim; `write_text` without `newline=""` doubles `\r`
+        # into `\r\r\n` on Windows whenever `Cargo.toml` uses CRLF on disk.
+        cargo_toml_path.write_bytes(updated_toml_text.encode("utf-8"))
 
         print(f"Running {' '.join(cargo_check_cmd)} to update Cargo.lock ...")
         check_proc = subprocess.run(list(cargo_check_cmd), cwd=repo_root, check=False)

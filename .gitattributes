@@ -1,1 +1,62 @@
+# Enforce LF line endings for all text files across platforms.
 * text=auto eol=lf
+
+# Explicit text files always normalized to LF.
+*.c text eol=lf
+*.cc text eol=lf
+*.cpp text eol=lf
+*.css text eol=lf
+*.h text eol=lf
+*.hpp text eol=lf
+*.html text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.lock text eol=lf
+*.m text eol=lf
+*.md text eol=lf
+*.mjs text eol=lf
+*.mm text eol=lf
+*.plist text eol=lf
+*.ps1 text eol=lf
+*.py text eol=lf
+*.rc text eol=lf
+*.rs text eol=lf
+*.sh text eol=lf
+*.sql text eol=lf
+*.svg text eol=lf
+*.swift text eol=lf
+*.toml text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.txt text eol=lf
+*.xml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.zig text eol=lf
+*.zon text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+
+# Binary assets must never undergo line-ending conversion.
+*.a binary
+*.bmp binary
+*.dll binary
+*.dylib binary
+*.exe binary
+*.gif binary
+*.icns binary
+*.ico binary
+*.jpeg binary
+*.jpg binary
+*.lib binary
+*.otf binary
+*.pdf binary
+*.png binary
+*.so binary
+*.ttf binary
+*.wasm binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.zip binary
