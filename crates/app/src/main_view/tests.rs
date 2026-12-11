@@ -11120,6 +11120,16 @@ async fn sidebar_workspace_list_aligns_section_header_indentation_spacing_and_ro
     assert_eq!(ws_header_bounds.size.height, px(32.0));
     assert_eq!(row_a_bounds.size.height, px(32.0));
     assert_eq!(
+        row_a_bounds.origin.x,
+        ws_header_bounds.origin.x + px(20.0),
+        "chat row pill must be inset on the left to hug the indented title"
+    );
+    assert_eq!(
+        row_a_bounds.right(),
+        ws_header_bounds.right(),
+        "chat row pill right edge must stay aligned with workspace header"
+    );
+    assert_eq!(
         title_a_bounds.origin.x, ws_name_bounds.origin.x,
         "indented conversation title must align with workspace name"
     );

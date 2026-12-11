@@ -222,6 +222,11 @@ fn sidebar_row_palette(theme: &Theme) -> SidebarRowPalette {
 
 const WORKSPACES_SECTION_KEY: &str = "workspaces-section";
 
+/// Left inset applied to workspace tab rows so the row background pill starts just
+/// before the indented title (8px folder padding + 16px folder icon + 6px gap = 30px
+/// title origin, split into 20px body indent + 1px border + 9px inner padding).
+const WORKSPACE_TAB_BODY_INDENT: f32 = 20.0;
+
 /// Critically damped spring curve for the Workspaces header `+` button hover fade-in/fade-out.
 const WORKSPACES_ADD_FADE_SPRING: SpringConfig = SpringConfig::new(780.0, 56.0, 1.0);
 
@@ -1740,6 +1745,7 @@ impl SidebarView {
             .flex_col()
             .gap(px(1.0))
             .pt(px(1.0))
+            .pl(px(WORKSPACE_TAB_BODY_INDENT))
             .w_full();
 
         if tabs.is_empty() {
@@ -1750,7 +1756,7 @@ impl SidebarView {
 
                         move || format!("ws-empty:{}", ws_id.as_str())
                     })
-                    .pl(px(30.0))
+                    .pl(px(10.0))
                     .pr(px(8.0))
                     .py(px(6.0))
                     .text_size(px(12.0))
@@ -1844,7 +1850,7 @@ impl SidebarView {
                 .items_center()
                 .w_full()
                 .h(px(32.0))
-                .pl(px(23.0))
+                .pl(px(3.0))
                 .pr(px(8.0))
                 .rounded(px(8.0))
                 .bg(palette.selected_surface)
@@ -1984,11 +1990,7 @@ impl SidebarView {
                 .text_ellipsis()
                 .text_size(px(13.0))
                 .line_height(px(18.0))
-                .font_weight(if is_selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
+                .font_weight(FontWeight::NORMAL)
                 .text_color(title_fg)
                 .group_hover(row_group.clone(), move |style| {
                     style.text_color(hover_title_fg)
@@ -2016,8 +2018,9 @@ impl SidebarView {
             );
         }
 
-        // 1px border + 29px left padding = 30px, keeping conversation titles
-        // vertically aligned with workspace names (8px + 16px folder + 6px gap).
+        // 20px body indent + 1px border + 9px left padding = 30px, keeping conversation
+        // titles vertically aligned with workspace names (8px + 16px folder + 6px gap)
+        // while trimming the row pill's left edge to hug the text.
         let mut row = div()
             .id(SharedString::from(format!(
                 "chat-row-{}",
@@ -2036,7 +2039,7 @@ impl SidebarView {
             .gap(px(8.0))
             .w_full()
             .h(px(32.0))
-            .pl(px(29.0))
+            .pl(px(9.0))
             .pr(px(8.0))
             .rounded(px(8.0))
             .bg(row_bg)
@@ -2232,7 +2235,7 @@ impl SidebarView {
                 .items_center()
                 .w_full()
                 .h(px(32.0))
-                .pl(px(23.0))
+                .pl(px(3.0))
                 .pr(px(8.0))
                 .rounded(px(8.0))
                 .bg(palette.selected_surface)
@@ -2365,11 +2368,7 @@ impl SidebarView {
                     .text_ellipsis()
                     .text_size(px(13.0))
                     .line_height(px(18.0))
-                    .font_weight(if is_selected {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(title_fg)
                     .group_hover(row_group.clone(), move |style| {
                         style.text_color(hover_title_fg)
@@ -2395,7 +2394,7 @@ impl SidebarView {
             .gap(px(8.0))
             .w_full()
             .h(px(32.0))
-            .pl(px(29.0))
+            .pl(px(9.0))
             .pr(px(8.0))
             .rounded(px(8.0))
             .bg(row_bg)

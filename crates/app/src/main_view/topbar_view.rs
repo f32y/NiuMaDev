@@ -902,7 +902,8 @@ impl TopbarView {
             .items_center()
             .gap(px(8.0))
             .text_size(px(13.0))
-            .line_height(px(18.0));
+            .line_height(px(18.0))
+            .font_weight(FontWeight::NORMAL);
 
         if slice.active_surface != ActiveSurface::Workspace {
             let section_label = match slice.active_surface {
@@ -930,21 +931,11 @@ impl TopbarView {
                         .child("NiuMaDev"),
                 )
                 .child(div().text_color(theme.fg_muted).child("/"))
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.fg_primary)
-                        .child(section_label),
-                );
+                .child(div().text_color(theme.fg_primary).child(section_label));
         }
 
         let Some(ws_name) = slice.workspace_name.clone() else {
-            return container.child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child("NiuMaDev"),
-            );
+            return container.child(div().text_color(theme.fg_primary).child("NiuMaDev"));
         };
 
         let store_ws = self.store.clone();
@@ -962,11 +953,6 @@ impl TopbarView {
                     theme.fg_muted
                 } else {
                     theme.fg_primary
-                })
-                .font_weight(if has_active_tab {
-                    FontWeight::NORMAL
-                } else {
-                    FontWeight::MEDIUM
                 })
                 .hover(move |style| style.text_color(fg_primary))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1035,7 +1021,6 @@ impl TopbarView {
                 .rounded(px(6.0))
                 .text_size(px(13.0))
                 .line_height(px(18.0))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
@@ -1151,7 +1136,6 @@ impl TopbarView {
                 .rounded(px(6.0))
                 .text_size(px(13.0))
                 .line_height(px(18.0))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.fg_primary)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover_bg))
