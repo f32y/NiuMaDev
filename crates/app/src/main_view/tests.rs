@@ -10616,8 +10616,7 @@ async fn empty_chat_title_falls_back_to_localized_default_in_sidebar_and_topbar(
     let ws_path = ws_dir.path().to_string_lossy().to_string();
 
     {
-        let db =
-            SqliteDatabase::open(temp_dir.path().join("niumadev.sqlite")).expect("open sqlite");
+        let db = SqliteDatabase::open(temp_dir.path().join("nmd.sqlite")).expect("open sqlite");
 
         let now = now_ms();
 

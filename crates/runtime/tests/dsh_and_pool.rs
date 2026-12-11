@@ -1524,7 +1524,7 @@ async fn setup_dsh_runtime(
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
     let db = Arc::new(Mutex::new(
-        SqliteDatabase::open(dir.path().join("niumadev.db")).expect("open db"),
+        SqliteDatabase::open(dir.path().join("nmd.sqlite")).expect("open db"),
     ));
 
     let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("open blobs"));

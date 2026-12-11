@@ -891,7 +891,7 @@ async fn setup_claude_harness() -> ClaudeHarness {
 
     fs::create_dir_all(&workspace_dir).expect("create workspace");
 
-    let db = SqliteDatabase::open(temp.path().join("niumadev.db")).expect("open sqlite");
+    let db = SqliteDatabase::open(temp.path().join("nmd.sqlite")).expect("open sqlite");
     let workspace_id = WorkspaceId::from("ws-claude");
 
     db.upsert_workspace(

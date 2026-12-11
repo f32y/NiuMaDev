@@ -104,6 +104,7 @@ use uuid::Uuid;
 
 pub const DEFAULT_HISTORY_TAIL_SIZE: usize = 100;
 pub const HISTORY_PAGE_SIZE: usize = 200;
+pub const DATABASE_FILE_NAME: &str = "nmd.sqlite";
 
 /// Structured error returned by prompt submission and authentication reconnect actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,7 +219,7 @@ impl RuntimeBridge {
         fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
 
-        let db_path = data_dir.join("niumadev.sqlite");
+        let db_path = data_dir.join(DATABASE_FILE_NAME);
 
         let db = SqliteDatabase::open(&db_path)
             .with_context(|| format!("failed to open SQLite database {}", db_path.display()))?;
@@ -4091,6 +4092,7 @@ mod tests {
     use nmd_protocol::provider::{
         AcpProviderOptions, AntigravityProviderOptions, ProviderModelSettings, ProviderOptions,
     };
+    use tempfile::TempDir;
 
     use super::*;
 
@@ -4740,5 +4742,14 @@ mod tests {
 
         assert!(resumed_active.is_live());
         assert_eq!(*model_calls.lock(), vec!["retired-model".to_string()]);
+    }
+
+    #[test]
+    fn open_at_creates_nmd_sqlite() {
+        let fresh_dir = TempDir::new().expect("fresh dir");
+        let fresh_bridge = RuntimeBridge::open_at(fresh_dir.path().to_path_buf()).expect("open");
+
+        assert!(fresh_dir.path().join(DATABASE_FILE_NAME).is_file());
+        drop(fresh_bridge);
     }
 }
