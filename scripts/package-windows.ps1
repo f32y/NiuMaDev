@@ -43,20 +43,26 @@ try {
 
     if (-not $SkipBuild) {
         $env:NIUMADEV_VERSION = $cleanVersion
-        $cargoArgs = @("build", "-p", "nmd_app", "--bin", "NiuMaDev", "-p", "nmd_shell_extension")
+        $profileArgs = @()
         if ($Profile -eq "release") {
-            $cargoArgs += "--release"
+            $profileArgs += "--release"
         } elseif ($Profile -ne "debug") {
-            $cargoArgs += @("--profile", $Profile)
+            $profileArgs += @("--profile", $Profile)
         }
         if ($Locked) {
-            $cargoArgs += "--locked"
+            $profileArgs += "--locked"
         }
 
-        Write-Host "Running: cargo $($cargoArgs -join ' ')"
-        & cargo @cargoArgs
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build failed with exit code $LASTEXITCODE"
+        foreach ($targetArgs in @(
+            @("build", "-p", "nmd_app", "--bin", "NiuMaDev"),
+            @("build", "-p", "nmd_shell_extension", "--lib")
+        )) {
+            $cargoArgs = $targetArgs + $profileArgs
+            Write-Host "Running: cargo $($cargoArgs -join ' ')"
+            & cargo @cargoArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build failed with exit code $LASTEXITCODE"
+            }
         }
     }
 
