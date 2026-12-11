@@ -4664,6 +4664,8 @@ dependencies = [
  "nmd_protocol",
  "nmd_remote",
  "nmd_remote_core",
+ "nmd_runtime",
+ "nmd_storage",
  "parking_lot",
  "serde",
  "serde_json",

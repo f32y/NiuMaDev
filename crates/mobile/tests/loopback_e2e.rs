@@ -1,0 +1,449 @@
+#![cfg(not(target_os = "ios"))]
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use nmd_mobile::{ChatObserver, CoreObserver, HostStatusKind, MobileCore};
+use nmd_protocol::chat::{
+    AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
+    TurnOutcome, TurnStatusItem, UserMessageItem,
+};
+use nmd_protocol::id::{ToolCallId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::remote::RemoteHostConfigPatch;
+use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
+use nmd_remote::RemoteHostService;
+use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
+use parking_lot::Mutex;
+use serde_json::Value;
+use tempfile::tempdir;
+
+struct CountingCoreObserver {
+    changes: Arc<AtomicUsize>,
+}
+
+impl CoreObserver for CountingCoreObserver {
+    fn hosts_changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn host_data_changed(&self, _host_id: String) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn feed_changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct CountingChatObserver {
+    changes: Arc<AtomicUsize>,
+}
+
+impl ChatObserver for CountingChatObserver {
+    fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+
+    while Instant::now() < deadline {
+        if pred() {
+            return true;
+        }
+
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    pred()
+}
+
+#[test]
+fn mobile_core_e2e_web_pairing_temporary_ws_archive_delete_and_recent_transcript_rows() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Mutex::new(SqliteDatabase::open_in_memory().unwrap()));
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).unwrap());
+    let html_renders = Arc::new(HtmlRenderStore::open(dir.path().join("html")).unwrap());
+
+    let host_rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (host, runtime, main_chat_id, archived_chat_id, web_pairing_url) =
+        host_rt.block_on(async {
+            let runtime = AppRuntime::start(AppRuntimeConfig::new(
+                Arc::clone(&db),
+                Arc::clone(&blobs),
+                Arc::clone(&html_renders),
+            ))
+            .await
+            .unwrap();
+
+            let providers = runtime.ensure_default_providers().unwrap();
+            let provider = providers.first().cloned().unwrap();
+
+            let normal_ws = WorkspaceConfig {
+                id: WorkspaceId::from("ws-main"),
+                name: "NiuMaDev".to_string(),
+                root_path: dir.path().to_string_lossy().into_owned(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: Some(provider.id.clone()),
+                temporary: false,
+                created_at_ms: 100,
+                updated_at_ms: 100,
+            };
+
+            let temp_ws = WorkspaceConfig {
+                id: WorkspaceId::from("ws-temp"),
+                name: "Scratch Pad".to_string(),
+                root_path: dir.path().join("scratch").to_string_lossy().into_owned(),
+                additional_dirs: Vec::new(),
+                trust_policy: None,
+                default_provider_id: Some(provider.id.clone()),
+                temporary: true,
+                created_at_ms: 110,
+                updated_at_ms: 110,
+            };
+
+            runtime.upsert_workspace(&normal_ws, Some(0)).unwrap();
+            runtime.upsert_workspace(&temp_ws, Some(1)).unwrap();
+
+            let main_chat = runtime
+                .create_local_chat(
+                    &normal_ws.id,
+                    &provider,
+                    normal_ws.root_path.clone(),
+                    Some("iOS Sync Showcase".to_string()),
+                )
+                .unwrap();
+
+            let archived_chat = runtime
+                .create_local_chat(
+                    &temp_ws.id,
+                    &provider,
+                    temp_ws.root_path.clone(),
+                    Some("Archived Scratch".to_string()),
+                )
+                .unwrap();
+
+            runtime
+                .set_chat_lifecycle(&archived_chat.chat_id, ChatLifecycle::Archived)
+                .unwrap();
+
+            // Seed rich transcript rows covering all recent v3 desktop features.
+            let items = vec![
+                TranscriptItem::UserMessage(Box::new(UserMessageItem {
+                    id: TranscriptItemId::from("u-1"),
+                    turn: 1,
+                    text: "Inspect MCP tools and summarize".to_string(),
+                    attachments: Vec::new(),
+                    references: None,
+                    created_at_ms: 1000,
+                })),
+                TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                    id: TranscriptItemId::from("tc-1"),
+                    turn: 1,
+                    tool_call_id: ToolCallId::from("call-mcp-1"),
+                    name: "mcp__github__search_issues".to_string(),
+                    title: "Search GitHub issues".to_string(),
+                    tool_kind: ToolCallKind::Search,
+                    status: ToolCallStatus::Completed,
+                    locations: Vec::new(),
+                    diffs: None,
+                    images: None,
+                    html_render: None,
+                    input_text: Some(
+                        "{\"query\":\"ios companion\",\"state\":\"open\"}".to_string(),
+                    ),
+                    output_text: Some("Found 2 matching issues".to_string()),
+                    exit_code: None,
+                    created_at_ms: 1100,
+                })),
+                TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
+                    id: TranscriptItemId::from("qa-1"),
+                    turn: 1,
+                    request_kind: QuestionAnswerRequestKind::Form,
+                    title: Some("Release scope".to_string()),
+                    entries: vec![
+                        QuestionAnswerReceiptEntry {
+                            question: "Target platform?".to_string(),
+                            answer: "iOS".to_string(),
+                            skipped: None,
+                        },
+                        QuestionAnswerReceiptEntry {
+                            question: "Optional free-form answer to: Target platform?".to_string(),
+                            answer: "Include iPad split view".to_string(),
+                            skipped: None,
+                        },
+                    ],
+                    outcome: QuestionAnswerOutcome::Answered,
+                    url: None,
+                    display_host: None,
+                    elicitation_id: None,
+                    completed_at_ms: Some(1200),
+                    created_at_ms: 1200,
+                })),
+                TranscriptItem::Notice(Box::new(NoticeItem {
+                    id: TranscriptItemId::from("n-compact"),
+                    turn: 1,
+                    level: NoticeLevel::Info,
+                    notice_kind: NoticeKind::ContextCompacted,
+                    message: "Context compacted".to_string(),
+                    created_at_ms: 1250,
+                })),
+                TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+                    id: TranscriptItemId::from("a-1"),
+                    turn: 1,
+                    text: "Everything is synced and verified.".to_string(),
+                    images: None,
+                    streaming: false,
+                    created_at_ms: 1300,
+                })),
+                TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from("ts-1"),
+                    turn: 1,
+                    status: TurnOutcome::Completed,
+                    started_at_ms: 1000,
+                    ended_at_ms: 1350,
+                    duration_ms: 350,
+                    plan: Some(vec![
+                        PlanStep {
+                            content: "Sync Web pairing QR".to_string(),
+                            status: PlanStepStatus::Completed,
+                            priority: None,
+                        },
+                        PlanStep {
+                            content: "Render MCP input & dividers".to_string(),
+                            status: PlanStepStatus::Completed,
+                            priority: None,
+                        },
+                    ]),
+                    created_at_ms: 1350,
+                })),
+                TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+                    id: TranscriptItemId::from("ts-2"),
+                    turn: 2,
+                    status: TurnOutcome::Cancelled,
+                    started_at_ms: 1400,
+                    ended_at_ms: 1500,
+                    duration_ms: 100,
+                    plan: None,
+                    created_at_ms: 1500,
+                })),
+            ];
+
+            db.lock()
+                .append_transcript_items(&main_chat.chat_id, 0, &items)
+                .unwrap();
+
+            let host = RemoteHostService::start_with_options(
+                Arc::clone(&runtime),
+                "3.0.56-test".to_string(),
+                Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                false,
+            )
+            .await
+            .unwrap();
+
+            let status = host
+                .update_config(RemoteHostConfigPatch {
+                    enabled: Some(true),
+                    device_name: Some("Loopback Studio".to_string()),
+                    lan_enabled: Some(true),
+                    lan_port: Some(47493),
+                    lan_announce: Some(false),
+                    ..RemoteHostConfigPatch::default()
+                })
+                .await
+                .unwrap();
+
+            assert!(status.enabled);
+
+            let pairing = host.start_pairing().unwrap();
+            let web_url = pairing
+                .web_pairing_url
+                .expect("web pairing URL should be generated");
+
+            (
+                host,
+                runtime,
+                main_chat.chat_id,
+                archived_chat.chat_id,
+                web_url,
+            )
+        });
+
+    // Boot real `MobileCore` and pair using the Web pairing URL (`https://nmd.f32.io/#pair=...`).
+    let core_changes = Arc::new(AtomicUsize::new(0));
+    let mobile_dir = dir.path().join("mobile-state");
+
+    let core = MobileCore::new(
+        mobile_dir.to_string_lossy().into_owned(),
+        "Test iPhone 18 Pro".to_string(),
+        "ios".to_string(),
+        "3.0.56".to_string(),
+        Box::new(CountingCoreObserver {
+            changes: Arc::clone(&core_changes),
+        }),
+    )
+    .unwrap();
+
+    let paired = core.pair(web_pairing_url).unwrap();
+    let host_id = paired.host_id.clone();
+
+    assert_eq!(paired.host_name, "Loopback Studio");
+
+    // Wait until connected over LAN and host data synced.
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.hosts()
+                .iter()
+                .any(|h| h.host_id == host_id && h.status == HostStatusKind::OnlineLan)
+                && core.workspaces(host_id.clone()).len() == 2
+                && core.chats(host_id.clone()).len() == 2
+        }),
+        "mobile core should come online and sync workspaces & chats"
+    );
+
+    let workspaces = core.workspaces(host_id.clone());
+    let temp_ws = workspaces.iter().find(|w| w.id == "ws-temp").unwrap();
+    let main_ws = workspaces.iter().find(|w| w.id == "ws-main").unwrap();
+
+    assert!(temp_ws.temporary);
+    assert!(!main_ws.temporary);
+
+    let chats = core.chats(host_id.clone());
+    let archived_summary = chats
+        .iter()
+        .find(|c| c.chat_id == archived_chat_id.as_str())
+        .unwrap();
+
+    assert!(archived_summary.is_archived);
+    assert_eq!(archived_summary.lifecycle, "archived");
+
+    // Test unarchive -> archive -> delete round-trips!
+    core.unarchive_chat(host_id.clone(), archived_chat_id.as_str().to_string())
+        .unwrap();
+
+    core.refresh_all();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.chats(host_id.clone())
+                .iter()
+                .find(|c| c.chat_id == archived_chat_id.as_str())
+                .is_some_and(|c| !c.is_archived && c.lifecycle == "open")
+        }),
+        "chat should become open after unarchive"
+    );
+
+    core.archive_chat(host_id.clone(), archived_chat_id.as_str().to_string())
+        .unwrap();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.chats(host_id.clone())
+                .iter()
+                .find(|c| c.chat_id == archived_chat_id.as_str())
+                .is_some_and(|c| c.is_archived)
+        }),
+        "chat should return to archived"
+    );
+
+    core.delete_chat(host_id.clone(), archived_chat_id.as_str().to_string())
+        .unwrap();
+
+    assert!(
+        core.chats(host_id.clone())
+            .iter()
+            .all(|c| c.chat_id != archived_chat_id.as_str())
+    );
+
+    // Open main chat and inspect render_state_json().
+    let chat_changes = Arc::new(AtomicUsize::new(0));
+
+    let session = core
+        .open_chat(
+            host_id.clone(),
+            main_chat_id.as_str().to_string(),
+            Box::new(CountingChatObserver {
+                changes: Arc::clone(&chat_changes),
+            }),
+        )
+        .unwrap();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let val: Value = serde_json::from_str(&session.render_state_json()).unwrap();
+
+            val["rows"].as_array().is_some_and(|rows| !rows.is_empty())
+        }),
+        "chat session should load seeded transcript rows"
+    );
+
+    let payload: Value = serde_json::from_str(&session.render_state_json()).unwrap();
+    let rows = payload["rows"].as_array().unwrap();
+
+    // Verify ToolCall.inputText survived full host -> wire -> replica -> mobile JSON pipeline.
+    let has_mcp_input = rows.iter().any(|row| {
+        row["kind"] == "single_tool_call"
+            && row["item"]["inputText"]
+                .as_str()
+                .is_some_and(|s| s.contains("ios companion"))
+    });
+    assert!(
+        has_mcp_input,
+        "expected ToolCall inputText in rows: {rows:?}"
+    );
+
+    // Verify QuestionAnswer receipt normalized companion freeform entry.
+    let qa_row = rows
+        .iter()
+        .find(|row| row["kind"] == "question_answer")
+        .expect("expected question_answer row");
+    let qa_entries = qa_row["item"]["entries"].as_array().unwrap();
+    assert_eq!(qa_entries.len(), 1);
+    assert_eq!(
+        qa_entries[0]["answer"],
+        "iOS, Include iPad split view (write-in)"
+    );
+
+    // Verify ContextCompacted noticeKind.
+    let has_compact_notice = rows
+        .iter()
+        .any(|row| row["kind"] == "notice" && row["item"]["noticeKind"] == "context_compacted");
+    assert!(has_compact_notice, "expected context_compacted notice");
+
+    // Verify TurnStatus settled plan and interrupted (cancelled) row.
+    let has_settled_plan = rows.iter().any(|row| {
+        row["kind"] == "turn_status"
+            && row["item"]["plan"]
+                .as_array()
+                .is_some_and(|steps| steps.len() == 2)
+    });
+    assert!(has_settled_plan, "expected settled plan in TurnStatus");
+
+    let has_interrupted = rows
+        .iter()
+        .any(|row| row["kind"] == "turn_status" && row["item"]["status"] == "cancelled");
+    assert!(has_interrupted, "expected cancelled TurnStatus row");
+
+    session.detach();
+    core.shutdown();
+
+    host_rt.block_on(async move {
+        host.shutdown();
+        drop(runtime);
+    });
+}

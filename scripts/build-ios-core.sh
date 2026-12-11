@@ -53,6 +53,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
 in_login_shell cargo run -q -p uniffi-bindgen -- generate \
+    --metadata-no-deps \
     --library "$library" \
     --language swift \
     --out-dir "$scratch"

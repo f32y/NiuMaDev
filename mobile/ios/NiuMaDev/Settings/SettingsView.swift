@@ -233,6 +233,41 @@ struct SettingsView: View {
 
     private var agentPreferencesSection: some View {
         Section {
+            HStack(spacing: 8) {
+                Text(tr("Transcript Font Size"))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                Spacer(minLength: 4)
+
+                if abs(model.transcriptFontSize - AppModel.defaultTranscriptFontSize) > 0.01 {
+                    Button {
+                        model.resetTranscriptFontSize()
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tr("Reset Font Size"))
+                    .accessibilityIdentifier("settings.fontSizeReset")
+                }
+
+                Text(formattedFontSize(model.transcriptFontSize))
+                    .font(Theme.mono(13))
+                    .foregroundStyle(Theme.secondary)
+                    .frame(minWidth: 38, alignment: .trailing)
+
+                Stepper(
+                    "",
+                    value: $model.transcriptFontSize,
+                    in: AppModel.minTranscriptFontSize ... AppModel.maxTranscriptFontSize,
+                    step: AppModel.transcriptFontSizeStep
+                )
+                .labelsHidden()
+                .accessibilityIdentifier("settings.fontSizeStepper")
+            }
+
             Toggle(tr("Monospaced Transcript"), isOn: $model.monospacedTranscript)
             Toggle(tr("Merge Codex Skills in / Menu"), isOn: $model.codexMergeSkills)
             Toggle(tr("Step-by-Step Questions"), isOn: $model.stepByStepQuestions)
@@ -240,6 +275,14 @@ struct SettingsView: View {
             SectionLabel(tr("Agent"))
         }
         .listRowBackground(Theme.card)
+    }
+
+    private func formattedFontSize(_ size: Double) -> String {
+        if size.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(size))pt"
+        }
+
+        return String(format: "%.1fpt", size)
     }
 
     private var securitySection: some View {

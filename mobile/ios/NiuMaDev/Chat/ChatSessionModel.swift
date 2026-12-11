@@ -135,9 +135,15 @@ final class ChatSessionModel {
         defer { isLoadingOlder = false }
 
         do {
-            return try await Task.detached(priority: .userInitiated) {
+            let loaded = try await Task.detached(priority: .userInitiated) {
                 try handle.loadOlderPage()
             }.value
+
+            if loaded {
+                refreshRenderState()
+            }
+
+            return loaded
         } catch let error as MobileError {
             bannerError = error.friendlyMessage
 

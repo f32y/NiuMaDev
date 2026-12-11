@@ -28,6 +28,13 @@
 			remoteGlobalIDString = 4BD5F1AF76B58090ACC1679F;
 			remoteInfo = NiuMaDevNotifications;
 		};
+		B41A54A6887B1519192A55F7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B21F743B7B621C685B1EAA04 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 74B589D46736691F77ABF6A6;
+			remoteInfo = NiuMaDev;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -48,6 +55,7 @@
 		108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NiuMaDevNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		18741452C805A719831056BF /* libnmd_mobile.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libnmd_mobile.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		2C1545D9D82C608CBC53FCC0 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		417879CA6CC4D864AFD6EF3B /* NiuMaDevUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = NiuMaDevUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = archive.ar; path = libNiuMaDevCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		E94EACE95E15610F318488C3 /* NiuMaDev.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NiuMaDev.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FB800D438809E58D46EFC2B1 /* NiuMaDevCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NiuMaDevCore.swift; sourceTree = "<group>"; };
@@ -61,6 +69,15 @@
 			explicitFolders = (
 			);
 			path = NiuMaDev;
+			sourceTree = "<group>";
+		};
+		DCCF6AF4A2F6E776BC40897B /* NiuMaDevUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = NiuMaDevUITests;
 			sourceTree = "<group>";
 		};
 		F987A39AB1D8F797507A22C9 /* NotificationService */ = {
@@ -110,6 +127,7 @@
 				F423449FA7DABC54AEC8B31E /* Config */,
 				6ADBBBB320CCB26DBED760C4 /* Generated */,
 				6EC3FBB5A3C32DEB22744A20 /* NiuMaDev */,
+				DCCF6AF4A2F6E776BC40897B /* NiuMaDevUITests */,
 				F987A39AB1D8F797507A22C9 /* NotificationService */,
 				4D90F76F6EE2A614B9FBDCA8 /* Frameworks */,
 				88B49F4DA11723F22B2855AE /* Products */,
@@ -122,6 +140,7 @@
 				AEBB0BDBB4EC4DAFBD014555 /* libNiuMaDevCore.a */,
 				E94EACE95E15610F318488C3 /* NiuMaDev.app */,
 				108C050B46AF49BE196D9F23 /* NiuMaDevNotifications.appex */,
+				417879CA6CC4D864AFD6EF3B /* NiuMaDevUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -137,6 +156,28 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		28017759C0DD853BAE455FBB /* NiuMaDevUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D6666B9FECC3F5CD77149F8B /* Build configuration list for PBXNativeTarget "NiuMaDevUITests" */;
+			buildPhases = (
+				A3CA996D75A0B27EAA1B9175 /* Sources */,
+				8006C344DCEE33FD74B0EADB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				ECB317C5DDDED6E81F3B604B /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				DCCF6AF4A2F6E776BC40897B /* NiuMaDevUITests */,
+			);
+			name = NiuMaDevUITests;
+			packageProductDependencies = (
+			);
+			productName = NiuMaDevUITests;
+			productReference = 417879CA6CC4D864AFD6EF3B /* NiuMaDevUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		4BD5F1AF76B58090ACC1679F /* NiuMaDevNotifications */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 35E676C82A9755C272F8D50A /* Build configuration list for PBXNativeTarget "NiuMaDevNotifications" */;
@@ -211,6 +252,10 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
+					28017759C0DD853BAE455FBB = {
+						ProvisioningStyle = Automatic;
+						TestTargetID = 74B589D46736691F77ABF6A6;
+					};
 					4BD5F1AF76B58090ACC1679F = {
 						DevelopmentTeam = "$(NMD_DEVELOPMENT_TEAM)";
 						ProvisioningStyle = Automatic;
@@ -238,11 +283,19 @@
 				74B589D46736691F77ABF6A6 /* NiuMaDev */,
 				6465CB49FBFD528E98DB5977 /* NiuMaDevCore */,
 				4BD5F1AF76B58090ACC1679F /* NiuMaDevNotifications */,
+				28017759C0DD853BAE455FBB /* NiuMaDevUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		8006C344DCEE33FD74B0EADB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		9C098A23BB243D00DD8B872D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -316,6 +369,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A3CA996D75A0B27EAA1B9175 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		C039815C090AF592CAFBDC4D /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -331,6 +391,11 @@
 			isa = PBXTargetDependency;
 			target = 6465CB49FBFD528E98DB5977 /* NiuMaDevCore */;
 			targetProxy = 1B8BFCCAE7102F47E3404F60 /* PBXContainerItemProxy */;
+		};
+		ECB317C5DDDED6E81F3B604B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 74B589D46736691F77ABF6A6 /* NiuMaDev */;
+			targetProxy = B41A54A6887B1519192A55F7 /* PBXContainerItemProxy */;
 		};
 		FA26ACE7E57EA92CF0705123 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -608,6 +673,42 @@
 			};
 			name = Release;
 		};
+		DC1211138A247A3E2DADDD27 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = NiuMaDev;
+			};
+			name = Release;
+		};
+		E8BDBF95CE3267F19240EA26 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = NiuMaDev;
+			};
+			name = Debug;
+		};
 		F0BDAA19F7A76ADB4C74059B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -649,6 +750,15 @@
 			buildConfigurations = (
 				F0BDAA19F7A76ADB4C74059B /* Debug */,
 				836ECDC4E67EB86C9AFB3070 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D6666B9FECC3F5CD77149F8B /* Build configuration list for PBXNativeTarget "NiuMaDevUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8BDBF95CE3267F19240EA26 /* Debug */,
+				DC1211138A247A3E2DADDD27 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

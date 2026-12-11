@@ -99,6 +99,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
     let mut rows = Vec::new();
     let mut work_buf: Vec<WorkStep> = Vec::new();
     let mut work_turn: Option<u32> = None;
+    let mut work_focus: Option<String> = None;
     let mut subagent_buf: Vec<SubagentItem> = Vec::new();
     let mut subagent_turn: Option<u32> = None;
     let mut bgtask_buf: Vec<BackgroundTaskItem> = Vec::new();
@@ -113,7 +114,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
         if let Some(prev_turn) = current_turn
             && prev_turn != item_turn
         {
-            flush_work(&mut rows, &mut work_buf, &mut work_turn);
+            flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
             flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
             flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
@@ -141,7 +142,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 if work_turn != Some(thought.turn) {
-                    flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 }
 
                 work_turn = Some(thought.turn);
@@ -149,6 +150,21 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 work_buf.push(WorkStep::Thought(thought.clone()));
             }
             TranscriptItem::ToolCall(tool) => {
+                if is_internal_progress_tool(tool) {
+                    if tool.name.eq_ignore_ascii_case("update_focus")
+                        && let Some(label) = extract_focus_label(tool)
+                    {
+                        if work_turn != Some(tool.turn) {
+                            flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
+                            work_turn = Some(tool.turn);
+                        }
+
+                        work_focus = Some(label);
+                    }
+
+                    continue;
+                }
+
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
@@ -159,7 +175,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 }
 
                 if work_turn != Some(tool.turn) {
-                    flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 }
 
                 work_turn = Some(tool.turn);
@@ -167,7 +183,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 work_buf.push(WorkStep::ToolCall(tool.clone()));
             }
             TranscriptItem::Subagent(sub) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 if subagent_turn != Some(sub.summary.turn) {
@@ -179,7 +195,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 subagent_buf.push(sub.as_ref().clone());
             }
             TranscriptItem::BackgroundTask(task) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
 
                 if bgtask_turn != Some(task.turn) {
@@ -191,42 +207,42 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
                 bgtask_buf.push(task.as_ref().clone());
             }
             TranscriptItem::UserMessage(user) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 rows.push(GroupedRow::User(user.clone()));
             }
             TranscriptItem::AssistantMessage(msg) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 rows.push(GroupedRow::Assistant(msg.clone()));
             }
             TranscriptItem::QuestionAnswer(qa) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 rows.push(GroupedRow::QuestionAnswer(qa.clone()));
             }
             TranscriptItem::Notice(notice) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 rows.push(GroupedRow::Notice(notice.clone()));
             }
             TranscriptItem::Artifact(artifact) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
                 rows.push(GroupedRow::Artifact(artifact.clone()));
             }
             TranscriptItem::TurnStatus(status) => {
-                flush_work(&mut rows, &mut work_buf, &mut work_turn);
+                flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
                 flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
                 flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
@@ -241,7 +257,7 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
         }
     }
 
-    flush_work(&mut rows, &mut work_buf, &mut work_turn);
+    flush_work(&mut rows, &mut work_buf, &mut work_turn, &mut work_focus);
     flush_subagents(&mut rows, &mut subagent_buf, &mut subagent_turn);
     flush_bgtasks(&mut rows, &mut bgtask_buf, &mut bgtask_turn);
 
@@ -254,7 +270,14 @@ pub fn group_transcript(items: &[TranscriptItem], active_turn: Option<u32>) -> V
     rows
 }
 
-fn flush_work(rows: &mut Vec<GroupedRow>, buf: &mut Vec<WorkStep>, turn_slot: &mut Option<u32>) {
+fn flush_work(
+    rows: &mut Vec<GroupedRow>,
+    buf: &mut Vec<WorkStep>,
+    turn_slot: &mut Option<u32>,
+    focus_slot: &mut Option<String>,
+) {
+    let focus_label = focus_slot.take();
+
     let Some(turn) = turn_slot.take() else {
         buf.clear();
 
@@ -293,7 +316,8 @@ fn flush_work(rows: &mut Vec<GroupedRow>, buf: &mut Vec<WorkStep>, turn_slot: &m
             WorkStep::Thought(t) => {
                 if t.streaming {
                     is_streaming = true;
-                    active_preview = Some("Thinking…".to_string());
+                    active_preview =
+                        extract_thought_headline(&t.text).or_else(|| Some("Thinking…".to_string()));
                 } else {
                     completed_count += 1;
                 }
@@ -307,6 +331,10 @@ fn flush_work(rows: &mut Vec<GroupedRow>, buf: &mut Vec<WorkStep>, turn_slot: &m
                 ToolCallStatus::Failed | ToolCallStatus::Cancelled => failed_count += 1,
             },
         }
+    }
+
+    if is_streaming && let Some(explicit_focus) = focus_label {
+        active_preview = Some(explicit_focus);
     }
 
     rows.push(GroupedRow::WorkGroup(WorkGroupRow {
@@ -433,9 +461,185 @@ fn flush_turn_diffs(rows: &mut Vec<GroupedRow>, turn: u32, diffs: &mut Vec<(Stri
     }
 }
 
+fn is_internal_progress_tool(tool: &ToolCallItem) -> bool {
+    tool.name.eq_ignore_ascii_case("update_focus") || tool.name.eq_ignore_ascii_case("update_steps")
+}
+
+fn extract_focus_label(tool: &ToolCallItem) -> Option<String> {
+    let title = tool.title.trim();
+
+    if !title.is_empty() && !title.eq_ignore_ascii_case("update_focus") {
+        return Some(truncate_chars(title, 120));
+    }
+
+    if let Some(input) = tool.input_text.as_deref() {
+        let trimmed = input.trim();
+
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+            && let Some(focus) = map.get("focus").and_then(serde_json::Value::as_str)
+        {
+            let focus = focus.trim();
+
+            if !focus.is_empty() {
+                return Some(truncate_chars(focus, 120));
+            }
+        } else if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("update_focus") {
+            return Some(truncate_chars(trimmed, 120));
+        }
+    }
+
+    None
+}
+
+fn extract_thought_headline(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim().trim_matches(['*', '#', '-', '`', ' ']);
+
+        if trimmed.len() >= 4 {
+            return Some(truncate_chars(trimmed, 72));
+        }
+    }
+
+    None
+}
+
+fn is_generic_tool_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+
+    lower.is_empty()
+        || matches!(
+            lower.as_str(),
+            "tool call"
+                | "run_command"
+                | "run command"
+                | "exec_command"
+                | "shell_command"
+                | "execute"
+                | "bash"
+                | "shell"
+                | "pwsh"
+                | "exec"
+                | "read_file"
+                | "view_file"
+                | "open_file"
+                | "cat"
+                | "read"
+                | "edit_file"
+                | "write_file"
+                | "replace_file_content"
+                | "multi_replace_file_content"
+                | "apply_patch"
+                | "write_to_file"
+                | "edit"
+                | "write"
+                | "grep_search"
+                | "find_by_name"
+                | "search_web"
+                | "grep"
+                | "glob"
+                | "search"
+                | "read_url_content"
+                | "web_fetch"
+                | "fetch"
+                | "update_focus"
+                | "update_steps"
+        )
+}
+
+fn short_display_path(path: &str) -> &str {
+    let trimmed = path.trim();
+
+    trimmed
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.is_empty())
+        .unwrap_or(trimmed)
+}
+
+fn summarize_input_text(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        for key in [
+            "toolSummary",
+            "focus",
+            "CommandLine",
+            "command",
+            "cmd",
+            "query",
+            "Query",
+            "pattern",
+            "Pattern",
+            "url",
+            "Url",
+            "Path",
+            "path",
+            "file_path",
+            "TargetFile",
+        ] {
+            if let Some(val) = map.get(key).and_then(serde_json::Value::as_str) {
+                let compact = val.split_whitespace().collect::<Vec<_>>().join(" ");
+
+                if !compact.is_empty() {
+                    let display = if matches!(key, "Path" | "path" | "file_path" | "TargetFile") {
+                        short_display_path(&compact).to_string()
+                    } else {
+                        compact
+                    };
+
+                    return Some(truncate_chars(&display, 96));
+                }
+            }
+        }
+    }
+
+    let first_line = trimmed
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let compact = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    if compact.is_empty() {
+        None
+    } else {
+        Some(truncate_chars(&compact, 96))
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        format!(
+            "{}…",
+            text.chars()
+                .take(max_chars.saturating_sub(1))
+                .collect::<String>()
+        )
+    }
+}
+
 fn tool_preview_label(tc: &ToolCallItem) -> String {
-    if !tc.title.trim().is_empty() {
-        return tc.title.clone();
+    let title = tc.title.trim();
+
+    if !is_generic_tool_title(title) {
+        return truncate_chars(title, 100);
+    }
+
+    if let Some(diff) = tc.diffs.as_ref().and_then(|d| d.first()) {
+        return short_display_path(&diff.path).to_string();
+    }
+
+    if let Some(loc) = tc.locations.first() {
+        return short_display_path(&loc.path).to_string();
+    }
+
+    if let Some(summary) = tc.input_text.as_deref().and_then(summarize_input_text) {
+        return summary;
     }
 
     match tc.tool_kind {
@@ -443,7 +647,8 @@ fn tool_preview_label(tc: &ToolCallItem) -> String {
         ToolCallKind::Edit => "Editing file…".to_string(),
         ToolCallKind::Execute => "Running command…".to_string(),
         ToolCallKind::Search => "Searching…".to_string(),
-        _ => tc.name.clone(),
+        ToolCallKind::Fetch => "Fetching…".to_string(),
+        _ => tc.name.replace('_', " "),
     }
 }
 
@@ -815,5 +1020,83 @@ mod tests {
 
         assert!(patch.contains("--- a/src/lib.rs"));
         assert!(patch.contains("+fn b() {}"));
+    }
+
+    #[test]
+    fn filters_internal_progress_tools_and_uses_update_focus_as_active_preview() {
+        let items = vec![
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-focus"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-focus"),
+                name: "update_focus".to_string(),
+                title: "Inspecting theme palette".to_string(),
+                tool_kind: ToolCallKind::Other,
+                status: ToolCallStatus::Completed,
+                locations: Vec::new(),
+                diffs: None,
+                images: None,
+                html_render: None,
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+                created_at_ms: 10,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-steps"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-steps"),
+                name: "update_steps".to_string(),
+                title: "update_steps".to_string(),
+                tool_kind: ToolCallKind::Other,
+                status: ToolCallStatus::Completed,
+                locations: Vec::new(),
+                diffs: None,
+                images: None,
+                html_render: None,
+                input_text: None,
+                output_text: None,
+                exit_code: None,
+                created_at_ms: 15,
+            })),
+            TranscriptItem::Thought(Box::new(ThoughtItem {
+                id: TranscriptItemId::from("t-1"),
+                turn: 1,
+                text: "Checking colors".to_string(),
+                streaming: false,
+                created_at_ms: 20,
+            })),
+            TranscriptItem::ToolCall(Box::new(ToolCallItem {
+                id: TranscriptItemId::from("tc-cmd"),
+                turn: 1,
+                tool_call_id: ToolCallId::from("call-cmd"),
+                name: "run_command".to_string(),
+                title: "run_command".to_string(),
+                tool_kind: ToolCallKind::Execute,
+                status: ToolCallStatus::InProgress,
+                locations: Vec::new(),
+                diffs: None,
+                images: None,
+                html_render: None,
+                input_text: Some("cargo test -p nmd_remote_core".to_string()),
+                output_text: None,
+                exit_code: None,
+                created_at_ms: 25,
+            })),
+        ];
+
+        let rows = group_transcript(&items, Some(1));
+
+        assert_eq!(rows.len(), 1);
+        let GroupedRow::WorkGroup(wg) = &rows[0] else {
+            panic!("expected work group");
+        };
+
+        assert_eq!(wg.steps.len(), 2);
+        assert!(wg.is_streaming);
+        assert_eq!(
+            wg.active_preview.as_deref(),
+            Some("Inspecting theme palette")
+        );
     }
 }

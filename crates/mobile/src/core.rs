@@ -511,6 +511,55 @@ impl MobileCore {
         Ok(())
     }
 
+    pub fn archive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatArchive {
+                chat_id: ChatId::from(chat_id),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn unarchive_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatUnarchive {
+                chat_id: ChatId::from(chat_id),
+            }))?;
+
+        Ok(())
+    }
+
+    pub fn delete_chat(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
+        let hid = DeviceId::from(host_id);
+        let cid = ChatId::from(chat_id);
+        let client = self.require_client(&hid)?;
+
+        self.runtime
+            .block_on(client.request(RemoteCommand::ChatDelete {
+                chat_id: cid.clone(),
+            }))?;
+
+        {
+            let mut st = self.state.lock();
+
+            if let Some(entry) = st.cache.get_mut(&hid) {
+                entry.chats.retain(|c| c.chat_id != cid);
+                entry.feed.retain(|f| f.chat.chat_id != cid);
+            }
+        }
+
+        self.observer.host_data_changed(hid.as_str().to_string());
+        self.observer.feed_changed();
+
+        Ok(())
+    }
+
     pub fn mark_chat_read(&self, host_id: String, chat_id: String) -> Result<(), MobileError> {
         let hid = DeviceId::from(host_id);
         let client = self.require_client(&hid)?;

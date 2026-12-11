@@ -3,11 +3,6 @@ import SwiftUI
 
 import NiuMaDevCore
 
-enum AppTab: String, Hashable {
-    case feed
-    case hosts
-}
-
 struct ChatRoute: Hashable, Identifiable {
     let hostId: String
     let chatId: String
@@ -16,12 +11,15 @@ struct ChatRoute: Hashable, Identifiable {
 }
 
 enum HostFoldState: Int {
-    case all = 0
+    case expanded = 0
     case collapsed = 1
-    case awakeOnly = 2
 
-    func next() -> HostFoldState {
-        HostFoldState(rawValue: (rawValue + 1) % 3) ?? .all
+    var isExpanded: Bool {
+        self == .expanded
+    }
+
+    func toggled() -> HostFoldState {
+        self == .expanded ? .collapsed : .expanded
     }
 }
 

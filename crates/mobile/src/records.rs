@@ -7,6 +7,7 @@ use nmd_protocol::remote::{
     RemoteProviderSummary, RemotePushEnvironment, RemotePushKind, RemotePushRegistration,
     RemoteWorkspaceSummary, UrlElicitationAction,
 };
+use nmd_protocol::workspace::ChatLifecycle;
 use nmd_remote::{HostConnectionState, NetworkPreference, PairedHostRecord};
 use nmd_remote_core::format_grouped_device_id;
 
@@ -107,6 +108,7 @@ pub struct WorkspaceRecord {
     pub root_path: String,
     pub default_provider_id: Option<String>,
     pub git_branch: Option<String>,
+    pub temporary: bool,
     pub updated_at_ms: u64,
 }
 
@@ -121,6 +123,7 @@ impl From<&RemoteWorkspaceSummary> for WorkspaceRecord {
                 .as_ref()
                 .map(|id| id.as_str().to_string()),
             git_branch: ws.git_branch.clone(),
+            temporary: ws.temporary,
             updated_at_ms: ws.updated_at_ms,
         }
     }
@@ -158,6 +161,8 @@ pub struct ChatSummaryRecord {
     pub title: String,
     pub custom_title: Option<String>,
     pub display_title: String,
+    pub lifecycle: String,
+    pub is_archived: bool,
     pub phase: String,
     pub is_hibernated: bool,
     pub is_working: bool,
@@ -187,6 +192,8 @@ impl ChatSummaryRecord {
             title: summary.title.clone(),
             custom_title: summary.custom_title.clone(),
             display_title: summary.display_title().to_string(),
+            lifecycle: summary.lifecycle.as_str().to_string(),
+            is_archived: summary.lifecycle == ChatLifecycle::Archived,
             phase: format!("{:?}", summary.phase).to_ascii_lowercase(),
             is_hibernated: summary.is_hibernated,
             is_working: summary.is_working(),

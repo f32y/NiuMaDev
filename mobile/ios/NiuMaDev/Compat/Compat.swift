@@ -2,40 +2,89 @@ import SwiftUI
 
 // Every iOS 26-only Liquid Glass API is isolated here with an iOS 18 fallback.
 
+struct GlassContainer<Content: View>: View {
+    let spacing: CGFloat?
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
 extension View {
     @ViewBuilder
-    func glassCapsule(interactive: Bool = false) -> some View {
+    func glassCapsule(tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+
+            self.glassEffect(interactive ? base.interactive() : base, in: .capsule)
         } else {
-            self.background(.ultraThinMaterial, in: .capsule)
+            if let tint {
+                self.background(tint, in: .capsule)
+            } else {
+                self.background(.ultraThinMaterial, in: .capsule)
+            }
         }
     }
 
     @ViewBuilder
-    func glassRounded(_ radius: CGFloat, interactive: Bool = false) -> some View {
+    func glassCircle(tint: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+
+            self.glassEffect(interactive ? base.interactive() : base, in: .circle)
+        } else {
+            if let tint {
+                self.background(tint, in: Circle())
+            } else {
+                self.background(.ultraThinMaterial, in: Circle())
+            }
+        }
+    }
+
+    @ViewBuilder
+    func glassRounded(_ radius: CGFloat, tint: Color? = nil, interactive: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            let base: Glass = tint.map { .regular.tint($0) } ?? .regular
+
             self.glassEffect(
-                interactive ? .regular.interactive() : .regular,
+                interactive ? base.interactive() : base,
                 in: .rect(cornerRadius: radius)
             )
         } else {
-            self.background(.ultraThinMaterial, in: .rect(cornerRadius: radius))
+            if let tint {
+                self.background(tint, in: .rect(cornerRadius: radius))
+            } else {
+                self.background(.ultraThinMaterial, in: .rect(cornerRadius: radius))
+            }
         }
     }
 }
 
 struct PrimaryButtonStyle: ButtonStyle {
+    var tint: Color = Theme.accent
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(Theme.onAccent)
             .frame(maxWidth: .infinity)
             .frame(height: 50)
-            .background(Theme.accent, in: .capsule)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+            .glassCapsule(tint: tint, interactive: true)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(.snappy(duration: 0.16), value: configuration.isPressed)
     }
 }
 
@@ -48,8 +97,33 @@ struct SecondaryButtonStyle: ButtonStyle {
             .foregroundStyle(dark ? Color.white : Theme.ink)
             .frame(maxWidth: .infinity)
             .frame(height: 50)
-            .background(dark ? Color.white.opacity(0.14) : Theme.fill, in: .capsule)
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .glassCapsule(
+                tint: dark ? Color.white.opacity(0.16) : nil,
+                interactive: true
+            )
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(.snappy(duration: 0.16), value: configuration.isPressed)
+    }
+}
+
+struct GlassActionPillStyle: ButtonStyle {
+    var tint: Color? = nil
+    var prominent = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fg: Color = prominent ? Theme.onAccent : (tint ?? Theme.ink)
+        let glassTint: Color? = prominent ? (tint ?? Theme.accent) : tint?.opacity(0.14)
+
+        configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .glassCapsule(tint: glassTint, interactive: true)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -84,8 +158,8 @@ struct StatusBadge: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(color)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 4)
-        .background(color.opacity(0.12), in: .capsule)
+        .glassCapsule(tint: color.opacity(0.16))
     }
 }

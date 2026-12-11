@@ -11,6 +11,8 @@ struct ChatSessionView: View {
     @State private var draftText: String = ""
     @State private var planExpanded = false
     @State private var isNearBottom = true
+    @State private var hasUserScrolledUp = false
+    @State private var isUserScrolling = false
 
     @State private var previewImage: PreviewImageItem?
     @State private var diffInput: DiffSheetInput?
@@ -26,6 +28,7 @@ struct ChatSessionView: View {
     @State private var showingRewindFork = false
     @State private var showingMetrics = false
     @State private var showingRenameAlert = false
+    @State private var showingDeleteConfirm = false
     @State private var renameDraft = ""
     @State private var scrollTargetId: String?
 
@@ -40,32 +43,43 @@ struct ChatSessionView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if session.state.isHibernatedPreview {
-                hibernatedBanner
+        transcriptArea
+            .background(Theme.transcriptBackground)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if session.state.isHibernatedPreview
+                    || slots.hasActivePlan
+                    || (session.bannerError ?? session.state.errorMessage ?? slots.lastError) != nil {
+                    VStack(spacing: 8) {
+                        if session.state.isHibernatedPreview {
+                            hibernatedBanner
+                        }
+
+                        if slots.hasActivePlan {
+                            dockedPlanBar
+                        }
+
+                        if let err = session.bannerError ?? session.state.errorMessage ?? slots.lastError {
+                            errorBanner(err)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 8) {
+                    if hasPendingInteractions {
+                        pendingInteractionsBar
+                    }
 
-            if slots.hasActivePlan {
-                dockedPlanBar
+                    ComposerView(
+                        session: session,
+                        draftText: $draftText,
+                        onOpenMetrics: { showingMetrics = true }
+                    )
+                }
             }
-
-            if let err = session.bannerError ?? session.state.errorMessage ?? slots.lastError {
-                errorBanner(err)
-            }
-
-            transcriptArea
-
-            if hasPendingInteractions {
-                pendingInteractionsBar
-            }
-
-            ComposerView(
-                session: session,
-                draftText: $draftText,
-                onOpenMetrics: { showingMetrics = true }
-            )
-        }
-        .background(Theme.transcriptBackground)
         .navigationTitle(session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -110,12 +124,36 @@ struct ChatSessionView: View {
                         }
                     }
 
-                    Button(role: .destructive) {
+                    if session.summary?.isArchived == true {
+                        Button {
+                            Task {
+                                try? await model.unarchiveChat(hostId: route.hostId, chatId: route.chatId)
+                            }
+                        } label: {
+                            Label(tr("Unarchive"), systemImage: "tray.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            Task {
+                                try? await model.archiveChat(hostId: route.hostId, chatId: route.chatId)
+                            }
+                        } label: {
+                            Label(tr("Archive"), systemImage: "archivebox")
+                        }
+                    }
+
+                    Button {
                         Task {
                             try? await model.closeChat(hostId: route.hostId, chatId: route.chatId)
                         }
                     } label: {
-                        Label(tr("Close Session"), systemImage: "trash")
+                        Label(tr("Close Session"), systemImage: "xmark.circle")
+                    }
+
+                    Button(role: .destructive) {
+                        showingDeleteConfirm = true
+                    } label: {
+                        Label(tr("Delete Session"), systemImage: "trash")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -141,6 +179,7 @@ struct ChatSessionView: View {
                 chatId: route.chatId,
                 subagent: sub,
                 monospaced: model.monospacedTranscript,
+                fontSize: CGFloat(model.transcriptFontSize),
                 callbacks: callbacks
             )
         }
@@ -233,6 +272,21 @@ struct ChatSessionView: View {
                 }
             }
         }
+        .confirmationDialog(
+            tr("Delete Session?"),
+            isPresented: $showingDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(tr("Delete"), role: .destructive) {
+                Task {
+                    try? await model.deleteChat(hostId: route.hostId, chatId: route.chatId)
+                }
+            }
+
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: {
+            Text(tr("This permanently removes the session and its conversation history on the host."))
+        }
     }
 
     private var callbacks: TranscriptCallbacks {
@@ -269,19 +323,17 @@ struct ChatSessionView: View {
             Button(tr("Wake")) {
                 session.wakeAndAttach()
             }
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .foregroundStyle(Theme.onAccent)
-            .background(Theme.accent, in: .capsule)
+            .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Theme.attention.opacity(0.12))
+        .padding(.vertical, 10)
+        .glassRounded(16, tint: Theme.attention.opacity(0.14))
     }
 
     private var dockedPlanBar: some View {
         let completed = slots.plan.filter { $0.status == "completed" }.count
+        let activeStep = slots.plan.first { $0.status == "in_progress" }
+            ?? slots.plan.first { $0.status != "completed" }
 
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -290,20 +342,45 @@ struct ChatSessionView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "checklist")
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
+                    if slots.isWorking {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(Theme.accent)
+                    } else {
+                        Image(systemName: "checklist")
+                            .font(.caption)
+                            .foregroundStyle(Theme.accent)
+                    }
 
-                    Text(tr("Plan: %d/%d completed", completed, slots.plan.count))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.ink)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(tr("Plan: %d/%d completed", completed, slots.plan.count))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.ink)
+
+                        if !planExpanded, let activeStep {
+                            Text(activeStep.content)
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                        }
+                    }
 
                     Spacer()
 
-                    Image(systemName: planExpanded ? "chevron.up" : "chevron.down")
+                    Text("\(completed)/\(slots.plan.count)")
+                        .font(Theme.mono(10.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Theme.accent.opacity(0.14), in: .capsule)
+
+                    Image(systemName: "chevron.down")
                         .font(.caption2)
                         .foregroundStyle(Theme.tertiary)
+                        .rotationEffect(.degrees(planExpanded ? 180 : 0))
+                        .animation(.snappy(duration: 0.2), value: planExpanded)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -320,6 +397,7 @@ struct ChatSessionView: View {
                                 .font(.caption)
                                 .foregroundStyle(step.status == "completed" ? Theme.secondary : Theme.ink)
                                 .strikethrough(step.status == "completed")
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -327,11 +405,8 @@ struct ChatSessionView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Theme.sheet)
-        .overlay(alignment: .bottom) {
-            Divider().overlay(Theme.rule)
-        }
+        .padding(.vertical, 10)
+        .glassRounded(18, interactive: true)
     }
 
     private func errorBanner(_ message: String) -> some View {
@@ -350,232 +425,309 @@ struct ChatSessionView: View {
             Button(tr("Retry")) {
                 session.reload()
             }
-            .font(.caption.weight(.semibold))
+            .buttonStyle(GlassActionPillStyle(tint: Theme.danger))
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Theme.danger.opacity(0.1))
+        .padding(.vertical, 9)
+        .glassRounded(16, tint: Theme.danger.opacity(0.14))
     }
 
     private var transcriptArea: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if session.state.hasOlder {
-                            Button {
-                                let anchor = session.state.rows.first?.id
+        Group {
+            if session.state.isLoading && session.state.rows.isEmpty {
+                VStack(spacing: 12) {
+                    ProgressView()
 
-                                Task {
-                                    let loaded = await session.loadOlderPage()
+                    Text(tr("Loading conversation..."))
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if session.state.rows.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.largeTitle)
+                        .foregroundStyle(Theme.accent.opacity(0.6))
 
-                                    if loaded, let anchor {
-                                        proxy.scrollTo(anchor, anchor: .top)
+                    Text(tr("Start a conversation"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottom) {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                if session.state.hasOlder {
+                                    Button {
+                                        loadOlder(proxy: proxy)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if session.isLoadingOlder {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "clock.arrow.circlepath")
+                                            }
+
+                                            Text(tr("Load earlier messages"))
+                                        }
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Theme.accent)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .glassCapsule(interactive: true)
                                     }
+                                    .buttonStyle(.plain)
+                                    .frame(maxWidth: .infinity)
+                                    .disabled(session.isLoadingOlder)
                                 }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if session.isLoadingOlder {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                    }
 
-                                    Text(tr("Load earlier messages"))
+                                ForEach(session.state.rows) { row in
+                                    TranscriptRowView(
+                                        row: row,
+                                        hostId: route.hostId,
+                                        core: model.core,
+                                        monospaced: model.monospacedTranscript,
+                                        fontSize: CGFloat(model.transcriptFontSize),
+                                        callbacks: callbacks
+                                    )
+                                    .id(row.primaryItemId)
                                 }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Theme.accent)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("transcript-bottom")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(session.isLoadingOlder)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                         }
+                        .defaultScrollAnchor(.bottom, for: .initialOffset)
+                        .scrollDismissesKeyboard(.interactively)
+                        .onScrollPhaseChange { _, newPhase in
+                            isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
+                        }
+                        .onScrollGeometryChange(for: ScrollEdgeState.self) { geo in
+                            let contentHeight = geo.contentSize.height
+                            let visibleHeight = geo.visibleRect.height
+                            let scrollable = contentHeight > visibleHeight + 24
+                            let distanceFromBottom = contentHeight - geo.visibleRect.maxY
+                            let nearBottom = !scrollable || distanceFromBottom <= 80
+                            let nearTop = scrollable && geo.visibleRect.minY <= 120
 
-                        if session.state.isLoading && session.state.rows.isEmpty {
-                            VStack(spacing: 12) {
-                                ProgressView()
+                            return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
+                        } action: { oldValue, newValue in
+                            if newValue.nearBottom {
+                                if !isNearBottom {
+                                    isNearBottom = true
+                                }
+                            } else if isUserScrolling {
+                                if isNearBottom {
+                                    isNearBottom = false
+                                }
 
-                                Text(tr("Loading conversation..."))
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.secondary)
+                                hasUserScrolledUp = true
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 60)
-                        } else if session.state.rows.isEmpty {
-                            VStack(spacing: 8) {
-                                Image(systemName: "sparkles")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(Theme.accent.opacity(0.6))
 
-                                Text(tr("Start a conversation"))
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Theme.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 80)
-                        } else {
-                            ForEach(session.state.rows) { row in
-                                TranscriptRowView(
-                                    row: row,
-                                    hostId: route.hostId,
-                                    core: model.core,
-                                    monospaced: model.monospacedTranscript,
-                                    callbacks: callbacks
-                                )
-                                .id(row.primaryItemId)
+                            if !oldValue.nearTop && newValue.nearTop
+                                && hasUserScrolledUp && !newValue.nearBottom {
+                                loadOlder(proxy: proxy)
                             }
                         }
+                        .onAppear {
+                            isNearBottom = true
+                            hasUserScrolledUp = false
+                            scrollToBottom(proxy: proxy, animated: false)
+                        }
+                        .onChange(of: session.state.revision) { _, _ in
+                            if isNearBottom {
+                                scrollToBottom(proxy: proxy, animated: true)
+                            }
+                        }
+                        .onChange(of: session.state.endIndex) { _, _ in
+                            if isNearBottom {
+                                scrollToBottom(proxy: proxy, animated: true)
+                            }
+                        }
+                        .onChange(of: scrollTargetId) { _, target in
+                            guard let target else { return }
 
-                        Color.clear
-                            .frame(height: 1)
-                            .id("transcript-bottom")
-                            .onAppear { isNearBottom = true }
-                            .onDisappear { isNearBottom = false }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: session.state.revision) { _, _ in
-                    if isNearBottom {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
+                            isNearBottom = false
+                            hasUserScrolledUp = true
+
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
+
+                            scrollTargetId = nil
+                        }
+
+                        if !isNearBottom {
+                            ScrollToBottomButton {
+                                isNearBottom = true
+                                scrollToBottom(proxy: proxy, animated: true)
+                            }
+                            .padding(.bottom, 12)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
                         }
                     }
+                    .animation(.snappy(duration: 0.2), value: isNearBottom)
                 }
-                .onChange(of: scrollTargetId) { _, target in
-                    guard let target else { return }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(target, anchor: .center)
-                    }
-
-                    scrollTargetId = nil
+    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
+        let perform = {
+            if animated {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
                 }
+            } else {
+                proxy.scrollTo("transcript-bottom", anchor: .bottom)
+            }
+        }
 
-                if !isNearBottom {
-                    ScrollToBottomButton {
-                        withAnimation(.snappy) {
-                            proxy.scrollTo("transcript-bottom", anchor: .bottom)
-                        }
-                    }
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 12)
+        perform()
+
+        if !animated {
+            Task { @MainActor in
+                await Task.yield()
+
+                if isNearBottom {
+                    proxy.scrollTo("transcript-bottom", anchor: .bottom)
                 }
+            }
+        }
+    }
+
+    private func loadOlder(proxy: ScrollViewProxy) {
+        guard session.state.hasOlder, !session.isLoadingOlder else { return }
+
+        let anchor = session.state.rows.first?.primaryItemId
+
+        Task { @MainActor in
+            let loaded = await session.loadOlderPage()
+
+            if loaded, let anchor {
+                await Task.yield()
+                proxy.scrollTo(anchor, anchor: .top)
             }
         }
     }
 
     private var pendingInteractionsBar: some View {
-        VStack(spacing: 6) {
-            ForEach(slots.pendingPermissions) { perm in
-                Button {
-                    activePermission = perm
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "hand.raised.fill")
-                            .foregroundStyle(Theme.attention)
+        GlassContainer(spacing: 8) {
+            VStack(spacing: 6) {
+                ForEach(slots.pendingPermissions) { perm in
+                    Button {
+                        activePermission = perm
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hand.raised.fill")
+                                .foregroundStyle(Theme.attention)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tr("Approval Required"))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tr("Approval Required"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+
+                                Text(perm.title)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            Text(tr("Review"))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.ink)
-
-                            Text(perm.title)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
+                                .foregroundStyle(Theme.onAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassCapsule(tint: Theme.attention)
                         }
-
-                        Spacer()
-
-                        Text(tr("Review"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.onAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Theme.attention, in: .capsule)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .glassRounded(16, tint: Theme.attention.opacity(0.12), interactive: true)
                     }
-                    .padding(10)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
 
-            ForEach(slots.pendingQuestions ?? []) { q in
-                Button {
-                    activeQuestion = q
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "questionmark.circle.fill")
-                            .foregroundStyle(Theme.attention)
+                ForEach(slots.pendingQuestions ?? []) { q in
+                    Button {
+                        activeQuestion = q
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "questionmark.circle.fill")
+                                .foregroundStyle(Theme.attention)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(tr("Question from Agent"))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(tr("Question from Agent"))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+
+                                Text(q.message ?? q.questions.first?.prompt ?? "")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            Text(tr("Answer"))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.ink)
-
-                            Text(q.message ?? q.questions.first?.prompt ?? "")
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
+                                .foregroundStyle(Theme.onAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassCapsule(tint: Theme.accent)
                         }
-
-                        Spacer()
-
-                        Text(tr("Answer"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.onAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Theme.accent, in: .capsule)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .glassRounded(16, tint: Theme.accent.opacity(0.1), interactive: true)
                     }
-                    .padding(10)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-            }
 
-            ForEach(slots.pendingUrlElicitations ?? []) { urlPrompt in
-                Button {
-                    activeUrlPrompt = urlPrompt
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "link.circle.fill")
-                            .foregroundStyle(Theme.attention)
+                ForEach(slots.pendingUrlElicitations ?? []) { urlPrompt in
+                    Button {
+                        activeUrlPrompt = urlPrompt
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "link.circle.fill")
+                                .foregroundStyle(Theme.attention)
 
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(urlPrompt.displayHost)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(urlPrompt.displayHost)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.ink)
+
+                                Text(urlPrompt.message)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer()
+
+                            Text(tr("Open"))
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.ink)
-
-                            Text(urlPrompt.message)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.secondary)
-                                .lineLimit(1)
+                                .foregroundStyle(Theme.onAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .glassCapsule(tint: Theme.accent)
                         }
-
-                        Spacer()
-
-                        Text(tr("Open"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.onAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Theme.accent, in: .capsule)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .glassRounded(16, tint: Theme.accent.opacity(0.1), interactive: true)
                     }
-                    .padding(10)
-                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Theme.attention.opacity(0.08))
     }
 
     private func planIcon(_ status: String) -> String {
@@ -593,4 +745,9 @@ struct ChatSessionView: View {
         default: Theme.tertiary
         }
     }
+}
+
+private struct ScrollEdgeState: Equatable {
+    let nearBottom: Bool
+    let nearTop: Bool
 }

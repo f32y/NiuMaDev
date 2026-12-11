@@ -97,3 +97,27 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: NotificationService-Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: NiuMaDev Notifications
+  NiuMaDevUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: NiuMaDevUITests
+        type: syncedFolder
+    dependencies:
+      - target: NiuMaDev
+    settings:
+      base:
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: NiuMaDev
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  NiuMaDev:
+    build:
+      targets:
+        NiuMaDev: all
+        NiuMaDevUITests: [test]
+    test:
+      targets:
+        - NiuMaDevUITests

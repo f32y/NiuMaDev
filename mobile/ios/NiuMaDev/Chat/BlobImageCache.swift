@@ -178,8 +178,9 @@ struct RemoteBlobImageView: View {
                 } label: {
                     Image(uiImage: loadedImage)
                         .resizable()
-                        .scaledToFill()
+                        .scaledToFit()
                         .frame(width: 92, height: 92)
+                        .background(Theme.fill)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10)

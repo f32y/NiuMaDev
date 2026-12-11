@@ -96,6 +96,7 @@ struct SubagentSheet: View {
     let chatId: String
     let subagent: SubagentItemPayload
     let monospaced: Bool
+    var fontSize: CGFloat = 17
     let callbacks: TranscriptCallbacks
 
     @Environment(\.dismiss) private var dismiss
@@ -150,11 +151,12 @@ struct SubagentSheet: View {
                             Text(tr("Load earlier messages"))
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(Theme.accent)
-                                .frame(maxWidth: .infinity)
+                                .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                                .glassCapsule(interactive: true)
                         }
                         .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
                     }
 
                     if let rows = model.payload?.rows, !rows.isEmpty {
@@ -164,6 +166,7 @@ struct SubagentSheet: View {
                                 hostId: hostId,
                                 core: core,
                                 monospaced: monospaced,
+                                fontSize: fontSize,
                                 callbacks: callbacks
                             )
                         }
@@ -337,8 +340,12 @@ struct BackgroundTaskSheet: View {
                             model.reload()
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.caption)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.ink)
+                                .frame(width: 28, height: 28)
+                                .glassCircle(interactive: true)
                         }
+                        .buttonStyle(.plain)
                     }
 
                     if let cmd = summary?.command ?? task.command {
@@ -437,59 +444,60 @@ struct ArtifactSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Label(artifact.artifactKind.capitalized, systemImage: "doc.richtext")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.accent)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Label(artifact.artifactKind.capitalized, systemImage: "doc.richtext")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
 
-                            Spacer()
+                        Spacer()
 
-                            StatusBadge(
-                                text: artifact.status.replacingOccurrences(of: "_", with: " ").capitalized,
-                                color: artifact.status == "awaiting_review" ? Theme.attention : Theme.online
-                            )
-                        }
-
-                        if let path = artifact.path, !path.isEmpty {
-                            Text(path)
-                                .font(Theme.mono(11.5))
-                                .foregroundStyle(Theme.secondary)
-                                .textSelection(.enabled)
-                        }
-
-                        if let summary = artifact.summary, !summary.isEmpty {
-                            MarkdownContentView(text: summary)
-                        } else {
-                            Text(tr("No summary provided for this artifact."))
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.secondary)
-                        }
+                        StatusBadge(
+                            text: artifact.status.replacingOccurrences(of: "_", with: " ").capitalized,
+                            color: artifact.status == "awaiting_review" ? Theme.attention : Theme.online
+                        )
                     }
-                    .padding(16)
-                }
 
-                if artifact.status == "awaiting_review" {
-                    HStack(spacing: 10) {
-                        Button(tr("Dismiss")) {
-                            onReview(.dismiss)
-                            dismiss()
-                        }
-                        .buttonStyle(SecondaryButtonStyle())
-
-                        Button(tr("Approve")) {
-                            onReview(.approve)
-                            dismiss()
-                        }
-                        .buttonStyle(PrimaryButtonStyle())
+                    if let path = artifact.path, !path.isEmpty {
+                        Text(path)
+                            .font(Theme.mono(11.5))
+                            .foregroundStyle(Theme.secondary)
+                            .textSelection(.enabled)
                     }
-                    .padding(16)
-                    .background(Theme.sheet)
+
+                    if let summary = artifact.summary, !summary.isEmpty {
+                        MarkdownContentView(text: summary)
+                    } else {
+                        Text(tr("No summary provided for this artifact."))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.secondary)
+                    }
                 }
+                .padding(16)
             }
             .background(Theme.canvas)
+            .safeAreaInset(edge: .bottom) {
+                if artifact.status == "awaiting_review" {
+                    GlassContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button(tr("Dismiss")) {
+                                onReview(.dismiss)
+                                dismiss()
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+
+                            Button(tr("Approve")) {
+                                onReview(.approve)
+                                dismiss()
+                            }
+                            .buttonStyle(PrimaryButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+            }
             .navigationTitle(artifact.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

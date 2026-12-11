@@ -56,61 +56,61 @@ struct ApprovalSheet: View {
                         }
                     }
 
-                    VStack(spacing: 10) {
-                        ForEach(prompt.options) { option in
-                            let isAllow = option.kind == "allow_once" || option.kind == "allow_always"
-                            let isReject = option.kind == "reject_once" || option.kind == "reject_always"
+                    GlassContainer(spacing: 10) {
+                        VStack(spacing: 10) {
+                            ForEach(prompt.options) { option in
+                                let isAllow = option.kind == "allow_once" || option.kind == "allow_always"
+                                let isReject = option.kind == "reject_once" || option.kind == "reject_always"
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Button {
-                                    onRespond(option.optionId)
-                                } label: {
-                                    HStack {
-                                        Text(option.name)
-                                            .font(.subheadline.weight(.semibold))
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Button {
+                                        onRespond(option.optionId)
+                                    } label: {
+                                        HStack {
+                                            Text(option.name)
+                                                .font(.subheadline.weight(.semibold))
 
-                                        Spacer()
+                                            Spacer()
 
-                                        if option.optionId.hasPrefix("__nmd_mcp_") {
-                                            Text("MCP")
-                                                .font(.caption2.weight(.bold))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.white.opacity(0.2), in: .capsule)
+                                            if option.optionId.hasPrefix("__nmd_mcp_") {
+                                                Text("MCP")
+                                                    .font(.caption2.weight(.bold))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.white.opacity(0.2), in: .capsule)
+                                            }
                                         }
+                                        .foregroundStyle(
+                                            isAllow ? Theme.onAccent : (isReject ? Theme.danger : Theme.ink)
+                                        )
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 14)
+                                        .glassRounded(
+                                            16,
+                                            tint: isAllow ? Theme.accent : (isReject ? Theme.danger.opacity(0.14) : nil),
+                                            interactive: true
+                                        )
                                     }
-                                    .foregroundStyle(
-                                        isAllow ? Theme.onAccent : (isReject ? Theme.danger : Theme.ink)
-                                    )
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 14)
-                                    .background(
-                                        isAllow ? Theme.accent : Theme.card,
-                                        in: RoundedRectangle(cornerRadius: 14)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14)
-                                            .stroke(isReject ? Theme.danger.opacity(0.4) : Theme.rule, lineWidth: isAllow ? 0 : 0.6)
-                                    )
-                                }
-                                .buttonStyle(.plain)
+                                    .buttonStyle(.plain)
 
-                                if let warning = option.warning, !warning.isEmpty {
-                                    Label(warning, systemImage: "exclamationmark.triangle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(Theme.attention)
-                                        .padding(.horizontal, 6)
+                                    if let warning = option.warning, !warning.isEmpty {
+                                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.attention)
+                                            .padding(.horizontal, 6)
+                                    }
                                 }
                             }
-                        }
 
-                        Button(role: .destructive) {
-                            onRespond(nil)
-                        } label: {
-                            Text(tr("Deny & Cancel"))
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                            Button(role: .destructive) {
+                                onRespond(nil)
+                            } label: {
+                                Text(tr("Deny & Cancel"))
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .glassCapsule(tint: Theme.danger.opacity(0.12), interactive: true)
+                            }
                         }
                     }
                 }
@@ -139,6 +139,7 @@ struct QuestionSheet: View {
 
     @State private var singleValues: [String: String] = [:]
     @State private var multiValues: [String: Set<String>] = [:]
+    @State private var multiOtherEnabled: [String: Bool] = [:]
     @State private var textValues: [String: String] = [:]
     @State private var otherTextValues: [String: String] = [:]
     @State private var boolValues: [String: Bool] = [:]
@@ -149,44 +150,43 @@ struct QuestionSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if let msg = prompt.message, !msg.isEmpty {
-                            Text(msg)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.ink2)
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let msg = prompt.message, !msg.isEmpty {
+                        Text(msg)
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.ink2)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    if stepByStep && prompt.questions.count > 1 {
+                        Text(tr("Question %d of %d", currentStepIndex + 1, prompt.questions.count))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.secondary)
+
+                        if currentStepIndex < prompt.questions.count {
+                            fieldCard(prompt.questions[currentStepIndex])
                         }
-
-                        if stepByStep && prompt.questions.count > 1 {
-                            Text(tr("Question %d of %d", currentStepIndex + 1, prompt.questions.count))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.secondary)
-
-                            if currentStepIndex < prompt.questions.count {
-                                fieldCard(prompt.questions[currentStepIndex])
-                            }
-                        } else {
-                            ForEach(prompt.questions) { field in
-                                fieldCard(field)
-                            }
-                        }
-
-                        if let validationError {
-                            Text(validationError)
-                                .font(.footnote)
-                                .foregroundStyle(Theme.danger)
+                    } else {
+                        ForEach(prompt.questions) { field in
+                            fieldCard(field)
                         }
                     }
-                    .padding(16)
-                }
 
-                footerActions
+                    if let validationError {
+                        Text(validationError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.danger)
+                    }
+                }
+                .padding(16)
             }
             .background(Theme.canvas)
+            .safeAreaInset(edge: .bottom) {
+                footerActions
+            }
             .navigationTitle(tr("Agent Question"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -215,6 +215,7 @@ struct QuestionSheet: View {
                 Text(field.prompt)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 if field.required {
                     Text("*")
@@ -282,6 +283,7 @@ struct QuestionSheet: View {
                                 Text(opt.label)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(Theme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
 
                                 if opt.recommended == true {
                                     Text(tr("Recommended"))
@@ -297,6 +299,7 @@ struct QuestionSheet: View {
                                 Text(desc)
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
 
@@ -370,11 +373,13 @@ struct QuestionSheet: View {
                             Text(opt.label)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(Theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
 
                             if let desc = opt.description, !desc.isEmpty {
                                 Text(desc)
                                     .font(.caption)
                                     .foregroundStyle(Theme.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
 
@@ -387,42 +392,69 @@ struct QuestionSheet: View {
             }
 
             if field.allowOther {
-                TextField(
-                    field.otherPlaceholder ?? tr("Other (optional)"),
-                    text: Binding(
-                        get: { otherTextValues[field.id] ?? "" },
-                        set: { otherTextValues[field.id] = $0 }
-                    )
-                )
-                .padding(10)
-                .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                let otherOn = multiOtherEnabled[field.id] == true
+                    || !(otherTextValues[field.id] ?? "").isEmpty
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        multiOtherEnabled[field.id] = !otherOn
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: otherOn ? "checkmark.square.fill" : "square")
+                                .foregroundStyle(otherOn ? Theme.accent : Theme.tertiary)
+
+                            Text(tr("Other"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.ink)
+
+                            Spacer()
+                        }
+                        .padding(10)
+                        .background(otherOn ? Theme.accent.opacity(0.1) : Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    if otherOn {
+                        TextField(
+                            field.otherPlaceholder ?? tr("Specify..."),
+                            text: Binding(
+                                get: { otherTextValues[field.id] ?? "" },
+                                set: { otherTextValues[field.id] = $0 }
+                            )
+                        )
+                        .padding(10)
+                        .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
             }
         }
     }
 
     private var footerActions: some View {
-        HStack(spacing: 10) {
-            if stepByStep && prompt.questions.count > 1 && currentStepIndex > 0 {
-                Button(tr("Previous")) {
-                    currentStepIndex -= 1
+        GlassContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                if stepByStep && prompt.questions.count > 1 && currentStepIndex > 0 {
+                    Button(tr("Previous")) {
+                        currentStepIndex -= 1
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
                 }
-                .buttonStyle(SecondaryButtonStyle())
-            }
 
-            if stepByStep && currentStepIndex + 1 < prompt.questions.count {
-                Button(tr("Next")) {
-                    currentStepIndex += 1
+                if stepByStep && currentStepIndex + 1 < prompt.questions.count {
+                    Button(tr("Next")) {
+                        currentStepIndex += 1
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                } else {
+                    Button(tr("Submit")) {
+                        submitAnswers()
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
                 }
-                .buttonStyle(PrimaryButtonStyle())
-            } else {
-                Button(tr("Submit")) {
-                    submitAnswers()
-                }
-                .buttonStyle(PrimaryButtonStyle())
             }
         }
-        .padding(16)
-        .background(Theme.sheet)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
     }
 
     private func seedDefaults() {
@@ -457,7 +489,11 @@ struct QuestionSheet: View {
                         return
                     }
 
-                    result[field.id] = custom
+                    if !custom.isEmpty {
+                        let targetId = field.otherFieldId ?? field.id
+
+                        result[targetId] = custom
+                    }
                 } else {
                     if field.required && choice.isEmpty {
                         validationError = tr("Please select an option for: %@", field.prompt)
@@ -470,21 +506,32 @@ struct QuestionSheet: View {
                     }
                 }
             case "multi_select":
-                var chosen = Array(multiValues[field.id] ?? [])
-
-                let other = (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                var chosen = field.options.map(\.id).filter { multiValues[field.id]?.contains($0) == true }
+                let otherOn = multiOtherEnabled[field.id] == true
+                    || !(otherTextValues[field.id] ?? "").isEmpty
+                let other = otherOn
+                    ? (otherTextValues[field.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ""
+                var separateOtherWritten = false
 
                 if !other.isEmpty {
-                    chosen.append(other)
+                    if let otherFieldId = field.otherFieldId {
+                        result[otherFieldId] = other
+                        separateOtherWritten = true
+                    } else {
+                        chosen.append(other)
+                    }
                 }
 
-                if field.required && chosen.isEmpty {
+                if field.required && chosen.isEmpty && !separateOtherWritten {
                     validationError = tr("Please select at least one option for: %@", field.prompt)
 
                     return
                 }
 
-                result[field.id] = chosen
+                if !chosen.isEmpty || (field.required && !separateOtherWritten) {
+                    result[field.id] = chosen
+                }
             case "boolean":
                 result[field.id] = boolValues[field.id] ?? false
             case "integer":

@@ -200,7 +200,7 @@ struct FeedView: View {
     }
 }
 
-private struct FeedEntryRow: View {
+struct FeedEntryRow: View {
     let entry: FeedEntryRecord
     let isBusy: Bool
     let onTap: () -> Void
@@ -310,38 +310,26 @@ private struct FeedEntryRow: View {
                         .lineLimit(2)
                 }
 
-                HStack(spacing: 8) {
-                    if let allowOnce {
-                        Button {
-                            onPermissionRespond(requestId, allowOnce.optionId)
-                        } label: {
-                            Text(allowOnce.name)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .foregroundStyle(Theme.onAccent)
-                                .background(Theme.accent, in: .capsule)
+                GlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let allowOnce {
+                            Button(allowOnce.name) {
+                                onPermissionRespond(requestId, allowOnce.optionId)
+                            }
+                            .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
+                            .disabled(isBusy)
                         }
-                        .buttonStyle(.plain)
+
+                        Button(rejectOnce?.name ?? tr("Deny")) {
+                            onPermissionRespond(requestId, rejectOnce?.optionId)
+                        }
+                        .buttonStyle(GlassActionPillStyle())
                         .disabled(isBusy)
-                    }
 
-                    Button {
-                        onPermissionRespond(requestId, rejectOnce?.optionId)
-                    } label: {
-                        Text(rejectOnce?.name ?? tr("Deny"))
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(Theme.ink)
-                            .background(Theme.fill, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
-
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.mini)
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
                     }
                 }
             }
@@ -402,36 +390,24 @@ private struct FeedEntryRow: View {
                         .lineLimit(2)
                 }
 
-                HStack(spacing: 8) {
-                    Button {
-                        onArtifactReview(artifactId, .approve)
-                    } label: {
-                        Text(tr("Approve"))
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(Theme.onAccent)
-                            .background(Theme.accent, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
+                GlassContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button(tr("Approve")) {
+                            onArtifactReview(artifactId, .approve)
+                        }
+                        .buttonStyle(GlassActionPillStyle(tint: Theme.accent, prominent: true))
+                        .disabled(isBusy)
 
-                    Button {
-                        onArtifactReview(artifactId, .dismiss)
-                    } label: {
-                        Text(tr("Dismiss"))
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .foregroundStyle(Theme.ink)
-                            .background(Theme.fill, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
+                        Button(tr("Dismiss")) {
+                            onArtifactReview(artifactId, .dismiss)
+                        }
+                        .buttonStyle(GlassActionPillStyle())
+                        .disabled(isBusy)
 
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.mini)
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
                     }
                 }
             }

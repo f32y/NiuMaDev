@@ -25,7 +25,6 @@ final class AppModel {
     private(set) var chatsByHost: [String: [ChatSummaryRecord]] = [:]
     private(set) var feedEntries: [FeedEntryRecord] = []
 
-    var selectedTab: AppTab = .feed
     var selectedRoute: ChatRoute?
     var activeChatRoute: ChatRoute?
 
@@ -61,11 +60,32 @@ final class AppModel {
         }
     }
 
+    static let defaultTranscriptFontSize: Double = 17.0
+    static let minTranscriptFontSize: Double = 11.0
+    static let maxTranscriptFontSize: Double = 24.0
+    static let transcriptFontSizeStep: Double = 0.5
+
     var monospacedTranscript: Bool {
         didSet {
             UserDefaults.standard.set(monospacedTranscript, forKey: Keys.monospacedTranscript)
         }
     }
+
+    var transcriptFontSize: Double {
+        didSet {
+            let clamped = Self.clampTranscriptFontSize(transcriptFontSize)
+
+            if clamped != transcriptFontSize {
+                transcriptFontSize = clamped
+
+                return
+            }
+
+            UserDefaults.standard.set(clamped, forKey: Keys.transcriptFontSize)
+        }
+    }
+
+    var showArchivedChats: Bool = false
 
     var codexMergeSkills: Bool {
         didSet {
@@ -130,6 +150,7 @@ final class AppModel {
         static let appearance = "nmd.appearance"
         static let networkMode = "nmd.networkMode"
         static let monospacedTranscript = "nmd.agent.monospacedTranscript"
+        static let transcriptFontSize = "nmd.agent.transcriptFontSize"
         static let codexMergeSkills = "nmd.agent.codexMergeSkills"
         static let stepByStepQuestions = "nmd.agent.stepByStepQuestions"
         static let pushTurnFinished = "nmd.push.turnFinished"
@@ -143,6 +164,7 @@ final class AppModel {
         let defaults = UserDefaults.standard
 
         defaults.register(defaults: [
+            Keys.transcriptFontSize: Self.defaultTranscriptFontSize,
             Keys.codexMergeSkills: true,
             Keys.pushTurnFinished: true,
             Keys.pushTurnFailed: true,
@@ -155,6 +177,7 @@ final class AppModel {
         self.language = LocalizationStore.shared.language
         self.networkMode = Self.parseNetworkMode(defaults.string(forKey: Keys.networkMode))
         self.monospacedTranscript = defaults.bool(forKey: Keys.monospacedTranscript)
+        self.transcriptFontSize = Self.clampTranscriptFontSize(defaults.double(forKey: Keys.transcriptFontSize))
         self.codexMergeSkills = defaults.bool(forKey: Keys.codexMergeSkills)
         self.stepByStepQuestions = defaults.bool(forKey: Keys.stepByStepQuestions)
         self.pushTurnFinished = defaults.bool(forKey: Keys.pushTurnFinished)
@@ -203,12 +226,12 @@ final class AppModel {
         chatsByHost[hostId]?.first { $0.chatId == chatId }
     }
 
-    func foldState(for key: String) -> HostFoldState {
-        foldStates[key] ?? .all
+    func isWorkspaceExpanded(for key: String) -> Bool {
+        (foldStates[key] ?? .expanded).isExpanded
     }
 
-    func cycleFoldState(for key: String) {
-        foldStates[key] = foldState(for: key).next()
+    func toggleWorkspaceExpanded(for key: String) {
+        foldStates[key] = (foldStates[key] ?? .expanded).toggled()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -234,10 +257,44 @@ final class AppModel {
     }
 
     func handleIncomingURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "nmd" else { return }
+        let raw = url.absoluteString
 
-        pendingPairingUri = url.absoluteString
+        guard Self.isSupportedPairingURI(raw) else { return }
+
+        pendingPairingUri = raw
         showingPairing = true
+    }
+
+    static func isSupportedPairingURI(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+
+        if lowered.hasPrefix("nmd://pair") || lowered.hasPrefix("#pair=") {
+            return true
+        }
+
+        if (lowered.hasPrefix("https://") || lowered.hasPrefix("http://")),
+           let components = URLComponents(string: trimmed),
+           let fragment = components.fragment,
+           fragment.hasPrefix("pair=") {
+            return true
+        }
+
+        return false
+    }
+
+    static func clampTranscriptFontSize(_ value: Double) -> Double {
+        guard value.isFinite, value > 0 else {
+            return defaultTranscriptFontSize
+        }
+
+        let snapped = (value * 2.0).rounded() / 2.0
+
+        return min(maxTranscriptFontSize, max(minTranscriptFontSize, snapped))
+    }
+
+    func resetTranscriptFontSize() {
+        transcriptFontSize = Self.defaultTranscriptFontSize
     }
 
     func openChat(hostId: String, chatId: String) {
@@ -384,6 +441,40 @@ final class AppModel {
         if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
             selectedRoute = nil
         }
+    }
+
+    func archiveChat(hostId: String, chatId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.archiveChat(hostId: hostId, chatId: chatId)
+        }.value
+
+        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+            selectedRoute = nil
+        }
+    }
+
+    func unarchiveChat(hostId: String, chatId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.unarchiveChat(hostId: hostId, chatId: chatId)
+        }.value
+    }
+
+    func deleteChat(hostId: String, chatId: String) async throws {
+        guard let core else { return }
+
+        try await Task.detached(priority: .userInitiated) {
+            try core.deleteChat(hostId: hostId, chatId: chatId)
+        }.value
+
+        if selectedRoute == ChatRoute(hostId: hostId, chatId: chatId) {
+            selectedRoute = nil
+        }
+
+        reloadHostData(hostId: hostId)
     }
 
     func quickRespondPermission(

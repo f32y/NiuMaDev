@@ -81,10 +81,20 @@ struct ComposerView: View {
         return token
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Divider().overlay(Theme.rule)
+    private var modelConfigOption: ChatConfigOptionPayload? {
+        slots.configOptions.first { opt in
+            opt.category?.lowercased() == "model" || opt.id.lowercased() == "model"
+        }
+    }
 
+    private var otherConfigOptions: [ChatConfigOptionPayload] {
+        let modelId = modelConfigOption?.id
+
+        return slots.configOptions.filter { $0.id != modelId }
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
             if !queuedPrompts.isEmpty {
                 promptQueueBar
             }
@@ -95,18 +105,22 @@ struct ComposerView: View {
                 fileMentionPopup
             }
 
-            VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 if !attachments.isEmpty || !references.isEmpty {
                     chipsStrip
                 }
 
-                inputRow
+                inputField
 
-                configAndUsageRow
+                bottomControlBar
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Theme.sheet)
+            .padding(.top, 10)
+            .padding(.bottom, 9)
+            .background(Theme.sheet.opacity(0.62), in: RoundedRectangle(cornerRadius: 22))
+            .glassRounded(22, tint: Theme.sheet.opacity(0.55))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
         }
         .onChange(of: draftText) { _, newText in
             session.scheduleDraftSave(
@@ -265,8 +279,10 @@ struct ComposerView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Theme.canvas)
+        .padding(.vertical, 10)
+        .background(Theme.sheet.opacity(0.62), in: RoundedRectangle(cornerRadius: 18))
+        .glassRounded(18, tint: Theme.sheet.opacity(0.55))
+        .padding(.horizontal, 12)
     }
 
     private var slashPopup: some View {
@@ -307,7 +323,9 @@ struct ComposerView: View {
             .padding(6)
         }
         .frame(maxHeight: 200)
-        .background(Theme.card)
+        .background(Theme.sheet.opacity(0.68), in: RoundedRectangle(cornerRadius: 18))
+        .glassRounded(18, tint: Theme.sheet.opacity(0.55))
+        .padding(.horizontal, 12)
     }
 
     private var fileMentionPopup: some View {
@@ -340,7 +358,9 @@ struct ComposerView: View {
             .padding(6)
         }
         .frame(maxHeight: 180)
-        .background(Theme.card)
+        .background(Theme.sheet.opacity(0.68), in: RoundedRectangle(cornerRadius: 18))
+        .glassRounded(18, tint: Theme.sheet.opacity(0.55))
+        .padding(.horizontal, 12)
     }
 
     private var chipsStrip: some View {
@@ -393,16 +413,28 @@ struct ComposerView: View {
                         }
                     }
                     .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(Theme.accent.opacity(0.12), in: .capsule)
+                    .glassCapsule(tint: Theme.accent.opacity(0.14), interactive: true)
                 }
             }
         }
     }
 
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+    private var inputField: some View {
+        TextField(
+            slots.isWorking ? tr("Queue or steer message...") : tr("Ask NiuMaDev... (/ commands, @ files)"),
+            text: $draftText,
+            axis: .vertical
+        )
+        .lineLimit(1 ... 6)
+        .font(.system(size: 15))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+    }
+
+    private var bottomControlBar: some View {
+        HStack(spacing: 8) {
             if slots.supportsImages != false {
                 PhotosPicker(
                     selection: $pickedPhotos,
@@ -415,160 +447,235 @@ struct ComposerView: View {
                                 .controlSize(.small)
                         } else {
                             Image(systemName: "photo.badge.plus")
-                                .font(.system(size: 18))
-                                .foregroundStyle(Theme.secondary)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Theme.ink)
                         }
                     }
-                    .frame(width: 34, height: 34)
+                    .frame(width: 32, height: 32)
                     .background(Theme.fill, in: Circle())
                 }
                 .disabled(attachments.count >= 5 || isUploadingImage)
             }
 
-            TextField(
-                slots.isWorking ? tr("Queue or steer message...") : tr("Ask NiuMaDev... (/ commands, @ files)"),
-                text: $draftText,
-                axis: .vertical
-            )
-            .lineLimit(1 ... 6)
-            .font(.system(size: 15))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(Theme.rule, lineWidth: 0.5)
-            )
-
-            if slots.isWorking {
-                Button {
-                    session.cancelTurn()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.danger, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tr("Stop"))
+            if let provider = session.provider {
+                ProviderLogoView(provider: provider, size: 16, color: Theme.ink)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.fill, in: Circle())
+                    .accessibilityLabel(provider.name)
             }
 
-            if canSend {
-                if slots.isWorking {
-                    Menu {
-                        Button {
-                            send(intent: .queue)
-                        } label: {
-                            Label(tr("Add to Queue"), systemImage: "text.append")
-                        }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    modelSelectorControl
 
-                        Button {
-                            send(intent: .steer)
-                        } label: {
-                            Label(tr("Steer Current Turn"), systemImage: "bolt.fill")
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Theme.onAccent)
-                            .frame(width: 34, height: 34)
-                            .background(Theme.accent, in: Circle())
-                    } primaryAction: {
-                        send(intent: .auto)
+                    ForEach(otherConfigOptions) { opt in
+                        configOptionControl(opt)
                     }
-                } else {
-                    Button {
-                        send(intent: .auto)
-                    } label: {
-                        if session.isSubmitting {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(Theme.onAccent)
-                                .frame(width: 34, height: 34)
-                                .background(Theme.accent, in: Circle())
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(Theme.onAccent)
-                                .frame(width: 34, height: 34)
-                                .background(Theme.accent, in: Circle())
+
+                    if let usage = slots.usage {
+                        Button(action: onOpenMetrics) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "gauge.medium")
+                                    .font(.caption2)
+
+                                Text("\(usage.percentInt)%")
+                                    .font(Theme.mono(11, weight: .medium))
+                            }
+                            .foregroundStyle(usage.percentInt >= 85 ? Theme.attention : Theme.ink2)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                usage.percentInt >= 85 ? Theme.attention.opacity(0.16) : Theme.fill,
+                                in: .capsule
+                            )
                         }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if slots.isWorking {
+                    Button {
+                        session.cancelTurn()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Theme.danger, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(session.isSubmitting)
+                    .accessibilityLabel(tr("Stop"))
                 }
+
+                sendActionButton
             }
         }
     }
 
-    private var configAndUsageRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(slots.configOptions) { opt in
-                    if opt.type == "boolean" {
-                        let enabled = opt.currentValue == "true"
+    @ViewBuilder
+    private var modelSelectorControl: some View {
+        if let modelOpt = modelConfigOption {
+            let currentLabel = modelOpt.options.first { $0.value == modelOpt.currentValue }?.name
+                ?? (modelOpt.currentValue.isEmpty ? tr("Model") : modelOpt.currentValue)
 
-                        Button {
-                            session.setConfigOption(configId: opt.id, value: enabled ? "false" : "true")
-                        } label: {
-                            Text(opt.name)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(enabled ? Theme.onAccent : Theme.secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(enabled ? Theme.accent : Theme.fill, in: .capsule)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        let currentLabel = opt.options.first { $0.value == opt.currentValue }?.name ?? opt.currentValue
-
-                        Menu {
-                            ForEach(opt.options) { choice in
-                                Button {
-                                    session.setConfigOption(configId: opt.id, value: choice.value)
-                                } label: {
-                                    if choice.value == opt.currentValue {
-                                        Label(choice.name, systemImage: "checkmark")
-                                    } else {
-                                        Text(choice.name)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(currentLabel)
-                                    .font(.caption2.weight(.medium))
-                                    .lineLimit(1)
-
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 8))
-                            }
-                            .foregroundStyle(Theme.ink2)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Theme.fill, in: .capsule)
+            Menu {
+                ForEach(modelOpt.options) { choice in
+                    Button {
+                        session.setConfigOption(configId: modelOpt.id, value: choice.value)
+                    } label: {
+                        if choice.value == modelOpt.currentValue {
+                            Label(choice.name, systemImage: "checkmark")
+                        } else {
+                            Text(choice.name)
                         }
                     }
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(currentLabel)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
 
-                if let usage = slots.usage {
-                    Button(action: onOpenMetrics) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "gauge.medium")
-                                .font(.caption2)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Theme.fill, in: .capsule)
+            }
+        } else if session.state.isHibernatedPreview {
+            Button {
+                session.wakeAndAttach()
+            } label: {
+                HStack(spacing: 5) {
+                    Text(tr("Model"))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
 
-                            Text("\(usage.percentInt)%")
-                                .font(Theme.mono(11, weight: .medium))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                }
+                .foregroundStyle(Theme.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Theme.fill, in: .capsule)
+            }
+            .buttonStyle(.plain)
+        } else if session.state.isLoading {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.mini)
+
+                Text(tr("Model"))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Theme.fill, in: .capsule)
+        }
+    }
+
+    @ViewBuilder
+    private func configOptionControl(_ opt: ChatConfigOptionPayload) -> some View {
+        if opt.type == "boolean" {
+            let enabled = opt.currentValue == "true"
+
+            Button {
+                session.setConfigOption(configId: opt.id, value: enabled ? "false" : "true")
+            } label: {
+                Text(opt.name)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(enabled ? Theme.onAccent : Theme.ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(enabled ? Theme.accent : Theme.fill, in: .capsule)
+            }
+            .buttonStyle(.plain)
+        } else {
+            let currentLabel = opt.options.first { $0.value == opt.currentValue }?.name ?? opt.currentValue
+
+            Menu {
+                ForEach(opt.options) { choice in
+                    Button {
+                        session.setConfigOption(configId: opt.id, value: choice.value)
+                    } label: {
+                        if choice.value == opt.currentValue {
+                            Label(choice.name, systemImage: "checkmark")
+                        } else {
+                            Text(choice.name)
                         }
-                        .foregroundStyle(usage.percentInt >= 85 ? Theme.attention : Theme.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Theme.fill, in: .capsule)
                     }
-                    .buttonStyle(.plain)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(currentLabel)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8))
+                        .foregroundStyle(Theme.secondary)
+                }
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Theme.fill, in: .capsule)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sendActionButton: some View {
+        if slots.isWorking && canSend {
+            Menu {
+                Button {
+                    send(intent: .queue)
+                } label: {
+                    Label(tr("Add to Queue"), systemImage: "text.append")
+                }
+
+                Button {
+                    send(intent: .steer)
+                } label: {
+                    Label(tr("Steer Current Turn"), systemImage: "bolt.fill")
+                }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Theme.onAccent)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.accent, in: Circle())
+            } primaryAction: {
+                send(intent: .auto)
+            }
+        } else {
+            Button {
+                send(intent: .auto)
+            } label: {
+                if session.isSubmitting {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(Theme.onAccent)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.accent, in: Circle())
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(canSend ? Theme.onAccent : Theme.tertiary)
+                        .frame(width: 32, height: 32)
+                        .background(canSend ? Theme.accent : Theme.fill, in: Circle())
                 }
             }
+            .buttonStyle(.plain)
+            .disabled(!canSend || session.isSubmitting)
         }
     }
 

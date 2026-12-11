@@ -320,6 +320,7 @@ struct ToolCallPayload: Decodable, Identifiable {
     let diffs: [ToolDiffPayload]?
     let images: [BlobRefPayload]?
     let htmlRender: HtmlRenderRefPayload?
+    let inputText: String?
     let outputText: String?
     let exitCode: Int32?
     let createdAtMs: UInt64
@@ -347,6 +348,7 @@ struct NoticePayload: Decodable, Identifiable {
     let id: String
     let turn: UInt32
     let level: String
+    let noticeKind: String?
     let message: String
     let createdAtMs: UInt64
 }
@@ -358,6 +360,7 @@ struct TurnStatusPayload: Decodable, Identifiable {
     let startedAtMs: UInt64
     let endedAtMs: UInt64
     let durationMs: UInt64
+    let plan: [PlanStepPayload]?
     let createdAtMs: UInt64
 }
 
@@ -579,6 +582,7 @@ struct QuestionFieldPayload: Decodable, Identifiable, Hashable {
     let options: [QuestionOptionPayload]
     let required: Bool
     let allowOther: Bool
+    let otherFieldId: String?
     let otherPlaceholder: String?
     let defaultValue: String?
     let minLength: UInt32?

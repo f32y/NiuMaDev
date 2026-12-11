@@ -31,26 +31,29 @@ struct NewSessionSheet: View {
                         Text(tr("No enabled providers on this computer."))
                             .foregroundStyle(Theme.secondary)
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
-                            ForEach(providers) { provider in
-                                let selected = provider.id == selectedProviderId
+                        GlassContainer(spacing: 8) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 8)], spacing: 8) {
+                                ForEach(providers) { provider in
+                                    let selected = provider.id == selectedProviderId
 
-                                Button {
-                                    selectedProviderId = provider.id
-                                } label: {
-                                    Text(provider.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .lineLimit(1)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 10)
-                                        .foregroundStyle(selected ? Theme.onAccent : Theme.ink)
-                                        .background(
-                                            selected ? Theme.accent : Theme.fill,
-                                            in: RoundedRectangle(cornerRadius: 10)
-                                        )
+                                    Button {
+                                        selectedProviderId = provider.id
+                                    } label: {
+                                        Text(provider.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 10)
+                                            .foregroundStyle(selected ? Theme.onAccent : Theme.ink)
+                                            .glassRounded(
+                                                12,
+                                                tint: selected ? Theme.accent : nil,
+                                                interactive: true
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.vertical, 4)
@@ -81,9 +84,20 @@ struct NewSessionSheet: View {
                                         .foregroundStyle(selected ? Theme.accent : Theme.tertiary)
 
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(workspace.name)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(Theme.ink)
+                                        HStack(spacing: 6) {
+                                            Text(workspace.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(Theme.ink)
+
+                                            if workspace.temporary {
+                                                Text(tr("Temporary"))
+                                                    .font(.caption2.weight(.medium))
+                                                    .foregroundStyle(Theme.attention)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Theme.attention.opacity(0.14), in: .capsule)
+                                            }
+                                        }
 
                                         Text(workspace.rootPath)
                                             .font(.caption)

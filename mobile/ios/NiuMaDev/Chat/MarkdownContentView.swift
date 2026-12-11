@@ -6,6 +6,7 @@ import UIKit
 struct MarkdownContentView: View {
     let text: String
     var monospaced: Bool = false
+    var fontSize: CGFloat = 17
 
     @State private var pendingExternalURL: URL?
 
@@ -62,7 +63,7 @@ struct MarkdownContentView: View {
                 .foregroundStyle(Theme.ink)
                 .textSelection(.enabled)
         case .codeFence(let language, let code):
-            CodeFenceView(language: language, code: code)
+            CodeFenceView(language: language, code: code, fontSize: max(11, fontSize - 2))
         case .bulletList(let items):
             VStack(alignment: .leading, spacing: 5) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -150,15 +151,15 @@ struct MarkdownContentView: View {
     }
 
     private var bodyFont: Font {
-        monospaced ? Theme.mono(14) : .system(size: 15)
+        monospaced ? Theme.mono(fontSize) : .system(size: fontSize)
     }
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: .system(size: 20, weight: .bold)
-        case 2: .system(size: 18, weight: .bold)
-        case 3: .system(size: 16, weight: .semibold)
-        default: .system(size: 15, weight: .semibold)
+        case 1: .system(size: fontSize + 5, weight: .bold)
+        case 2: .system(size: fontSize + 3, weight: .bold)
+        case 3: .system(size: fontSize + 1.5, weight: .semibold)
+        default: .system(size: fontSize, weight: .semibold)
         }
     }
 
@@ -179,6 +180,7 @@ struct MarkdownContentView: View {
 private struct CodeFenceView: View {
     let language: String
     let code: String
+    var fontSize: CGFloat = 15
 
     @State private var copied = false
 
@@ -211,7 +213,7 @@ private struct CodeFenceView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(Theme.mono(12.5))
+                    .font(Theme.mono(fontSize))
                     .foregroundStyle(Theme.codeText)
                     .textSelection(.enabled)
                     .padding(12)

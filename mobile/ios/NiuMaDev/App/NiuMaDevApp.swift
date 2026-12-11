@@ -48,7 +48,7 @@ struct RootShellView: View {
             } else if sizeClass == .regular {
                 iPadSplitShell(model: model)
             } else {
-                iPhoneTabShell(model: model)
+                iPhoneRootShell(model: model)
             }
         }
         .sheet(isPresented: $model.showingPairing) {
@@ -77,51 +77,31 @@ struct RootShellView: View {
     }
 }
 
-private struct iPhoneTabShell: View {
+private struct iPhoneRootShell: View {
     @Bindable var model: AppModel
-    @State private var feedPath: [ChatRoute] = []
-    @State private var hostsPath: [ChatRoute] = []
+    @State private var path: [ChatRoute] = []
 
     var body: some View {
-        TabView(selection: $model.selectedTab) {
-            NavigationStack(path: $feedPath) {
-                FeedView(model: model) { route in
-                    model.openChat(hostId: route.hostId, chatId: route.chatId)
-                }
-                .navigationDestination(for: ChatRoute.self) { route in
-                    ChatSessionView(model: model, route: route)
-                }
+        NavigationStack(path: $path) {
+            HostListView(model: model) { route in
+                model.openChat(hostId: route.hostId, chatId: route.chatId)
             }
-            .tabItem {
-                Label(tr("Feed"), systemImage: "tray.full")
+            .navigationDestination(for: ChatRoute.self) { route in
+                ChatSessionView(model: model, route: route)
             }
-            .badge(model.attentionCount)
-            .tag(AppTab.feed)
-
-            NavigationStack(path: $hostsPath) {
-                HostListView(model: model) { route in
-                    model.openChat(hostId: route.hostId, chatId: route.chatId)
-                }
-                .navigationDestination(for: ChatRoute.self) { route in
-                    ChatSessionView(model: model, route: route)
-                }
-            }
-            .tabItem {
-                Label(tr("Hosts"), systemImage: "desktopcomputer")
-            }
-            .tag(AppTab.hosts)
         }
         .onChange(of: model.selectedRoute) { _, route in
-            guard let route else { return }
-
-            if model.selectedTab == .feed {
-                if feedPath.last != route {
-                    feedPath = [route]
+            if let route {
+                if path.last != route {
+                    path = [route]
                 }
-            } else {
-                if hostsPath.last != route {
-                    hostsPath = [route]
-                }
+            } else if !path.isEmpty {
+                path = []
+            }
+        }
+        .onChange(of: path) { _, newPath in
+            if newPath.isEmpty && model.selectedRoute != nil {
+                model.selectedRoute = nil
             }
         }
     }
@@ -133,28 +113,8 @@ private struct iPadSplitShell: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $visibility) {
-            VStack(spacing: 0) {
-                Picker("", selection: $model.selectedTab) {
-                    Text(model.attentionCount > 0 ? "\(tr("Feed")) (\(model.attentionCount))" : tr("Feed"))
-                        .tag(AppTab.feed)
-
-                    Text(tr("Hosts"))
-                        .tag(AppTab.hosts)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.canvas)
-
-                if model.selectedTab == .feed {
-                    FeedView(model: model) { route in
-                        model.openChat(hostId: route.hostId, chatId: route.chatId)
-                    }
-                } else {
-                    HostListView(model: model) { route in
-                        model.openChat(hostId: route.hostId, chatId: route.chatId)
-                    }
-                }
+            HostListView(model: model) { route in
+                model.openChat(hostId: route.hostId, chatId: route.chatId)
             }
         } detail: {
             if let route = model.selectedRoute {
@@ -166,7 +126,7 @@ private struct iPadSplitShell: View {
                 ContentUnavailableView(
                     tr("Select a Session"),
                     systemImage: "bubble.left.and.bubble.right",
-                    description: Text(tr("Choose a task from the Feed or pick a workspace session under Hosts."))
+                    description: Text(tr("Choose a session from your paired computers to start chatting."))
                 )
                 .background(Theme.canvas)
             }

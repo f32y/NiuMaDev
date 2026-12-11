@@ -292,6 +292,10 @@ pub struct RemoteProviderSummary {
     pub enabled: bool,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteWorkspaceSummary {
@@ -302,6 +306,8 @@ pub struct RemoteWorkspaceSummary {
     pub default_provider_id: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub temporary: bool,
     pub updated_at_ms: u64,
 }
 

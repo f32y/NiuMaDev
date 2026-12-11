@@ -8,7 +8,19 @@ struct HostListView: View {
 
     @State private var renamingChat: ChatSummaryRecord?
     @State private var renameDraft: String = ""
+    @State private var deletingChat: ChatSummaryRecord?
+    @State private var busyEntryIds: Set<String> = []
     @State private var actionError: String?
+
+    private var hasAnyArchivedChats: Bool {
+        model.chatsByHost.values.contains { list in
+            list.contains { $0.isArchived }
+        }
+    }
+
+    private var attentionEntries: [FeedEntryRecord] {
+        model.feedEntries.filter { $0.bucket == "needs_you" }
+    }
 
     var body: some View {
         Group {
@@ -35,6 +47,40 @@ struct HostListView: View {
                         }
                     }
 
+                    if !attentionEntries.isEmpty {
+                        Section {
+                            ForEach(attentionEntries) { entry in
+                                FeedEntryRow(
+                                    entry: entry,
+                                    isBusy: busyEntryIds.contains(entry.id),
+                                    onTap: {
+                                        onSelectChat(ChatRoute(hostId: entry.hostId, chatId: entry.chat.chatId))
+                                    },
+                                    onPermissionRespond: { requestId, optionId in
+                                        respondPermission(entry: entry, requestId: requestId, optionId: optionId)
+                                    },
+                                    onArtifactReview: { artifactId, action in
+                                        reviewArtifact(entry: entry, artifactId: artifactId, action: action)
+                                    }
+                                )
+                                .listRowBackground(Theme.card)
+                                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+                            }
+                        } header: {
+                            HStack(spacing: 6) {
+                                SectionLabel(tr("Needs You"))
+
+                                Text("\(attentionEntries.count)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(Theme.onAccent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Theme.attention, in: .capsule)
+                                    .textCase(nil)
+                            }
+                        }
+                    }
+
                     ForEach(model.hosts) { host in
                         HostSectionView(
                             model: model,
@@ -49,10 +95,23 @@ struct HostListView: View {
                                     try await model.hibernateChat(hostId: chat.hostId, chatId: chat.chatId)
                                 }
                             },
+                            onArchiveChat: { chat in
+                                performChatAction {
+                                    try await model.archiveChat(hostId: chat.hostId, chatId: chat.chatId)
+                                }
+                            },
+                            onUnarchiveChat: { chat in
+                                performChatAction {
+                                    try await model.unarchiveChat(hostId: chat.hostId, chatId: chat.chatId)
+                                }
+                            },
                             onCloseChat: { chat in
                                 performChatAction {
                                     try await model.closeChat(hostId: chat.hostId, chatId: chat.chatId)
                                 }
+                            },
+                            onRequestDeleteChat: { chat in
+                                deletingChat = chat
                             },
                             onQuickCreate: { workspace, provider in
                                 performChatAction {
@@ -76,7 +135,7 @@ struct HostListView: View {
                 }
             }
         }
-        .navigationTitle(tr("Hosts"))
+        .navigationTitle("NiuMaDev")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {
@@ -88,12 +147,35 @@ struct HostListView: View {
             }
 
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    model.showingPairing = true
-                } label: {
-                    Image(systemName: "plus")
+                HStack(spacing: 12) {
+                    if hasAnyArchivedChats || model.showArchivedChats {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                model.showArchivedChats.toggle()
+                            }
+                        } label: {
+                            Image(systemName: model.showArchivedChats ? "archivebox.fill" : "archivebox")
+                        }
+                        .accessibilityLabel(tr("Toggle Archived Sessions"))
+                        .accessibilityIdentifier("hosts.archiveToggle")
+                    }
+
+                    if let firstOnline = model.hosts.first(where: { $0.status.isOnline }) {
+                        Button {
+                            model.newSessionHostId = firstOnline.hostId
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                        }
+                        .accessibilityLabel(tr("New Session"))
+                    }
+
+                    Button {
+                        model.showingPairing = true
+                    } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                    }
+                    .accessibilityLabel(tr("Pair Computer"))
                 }
-                .accessibilityLabel(tr("Pair Computer"))
             }
         }
         .alert(
@@ -123,6 +205,30 @@ struct HostListView: View {
                 }
             }
         }
+        .confirmationDialog(
+            tr("Delete Session?"),
+            isPresented: Binding(
+                get: { deletingChat != nil },
+                set: { if !$0 { deletingChat = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let chat = deletingChat {
+                Button(tr("Delete"), role: .destructive) {
+                    deletingChat = nil
+
+                    performChatAction {
+                        try await model.deleteChat(hostId: chat.hostId, chatId: chat.chatId)
+                    }
+                }
+            }
+
+            Button(tr("Cancel"), role: .cancel) {
+                deletingChat = nil
+            }
+        } message: {
+            Text(tr("This permanently removes the session and its conversation history on the host."))
+        }
     }
 
     private func performChatAction(_ work: @escaping () async throws -> Void) {
@@ -138,6 +244,50 @@ struct HostListView: View {
             }
         }
     }
+
+    private func respondPermission(entry: FeedEntryRecord, requestId: String, optionId: String?) {
+        busyEntryIds.insert(entry.id)
+        actionError = nil
+
+        Task {
+            defer { busyEntryIds.remove(entry.id) }
+
+            do {
+                try await model.quickRespondPermission(
+                    hostId: entry.hostId,
+                    chatId: entry.chat.chatId,
+                    requestId: requestId,
+                    optionId: optionId
+                )
+            } catch let error as MobileError {
+                actionError = error.friendlyMessage
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+
+    private func reviewArtifact(entry: FeedEntryRecord, artifactId: String, action: ArtifactAction) {
+        busyEntryIds.insert(entry.id)
+        actionError = nil
+
+        Task {
+            defer { busyEntryIds.remove(entry.id) }
+
+            do {
+                try await model.quickReviewArtifact(
+                    hostId: entry.hostId,
+                    chatId: entry.chat.chatId,
+                    artifactId: artifactId,
+                    action: action
+                )
+            } catch let error as MobileError {
+                actionError = error.friendlyMessage
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
 }
 
 private struct HostSectionView: View {
@@ -146,7 +296,10 @@ private struct HostSectionView: View {
     let onSelectChat: (ChatRoute) -> Void
     let onRenameChat: (ChatSummaryRecord) -> Void
     let onHibernateChat: (ChatSummaryRecord) -> Void
+    let onArchiveChat: (ChatSummaryRecord) -> Void
+    let onUnarchiveChat: (ChatSummaryRecord) -> Void
     let onCloseChat: (ChatSummaryRecord) -> Void
+    let onRequestDeleteChat: (ChatSummaryRecord) -> Void
     let onQuickCreate: (WorkspaceRecord, ProviderRecord) -> Void
 
     var body: some View {
@@ -167,7 +320,7 @@ private struct HostSectionView: View {
                         Button(tr("Retry")) {
                             model.retryHost(host.hostId)
                         }
-                        .font(.subheadline.weight(.medium))
+                        .buttonStyle(GlassActionPillStyle(tint: Theme.accent))
                     }
                 }
                 .listRowBackground(Theme.card)
@@ -179,20 +332,23 @@ private struct HostSectionView: View {
             } else {
                 ForEach(workspaces) { workspace in
                     let wsChats = chats
-                        .filter { $0.workspaceId == workspace.id }
+                        .filter { $0.workspaceId == workspace.id && (model.showArchivedChats || !$0.isArchived) }
                         .sorted { $0.updatedAtMs > $1.updatedAtMs }
 
                     let foldKey = "\(host.hostId)/\(workspace.id)"
-                    let fold = model.foldState(for: foldKey)
-                    let visibleChats = filterChats(wsChats, fold: fold)
+                    let isExpanded = model.isWorkspaceExpanded(for: foldKey)
+                    let visibleChats = isExpanded ? wsChats : []
 
                     WorkspaceGroupRow(
                         workspace: workspace,
                         providers: providers,
-                        fold: fold,
+                        isExpanded: isExpanded,
                         totalCount: wsChats.count,
-                        awakeCount: wsChats.filter { !$0.isHibernated }.count,
-                        onCycleFold: { model.cycleFoldState(for: foldKey) },
+                        onToggleExpand: {
+                            withAnimation(.snappy(duration: 0.28)) {
+                                model.toggleWorkspaceExpanded(for: foldKey)
+                            }
+                        },
                         onQuickCreate: { provider in onQuickCreate(workspace, provider) }
                     )
                     .listRowBackground(Theme.card.opacity(0.65))
@@ -206,20 +362,37 @@ private struct HostSectionView: View {
                             onSelectChat(ChatRoute(hostId: host.hostId, chatId: chat.chatId))
                         }
                         .listRowBackground(Theme.card)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
-                                onCloseChat(chat)
+                                onRequestDeleteChat(chat)
                             } label: {
-                                Label(tr("Close"), systemImage: "trash")
+                                Label(tr("Delete"), systemImage: "trash")
                             }
 
-                            if !chat.isHibernated {
+                            if chat.isArchived {
                                 Button {
-                                    onHibernateChat(chat)
+                                    onUnarchiveChat(chat)
                                 } label: {
-                                    Label(tr("Hibernate"), systemImage: "moon.zzz")
+                                    Label(tr("Unarchive"), systemImage: "tray.and.arrow.up")
                                 }
-                                .tint(Theme.attention)
+                                .tint(Theme.accent)
+                            } else {
+                                Button {
+                                    onArchiveChat(chat)
+                                } label: {
+                                    Label(tr("Archive"), systemImage: "archivebox")
+                                }
+                                .tint(Theme.secondary)
+
+                                if !chat.isHibernated {
+                                    Button {
+                                        onHibernateChat(chat)
+                                    } label: {
+                                        Label(tr("Hibernate"), systemImage: "moon.zzz")
+                                    }
+                                    .tint(Theme.attention)
+                                }
                             }
 
                             Button {
@@ -228,6 +401,49 @@ private struct HostSectionView: View {
                                 Label(tr("Rename"), systemImage: "pencil")
                             }
                             .tint(Theme.accent)
+                        }
+                        .contextMenu {
+                            Button {
+                                onRenameChat(chat)
+                            } label: {
+                                Label(tr("Rename"), systemImage: "pencil")
+                            }
+
+                            if chat.isArchived {
+                                Button {
+                                    onUnarchiveChat(chat)
+                                } label: {
+                                    Label(tr("Unarchive"), systemImage: "tray.and.arrow.up")
+                                }
+                            } else {
+                                if !chat.isHibernated {
+                                    Button {
+                                        onHibernateChat(chat)
+                                    } label: {
+                                        Label(tr("Hibernate"), systemImage: "moon.zzz")
+                                    }
+                                }
+
+                                Button {
+                                    onArchiveChat(chat)
+                                } label: {
+                                    Label(tr("Archive"), systemImage: "archivebox")
+                                }
+
+                                Button {
+                                    onCloseChat(chat)
+                                } label: {
+                                    Label(tr("Close"), systemImage: "xmark.circle")
+                                }
+                            }
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                onRequestDeleteChat(chat)
+                            } label: {
+                                Label(tr("Delete"), systemImage: "trash")
+                            }
                         }
                     }
                 }
@@ -249,8 +465,12 @@ private struct HostSectionView: View {
                         model.retryHost(host.hostId)
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .frame(width: 26, height: 26)
+                            .glassCircle(interactive: true)
                     }
+                    .buttonStyle(.plain)
                     .textCase(nil)
                 }
 
@@ -258,10 +478,13 @@ private struct HostSectionView: View {
                     Button {
                         model.newSessionHostId = host.hostId
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(Theme.accent)
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.onAccent)
+                            .frame(width: 26, height: 26)
+                            .glassCircle(tint: Theme.accent, interactive: true)
                     }
+                    .buttonStyle(.plain)
                     .textCase(nil)
                     .accessibilityLabel(tr("New Session"))
                 }
@@ -283,45 +506,44 @@ private struct HostSectionView: View {
             tr("Host is currently offline.")
         }
     }
-
-    private func filterChats(_ chats: [ChatSummaryRecord], fold: HostFoldState) -> [ChatSummaryRecord] {
-        switch fold {
-        case .all:
-            return chats
-        case .collapsed:
-            return []
-        case .awakeOnly:
-            return chats.filter { !$0.isHibernated }
-        }
-    }
 }
 
 private struct WorkspaceGroupRow: View {
     let workspace: WorkspaceRecord
     let providers: [ProviderRecord]
-    let fold: HostFoldState
+    let isExpanded: Bool
     let totalCount: Int
-    let awakeCount: Int
-    let onCycleFold: () -> Void
+    let onToggleExpand: () -> Void
     let onQuickCreate: (ProviderRecord) -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Button(action: onCycleFold) {
+            Button(action: onToggleExpand) {
                 HStack(spacing: 6) {
-                    Image(systemName: foldIcon)
+                    Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.secondary)
                         .frame(width: 14)
+                        .rotationEffect(.degrees(isExpanded ? 0 : -90))
+                        .animation(.snappy(duration: 0.25), value: isExpanded)
 
-                    Image(systemName: "folder.fill")
+                    Image(systemName: workspace.temporary ? "clock.arrow.circlepath" : "folder.fill")
                         .font(.caption)
-                        .foregroundStyle(Theme.directory)
+                        .foregroundStyle(workspace.temporary ? Theme.attention : Theme.directory)
 
                     Text(workspace.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.ink)
                         .lineLimit(1)
+
+                    if workspace.temporary {
+                        Text(tr("Temporary"))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.attention)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.attention.opacity(0.14), in: .capsule)
+                    }
 
                     if let branch = workspace.gitBranch, !branch.isEmpty {
                         Text(branch)
@@ -332,15 +554,15 @@ private struct WorkspaceGroupRow: View {
                             .background(Theme.fill, in: .capsule)
                     }
 
-                    Text(foldBadge)
-                        .font(.caption2)
+                    Text("\(totalCount)")
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(Theme.tertiary)
+
+                    Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-
-            Spacer()
 
             if !providers.isEmpty {
                 Menu {
@@ -353,27 +575,11 @@ private struct WorkspaceGroupRow: View {
                     Image(systemName: "plus")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.accent)
-                        .frame(width: 26, height: 26)
-                        .background(Theme.fill, in: Circle())
+                        .frame(width: 28, height: 28)
+                        .glassCircle(interactive: true)
                 }
                 .accessibilityLabel(tr("New Session in %@", workspace.name))
             }
-        }
-    }
-
-    private var foldIcon: String {
-        switch fold {
-        case .all: "chevron.down"
-        case .collapsed: "chevron.right"
-        case .awakeOnly: "bolt.fill"
-        }
-    }
-
-    private var foldBadge: String {
-        switch fold {
-        case .all: "(\(totalCount))"
-        case .collapsed: "(\(totalCount))"
-        case .awakeOnly: tr("Awake %d/%d", awakeCount, totalCount)
         }
     }
 }
@@ -408,7 +614,14 @@ private struct ChatSummaryRow: View {
                             .font(.caption)
                             .foregroundStyle(Theme.accent)
 
-                        if chat.isHibernated {
+                        if chat.isArchived {
+                            Text(tr("Archived"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Theme.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Theme.fill, in: .capsule)
+                        } else if chat.isHibernated {
                             Text(tr("Hibernated"))
                                 .font(.caption2)
                                 .foregroundStyle(Theme.tertiary)
@@ -420,6 +633,18 @@ private struct ChatSummaryRow: View {
                         }
 
                         Spacer()
+
+                        if chat.activeSubagentCount > 0 {
+                            Label("\(chat.activeSubagentCount)", systemImage: "person.2")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
+                        }
+
+                        if chat.activeBgTaskCount > 0 {
+                            Label("\(chat.activeBgTaskCount)", systemImage: "terminal")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
+                        }
 
                         if chat.changedFilesCount > 0 {
                             Label("\(chat.changedFilesCount)", systemImage: "doc.badge.plus")
@@ -444,6 +669,10 @@ private struct ChatSummaryRow: View {
             ProgressView()
                 .controlSize(.mini)
                 .tint(Theme.accent)
+        } else if chat.isArchived {
+            Image(systemName: "archivebox")
+                .font(.caption)
+                .foregroundStyle(Theme.tertiary)
         } else if chat.isHibernated {
             Image(systemName: "moon.zzz")
                 .font(.caption)

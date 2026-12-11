@@ -48,7 +48,7 @@ struct PairingView: View {
                                     .foregroundStyle(Theme.accent)
                             }
                             .padding(14)
-                            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                            .glassRounded(16, interactive: true)
                         }
                         .buttonStyle(.plain)
                         .disabled(isPairing)
@@ -57,7 +57,8 @@ struct PairingView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionLabel(tr("Manual Pairing Link"))
 
-                        TextField("nmd://pair?v=3&...", text: $manualUri, axis: .vertical)
+                        TextField("nmd://pair?v=3&... / https://.../#pair=...", text: $manualUri, axis: .vertical)
+                            .accessibilityIdentifier("pairing.manualInput")
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(Theme.mono(13))
@@ -81,6 +82,7 @@ struct PairingView: View {
                             }
                         }
                         .buttonStyle(PrimaryButtonStyle())
+                        .accessibilityIdentifier("pairing.submitButton")
                         .disabled(isPairing || manualUri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -128,8 +130,8 @@ struct PairingView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(.black.opacity(0.6), in: .capsule)
+                    .padding(.vertical, 7)
+                    .glassCapsule(tint: Color.black.opacity(0.35))
                     .padding(.bottom, 12)
             }
         } else {
@@ -152,7 +154,7 @@ struct PairingView: View {
     private func checkClipboard() {
         guard UIPasteboard.general.hasStrings,
               let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.lowercased().hasPrefix("nmd://pair")
+              AppModel.isSupportedPairingURI(raw)
         else {
             clipboardUri = nil
 
@@ -238,7 +240,7 @@ private struct QRScannerRepresentable: UIViewControllerRepresentable {
             for item in addedItems {
                 if case .barcode(let barcode) = item,
                    let payload = barcode.payloadStringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   payload.lowercased().hasPrefix("nmd://pair"),
+                   AppModel.isSupportedPairingURI(payload),
                    payload != lastPayload {
                     lastPayload = payload
 

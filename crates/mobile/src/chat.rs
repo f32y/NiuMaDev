@@ -8,6 +8,7 @@ use std::time::Duration;
 use nmd_protocol::chat::{
     BackgroundTaskOutputSnapshot, BlobRef, ChatPhase, ChatSnapshot, ConversationOutline,
     FileReference, SubagentSummary, SubagentViewSnapshot, ToolDiff, ViewSlots,
+    fold_optional_freeform_fields, normalize_question_receipt_entries,
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::remote::{RemoteAttachResult, RemoteChatSummary, RemoteCommand, RemoteEvent};
@@ -29,9 +30,10 @@ use crate::records::{
     RewindScopeKind, SubagentObserver, UrlAction,
 };
 
-const DEFAULT_PAGE_SIZE: u32 = 80;
+const INITIAL_PAGE_SIZE: u32 = 25;
+const OLDER_PAGE_SIZE: u32 = 40;
 const COALESCE_INTERVAL: Duration = Duration::from_millis(16);
-const MAX_OUTLINE_JUMP_PAGES: usize = 25;
+const MAX_OUTLINE_JUMP_PAGES: usize = 50;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,7 +313,7 @@ impl ChatSessionHandle {
                 .client
                 .request(RemoteCommand::ChatGetCachedView {
                     chat_id: self.chat_id.clone(),
-                    page_size: Some(DEFAULT_PAGE_SIZE),
+                    page_size: Some(INITIAL_PAGE_SIZE),
                 })
                 .await
             {
@@ -347,7 +349,7 @@ impl ChatSessionHandle {
             .request(RemoteCommand::ChatAttach {
                 chat_id: self.chat_id.clone(),
                 since_revision,
-                page_size: Some(DEFAULT_PAGE_SIZE),
+                page_size: Some(INITIAL_PAGE_SIZE),
             })
             .await;
 
@@ -463,6 +465,24 @@ impl ChatSessionHandle {
                 (0, 0, 0, 0, false, &default_slots, Vec::new())
             };
 
+        let mut normalized_slots;
+
+        let slots_ref = if slots.pending_questions.is_some() {
+            normalized_slots = slots.clone();
+
+            if let Some(questions) = normalized_slots.pending_questions.as_mut() {
+                for prompt in questions {
+                    let existing = std::mem::take(&mut prompt.questions);
+
+                    prompt.questions = fold_optional_freeform_fields(existing);
+                }
+            }
+
+            &normalized_slots
+        } else {
+            slots
+        };
+
         let payload = ChatRenderPayload {
             chat_id: self.chat_id.as_str(),
             revision,
@@ -473,7 +493,7 @@ impl ChatSessionHandle {
             is_hibernated_preview: st.is_hibernated_preview,
             is_loading: st.is_loading,
             error_message: st.error_message.as_deref(),
-            slots,
+            slots: slots_ref,
             rows,
         };
 
@@ -521,7 +541,7 @@ impl ChatSessionHandle {
             .block_on(self.client.request(RemoteCommand::ChatLoadPage {
                 chat_id: self.chat_id.clone(),
                 before_index: before,
-                page_size: Some(DEFAULT_PAGE_SIZE),
+                page_size: Some(OLDER_PAGE_SIZE),
             }))?;
 
         let page: ChatSnapshot =
@@ -952,7 +972,7 @@ impl SubagentSessionHandle {
                 .request(RemoteCommand::SubagentAttach {
                     chat_id: init_handle.chat_id.clone(),
                     subagent_id,
-                    page_size: Some(DEFAULT_PAGE_SIZE),
+                    page_size: Some(INITIAL_PAGE_SIZE),
                 })
                 .await;
 
@@ -1105,7 +1125,7 @@ impl SubagentSessionHandle {
                 chat_id: self.chat_id.clone(),
                 subagent_id: sub_id,
                 before_index: before,
-                page_size: Some(DEFAULT_PAGE_SIZE),
+                page_size: Some(OLDER_PAGE_SIZE),
             }))?;
 
         let page: ChatSnapshot =
@@ -1418,9 +1438,13 @@ fn to_mobile_row(row: GroupedRow) -> MobileGroupedRow {
                 })
                 .collect(),
         },
-        GroupedRow::QuestionAnswer(item) => MobileGroupedRow::QuestionAnswer {
-            item: serde_json::to_value(item).unwrap_or(Value::Null),
-        },
+        GroupedRow::QuestionAnswer(mut item) => {
+            item.entries = normalize_question_receipt_entries(&item.entries);
+
+            MobileGroupedRow::QuestionAnswer {
+                item: serde_json::to_value(item).unwrap_or(Value::Null),
+            }
+        }
         GroupedRow::Notice(item) => MobileGroupedRow::Notice {
             item: serde_json::to_value(item).unwrap_or(Value::Null),
         },
@@ -1449,5 +1473,117 @@ fn to_mobile_row(row: GroupedRow) -> MobileGroupedRow {
             item: serde_json::to_value(item).unwrap_or(Value::Null),
         },
         GroupedRow::TurnDivider { id, turn } => MobileGroupedRow::TurnDivider { id, turn },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::chat::{
+        NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus, QuestionAnswerItem,
+        QuestionAnswerOutcome, QuestionAnswerReceiptEntry, QuestionAnswerRequestKind, ToolCallItem,
+        ToolCallKind, ToolCallStatus, TurnOutcome, TurnStatusItem,
+    };
+    use nmd_protocol::id::{ToolCallId, TranscriptItemId};
+
+    use super::*;
+
+    #[test]
+    fn normalizes_question_receipt_entries_in_mobile_row() {
+        let item = QuestionAnswerItem {
+            id: TranscriptItemId::from("qa-1"),
+            turn: 1,
+            request_kind: QuestionAnswerRequestKind::Form,
+            title: Some("Clarify".to_string()),
+            entries: vec![
+                QuestionAnswerReceiptEntry {
+                    question: "Which target?".to_string(),
+                    answer: "iOS".to_string(),
+                    skipped: None,
+                },
+                QuestionAnswerReceiptEntry {
+                    question: "Optional free-form answer to: Which target?".to_string(),
+                    answer: "Need iPad too".to_string(),
+                    skipped: None,
+                },
+            ],
+            outcome: QuestionAnswerOutcome::Answered,
+            url: None,
+            display_host: None,
+            elicitation_id: None,
+            completed_at_ms: Some(100),
+            created_at_ms: 100,
+        };
+
+        let row = to_mobile_row(GroupedRow::QuestionAnswer(Box::new(item)));
+        let json = serde_json::to_value(&row).unwrap();
+        let entries = json["item"]["entries"].as_array().unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["question"], "Which target?");
+        assert_eq!(entries[0]["answer"], "iOS, Need iPad too (write-in)");
+    }
+
+    #[test]
+    fn serializes_recent_tool_notice_and_turn_status_fields() {
+        let tool = ToolCallItem {
+            id: TranscriptItemId::from("tc-1"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-1"),
+            name: "mcp__github__search".to_string(),
+            title: "Search issues".to_string(),
+            tool_kind: ToolCallKind::Search,
+            status: ToolCallStatus::Completed,
+            locations: vec![],
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: Some("{\"q\":\"ios\"}".to_string()),
+            output_text: Some("ok".to_string()),
+            exit_code: None,
+            created_at_ms: 10,
+        };
+
+        let tool_json =
+            serde_json::to_value(to_mobile_row(GroupedRow::SingleToolCall(Box::new(tool))))
+                .unwrap();
+
+        assert_eq!(tool_json["item"]["inputText"], "{\"q\":\"ios\"}");
+
+        let notice = NoticeItem {
+            id: TranscriptItemId::from("n-1"),
+            turn: 1,
+            level: NoticeLevel::Info,
+            notice_kind: NoticeKind::ContextCompacted,
+            message: "Context compacted".to_string(),
+            created_at_ms: 20,
+        };
+
+        let notice_json =
+            serde_json::to_value(to_mobile_row(GroupedRow::Notice(Box::new(notice)))).unwrap();
+
+        assert_eq!(notice_json["item"]["noticeKind"], "context_compacted");
+
+        let status = TurnStatusItem {
+            id: TranscriptItemId::from("ts-1"),
+            turn: 1,
+            status: TurnOutcome::Completed,
+            started_at_ms: 10,
+            ended_at_ms: 30,
+            duration_ms: 20,
+            plan: Some(vec![PlanStep {
+                content: "Sync iOS features".to_string(),
+                status: PlanStepStatus::Completed,
+                priority: None,
+            }]),
+            created_at_ms: 30,
+        };
+
+        let status_json =
+            serde_json::to_value(to_mobile_row(GroupedRow::TurnStatus(Box::new(status)))).unwrap();
+
+        assert_eq!(
+            status_json["item"]["plan"][0]["content"],
+            "Sync iOS features"
+        );
     }
 }

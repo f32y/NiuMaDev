@@ -1622,11 +1622,23 @@ impl RemoteHostService {
             RemoteCommand::ChatArchive { chat_id } => {
                 rt.archive_chat(&chat_id).await;
 
+                if let Some(summary) = self.build_chat_summary(&chat_id) {
+                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
+                        summary: Box::new(summary),
+                    });
+                }
+
                 Ok(json!({ "ok": true }))
             }
             RemoteCommand::ChatUnarchive { chat_id } => {
                 rt.set_chat_lifecycle(&chat_id, ChatLifecycle::Open)
                     .map_err(runtime_err)?;
+
+                if let Some(summary) = self.build_chat_summary(&chat_id) {
+                    self.broadcast_event(RemoteEvent::ChatSummaryChanged {
+                        summary: Box::new(summary),
+                    });
+                }
 
                 Ok(json!({ "ok": true }))
             }
@@ -2501,6 +2513,7 @@ impl RemoteHostService {
                 root_path: ws.root_path,
                 default_provider_id: ws.default_provider_id,
                 git_branch: None,
+                temporary: ws.temporary,
                 updated_at_ms: ws.updated_at_ms,
             })
             .collect()
@@ -2535,7 +2548,10 @@ impl RemoteHostService {
         let records = self
             .inner
             .runtime
-            .list_chats(&ChatListFilter::default())
+            .list_chats(&ChatListFilter {
+                include_archived: true,
+                ..ChatListFilter::default()
+            })
             .unwrap_or_default();
 
         records

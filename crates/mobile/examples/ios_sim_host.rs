@@ -1,0 +1,272 @@
+//! Local loopback NiuMaDev v3 remote host seeded with showcase workspaces and chats
+//! for live iOS Simulator integration testing.
+//!
+//! Run: `cargo run -p nmd_mobile --example ios_sim_host`
+
+#![cfg(not(target_os = "ios"))]
+
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+
+use nmd_protocol::chat::{
+    AssistantMessageItem, NoticeItem, NoticeKind, NoticeLevel, PlanStep, PlanStepStatus,
+    QuestionAnswerItem, QuestionAnswerOutcome, QuestionAnswerReceiptEntry,
+    QuestionAnswerRequestKind, ToolCallItem, ToolCallKind, ToolCallStatus, TranscriptItem,
+    TurnOutcome, TurnStatusItem, UserMessageItem,
+};
+use nmd_protocol::id::{ToolCallId, TranscriptItemId, WorkspaceId};
+use nmd_protocol::remote::RemoteHostConfigPatch;
+use nmd_protocol::workspace::{ChatLifecycle, WorkspaceConfig};
+use nmd_remote::RemoteHostService;
+use nmd_runtime::app_runtime::{AppRuntime, AppRuntimeConfig};
+use nmd_storage::blob_store::BlobStore;
+use nmd_storage::database::SqliteDatabase;
+use nmd_storage::html_render_store::HtmlRenderStore;
+use parking_lot::Mutex;
+use tempfile::tempdir;
+
+#[tokio::main]
+async fn main() {
+    let port: u16 = std::env::var("NMD_SIM_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(47495);
+
+    let uri_file = std::env::var("NMD_SIM_URI_FILE")
+        .unwrap_or_else(|_| "/tmp/nmd-sim-host-uri.txt".to_string());
+
+    let dir = tempdir().expect("tempdir");
+    let db = Arc::new(Mutex::new(
+        SqliteDatabase::open_in_memory().expect("in-memory sqlite"),
+    ));
+    let blobs = Arc::new(BlobStore::open(dir.path().join("blobs")).expect("blobs"));
+    let html_renders =
+        Arc::new(HtmlRenderStore::open(dir.path().join("html")).expect("html renders"));
+
+    let runtime = AppRuntime::start(AppRuntimeConfig::new(
+        Arc::clone(&db),
+        Arc::clone(&blobs),
+        Arc::clone(&html_renders),
+    ))
+    .await
+    .expect("start runtime");
+
+    let providers = runtime.ensure_default_providers().expect("providers");
+    let provider = providers.first().cloned().expect("default provider");
+
+    let main_ws = WorkspaceConfig {
+        id: WorkspaceId::from("ws-main"),
+        name: "NiuMaDev".to_string(),
+        root_path: dir.path().to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: Some(provider.id.clone()),
+        temporary: false,
+        created_at_ms: 1_733_920_000_000,
+        updated_at_ms: 1_733_920_000_000,
+    };
+
+    let temp_ws = WorkspaceConfig {
+        id: WorkspaceId::from("ws-temp"),
+        name: "Scratch Pad".to_string(),
+        root_path: dir.path().join("scratch").to_string_lossy().into_owned(),
+        additional_dirs: Vec::new(),
+        trust_policy: None,
+        default_provider_id: Some(provider.id.clone()),
+        temporary: true,
+        created_at_ms: 1_733_920_100_000,
+        updated_at_ms: 1_733_920_100_000,
+    };
+
+    runtime
+        .upsert_workspace(&main_ws, Some(0))
+        .expect("upsert main workspace");
+    runtime
+        .upsert_workspace(&temp_ws, Some(1))
+        .expect("upsert temp workspace");
+
+    let showcase = runtime
+        .create_local_chat(
+            &main_ws.id,
+            &provider,
+            main_ws.root_path.clone(),
+            Some("iOS Sync Showcase".to_string()),
+        )
+        .expect("create showcase chat");
+
+    let _scratch_active = runtime
+        .create_local_chat(
+            &temp_ws.id,
+            &provider,
+            temp_ws.root_path.clone(),
+            Some("Quick Follow-up".to_string()),
+        )
+        .expect("create temp chat");
+
+    let archived = runtime
+        .create_local_chat(
+            &temp_ws.id,
+            &provider,
+            temp_ws.root_path.clone(),
+            Some("Archived Scratch".to_string()),
+        )
+        .expect("create archived chat");
+
+    runtime
+        .set_chat_lifecycle(&archived.chat_id, ChatLifecycle::Archived)
+        .expect("archive chat");
+
+    let items = vec![
+        TranscriptItem::UserMessage(Box::new(UserMessageItem {
+            id: TranscriptItemId::from("u-1"),
+            turn: 1,
+            text: "Inspect MCP tools, summarize the plan, and verify iOS transcript rendering."
+                .to_string(),
+            attachments: Vec::new(),
+            references: None,
+            created_at_ms: 1_733_920_200_000,
+        })),
+        TranscriptItem::ToolCall(Box::new(ToolCallItem {
+            id: TranscriptItemId::from("tc-1"),
+            turn: 1,
+            tool_call_id: ToolCallId::from("call-mcp-1"),
+            name: "mcp__github__search_issues".to_string(),
+            title: "Search GitHub issues".to_string(),
+            tool_kind: ToolCallKind::Search,
+            status: ToolCallStatus::Completed,
+            locations: Vec::new(),
+            diffs: None,
+            images: None,
+            html_render: None,
+            input_text: Some(
+                "{\n  \"query\": \"ios companion\",\n  \"state\": \"open\"\n}".to_string(),
+            ),
+            output_text: Some(
+                "Found 2 matching issues:\n#128 Liquid Glass composer\n#142 Web pairing QR"
+                    .to_string(),
+            ),
+            exit_code: None,
+            created_at_ms: 1_733_920_210_000,
+        })),
+        TranscriptItem::QuestionAnswer(Box::new(QuestionAnswerItem {
+            id: TranscriptItemId::from("qa-1"),
+            turn: 1,
+            request_kind: QuestionAnswerRequestKind::Form,
+            title: Some("Release scope".to_string()),
+            entries: vec![
+                QuestionAnswerReceiptEntry {
+                    question: "Which target should we verify first?".to_string(),
+                    answer: "iOS Simulator".to_string(),
+                    skipped: None,
+                },
+                QuestionAnswerReceiptEntry {
+                    question:
+                        "Optional free-form answer to: Which target should we verify first?"
+                            .to_string(),
+                    answer: "Check dark/light & font scaling".to_string(),
+                    skipped: None,
+                },
+            ],
+            outcome: QuestionAnswerOutcome::Answered,
+            url: None,
+            display_host: None,
+            elicitation_id: None,
+            completed_at_ms: Some(1_733_920_220_000),
+            created_at_ms: 1_733_920_220_000,
+        })),
+        TranscriptItem::Notice(Box::new(NoticeItem {
+            id: TranscriptItemId::from("n-compact"),
+            turn: 1,
+            level: NoticeLevel::Info,
+            notice_kind: NoticeKind::ContextCompacted,
+            message: "Context compacted".to_string(),
+            created_at_ms: 1_733_920_230_000,
+        })),
+        TranscriptItem::AssistantMessage(Box::new(AssistantMessageItem {
+            id: TranscriptItemId::from("a-1"),
+            turn: 1,
+            text: "## Sync Summary\n\nAll recent v3 features are live on iOS:\n- Web `#pair=` QR & clipboard support\n- Temporary workspace badge & archived chat management\n- Transcript font size stepper (11pt–24pt)\n\n```swift\nlet fontSize = AppModel.shared.transcriptFontSize\n```"
+                .to_string(),
+            images: None,
+            streaming: false,
+            created_at_ms: 1_733_920_240_000,
+        })),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts-1"),
+            turn: 1,
+            status: TurnOutcome::Completed,
+            started_at_ms: 1_733_920_200_000,
+            ended_at_ms: 1_733_920_250_000,
+            duration_ms: 50_000,
+            plan: Some(vec![
+                PlanStep {
+                    content: "Sync Web pairing URL & QR scanner".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Render MCP input, dividers, and settled plans".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+                PlanStep {
+                    content: "Verify live on iOS Simulator".to_string(),
+                    status: PlanStepStatus::Completed,
+                    priority: None,
+                },
+            ]),
+            created_at_ms: 1_733_920_250_000,
+        })),
+        TranscriptItem::TurnStatus(Box::new(TurnStatusItem {
+            id: TranscriptItemId::from("ts-2"),
+            turn: 2,
+            status: TurnOutcome::Cancelled,
+            started_at_ms: 1_733_920_260_000,
+            ended_at_ms: 1_733_920_265_000,
+            duration_ms: 5_000,
+            plan: None,
+            created_at_ms: 1_733_920_265_000,
+        })),
+    ];
+
+    db.lock()
+        .append_transcript_items(&showcase.chat_id, 0, &items)
+        .expect("seed transcript items");
+
+    let host = RemoteHostService::start_with_options(
+        Arc::clone(&runtime),
+        "3.0.56-sim".to_string(),
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        false,
+    )
+    .await
+    .expect("start remote host");
+
+    host.update_config(RemoteHostConfigPatch {
+        enabled: Some(true),
+        device_name: Some("Studio Mac (Sim)".to_string()),
+        lan_enabled: Some(true),
+        lan_port: Some(port),
+        lan_announce: Some(false),
+        ..RemoteHostConfigPatch::default()
+    })
+    .await
+    .expect("configure remote host");
+
+    let pairing = host.start_pairing().expect("start pairing");
+    let web_url = pairing
+        .web_pairing_url
+        .clone()
+        .unwrap_or_else(|| pairing.pairing_uri.clone());
+
+    std::fs::write(&uri_file, &web_url).expect("write pairing uri file");
+
+    println!("PAIRING_URI={web_url}");
+    println!("NATIVE_URI={}", pairing.pairing_uri);
+    let _ = std::io::stdout().flush();
+
+    let _ = tokio::signal::ctrl_c().await;
+
+    host.shutdown();
+}

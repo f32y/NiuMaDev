@@ -58,8 +58,8 @@ struct DiffViewerSheet: View {
                                     copiedPatch ? tr("Copied") : tr("Copy Patch"),
                                     systemImage: copiedPatch ? "checkmark" : "doc.on.doc"
                                 )
-                                .font(.caption.weight(.medium))
                             }
+                            .buttonStyle(GlassActionPillStyle(tint: Theme.accent))
                         }
                     }
                     .padding(.horizontal, 14)
@@ -100,23 +100,28 @@ struct DiffViewerSheet: View {
 
     private var fileSwitcher: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(Array(input.diffs.enumerated()), id: \.offset) { idx, diff in
-                    let isSelected = idx == selectedIndex
-                    let shortName = URL(fileURLWithPath: diff.path).lastPathComponent
+            GlassContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    ForEach(Array(input.diffs.enumerated()), id: \.offset) { idx, diff in
+                        let isSelected = idx == selectedIndex
+                        let shortName = URL(fileURLWithPath: diff.path).lastPathComponent
 
-                    Button {
-                        selectedIndex = idx
-                        showAllLines = false
-                    } label: {
-                        Text(shortName)
-                            .font(Theme.mono(11.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? Theme.onAccent : Theme.ink)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(isSelected ? Theme.accent : Theme.fill, in: .capsule)
+                        Button {
+                            selectedIndex = idx
+                            showAllLines = false
+                        } label: {
+                            Text(shortName)
+                                .font(Theme.mono(11.5, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? Theme.onAccent : Theme.ink)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .glassCapsule(
+                                    tint: isSelected ? Theme.accent : nil,
+                                    interactive: true
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 12)
