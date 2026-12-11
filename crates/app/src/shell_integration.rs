@@ -130,8 +130,17 @@ fn is_shell_integration_registered_under(root: &str, exe_path: &Path) -> bool {
     }
 
     ITEM_TYPES.iter().all(|item_type| {
+        let verb_path = verb_key_path(root, item_type);
+
+        if CURRENT_USER
+            .open(verb_command_key_path(root, item_type))
+            .is_ok()
+        {
+            return false;
+        }
+
         CURRENT_USER
-            .open(verb_key_path(root, item_type))
+            .open(&verb_path)
             .and_then(|key| key.get_string("ExplorerCommandHandler"))
             .is_ok_and(|handler| handler.trim().eq_ignore_ascii_case(SHELL_EXTENSION_CLSID))
     })
@@ -169,6 +178,10 @@ fn register_shell_integration_under(root: &str, exe_path: &Path, dll_path: &Path
 
     for item_type in ITEM_TYPES {
         let key_path = verb_key_path(root, item_type);
+
+        // Recreate the verb key cleanly so any earlier `command` subkey or extra values are removed
+        // and the entry stays in the ExplorerCommandHandler group alongside Open in Terminal.
+        remove_registry_tree(&key_path)?;
 
         let key = CURRENT_USER
             .create(&key_path)
@@ -226,6 +239,11 @@ fn verb_key_path(root: &str, item_type: &str) -> String {
 }
 
 #[cfg(any(windows, test))]
+fn verb_command_key_path(root: &str, item_type: &str) -> String {
+    format!(r"{root}\{item_type}\shell\{VERB_ID}\command")
+}
+
+#[cfg(any(windows, test))]
 fn owned_registry_roots(root: &str) -> Vec<String> {
     let mut roots = Vec::with_capacity(1 + ITEM_TYPES.len() + LEGACY_SUFFIXES.len());
 
@@ -275,7 +293,7 @@ mod tests {
     use super::{
         CLASSES_ROOT, SHELL_EXTENSION_CLSID, SHELL_EXTENSION_DLL_NAME, clsid_key_path,
         dll_path_matches, inproc_server_key_path, owned_registry_roots, shell_extension_path,
-        verb_key_path,
+        verb_command_key_path, verb_key_path,
     };
     #[cfg(windows)]
     use super::{
@@ -347,6 +365,14 @@ mod tests {
             verb_key_path(CLASSES_ROOT, r"Directory\Background"),
             r"Software\Classes\Directory\Background\shell\NiuMaDevOpen"
         );
+        assert_eq!(
+            verb_command_key_path(CLASSES_ROOT, "Directory"),
+            r"Software\Classes\Directory\shell\NiuMaDevOpen\command"
+        );
+        assert_eq!(
+            verb_command_key_path(CLASSES_ROOT, r"Directory\Background"),
+            r"Software\Classes\Directory\Background\shell\NiuMaDevOpen\command"
+        );
 
         let roots = owned_registry_roots(CLASSES_ROOT);
 
@@ -389,6 +415,16 @@ mod tests {
 
         CURRENT_USER.create(&legacy_key).unwrap();
 
+        // Seed a stale `command` subkey to confirm registration removes it cleanly and restores
+        // `ExplorerCommandHandler`.
+        let stale_cmd = CURRENT_USER
+            .create(verb_command_key_path(&root.0, r"Directory\Background"))
+            .unwrap();
+
+        stale_cmd
+            .set_string("DelegateExecute", SHELL_EXTENSION_CLSID)
+            .unwrap();
+
         assert!(!is_shell_integration_registered_under(&root.0, exe_a));
 
         register_shell_integration_under(&root.0, exe_a, &dll_a).unwrap();
@@ -396,6 +432,11 @@ mod tests {
         assert!(is_shell_integration_registered_under(&root.0, exe_a));
         assert!(!is_shell_integration_registered_under(&root.0, exe_b));
         assert!(CURRENT_USER.open(&legacy_key).is_err());
+        assert!(
+            CURRENT_USER
+                .open(verb_command_key_path(&root.0, r"Directory\Background"))
+                .is_err()
+        );
 
         // Overwrite InprocServer32 with the legacy v1 DLL name and confirm detection treats it as disabled.
         let inproc = CURRENT_USER

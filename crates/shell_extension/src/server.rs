@@ -3,26 +3,32 @@
 use std::ffi::c_void;
 use std::iter::once;
 use std::mem::size_of;
+use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
+use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use windows::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER, HINSTANCE, S_FALSE,
-    S_OK,
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, E_POINTER, HINSTANCE,
+    POINT, S_FALSE, S_OK,
 };
 use windows::Win32::System::Com::{
-    CoTaskMemAlloc, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl,
+    CoTaskMemAlloc, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl, IServiceProvider,
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::Ole::{IObjectWithSite, IObjectWithSite_Impl};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{
-    IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray,
-    SIGDN_FILESYSPATH,
+    IEnumExplorerCommand, IExecuteCommand, IExecuteCommand_Impl, IExplorerCommand,
+    IExplorerCommand_Impl, IFolderView, ILFree, IObjectWithSelection, IObjectWithSelection_Impl,
+    IPersistFolder2, IShellBrowser, IShellItem, IShellItemArray, IShellView, SHGetNameFromIDList,
+    SID_STopLevelBrowser, SIGDN_FILESYSPATH,
 };
-use windows::core::{GUID, IUnknown, PWSTR, Result, implement};
+use windows::core::{GUID, IUnknown, PCWSTR, PWSTR, Result, implement};
 use windows_core::{BOOL, Interface, Ref};
 
 // Reuses the v1 CLSID so enabling shell integration in v3 seamlessly replaces a legacy registration.
@@ -93,44 +99,321 @@ fn alloc_co_task_str(text: &str) -> PWSTR {
     }
 }
 
-fn folder_path(items: Option<&IShellItemArray>) -> Result<Option<String>> {
-    let Some(items) = items else {
-        return Ok(None);
-    };
-
-    // SAFETY: `items` is a valid COM interface reference supplied by Explorer for this call.
+fn shell_item_path(item: &IShellItem) -> Option<String> {
+    // SAFETY: `item` is a valid COM interface reference; `GetDisplayName` allocates a
+    // CoTaskMem-owned UTF-16 string that we always free after converting.
     unsafe {
-        if items.GetCount()? == 0 {
-            return Ok(None);
-        }
-
-        let item = items.GetItemAt(0)?;
-        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
-
-        // Convert before freeing, and always free before propagating errors to avoid leaking
-        // CoTaskMem memory on invalid UTF-16.
-        let path = name.to_string();
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
 
         CoTaskMemFree(Some(name.0.cast()));
 
-        Ok(Some(path?))
+        path.filter(|value| !value.is_empty())
     }
 }
 
-#[implement(IExplorerCommand)]
-struct NiuMaDevOpenCommand;
+fn persist_folder_path(folder: &IPersistFolder2) -> Option<String> {
+    // SAFETY: `GetCurFolder` returns an ITEMIDLIST owned by the caller (freed with `ILFree`),
+    // and `SHGetNameFromIDList` returns a CoTaskMem string freed with `CoTaskMemFree`.
+    unsafe {
+        let pidl = folder.GetCurFolder().ok()?;
+
+        if pidl.is_null() {
+            return None;
+        }
+
+        let name = SHGetNameFromIDList(pidl, SIGDN_FILESYSPATH).ok();
+
+        ILFree(Some(pidl));
+
+        let name = name?;
+        let path = name.to_string().ok();
+
+        CoTaskMemFree(Some(name.0.cast()));
+
+        path.filter(|value| !value.is_empty())
+    }
+}
+
+fn folder_view_path(view: &IFolderView) -> Option<String> {
+    // SAFETY: `view` is a valid `IFolderView` COM pointer.
+    unsafe {
+        if let Ok(item) = view.GetFolder::<IShellItem>()
+            && let Some(path) = shell_item_path(&item)
+        {
+            return Some(path);
+        }
+
+        if let Ok(persist) = view.GetFolder::<IPersistFolder2>() {
+            return persist_folder_path(&persist);
+        }
+    }
+
+    None
+}
+
+fn folder_path_from_items(items: Option<&IShellItemArray>) -> Option<String> {
+    let items = items?;
+
+    // SAFETY: `items` is a valid COM interface reference supplied by the host shell for this call.
+    unsafe {
+        if items.GetCount().ok()? == 0 {
+            return None;
+        }
+
+        let item = items.GetItemAt(0).ok()?;
+
+        shell_item_path(&item)
+    }
+}
+
+fn shell_browser_path(browser: &IShellBrowser) -> Option<String> {
+    // SAFETY: `browser` is a valid `IShellBrowser` COM pointer.
+    let shell_view = unsafe { browser.QueryActiveShellView().ok()? };
+
+    let folder_view = shell_view.cast::<IFolderView>().ok()?;
+
+    folder_view_path(&folder_view)
+}
+
+fn folder_path_from_site(site: Option<&IUnknown>) -> Option<String> {
+    let site = site?;
+
+    if let Ok(sp) = site.cast::<IServiceProvider>() {
+        // SAFETY: `sp` is a valid `IServiceProvider` obtained via `QueryInterface` on `site`.
+        unsafe {
+            if let Ok(browser) = sp.QueryService::<IShellBrowser>(&SID_STopLevelBrowser)
+                && let Some(path) = shell_browser_path(&browser)
+            {
+                return Some(path);
+            }
+
+            if let Ok(folder_view) = sp.QueryService::<IFolderView>(&IFolderView::IID)
+                && let Some(path) = folder_view_path(&folder_view)
+            {
+                return Some(path);
+            }
+
+            if let Ok(browser) = sp.QueryService::<IShellBrowser>(&IShellBrowser::IID)
+                && let Some(path) = shell_browser_path(&browser)
+            {
+                return Some(path);
+            }
+
+            if let Ok(item) = sp.QueryService::<IShellItem>(&IShellItem::IID)
+                && let Some(path) = shell_item_path(&item)
+            {
+                return Some(path);
+            }
+
+            if let Ok(persist) = sp.QueryService::<IPersistFolder2>(&IPersistFolder2::IID)
+                && let Some(path) = persist_folder_path(&persist)
+            {
+                return Some(path);
+            }
+
+            if let Ok(items) = sp.QueryService::<IShellItemArray>(&IShellItemArray::IID)
+                && let Some(path) = folder_path_from_items(Some(&items))
+            {
+                return Some(path);
+            }
+        }
+    }
+
+    if let Ok(browser) = site.cast::<IShellBrowser>()
+        && let Some(path) = shell_browser_path(&browser)
+    {
+        return Some(path);
+    }
+
+    if let Ok(shell_view) = site.cast::<IShellView>()
+        && let Ok(folder_view) = shell_view.cast::<IFolderView>()
+        && let Some(path) = folder_view_path(&folder_view)
+    {
+        return Some(path);
+    }
+
+    if let Ok(folder_view) = site.cast::<IFolderView>()
+        && let Some(path) = folder_view_path(&folder_view)
+    {
+        return Some(path);
+    }
+
+    if let Ok(item) = site.cast::<IShellItem>()
+        && let Some(path) = shell_item_path(&item)
+    {
+        return Some(path);
+    }
+
+    if let Ok(persist) = site.cast::<IPersistFolder2>()
+        && let Some(path) = persist_folder_path(&persist)
+    {
+        return Some(path);
+    }
+
+    if let Ok(items) = site.cast::<IShellItemArray>() {
+        return folder_path_from_items(Some(&items));
+    }
+
+    None
+}
+
+fn launch_for_folder(folder: Option<&str>) -> Result<()> {
+    let exe = exe_path();
+
+    let uri = match folder.filter(|path| !path.is_empty()) {
+        Some(path) => format!(
+            "nmd://action/open?path={}",
+            utf8_percent_encode(path, NON_ALPHANUMERIC)
+        ),
+        None => "nmd://action/activate".to_string(),
+    };
+
+    Command::new(&exe)
+        .arg(&uri)
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()?;
+
+    Ok(())
+}
+
+#[implement(
+    IExplorerCommand,
+    IObjectWithSite,
+    IExecuteCommand,
+    IObjectWithSelection
+)]
+struct NiuMaDevOpenCommand {
+    site: Mutex<Option<IUnknown>>,
+    selection: Mutex<Option<IShellItemArray>>,
+    directory: Mutex<Option<String>>,
+}
 
 impl NiuMaDevOpenCommand {
     fn new() -> Self {
         dll_add_ref();
 
-        Self
+        Self {
+            site: Mutex::new(None),
+            selection: Mutex::new(None),
+            directory: Mutex::new(None),
+        }
+    }
+
+    fn current_site(&self) -> Option<IUnknown> {
+        self.site.lock().clone()
+    }
+
+    fn current_selection(&self) -> Option<IShellItemArray> {
+        self.selection.lock().clone()
+    }
+
+    fn current_directory(&self) -> Option<String> {
+        self.directory.lock().clone()
     }
 }
 
 impl Drop for NiuMaDevOpenCommand {
     fn drop(&mut self) {
         dll_release();
+    }
+}
+
+impl IObjectWithSite_Impl for NiuMaDevOpenCommand_Impl {
+    fn SetSite(&self, punksite: Ref<'_, IUnknown>) -> Result<()> {
+        *self.site.lock() = punksite.cloned();
+
+        Ok(())
+    }
+
+    fn GetSite(&self, riid: *const GUID, ppvsite: *mut *mut c_void) -> Result<()> {
+        if riid.is_null() || ppvsite.is_null() {
+            return Err(E_POINTER.into());
+        }
+
+        // SAFETY: `riid` and `ppvsite` are validated non-null COM pointers.
+        unsafe {
+            *ppvsite = ptr::null_mut();
+
+            let Some(site) = self.current_site() else {
+                return Err(E_FAIL.into());
+            };
+
+            site.query(&*riid, ppvsite).ok()
+        }
+    }
+}
+
+impl IObjectWithSelection_Impl for NiuMaDevOpenCommand_Impl {
+    fn SetSelection(&self, psia: Ref<'_, IShellItemArray>) -> Result<()> {
+        *self.selection.lock() = psia.cloned();
+
+        Ok(())
+    }
+
+    fn GetSelection(&self, riid: *const GUID, ppv: *mut *mut c_void) -> Result<()> {
+        if riid.is_null() || ppv.is_null() {
+            return Err(E_POINTER.into());
+        }
+
+        // SAFETY: `riid` and `ppv` are validated non-null COM pointers.
+        unsafe {
+            *ppv = ptr::null_mut();
+
+            let Some(selection) = self.current_selection() else {
+                return Err(E_FAIL.into());
+            };
+
+            selection.query(&*riid, ppv).ok()
+        }
+    }
+}
+
+impl IExecuteCommand_Impl for NiuMaDevOpenCommand_Impl {
+    fn SetKeyState(&self, _grfkeystate: u32) -> Result<()> {
+        Ok(())
+    }
+
+    fn SetParameters(&self, _pszparameters: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+
+    fn SetPosition(&self, _pt: &POINT) -> Result<()> {
+        Ok(())
+    }
+
+    fn SetShowWindow(&self, _nshow: i32) -> Result<()> {
+        Ok(())
+    }
+
+    fn SetNoShowUI(&self, _fnoshowui: BOOL) -> Result<()> {
+        Ok(())
+    }
+
+    fn SetDirectory(&self, pszdirectory: &PCWSTR) -> Result<()> {
+        let dir = if pszdirectory.is_null() {
+            None
+        } else {
+            // SAFETY: `pszdirectory` is a non-null NUL-terminated UTF-16 string passed by the shell.
+            unsafe { pszdirectory.to_string().ok() }.filter(|value| !value.is_empty())
+        };
+
+        *self.directory.lock() = dir;
+
+        Ok(())
+    }
+
+    fn Execute(&self) -> Result<()> {
+        let selection = self.current_selection();
+        let site = self.current_site();
+
+        // Prefer the selected folder (`Directory` verb) before falling back to `SetDirectory` or
+        // `IObjectWithSite` (`Directory\Background` verb).
+        let folder = folder_path_from_items(selection.as_ref())
+            .or_else(|| self.current_directory())
+            .or_else(|| folder_path_from_site(site.as_ref()));
+
+        launch_for_folder(folder.as_deref())
     }
 }
 
@@ -158,20 +441,13 @@ impl IExplorerCommand_Impl for NiuMaDevOpenCommand_Impl {
     }
 
     fn Invoke(&self, items: Ref<'_, IShellItemArray>, _bind_ctx: Ref<'_, IBindCtx>) -> Result<()> {
-        let exe = exe_path();
-        let folder = folder_path(items.as_ref())?;
+        let site = self.current_site();
 
-        let uri = match folder.as_deref().filter(|path| !path.is_empty()) {
-            Some(path) => format!(
-                "nmd://action/open?path={}",
-                utf8_percent_encode(path, NON_ALPHANUMERIC)
-            ),
-            None => "nmd://action/activate".to_string(),
-        };
+        let folder = folder_path_from_items(items.as_ref())
+            .or_else(|| folder_path_from_site(site.as_ref()))
+            .or_else(|| self.current_directory());
 
-        Command::new(&exe).arg(&uri).spawn()?;
-
-        Ok(())
+        launch_for_folder(folder.as_deref())
     }
 
     fn GetFlags(&self) -> Result<u32> {

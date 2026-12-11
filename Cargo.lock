@@ -4770,6 +4770,7 @@ name = "nmd_shell_extension"
 version = "3.0.5"
 dependencies = [
  "embed-resource",
+ "parking_lot",
  "percent-encoding",
  "windows 0.62.2",
  "windows-core 0.62.2",

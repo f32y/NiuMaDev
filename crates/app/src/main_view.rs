@@ -568,6 +568,17 @@ impl ShellOverlayState {
             .open(LightboxPayload::Mermaid(request), cx);
     }
 
+    #[cfg(not(test))]
+    pub fn close_non_onboarding_modals(&mut self, cx: &mut Context<Self>) {
+        self.add_workspace.close_immediately(cx);
+        self.quick_search.close_immediately(cx);
+        self.resume_session.close_immediately(cx);
+        self.project_history.close_immediately(cx);
+        self.settings.close_immediately(cx);
+        self.image_lightbox.close_immediately(cx);
+        self.confirm_delete.close_immediately(cx);
+    }
+
     pub fn dismiss_image_lightbox(&mut self, cx: &mut Context<Self>) {
         self.image_lightbox.close(
             OverlayMotion::DIALOG_EXIT_DURATION,
@@ -1499,6 +1510,7 @@ impl MainView {
             let mut cli_rx = subscribe_cli_actions();
 
             let store_cli = store.clone();
+            let overlays_cli = overlays.clone();
 
             cx.spawn_in(window, async move |_weak, cx| {
                 while let Some(action) = cli_rx.recv().await {
@@ -1507,16 +1519,24 @@ impl MainView {
                             CliAction::Activate => {}
                             CliAction::Open { path } => {
                                 if path.is_dir() {
-                                    store_cli.update(cx, |store, cx| {
-                                        if let Err(err) = store.open_directory_from_shell(&path, cx)
-                                        {
+                                    let opened = store_cli.update(cx, |store, cx| {
+                                        store.open_directory_from_shell(&path, cx)
+                                    });
+
+                                    match opened {
+                                        Ok(_) => {
+                                            overlays_cli.update(cx, |overlays, cx| {
+                                                overlays.close_non_onboarding_modals(cx);
+                                            });
+                                        }
+                                        Err(err) => {
                                             warn!(
                                                 ?err,
                                                 path = %path.display(),
                                                 "failed to open directory from shell integration"
                                             );
                                         }
-                                    });
+                                    }
                                 } else {
                                     warn!(
                                         path = %path.display(),
