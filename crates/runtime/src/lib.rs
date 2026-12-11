@@ -40,6 +40,7 @@ pub mod stdio_transport;
 #[doc(hidden)]
 pub mod view_publisher;
 
+pub(crate) mod backend_pool;
 pub(crate) mod background_task_output;
 pub(crate) mod diff_builder;
 pub(crate) mod mcp_approvals;

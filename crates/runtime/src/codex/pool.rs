@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use crate::agent_client::BoxFuture;
+use crate::backend_pool::{HasProviderId, PooledServer, SharedBackendPool, SubscriberLifecycle};
 use crate::codex::normalize::{
     CODEX_BYPASS_PERMISSIONS_FLAG, CodexModelDescriptor, extract_codex_parent_thread_id,
     extract_codex_thread_id, is_codex_auth_error, parse_codex_models,
@@ -46,6 +47,12 @@ pub struct CodexPoolKey {
     pub env_overrides: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
     pub debug_log: bool,
+}
+
+impl HasProviderId for CodexPoolKey {
+    fn provider_id(&self) -> &ProviderId {
+        &self.provider_id
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -294,13 +301,10 @@ struct SharedServerInner {
     rpc: Option<Arc<JsonRpcClient>>,
     process: Option<ManagedProcess>,
     catalog: Option<CodexCatalog>,
-    subscribers: HashMap<u64, mpsc::UnboundedSender<CodexServerMessage>>,
+    lifecycle: SubscriberLifecycle<CodexServerMessage>,
     thread_routes: HashMap<String, u64>,
     child_to_parent: HashMap<String, String>,
-    idle_generation: u64,
-    idle_task: Option<JoinHandle<()>>,
     router_task: Option<JoinHandle<()>>,
-    disposed: bool,
 }
 
 /// Shared single-process `codex app-server --stdio` connection multiplexing multiple
@@ -324,13 +328,10 @@ impl CodexSharedServer {
                 rpc: None,
                 process: None,
                 catalog: None,
-                subscribers: HashMap::new(),
+                lifecycle: SubscriberLifecycle::new(),
                 thread_routes: HashMap::new(),
                 child_to_parent: HashMap::new(),
-                idle_generation: 0,
-                idle_task: None,
                 router_task: None,
-                disposed: false,
             })),
         })
     }
@@ -340,7 +341,7 @@ impl CodexSharedServer {
     }
 
     pub fn active_subscriber_count(&self) -> usize {
-        self.inner.lock().subscribers.len()
+        self.inner.lock().lifecycle.subscriber_count()
     }
 
     pub fn is_running(&self) -> bool {
@@ -353,15 +354,7 @@ impl CodexSharedServer {
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let mut guard = self.inner.lock();
-
-        guard.idle_generation = guard.idle_generation.saturating_add(1);
-
-        if let Some(timer) = guard.idle_task.take() {
-            timer.abort();
-        }
-
-        guard.subscribers.insert(id, tx);
+        self.inner.lock().lifecycle.attach(id, tx);
 
         (id, rx)
     }
@@ -369,7 +362,7 @@ impl CodexSharedServer {
     pub fn register_thread(&self, thread_id: String, subscriber_id: u64) {
         let mut guard = self.inner.lock();
 
-        if guard.subscribers.contains_key(&subscriber_id) {
+        if guard.lifecycle.contains(subscriber_id) {
             guard.child_to_parent.remove(&thread_id);
             guard.thread_routes.insert(thread_id, subscriber_id);
         }
@@ -406,24 +399,15 @@ impl CodexSharedServer {
         let should_schedule_idle = {
             let mut guard = self.inner.lock();
 
-            guard.subscribers.remove(&subscriber_id);
-
             guard
                 .thread_routes
                 .retain(|_, &mut owner| owner != subscriber_id);
 
             prune_orphan_child_routes(&mut guard);
 
-            let no_subscribers = guard.subscribers.is_empty();
             let live = guard.rpc.is_some();
 
-            if no_subscribers && live && !guard.disposed {
-                guard.idle_generation = guard.idle_generation.saturating_add(1);
-
-                Some(guard.idle_generation)
-            } else {
-                None
-            }
+            guard.lifecycle.detach(subscriber_id, live)
         };
 
         if let Some(scheduled_gen) = should_schedule_idle {
@@ -436,11 +420,10 @@ impl CodexSharedServer {
                 server.teardown_if_still_idle(scheduled_gen).await;
             });
 
-            let mut guard = self.inner.lock();
-
-            if let Some(old) = guard.idle_task.replace(handle) {
-                old.abort();
-            }
+            self.inner
+                .lock()
+                .lifecycle
+                .install_idle_task(scheduled_gen, handle);
         }
     }
 
@@ -450,7 +433,7 @@ impl CodexSharedServer {
         {
             let guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 return Err(RuntimeError::not_ready(
                     "Codex shared server has been shut down",
                 ));
@@ -468,7 +451,7 @@ impl CodexSharedServer {
         {
             let guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 return Err(RuntimeError::not_ready(
                     "Codex shared server has been shut down",
                 ));
@@ -572,7 +555,7 @@ impl CodexSharedServer {
         let commit_outcome = {
             let mut guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 Err((Some(rpc), connected.process, Some(router_task)))
             } else {
                 let prev_rpc = guard.rpc.replace(rpc);
@@ -650,22 +633,22 @@ impl CodexSharedServer {
         let (rpc, process, idle_task, router_task) = {
             let mut guard = self.inner.lock();
 
-            guard.disposed = true;
             guard.catalog = None;
 
             guard.thread_routes.clear();
             guard.child_to_parent.clear();
 
-            for (_, tx) in guard.subscribers.drain() {
-                let _ = tx.send(CodexServerMessage::ServerClosed {
-                    reason: "Codex shared server shut down".to_string(),
-                });
-            }
+            let idle_task =
+                guard
+                    .lifecycle
+                    .dispose_and_notify(|| CodexServerMessage::ServerClosed {
+                        reason: "Codex shared server shut down".to_string(),
+                    });
 
             (
                 guard.rpc.take(),
                 guard.process.take(),
-                guard.idle_task.take(),
+                idle_task,
                 guard.router_task.take(),
             )
         };
@@ -691,10 +674,7 @@ impl CodexSharedServer {
         let (rpc, process, router_task) = {
             let mut guard = self.inner.lock();
 
-            if guard.disposed
-                || !guard.subscribers.is_empty()
-                || guard.idle_generation != expected_gen
-            {
+            if !guard.lifecycle.begin_idle_teardown(expected_gen) {
                 return;
             }
 
@@ -702,8 +682,6 @@ impl CodexSharedServer {
 
             guard.thread_routes.clear();
             guard.child_to_parent.clear();
-
-            guard.idle_task = None;
 
             (
                 guard.rpc.take(),
@@ -726,13 +704,19 @@ impl CodexSharedServer {
     }
 }
 
+impl PooledServer for CodexSharedServer {
+    fn shutdown_pooled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.shutdown())
+    }
+}
+
 /// Process pool caching one shared `CodexSharedServer` per distinct `CodexPoolKey`
 /// (provider, binary, `CODEX_HOME`, bypass flag, args, and environment overrides).
 pub struct CodexProcessPool {
     connector: Arc<dyn CodexServerConnector>,
     idle_shutdown: Duration,
     transport_config: StdioTransportConfig,
-    servers: Mutex<HashMap<CodexPoolKey, Arc<CodexSharedServer>>>,
+    pool: SharedBackendPool<CodexPoolKey, CodexSharedServer>,
 }
 
 impl CodexProcessPool {
@@ -753,7 +737,7 @@ impl CodexProcessPool {
             connector,
             idle_shutdown,
             transport_config,
-            servers: Mutex::new(HashMap::new()),
+            pool: SharedBackendPool::new(),
         })
     }
 
@@ -766,59 +750,30 @@ impl CodexProcessPool {
         key: CodexPoolKey,
         debug_log_path: Option<PathBuf>,
     ) -> Arc<CodexSharedServer> {
-        let mut guard = self.servers.lock();
-
-        if let Some(existing) = guard.get(&key) {
-            return Arc::clone(existing);
-        }
-
-        let server = CodexSharedServer::new(
-            CodexServerConfig {
-                key: key.clone(),
-                transport_config: self.transport_config,
-                idle_shutdown: self.idle_shutdown,
-                debug_log_path,
-            },
-            Arc::clone(&self.connector),
-        );
-
-        guard.insert(key, Arc::clone(&server));
-
-        server
+        self.pool.acquire_or_insert_with(key, |pool_key| {
+            CodexSharedServer::new(
+                CodexServerConfig {
+                    key: pool_key.clone(),
+                    transport_config: self.transport_config,
+                    idle_shutdown: self.idle_shutdown,
+                    debug_log_path,
+                },
+                Arc::clone(&self.connector),
+            )
+        })
     }
 
     pub fn pool_size(&self) -> usize {
-        self.servers.lock().len()
+        self.pool.len()
     }
 
     /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
     pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
-        let removed: Vec<Arc<CodexSharedServer>> = {
-            let mut guard = self.servers.lock();
-
-            let keys: Vec<CodexPoolKey> = guard
-                .keys()
-                .filter(|key| provider_id.is_none_or(|target| &key.provider_id == target))
-                .cloned()
-                .collect();
-
-            keys.into_iter()
-                .filter_map(|key| guard.remove(&key))
-                .collect()
-        };
-
-        for server in removed {
-            server.shutdown().await;
-        }
+        self.pool.invalidate(provider_id).await;
     }
 
     pub async fn shutdown(&self) {
-        let servers: Vec<Arc<CodexSharedServer>> =
-            self.servers.lock().drain().map(|(_, s)| s).collect();
-
-        for server in servers {
-            server.shutdown().await;
-        }
+        self.pool.shutdown().await;
     }
 }
 
@@ -877,7 +832,7 @@ fn spawn_event_router(
                             }
 
                             resolve_subscriber_for_thread(&guard, tid)
-                                .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
+                                .and_then(|sub_id| guard.lifecycle.sender(sub_id))
                         };
 
                         if let Some(tx) = target {
@@ -888,8 +843,7 @@ fn spawn_event_router(
                             });
                         }
                     } else if method == "error" {
-                        let targets: Vec<mpsc::UnboundedSender<CodexServerMessage>> =
-                            inner.lock().subscribers.values().cloned().collect();
+                        let targets = inner.lock().lifecycle.senders_snapshot();
 
                         for tx in targets {
                             let _ = tx.send(CodexServerMessage::Notification {
@@ -928,7 +882,7 @@ fn spawn_event_router(
                             Some(owner)
                         });
 
-                        resolved.and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
+                        resolved.and_then(|sub_id| guard.lifecycle.sender(sub_id))
                     };
 
                     if let Some(tx) = target {
@@ -954,8 +908,7 @@ fn spawn_event_router(
                         guard.thread_routes.clear();
                         guard.child_to_parent.clear();
 
-                        let subscribers: Vec<mpsc::UnboundedSender<CodexServerMessage>> =
-                            guard.subscribers.values().cloned().collect();
+                        let subscribers = guard.lifecycle.senders_snapshot();
 
                         (subscribers, guard.process.take())
                     };
@@ -1203,7 +1156,7 @@ mod tests {
 
         let guard = server.inner.lock();
 
-        assert!(guard.disposed);
+        assert!(guard.lifecycle.is_disposed());
         assert!(guard.rpc.is_none());
         assert!(guard.catalog.is_none());
         assert!(guard.router_task.is_none());

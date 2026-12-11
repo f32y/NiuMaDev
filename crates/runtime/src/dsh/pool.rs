@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 use crate::agent_client::BoxFuture;
+use crate::backend_pool::{HasProviderId, PooledServer, SharedBackendPool, SubscriberLifecycle};
 use crate::dsh::normalize::{
     DSH_DEFAULT_COMMAND, DshModelCatalog, DshPermissionCatalog, build_dsh_patch_spec,
     build_dsh_web_cli_args, ensure_npx_yes_arg, is_dsh_auth_error, is_dsh_js_entrypoint,
@@ -47,6 +48,12 @@ pub struct DshPoolKey {
     pub unset_env: Vec<String>,
     pub mcp_fingerprint: String,
     pub debug_log: bool,
+}
+
+impl HasProviderId for DshPoolKey {
+    fn provider_id(&self) -> &ProviderId {
+        &self.provider_id
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -342,15 +349,12 @@ struct SharedDshInner {
     events_task: Option<JoinHandle<()>>,
     control_task: Option<JoinHandle<()>>,
     disconnect_task: Option<JoinHandle<()>>,
-    subscribers: HashMap<u64, mpsc::UnboundedSender<DshServerMessage>>,
+    lifecycle: SubscriberLifecycle<DshServerMessage>,
     session_routes: HashMap<String, u64>,
     child_session_routes: HashMap<String, u64>,
     projections_by_session: HashMap<String, Map<String, Value>>,
     jobs_by_session: HashMap<String, Vec<Value>>,
     pending_waterfall_owners: HashMap<String, u64>,
-    idle_generation: u64,
-    idle_task: Option<JoinHandle<()>>,
-    disposed: bool,
 }
 
 /// Shared single-process `dsh --profile web` hub multiplexing multiple `DshClient`
@@ -380,15 +384,12 @@ impl DshSharedServer {
                 events_task: None,
                 control_task: None,
                 disconnect_task: None,
-                subscribers: HashMap::new(),
+                lifecycle: SubscriberLifecycle::new(),
                 session_routes: HashMap::new(),
                 child_session_routes: HashMap::new(),
                 projections_by_session: HashMap::new(),
                 jobs_by_session: HashMap::new(),
                 pending_waterfall_owners: HashMap::new(),
-                idle_generation: 0,
-                idle_task: None,
-                disposed: false,
             })),
         })
     }
@@ -398,7 +399,7 @@ impl DshSharedServer {
     }
 
     pub fn active_subscriber_count(&self) -> usize {
-        self.inner.lock().subscribers.len()
+        self.inner.lock().lifecycle.subscriber_count()
     }
 
     pub fn is_running(&self) -> bool {
@@ -428,15 +429,7 @@ impl DshSharedServer {
         let id = self.next_subscriber_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::unbounded_channel();
 
-        let mut guard = self.inner.lock();
-
-        guard.idle_generation = guard.idle_generation.saturating_add(1);
-
-        if let Some(timer) = guard.idle_task.take() {
-            timer.abort();
-        }
-
-        guard.subscribers.insert(id, tx);
+        self.inner.lock().lifecycle.attach(id, tx);
 
         (id, rx)
     }
@@ -444,7 +437,7 @@ impl DshSharedServer {
     pub fn register_session(&self, session_id: String, subscriber_id: u64) {
         let mut guard = self.inner.lock();
 
-        if guard.subscribers.contains_key(&subscriber_id) {
+        if guard.lifecycle.contains(subscriber_id) {
             guard.child_session_routes.remove(&session_id);
             guard.session_routes.insert(session_id, subscriber_id);
         }
@@ -453,7 +446,7 @@ impl DshSharedServer {
     pub fn register_child_session(&self, child_session_id: String, subscriber_id: u64) {
         let mut guard = self.inner.lock();
 
-        if guard.subscribers.contains_key(&subscriber_id)
+        if guard.lifecycle.contains(subscriber_id)
             && !guard.session_routes.contains_key(&child_session_id)
         {
             guard
@@ -481,8 +474,6 @@ impl DshSharedServer {
         let should_schedule_idle = {
             let mut guard = self.inner.lock();
 
-            guard.subscribers.remove(&subscriber_id);
-
             guard
                 .session_routes
                 .retain(|_, &mut owner| owner != subscriber_id);
@@ -495,16 +486,9 @@ impl DshSharedServer {
                 .pending_waterfall_owners
                 .retain(|_, &mut owner| owner != subscriber_id);
 
-            let no_subscribers = guard.subscribers.is_empty();
             let live = guard.rpc.is_some();
 
-            if no_subscribers && live && !guard.disposed {
-                guard.idle_generation = guard.idle_generation.saturating_add(1);
-
-                Some(guard.idle_generation)
-            } else {
-                None
-            }
+            guard.lifecycle.detach(subscriber_id, live)
         };
 
         if let Some(scheduled_gen) = should_schedule_idle {
@@ -517,11 +501,10 @@ impl DshSharedServer {
                 server.teardown_if_still_idle(scheduled_gen).await;
             });
 
-            let mut guard = self.inner.lock();
-
-            if let Some(old) = guard.idle_task.replace(handle) {
-                old.abort();
-            }
+            self.inner
+                .lock()
+                .lifecycle
+                .install_idle_task(scheduled_gen, handle);
         }
     }
 
@@ -532,7 +515,7 @@ impl DshSharedServer {
         {
             let guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 return Err(RuntimeError::not_ready(
                     "DeepSeek Harness shared server has been shut down",
                 ));
@@ -550,7 +533,7 @@ impl DshSharedServer {
         {
             let guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 return Err(RuntimeError::not_ready(
                     "DeepSeek Harness shared server has been shut down",
                 ));
@@ -660,7 +643,7 @@ impl DshSharedServer {
         let commit_outcome: Result<DetachedServerResources, DetachedServerResources> = {
             let mut guard = self.inner.lock();
 
-            if guard.disposed {
+            if guard.lifecycle.is_disposed() {
                 Err((
                     Some(rpc),
                     Some(backend),
@@ -776,7 +759,6 @@ impl DshSharedServer {
         let (resources, idle_task) = {
             let mut guard = self.inner.lock();
 
-            guard.disposed = true;
             guard.catalog = None;
             guard.event_client_id = None;
 
@@ -786,11 +768,11 @@ impl DshSharedServer {
             guard.projections_by_session.clear();
             guard.jobs_by_session.clear();
 
-            for (_, tx) in guard.subscribers.drain() {
-                let _ = tx.send(DshServerMessage::ServerClosed {
+            let idle_task = guard
+                .lifecycle
+                .dispose_and_notify(|| DshServerMessage::ServerClosed {
                     reason: "DeepSeek Harness shared server shut down".to_string(),
                 });
-            }
 
             let detached = (
                 guard.rpc.take(),
@@ -802,7 +784,7 @@ impl DshSharedServer {
                 guard.disconnect_task.take(),
             );
 
-            (detached, guard.idle_task.take())
+            (detached, idle_task)
         };
 
         if let Some(timer) = idle_task {
@@ -816,10 +798,7 @@ impl DshSharedServer {
         let resources = {
             let mut guard = self.inner.lock();
 
-            if guard.disposed
-                || !guard.subscribers.is_empty()
-                || guard.idle_generation != expected_gen
-            {
+            if !guard.lifecycle.begin_idle_teardown(expected_gen) {
                 return;
             }
 
@@ -831,8 +810,6 @@ impl DshSharedServer {
             guard.pending_waterfall_owners.clear();
             guard.projections_by_session.clear();
             guard.jobs_by_session.clear();
-
-            guard.idle_task = None;
 
             (
                 guard.rpc.take(),
@@ -849,12 +826,18 @@ impl DshSharedServer {
     }
 }
 
+impl PooledServer for DshSharedServer {
+    fn shutdown_pooled(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.shutdown())
+    }
+}
+
 /// Process pool caching one shared `DshSharedServer` per distinct `DshPoolKey`.
 pub struct DshProcessPool {
     connector: Arc<dyn DshServerConnector>,
     idle_shutdown: Duration,
     startup_timeout: Duration,
-    servers: Mutex<HashMap<DshPoolKey, Arc<DshSharedServer>>>,
+    pool: SharedBackendPool<DshPoolKey, DshSharedServer>,
 }
 
 impl DshProcessPool {
@@ -875,7 +858,7 @@ impl DshProcessPool {
             connector,
             idle_shutdown,
             startup_timeout,
-            servers: Mutex::new(HashMap::new()),
+            pool: SharedBackendPool::new(),
         })
     }
 
@@ -893,69 +876,35 @@ impl DshProcessPool {
         mcp_servers: Vec<McpServerConfig>,
         debug_log_path: Option<PathBuf>,
     ) -> Arc<DshSharedServer> {
-        let mut guard = self.servers.lock();
-
-        if let Some(existing) = guard.get(&key) {
-            return Arc::clone(existing);
-        }
-
-        let server = DshSharedServer::new(
-            DshServerConfig {
-                key: key.clone(),
-                mcp_servers,
-                idle_shutdown: self.idle_shutdown,
-                startup_timeout: self.startup_timeout,
-                debug_log_path,
-            },
-            Arc::clone(&self.connector),
-        );
-
-        guard.insert(key, Arc::clone(&server));
-
-        server
+        self.pool.acquire_or_insert_with(key, |pool_key| {
+            DshSharedServer::new(
+                DshServerConfig {
+                    key: pool_key.clone(),
+                    mcp_servers,
+                    idle_shutdown: self.idle_shutdown,
+                    startup_timeout: self.startup_timeout,
+                    debug_log_path,
+                },
+                Arc::clone(&self.connector),
+            )
+        })
     }
 
     pub fn pool_size(&self) -> usize {
-        self.servers.lock().len()
+        self.pool.len()
     }
 
     pub fn servers_for_provider(&self, provider_id: &ProviderId) -> Vec<Arc<DshSharedServer>> {
-        self.servers
-            .lock()
-            .iter()
-            .filter(|(key, _)| &key.provider_id == provider_id)
-            .map(|(_, srv)| Arc::clone(srv))
-            .collect()
+        self.pool.servers_for_provider(provider_id)
     }
 
     /// Removes and shuts down pooled servers for `provider_id` (or all servers when `None`).
     pub async fn invalidate(&self, provider_id: Option<&ProviderId>) {
-        let removed: Vec<Arc<DshSharedServer>> = {
-            let mut guard = self.servers.lock();
-
-            let keys: Vec<DshPoolKey> = guard
-                .keys()
-                .filter(|key| provider_id.is_none_or(|target| &key.provider_id == target))
-                .cloned()
-                .collect();
-
-            keys.into_iter()
-                .filter_map(|key| guard.remove(&key))
-                .collect()
-        };
-
-        for server in removed {
-            server.shutdown().await;
-        }
+        self.pool.invalidate(provider_id).await;
     }
 
     pub async fn shutdown(&self) {
-        let servers: Vec<Arc<DshSharedServer>> =
-            self.servers.lock().drain().map(|(_, srv)| srv).collect();
-
-        for server in servers {
-            server.shutdown().await;
-        }
+        self.pool.shutdown().await;
     }
 }
 
@@ -1160,7 +1109,7 @@ fn spawn_events_router(
                                             cat.models = Some(fresh.clone());
                                         }
 
-                                        guard.subscribers.values().cloned().collect()
+                                        guard.lifecycle.senders_snapshot()
                                     };
 
                                     for tx in targets {
@@ -1187,7 +1136,7 @@ fn spawn_events_router(
                                             cat.permissions = Some(fresh.clone());
                                         }
 
-                                        guard.subscribers.values().cloned().collect()
+                                        guard.lifecycle.senders_snapshot()
                                     };
 
                                     for tx in targets {
@@ -1200,8 +1149,7 @@ fn spawn_events_router(
                             });
                         }
                         "commands/change" => {
-                            let targets: Vec<mpsc::UnboundedSender<DshServerMessage>> =
-                                inner.lock().subscribers.values().cloned().collect();
+                            let targets = inner.lock().lifecycle.senders_snapshot();
 
                             for tx in targets {
                                 let _ = tx.send(DshServerMessage::CommandsChanged);
@@ -1221,8 +1169,8 @@ fn spawn_events_router(
                                         .session_routes
                                         .get(sid)
                                         .or_else(|| guard.child_session_routes.get(sid))
-                                        .and_then(|sub| guard.subscribers.get(sub))
-                                        .cloned()
+                                        .copied()
+                                        .and_then(|sub| guard.lifecycle.sender(sub))
                                 };
 
                                 if let Some(tx) = target {
@@ -1266,7 +1214,7 @@ fn spawn_events_router(
                             .copied();
 
                         if let Some(sub_id) = sub_id
-                            && let Some(tx) = guard.subscribers.get(&sub_id).cloned()
+                            && let Some(tx) = guard.lifecycle.sender(sub_id)
                         {
                             guard
                                 .pending_waterfall_owners
@@ -1311,7 +1259,7 @@ fn spawn_events_router(
                             guard
                                 .pending_waterfall_owners
                                 .remove(event_id)
-                                .and_then(|sub_id| guard.subscribers.get(&sub_id).cloned())
+                                .and_then(|sub_id| guard.lifecycle.sender(sub_id))
                         };
 
                         if let Some(tx) = target {
@@ -1363,8 +1311,8 @@ fn spawn_control_router(
                         guard
                             .session_routes
                             .get(session_id)
-                            .and_then(|sub| guard.subscribers.get(sub))
-                            .cloned()
+                            .copied()
+                            .and_then(|sub| guard.lifecycle.sender(sub))
                     };
 
                     if let Some(tx) = target {
@@ -1410,8 +1358,8 @@ fn spawn_control_router(
                             .session_routes
                             .get(session_id)
                             .or_else(|| guard.child_session_routes.get(session_id))
-                            .and_then(|sub| guard.subscribers.get(sub))
-                            .cloned()
+                            .copied()
+                            .and_then(|sub| guard.lifecycle.sender(sub))
                     };
 
                     if let Some(tx) = target {
@@ -1444,12 +1392,12 @@ fn spawn_control_router(
                             .session_routes
                             .get(session_id)
                             .or_else(|| guard.child_session_routes.get(session_id))
-                            .and_then(|sub| guard.subscribers.get(sub))
-                            .cloned()
+                            .copied()
+                            .and_then(|sub| guard.lifecycle.sender(sub))
                         {
                             vec![tx]
                         } else if status.eq_ignore_ascii_case("running") {
-                            guard.subscribers.values().cloned().collect()
+                            guard.lifecycle.senders_snapshot()
                         } else {
                             Vec::new()
                         }
@@ -1488,8 +1436,7 @@ fn spawn_disconnect_watcher(
             guard.child_session_routes.clear();
             guard.pending_waterfall_owners.clear();
 
-            let subs: Vec<mpsc::UnboundedSender<DshServerMessage>> =
-                guard.subscribers.values().cloned().collect();
+            let subs = guard.lifecycle.senders_snapshot();
 
             (
                 subs,

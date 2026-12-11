@@ -64,7 +64,8 @@ use crate::metrics_tracker::{
 use crate::prompt_queue::PromptQueue;
 use crate::provider_ops::is_chat_phase_working;
 use crate::subagent_coordinator::{
-    SubagentCoordinator, SubagentStreamHandle, persist_dirty_subagents,
+    DirtySubagentPersist, SubagentCoordinator, SubagentPageLookup, SubagentStreamHandle,
+    load_dormant_subagent_page, load_subagent_tail_items, persist_dirty_subagents,
 };
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, SessionThoughtLevelTracker, is_thought_level_option,
@@ -855,17 +856,105 @@ impl ActiveChat {
         active
     }
 
+    fn flush_subagent_persists(&self, dirty: &[DirtySubagentPersist]) {
+        if dirty.is_empty() {
+            return;
+        }
+
+        let failed = {
+            let db = self.db.lock();
+
+            persist_dirty_subagents(&db, &self.chat_id, dirty)
+        };
+
+        if !failed.is_empty() {
+            self.core
+                .lock()
+                .subagents
+                .restore_dirty_after_persist_failure(&failed);
+        }
+    }
+
+    fn rehydrate_subagent_items_if_needed(
+        &self,
+        subagent_id: &SubagentId,
+        only_for_initial_prompt: bool,
+    ) -> Option<Vec<TranscriptItem>> {
+        let needs_load = {
+            let core = self.core.lock();
+
+            if only_for_initial_prompt {
+                core.subagents.needs_initial_prompt_rehydration(subagent_id)
+            } else {
+                core.subagents.needs_rehydration(subagent_id)
+            }
+        };
+
+        if !needs_load {
+            return None;
+        }
+
+        let db = self.db.lock();
+
+        Some(load_subagent_tail_items(&db, &self.chat_id, subagent_id))
+    }
+
+    fn prepare_db_for_subagent_rebind(&self, from: &SubagentId, to: &SubagentId) {
+        if from == to {
+            return;
+        }
+
+        let dirty = self.core.lock().subagents.take_dirty_for_persist();
+
+        let failed = {
+            let db = self.db.lock();
+
+            let failed = if dirty.is_empty() {
+                Vec::new()
+            } else {
+                persist_dirty_subagents(&db, &self.chat_id, &dirty)
+            };
+
+            let _ = db.rebind_subagent_id(&self.chat_id, from, to);
+
+            failed
+        };
+
+        if !failed.is_empty() {
+            self.core
+                .lock()
+                .subagents
+                .restore_dirty_after_persist_failure(&failed);
+        }
+    }
+
     pub fn open_subagent(
         &self,
         subagent_id: &SubagentId,
         page_size: Option<usize>,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
-        let mut core = self.core.lock();
+        let rehydrated = self.rehydrate_subagent_items_if_needed(subagent_id, false);
 
-        let force_refresh_unsettled = core.provider_kind == ProviderKind::Antigravity;
+        let (result, evicted) = {
+            let mut core = self.core.lock();
 
-        core.subagents
-            .open_stream(subagent_id, page_size, force_refresh_unsettled, &self.db)
+            let force_refresh_unsettled = core.provider_kind == ProviderKind::Antigravity;
+
+            let res = core.subagents.open_stream(
+                subagent_id,
+                page_size,
+                force_refresh_unsettled,
+                rehydrated,
+            );
+
+            let evicted = core.subagents.take_pending_evicted_persists();
+
+            (res, evicted)
+        };
+
+        self.flush_subagent_persists(&evicted);
+
+        result
     }
 
     pub async fn load_subagent_history_if_needed(
@@ -922,32 +1011,46 @@ impl ActiveChat {
             .map(|ev| persist_transcript_event_images(&self.blobs, ev, Some(&self.cwd)))
             .collect();
 
-        let mut core = self.core.lock();
+        let rehydrated = if history.events.is_empty() {
+            self.rehydrate_subagent_items_if_needed(&subagent_id, false)
+        } else {
+            None
+        };
 
-        if core.closed {
-            return None;
-        }
+        let (snap, dirty) = {
+            let mut core = self.core.lock();
 
-        let now = now_ms();
-        let main_turn = core.publisher.turn_counter();
+            if core.closed {
+                return None;
+            }
 
-        let ChatCore {
-            publisher,
-            subagents,
-            ..
-        } = &mut *core;
+            let now = now_ms();
+            let main_turn = core.publisher.turn_counter();
 
-        let snap = subagents.apply_loaded_history(
-            &subagent_id,
-            history,
-            persisted_event_images,
-            main_turn,
-            now,
-            publisher,
-            &self.db,
-        );
+            let ChatCore {
+                publisher,
+                subagents,
+                ..
+            } = &mut *core;
 
-        publisher.flush();
+            let snap = subagents.apply_loaded_history(
+                &subagent_id,
+                history,
+                persisted_event_images,
+                main_turn,
+                now,
+                publisher,
+                rehydrated,
+            );
+
+            publisher.flush();
+
+            let dirty = subagents.take_dirty_for_persist();
+
+            (snap, dirty)
+        };
+
+        self.flush_subagent_persists(&dirty);
 
         snap
     }
@@ -958,10 +1061,27 @@ impl ActiveChat {
         before_index: usize,
         page_size: usize,
     ) -> Option<ChatSnapshot> {
-        let core = self.core.lock();
+        let summary = {
+            let core = self.core.lock();
 
-        core.subagents
-            .load_page_before(subagent_id, before_index, page_size, &self.db)
+            match core
+                .subagents
+                .lookup_page_before(subagent_id, before_index, page_size)
+            {
+                SubagentPageLookup::Hot(snapshot) => return Some(*snapshot),
+                SubagentPageLookup::Dormant(summary) => *summary,
+                SubagentPageLookup::Missing => return None,
+            }
+        };
+
+        load_dormant_subagent_page(
+            &self.chat_id,
+            subagent_id,
+            &summary,
+            before_index,
+            page_size,
+            &self.db.lock(),
+        )
     }
 
     pub async fn stop_subagent(
@@ -1011,7 +1131,7 @@ impl ActiveChat {
                     ..
                 } = &mut *core;
 
-                subagents.upsert(delta, main_turn, now, publisher, &self.db);
+                subagents.upsert(delta, main_turn, now, publisher, None);
                 publisher.flush();
 
                 core.note_background_work_updated()
@@ -4012,6 +4132,31 @@ impl ActiveChat {
             _ => Vec::new(),
         };
 
+        let rehydrated_subagent_items = match &event {
+            ClientEvent::SubagentUpserted(delta)
+                if delta
+                    .initial_prompt
+                    .as_deref()
+                    .is_some_and(|prompt| !prompt.trim().is_empty()) =>
+            {
+                self.rehydrate_subagent_items_if_needed(&delta.subagent_id, true)
+            }
+            ClientEvent::SubagentTranscript { subagent_id, .. } => {
+                self.rehydrate_subagent_items_if_needed(subagent_id, false)
+            }
+            ClientEvent::SubagentRebound {
+                from_subagent_id,
+                to_subagent_id,
+            } => {
+                self.prepare_db_for_subagent_rebind(from_subagent_id, to_subagent_id);
+
+                None
+            }
+            _ => None,
+        };
+
+        let mut pending_evicted_subagents = Vec::new();
+
         {
             let mut core = self.core.lock();
 
@@ -4264,7 +4409,7 @@ impl ActiveChat {
                         ..
                     } = &mut *core;
 
-                    subagents.upsert(delta, main_turn, now, publisher, &self.db);
+                    subagents.upsert(delta, main_turn, now, publisher, rehydrated_subagent_items);
 
                     core.sync_metrics_external_wait(now);
 
@@ -4304,7 +4449,7 @@ impl ActiveChat {
                         main_turn,
                         now,
                         publisher,
-                        &self.db,
+                        rehydrated_subagent_items,
                     );
 
                     schedule_coalesced_flush = true;
@@ -4320,13 +4465,7 @@ impl ActiveChat {
                             ..
                         } = &mut *core;
 
-                        subagents.rebind(
-                            &from_subagent_id,
-                            &to_subagent_id,
-                            now,
-                            publisher,
-                            &self.db,
-                        )
+                        subagents.rebind(&from_subagent_id, &to_subagent_id, now, publisher)
                     };
 
                     core.rebind_pending_interaction_subagent(
@@ -4645,6 +4784,10 @@ impl ActiveChat {
                     core.publisher.flush();
                 }
             }
+
+            if !checkpoint_needed {
+                pending_evicted_subagents = core.subagents.take_pending_evicted_persists();
+            }
         }
 
         if cancel_bg_poller {
@@ -4664,6 +4807,8 @@ impl ActiveChat {
         if checkpoint_needed {
             self.checkpoint_to_storage();
         } else {
+            self.flush_subagent_persists(&pending_evicted_subagents);
+
             if let Some((chat_id, title, updated_at_ms)) = auto_title_persist {
                 let _ = self.db.lock().update_chat_auto_title(
                     &chat_id,

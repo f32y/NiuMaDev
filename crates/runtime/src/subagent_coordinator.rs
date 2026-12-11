@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -10,7 +11,6 @@ use nmd_protocol::chat::{
 use nmd_protocol::id::{ChatId, SubagentId, TranscriptItemId};
 use nmd_storage::database::SqliteDatabase;
 use nmd_storage::records::StoredSubagentRecord;
-use parking_lot::Mutex;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -73,6 +73,26 @@ impl Drop for SubagentStreamHandle {
             });
         }
     }
+}
+
+/// Result of looking up an older subagent transcript page in memory.
+///
+/// When `Dormant` is returned, callers release `ChatCore`'s lock before querying SQLite.
+pub enum SubagentPageLookup {
+    Hot(Box<ChatSnapshot>),
+    Dormant(Box<SubagentSummary>),
+    Missing,
+}
+
+/// Loads persisted child transcript items used to rehydrate a cold subagent stream.
+pub fn load_subagent_tail_items(
+    db: &SqliteDatabase,
+    chat_id: &ChatId,
+    subagent_id: &SubagentId,
+) -> Vec<TranscriptItem> {
+    db.get_subagent_tail(chat_id, subagent_id, 5_000)
+        .map(|page| page.items)
+        .unwrap_or_default()
 }
 
 /// Snapshot of dirty subagent state extracted under `ChatCore`'s lock so SQLite writes can run
@@ -156,17 +176,20 @@ struct SubagentEntry {
     initial_prompt_seeded: bool,
     history_loaded: bool,
     refresh_on_reopen: bool,
+    may_have_persisted_items: bool,
     dirty_meta: bool,
     dirty_items: bool,
 }
 
 /// Manages all subagents belonging to a single chat, including metadata merging, monotonic
-/// status transitions, recursive nesting, bounded hot streams, rebinding, and SQLite persistence.
+/// status transitions, recursive nesting, bounded hot streams, rebinding, and dirty persistence
+/// tracking without performing SQLite I/O under `ChatCore`'s lock.
 pub struct SubagentCoordinator {
     chat_id: ChatId,
     entries: HashMap<SubagentId, SubagentEntry>,
     events_tx: broadcast::Sender<SubagentStreamEvent>,
     access_seq: u64,
+    pending_evicted_persists: Vec<DirtySubagentPersist>,
 }
 
 impl SubagentCoordinator {
@@ -178,11 +201,34 @@ impl SubagentCoordinator {
             entries: HashMap::new(),
             events_tx,
             access_seq: 0,
+            pending_evicted_persists: Vec::new(),
         }
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<SubagentStreamEvent> {
         self.events_tx.subscribe()
+    }
+
+    /// Returns true if waking `subagent_id`'s hot stream should first rehydrate persisted items
+    /// from SQLite outside `ChatCore`'s lock.
+    pub fn needs_rehydration(&self, subagent_id: &SubagentId) -> bool {
+        self.entries
+            .get(subagent_id)
+            .is_some_and(|entry| entry.stream.is_none() && entry.may_have_persisted_items)
+    }
+
+    /// Returns true if seeding an initial prompt on `subagent_id` requires rehydrating a cold
+    /// stream from SQLite first.
+    pub fn needs_initial_prompt_rehydration(&self, subagent_id: &SubagentId) -> bool {
+        self.entries.get(subagent_id).is_some_and(|entry| {
+            !entry.initial_prompt_seeded && entry.stream.is_none() && entry.may_have_persisted_items
+        })
+    }
+
+    /// Drains dirty snapshots queued by LRU/capacity eviction so callers can flush them to SQLite
+    /// after releasing `ChatCore`'s lock.
+    pub fn take_pending_evicted_persists(&mut self) -> Vec<DirtySubagentPersist> {
+        mem::take(&mut self.pending_evicted_persists)
     }
 
     /// Seeds subagents loaded from SQLite on session open/resume.
@@ -209,6 +255,7 @@ impl SubagentCoordinator {
                     initial_prompt_seeded: true,
                     history_loaded: false,
                     refresh_on_reopen: false,
+                    may_have_persisted_items: true,
                     dirty_meta: false,
                     dirty_items: false,
                 },
@@ -259,7 +306,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        db: &Mutex<SqliteDatabase>,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
     ) -> SubagentSummary {
         let id = delta.subagent_id.clone();
         let initial_prompt = delta.initial_prompt.clone();
@@ -267,7 +314,7 @@ impl SubagentCoordinator {
         let created = !self.entries.contains_key(&id);
 
         if created && self.entries.len() >= MAX_TRACKED_SUBAGENTS {
-            self.evict_oldest_terminal_entry(db);
+            self.evict_oldest_terminal_entry();
         }
 
         let summary = if let Some(entry) = self.entries.get_mut(&id) {
@@ -350,6 +397,7 @@ impl SubagentCoordinator {
                     initial_prompt_seeded: false,
                     history_loaded: false,
                     refresh_on_reopen: false,
+                    may_have_persisted_items: false,
                     dirty_meta: true,
                     dirty_items: false,
                 },
@@ -361,7 +409,7 @@ impl SubagentCoordinator {
         if let Some(prompt) = initial_prompt
             && !prompt.trim().is_empty()
         {
-            self.seed_initial_prompt_if_empty(&id, prompt, now, db);
+            self.seed_initial_prompt_if_empty(&id, prompt, now, rehydrated_items);
         }
 
         self.project_host_card(&summary, now, main_reducer);
@@ -388,7 +436,7 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        db: &Mutex<SqliteDatabase>,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
     ) {
         if !self.entries.contains_key(subagent_id) {
             let mut delta = SubagentDelta::new(subagent_id.clone());
@@ -399,10 +447,10 @@ impl SubagentCoordinator {
             delta.started_at_ms = Some(now);
             delta.has_transcript = Some(true);
 
-            self.upsert(delta, main_turn, now, main_reducer, db);
+            self.upsert(delta, main_turn, now, main_reducer, None);
         }
 
-        self.ensure_hot_stream(subagent_id, db);
+        self.ensure_hot_stream(subagent_id, rehydrated_items);
 
         let mut summary_changed = false;
         let mut updated_summary: Option<SubagentSummary> = None;
@@ -471,11 +519,14 @@ impl SubagentCoordinator {
                 .send(SubagentStreamEvent::SummaryUpdated(Box::new(summary)));
         }
 
-        self.evict_cold_streams_if_needed(db);
+        self.evict_cold_streams_if_needed();
     }
 
-    /// Rebinds a provisional subagent ID to its canonical ID across memory, SQLite, host cards,
+    /// Rebinds a provisional subagent ID to its canonical ID across memory, host cards,
     /// child `parent_subagent_id` links, and live UI subscribers.
+    ///
+    /// Callers should flush dirty state and call `SqliteDatabase::rebind_subagent_id` outside
+    /// `ChatCore`'s lock before invoking this in-memory rebind.
     ///
     /// Returns the resolved label of the canonical subagent so `ActiveChat` can re-attribute any
     /// pending permission/question/URL prompts.
@@ -485,19 +536,9 @@ impl SubagentCoordinator {
         to: &SubagentId,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        db: &Mutex<SqliteDatabase>,
     ) -> Option<String> {
         if from == to {
             return self.resolve_label(to);
-        }
-
-        // Flush dirty state to SQLite first so transactional DB rebind sees all buffered items.
-        {
-            let guard = db.lock();
-
-            self.persist_dirty(&guard);
-
-            let _ = guard.rebind_subagent_id(&self.chat_id, from, to);
         }
 
         let Some(mut old_entry) = self.entries.remove(from) else {
@@ -577,6 +618,7 @@ impl SubagentCoordinator {
                 }
             }
 
+            target.may_have_persisted_items |= old_entry.may_have_persisted_items;
             target.dirty_meta = true;
 
             target.summary.clone()
@@ -641,13 +683,13 @@ impl SubagentCoordinator {
         subagent_id: &SubagentId,
         page_size: Option<usize>,
         force_refresh_unsettled: bool,
-        db: &Mutex<SqliteDatabase>,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
     ) -> Option<(SubagentViewSnapshot, SubagentStreamHandle, bool)> {
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
 
-        self.ensure_hot_stream(subagent_id, db);
+        self.ensure_hot_stream(subagent_id, rehydrated_items);
 
         let entry = self.entries.get_mut(subagent_id)?;
         let stream = entry.stream.as_mut()?;
@@ -679,7 +721,7 @@ impl SubagentCoordinator {
             receiver: Some(self.events_tx.subscribe()),
         };
 
-        self.evict_cold_streams_if_needed(db);
+        self.evict_cold_streams_if_needed();
 
         Some((snapshot, handle, needs_history_load))
     }
@@ -694,19 +736,19 @@ impl SubagentCoordinator {
         main_turn: u32,
         now: u64,
         main_reducer: &mut TranscriptReducer,
-        db: &Mutex<SqliteDatabase>,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
     ) -> Option<SubagentViewSnapshot> {
         if let Some(mut patch) = history.summary_patch {
             patch.subagent_id = subagent_id.clone();
 
-            self.upsert(patch, main_turn, now, main_reducer, db);
+            self.upsert(patch, main_turn, now, main_reducer, None);
         }
 
         if !self.entries.contains_key(subagent_id) {
             return None;
         }
 
-        self.ensure_hot_stream(subagent_id, db);
+        self.ensure_hot_stream(subagent_id, rehydrated_items);
 
         let mut summary_changed = false;
         let mut snapshot = None;
@@ -797,37 +839,31 @@ impl SubagentCoordinator {
                 .send(SubagentStreamEvent::SummaryUpdated(Box::new(summary)));
         }
 
-        {
-            let guard = db.lock();
-
-            self.persist_dirty(&guard);
-        }
+        self.evict_cold_streams_if_needed();
 
         snapshot
     }
 
-    /// Loads an older page of transcript items for `subagent_id` from its hot stream or SQLite.
-    pub fn load_page_before(
+    /// Looks up an older page of transcript items for `subagent_id` in memory, returning
+    /// `SubagentPageLookup::Dormant` when the stream is cold so callers can query SQLite outside
+    /// `ChatCore`'s lock.
+    pub fn lookup_page_before(
         &self,
         subagent_id: &SubagentId,
         before_index: usize,
         page_size: usize,
-        db: &Mutex<SqliteDatabase>,
-    ) -> Option<ChatSnapshot> {
-        let entry = self.entries.get(subagent_id)?;
+    ) -> SubagentPageLookup {
+        let Some(entry) = self.entries.get(subagent_id) else {
+            return SubagentPageLookup::Missing;
+        };
 
         if let Some(stream) = &entry.stream {
-            return Some(stream.reducer.page_before(before_index, Some(page_size)));
+            return SubagentPageLookup::Hot(Box::new(
+                stream.reducer.page_before(before_index, Some(page_size)),
+            ));
         }
 
-        load_dormant_subagent_page(
-            &self.chat_id,
-            subagent_id,
-            &entry.summary,
-            before_index,
-            page_size,
-            &db.lock(),
-        )
+        SubagentPageLookup::Dormant(Box::new(entry.summary.clone()))
     }
 
     /// Marks active subagents as `target_status` (for cancel, disconnect, or shutdown), settles
@@ -933,7 +969,9 @@ impl SubagentCoordinator {
                 .map_or(0, |entry| entry.summary.started_at_ms)
         });
 
-        let mut snapshots = Vec::with_capacity(order.len());
+        let mut snapshots = mem::take(&mut self.pending_evicted_persists);
+
+        snapshots.reserve(order.len());
 
         for id in order {
             let Some(entry) = self.entries.get_mut(&id) else {
@@ -953,6 +991,7 @@ impl SubagentCoordinator {
 
             if items.is_some() {
                 entry.dirty_items = false;
+                entry.may_have_persisted_items = true;
             }
 
             snapshots.push(DirtySubagentPersist {
@@ -980,7 +1019,8 @@ impl SubagentCoordinator {
         }
     }
 
-    /// Persists all modified subagent summaries and child transcripts to SQLite.
+    /// Persists all modified subagent summaries and child transcripts to SQLite (test helper).
+    #[cfg(test)]
     pub fn persist_dirty(&mut self, db: &SqliteDatabase) {
         let dirty = self.take_dirty_for_persist();
 
@@ -1000,7 +1040,7 @@ impl SubagentCoordinator {
         subagent_id: &SubagentId,
         prompt: String,
         now: u64,
-        db: &Mutex<SqliteDatabase>,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
     ) {
         let should_seed = self
             .entries
@@ -1011,7 +1051,7 @@ impl SubagentCoordinator {
             return;
         }
 
-        self.ensure_hot_stream(subagent_id, db);
+        self.ensure_hot_stream(subagent_id, rehydrated_items);
 
         if let Some(entry) = self.entries.get_mut(subagent_id) {
             entry.initial_prompt_seeded = true;
@@ -1044,7 +1084,11 @@ impl SubagentCoordinator {
         }
     }
 
-    fn ensure_hot_stream(&mut self, subagent_id: &SubagentId, db: &Mutex<SqliteDatabase>) {
+    fn ensure_hot_stream(
+        &mut self,
+        subagent_id: &SubagentId,
+        rehydrated_items: Option<Vec<TranscriptItem>>,
+    ) {
         self.access_seq = self.access_seq.saturating_add(1);
 
         let seq = self.access_seq;
@@ -1061,15 +1105,7 @@ impl SubagentCoordinator {
             return;
         };
 
-        // Rehydrate persisted child items from SQLite when waking a cold stream.
-        let stored_items = {
-            let guard = db.lock();
-
-            guard
-                .get_subagent_tail(&self.chat_id, subagent_id, 5_000)
-                .map(|page| page.items)
-                .unwrap_or_default()
-        };
+        let stored_items = rehydrated_items.unwrap_or_default();
 
         let reducer = TranscriptReducer::new(
             self.chat_id.clone(),
@@ -1092,7 +1128,7 @@ impl SubagentCoordinator {
         }
     }
 
-    fn evict_cold_streams_if_needed(&mut self, db: &Mutex<SqliteDatabase>) {
+    fn evict_cold_streams_if_needed(&mut self) {
         let hot_count = self
             .entries
             .values()
@@ -1127,40 +1163,47 @@ impl SubagentCoordinator {
             .map(|(_, id)| id)
             .collect();
 
-        if victims.is_empty() {
-            return;
-        }
+        for id in victims {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                let had_items = entry
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| !stream.reducer.items().is_empty());
 
-        let now = now_ms();
+                if entry.dirty_meta || entry.dirty_items {
+                    let items = if entry.dirty_items {
+                        entry
+                            .stream
+                            .as_ref()
+                            .map(|stream| stream.reducer.items().to_vec())
+                    } else {
+                        None
+                    };
 
-        {
-            let guard = db.lock();
+                    entry.dirty_meta = false;
 
-            for id in &victims {
-                if let Some(entry) = self.entries.get_mut(id) {
-                    if entry.dirty_meta || entry.dirty_items {
-                        let _ =
-                            guard.upsert_chat_subagent(&self.chat_id, &entry.summary, Some(now));
-
-                        entry.dirty_meta = false;
-                    }
-
-                    if entry.dirty_items
-                        && let Some(stream) = entry.stream.as_ref()
-                        && guard
-                            .replace_subagent_transcript(&self.chat_id, id, stream.reducer.items())
-                            .is_ok()
-                    {
+                    if items.is_some() {
                         entry.dirty_items = false;
+                        entry.may_have_persisted_items = true;
                     }
 
-                    entry.stream = None;
+                    self.pending_evicted_persists.push(DirtySubagentPersist {
+                        subagent_id: id,
+                        summary: entry.summary.clone(),
+                        items,
+                    });
                 }
+
+                if had_items {
+                    entry.may_have_persisted_items = true;
+                }
+
+                entry.stream = None;
             }
         }
     }
 
-    fn evict_oldest_terminal_entry(&mut self, db: &Mutex<SqliteDatabase>) {
+    fn evict_oldest_terminal_entry(&mut self) {
         let victim = self
             .entries
             .iter()
@@ -1176,20 +1219,22 @@ impl SubagentCoordinator {
 
         if let Some(id) = victim
             && let Some(entry) = self.entries.remove(&id)
+            && (entry.dirty_meta || entry.dirty_items)
         {
-            let guard = db.lock();
-            let now = now_ms();
+            let items = if entry.dirty_items {
+                entry
+                    .stream
+                    .as_ref()
+                    .map(|stream| stream.reducer.items().to_vec())
+            } else {
+                None
+            };
 
-            if entry.dirty_meta || entry.dirty_items {
-                let _ = guard.upsert_chat_subagent(&self.chat_id, &entry.summary, Some(now));
-            }
-
-            if entry.dirty_items
-                && let Some(stream) = entry.stream.as_ref()
-            {
-                let _ =
-                    guard.replace_subagent_transcript(&self.chat_id, &id, stream.reducer.items());
-            }
+            self.pending_evicted_persists.push(DirtySubagentPersist {
+                subagent_id: id,
+                summary: entry.summary,
+                items,
+            });
         }
     }
 
@@ -1484,7 +1529,7 @@ mod tests {
     use crate::transcript_reducer::TranscriptReducer;
     use crate::view_publisher::ViewPublisherConfig;
 
-    fn test_db(chat_id: &ChatId) -> (Mutex<SqliteDatabase>, TempDir) {
+    fn test_db(chat_id: &ChatId) -> (SqliteDatabase, TempDir) {
         let dir = TempDir::new().expect("tempdir");
         let db = SqliteDatabase::open_in_memory().expect("in-memory db");
         let ws_id = WorkspaceId::from("ws-sub-test");
@@ -1534,7 +1579,7 @@ mod tests {
         })
         .expect("chat");
 
-        (Mutex::new(db), dir)
+        (db, dir)
     }
 
     #[test]
@@ -1564,14 +1609,14 @@ mod tests {
         delta.can_stop = Some(false);
         delta.has_transcript = Some(true);
 
-        coord.upsert(delta, 1, 10_000, &mut main, &db);
+        coord.upsert(delta, 1, 10_000, &mut main, None);
 
         assert_eq!(main.items().len(), 1);
         assert_eq!(coord.ordered_summaries()[0].started_at_ms, 10_000);
 
         // Open handle before rebind so we verify live Rebound event and RAII Drop.
         let (snapshot, mut handle, _) = coord
-            .open_stream(&prov_id, Some(50), false, &db)
+            .open_stream(&prov_id, Some(50), false, None)
             .expect("open provisional");
 
         let mut rx = handle.take_receiver().expect("rx");
@@ -1586,17 +1631,19 @@ mod tests {
             1,
             10_500,
             &mut main,
-            &db,
+            None,
         );
 
-        // 2. Rebind provisional -> canonical ID (persists + broadcasts Rebound).
+        // 2. Rebind provisional -> canonical ID (persists + DB rebind + broadcasts Rebound).
         let canonical_id = SubagentId::from("agent-real-1");
 
-        coord.persist_dirty(&db.lock());
+        coord.persist_dirty(&db);
+
+        let _ = db.rebind_subagent_id(&chat_id, &prov_id, &canonical_id);
 
         assert!(
             coord
-                .rebind(&prov_id, &canonical_id, 10_800, &mut main, &db)
+                .rebind(&prov_id, &canonical_id, 10_800, &mut main)
                 .is_some()
         );
 
@@ -1627,7 +1674,7 @@ mod tests {
         gc.status = Some(SubagentStatus::Running);
         gc.started_at_ms = Some(11_000);
 
-        coord.upsert(gc, 1, 11_000, &mut main, &db);
+        coord.upsert(gc, 1, 11_000, &mut main, None);
 
         assert_eq!(
             main.items().len(),
@@ -1643,14 +1690,14 @@ mod tests {
         done.settled_at_ms = Some(15_000);
         done.last_message = Some("All clear.".to_string());
 
-        coord.upsert(done, 1, 15_000, &mut main, &db);
+        coord.upsert(done, 1, 15_000, &mut main, None);
 
         let mut stale_running = SubagentDelta::new(canonical_id.clone());
 
         stale_running.status = Some(SubagentStatus::Running);
         stale_running.started_at_ms = Some(99_999);
 
-        coord.upsert(stale_running, 1, 16_000, &mut main, &db);
+        coord.upsert(stale_running, 1, 16_000, &mut main, None);
 
         let parent_summary = coord.get_summary(&canonical_id).expect("parent summary");
 
@@ -1662,9 +1709,9 @@ mod tests {
         // 5. Drop handle and persist; dormant SQLite loader reads the subagent cleanly.
         drop(handle);
 
-        coord.persist_dirty(&db.lock());
+        coord.persist_dirty(&db);
 
-        let dormant = load_dormant_subagent_snapshot(&chat_id, &canonical_id, 50, &db.lock())
+        let dormant = load_dormant_subagent_snapshot(&chat_id, &canonical_id, 50, &db)
             .expect("dormant snapshot");
 
         assert_eq!(dormant.summary.label, "Audit Auth");
@@ -1678,7 +1725,6 @@ mod tests {
     #[test]
     fn rebind_preserves_subscriber_drop_tracking_for_lru_eviction() {
         let chat_id = ChatId::from("chat-rebind-subs");
-        let (db, _dir) = test_db(&chat_id);
 
         let mut main = TranscriptReducer::new(
             chat_id.clone(),
@@ -1687,7 +1733,7 @@ mod tests {
             ViewPublisherConfig::default(),
         );
 
-        let mut coord = SubagentCoordinator::new(chat_id.clone());
+        let mut coord = SubagentCoordinator::new(chat_id);
 
         let prov_id = SubagentId::from("prov-rebind");
         let target_id = SubagentId::from("canon-rebind");
@@ -1698,7 +1744,7 @@ mod tests {
         prov_delta.status = Some(SubagentStatus::Running);
         prov_delta.started_at_ms = Some(1_000);
 
-        coord.upsert(prov_delta, 1, 1_000, &mut main, &db);
+        coord.upsert(prov_delta, 1, 1_000, &mut main, None);
 
         let mut target_delta = SubagentDelta::new(target_id.clone());
 
@@ -1706,18 +1752,18 @@ mod tests {
         target_delta.status = Some(SubagentStatus::Running);
         target_delta.started_at_ms = Some(1_100);
 
-        coord.upsert(target_delta, 1, 1_100, &mut main, &db);
+        coord.upsert(target_delta, 1, 1_100, &mut main, None);
 
         // Open handles on BOTH streams before rebinding prov -> target.
         let (_snap_a, handle_prov, _) = coord
-            .open_stream(&prov_id, Some(20), false, &db)
+            .open_stream(&prov_id, Some(20), false, None)
             .expect("open provisional stream");
 
         let (_snap_b, handle_target, _) = coord
-            .open_stream(&target_id, Some(20), false, &db)
+            .open_stream(&target_id, Some(20), false, None)
             .expect("open target stream");
 
-        coord.rebind(&prov_id, &target_id, 1_200, &mut main, &db);
+        coord.rebind(&prov_id, &target_id, 1_200, &mut main);
 
         assert_eq!(
             coord.entries[&target_id]
@@ -1751,5 +1797,79 @@ mod tests {
                 .subscriber_count(),
             0
         );
+    }
+
+    #[test]
+    fn lru_eviction_queues_dirty_snapshots_for_deferred_persistence_and_marks_rehydration() {
+        let chat_id = ChatId::from("chat-evict-queue");
+        let (db, _dir) = test_db(&chat_id);
+
+        let mut main = TranscriptReducer::new(
+            chat_id.clone(),
+            Vec::new(),
+            ViewSlots::default(),
+            ViewPublisherConfig::default(),
+        );
+
+        let mut coord = SubagentCoordinator::new(chat_id.clone());
+
+        // Create MAX_HOT_SUBAGENT_STREAMS + 1 completed subagents with transcripts so the oldest
+        // hot stream gets evicted without touching SQLite inside the coordinator.
+        for idx in 0..=MAX_HOT_SUBAGENT_STREAMS {
+            let id = SubagentId::from(format!("sub-{idx}"));
+
+            let mut delta = SubagentDelta::new(id.clone());
+
+            delta.label = Some(format!("Worker {idx}"));
+            delta.status = Some(SubagentStatus::Running);
+            delta.started_at_ms = Some(1_000 + idx as u64);
+
+            coord.upsert(delta, 1, 1_000 + idx as u64, &mut main, None);
+
+            coord.apply_transcript_event(
+                &id,
+                None,
+                TranscriptEvent::AssistantTextDelta(format!("output-{idx}")),
+                Vec::new(),
+                1,
+                2_000 + idx as u64,
+                &mut main,
+                None,
+            );
+
+            let mut done = SubagentDelta::new(id);
+
+            done.status = Some(SubagentStatus::Completed);
+            done.settled_at_ms = Some(3_000 + idx as u64);
+
+            coord.upsert(done, 1, 3_000 + idx as u64, &mut main, None);
+        }
+
+        let evicted = coord.take_pending_evicted_persists();
+
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].subagent_id, SubagentId::from("sub-0"));
+        assert!(
+            evicted[0]
+                .items
+                .as_ref()
+                .is_some_and(|items| !items.is_empty())
+        );
+        assert!(coord.needs_rehydration(&SubagentId::from("sub-0")));
+
+        // Flush deferred snapshots outside the coordinator, then rehydrate cold stream cleanly.
+        let failed = persist_dirty_subagents(&db, &chat_id, &evicted);
+
+        assert!(failed.is_empty());
+
+        let reloaded = load_subagent_tail_items(&db, &chat_id, &SubagentId::from("sub-0"));
+
+        assert!(!reloaded.is_empty());
+
+        let (snap, _handle, _) = coord
+            .open_stream(&SubagentId::from("sub-0"), Some(20), false, Some(reloaded))
+            .expect("reopen evicted stream");
+
+        assert!(!snap.view.items.is_empty());
     }
 }
