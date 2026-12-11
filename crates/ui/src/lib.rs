@@ -69,6 +69,7 @@ pub use crate::theme::{
 pub use crate::toast::{MAX_TOASTS, ToastEntry, ToastQueue, ToastTone, ToastViewport};
 pub use crate::toggle_switch::ToggleSwitch;
 pub use crate::tooltip::{TooltipView, tooltip_text, tooltip_with_shortcut};
+pub use crate::value_stepper::ValueStepper;
 
 pub mod assets;
 pub mod badge;
@@ -105,6 +106,7 @@ pub mod theme;
 pub mod toast;
 pub mod toggle_switch;
 pub mod tooltip;
+pub mod value_stepper;
 
 use gpui::{App, WindowAppearance};
 use nmd_protocol::state::ResolvedLocale;

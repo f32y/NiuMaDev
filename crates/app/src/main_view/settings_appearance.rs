@@ -21,11 +21,11 @@ use nmd_protocol::theme::{
 };
 use nmd_ui::i18n::translate_in_app;
 use nmd_ui::{
-    ActiveLocale, ActiveTheme, Button, Disableable, FontSelect, FontSelectEvent, FontSelectPreset,
-    Icon, IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
+    ActiveLocale, ActiveTheme, Button, FontSelect, FontSelectEvent, FontSelectPreset, Icon,
+    IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
     SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputEvent,
-    TextInputView, Theme, ThemeContrast, ToastTone, UiLocale, UiSize, ensure_system_fonts_loaded,
-    parse_css_color, tr, ui_font_display_name,
+    TextInputView, Theme, ThemeContrast, ToastTone, UiLocale, UiSize, ValueStepper,
+    ensure_system_fonts_loaded, parse_css_color, tr, ui_font_display_name,
 };
 
 use super::ShellOverlayState;
@@ -1648,68 +1648,48 @@ impl AppearanceSettingsPanel {
         let default_ui_font = self.store.read(cx).default_ui_font_family().clone();
         let default_mono_font = self.store.read(cx).default_mono_font_family().clone();
 
-        let mut font_size_ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                IconButton::new("settings-font-size-dec", IconName::Minus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(font_size <= CHAT_FONT_SIZE_MIN + f32::EPSILON)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.step_chat_font_size(-1, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "settings-font-size-input".to_string())
-                    .w(px(80.0))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "up" => {
-                                cx.stop_propagation();
+        let font_size_ctrl = ValueStepper::custom(
+            "settings-font-size",
+            div()
+                .debug_selector(|| "settings-font-size-input".to_string())
+                .w(px(80.0))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "up" => {
+                            cx.stop_propagation();
 
-                                this.step_chat_font_size(1, cx);
-                            }
-                            "down" => {
-                                cx.stop_propagation();
-
-                                this.step_chat_font_size(-1, cx);
-                            }
-                            _ => {}
+                            this.step_chat_font_size(1, cx);
                         }
-                    }))
-                    .child(self.font_size_input.clone()),
-            )
-            .child(
-                IconButton::new("settings-font-size-inc", IconName::Plus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(font_size >= CHAT_FONT_SIZE_MAX - f32::EPSILON)
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.step_chat_font_size(1, cx);
-                    })),
-            );
+                        "down" => {
+                            cx.stop_propagation();
 
-        if (font_size - CHAT_FONT_SIZE_DEFAULT).abs() > f32::EPSILON {
-            font_size_ctrl = font_size_ctrl.child(
-                IconButton::new("settings-font-size-reset", IconName::RotateCcw)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .on_click(cx.listener(|this, _event, _window, cx| {
-                        this.last_synced_font_size = CHAT_FONT_SIZE_DEFAULT;
+                            this.step_chat_font_size(-1, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(self.font_size_input.clone()),
+        )
+        .decrement_disabled(font_size <= CHAT_FONT_SIZE_MIN + f32::EPSILON)
+        .increment_disabled(font_size >= CHAT_FONT_SIZE_MAX - f32::EPSILON)
+        .on_decrement(cx.listener(|this, _event, _window, cx| {
+            this.step_chat_font_size(-1, cx);
+        }))
+        .on_increment(cx.listener(|this, _event, _window, cx| {
+            this.step_chat_font_size(1, cx);
+        }))
+        .show_reset((font_size - CHAT_FONT_SIZE_DEFAULT).abs() > f32::EPSILON)
+        .on_reset(cx.listener(|this, _event, _window, cx| {
+            this.last_synced_font_size = CHAT_FONT_SIZE_DEFAULT;
 
-                        this.font_size_input.update(cx, |input, cx| {
-                            input.set_value(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT), cx);
-                        });
+            this.font_size_input.update(cx, |input, cx| {
+                input.set_value(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT), cx);
+            });
 
-                        this.store.update(cx, |store, cx| {
-                            store.set_chat_font_size(CHAT_FONT_SIZE_DEFAULT, cx);
-                        });
-                    })),
-            );
-        }
+            this.store.update(cx, |store, cx| {
+                store.set_chat_font_size(CHAT_FONT_SIZE_DEFAULT, cx);
+            });
+        }));
 
         let is_live_preview = self.font_preview_override.is_some()
             || self.ui_font_preview_override.is_some()

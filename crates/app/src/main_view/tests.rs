@@ -9533,9 +9533,22 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
             .is_some(),
         "Appearance section should render searchable font family selector"
     );
+
+    let dec_bounds_before = visual_cx
+        .debug_bounds("settings-font-size-dec")
+        .expect("Appearance section should render font size decrement button");
+
+    let input_bounds_before = visual_cx
+        .debug_bounds("settings-font-size-input")
+        .expect("Appearance section should render manual font size input");
+
+    let inc_bounds_before = visual_cx
+        .debug_bounds("settings-font-size-inc")
+        .expect("Appearance section should render font size increment button");
+
     assert!(
-        visual_cx.debug_bounds("settings-font-size-input").is_some(),
-        "Appearance section should render manual font size input"
+        visual_cx.debug_bounds("settings-font-size-reset").is_none(),
+        "Reset button should be hidden at default font size"
     );
 
     // Verify manual font size typing, live apply, clamping on Enter, arrow stepping, and invalid revert.
@@ -9561,6 +9574,33 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
     visual_cx.update(|_window, cx| {
         assert!((cx.theme().typography.chat_font_size - 20.5).abs() < 0.01);
     });
+
+    let reset_bounds = visual_cx
+        .debug_bounds("settings-font-size-reset")
+        .expect("Reset button should appear when font size differs from default");
+
+    let dec_bounds_after = visual_cx
+        .debug_bounds("settings-font-size-dec")
+        .expect("Font size decrement button should remain rendered");
+
+    let input_bounds_after = visual_cx
+        .debug_bounds("settings-font-size-input")
+        .expect("Font size input should remain rendered");
+
+    let inc_bounds_after = visual_cx
+        .debug_bounds("settings-font-size-inc")
+        .expect("Font size increment button should remain rendered");
+
+    assert!(
+        reset_bounds.right() < dec_bounds_after.left(),
+        "Reset button should appear to the left of the minus button (reset={reset_bounds:?}, dec={dec_bounds_after:?})"
+    );
+    assert!(
+        (inc_bounds_after.origin.x - inc_bounds_before.origin.x).abs() < px(0.5)
+            && (input_bounds_after.origin.x - input_bounds_before.origin.x).abs() < px(0.5)
+            && (dec_bounds_after.origin.x - dec_bounds_before.origin.x).abs() < px(0.5),
+        "Showing the reset button should not shift the stepper controls horizontally"
+    );
 
     // Out-of-range value clamps to CHAT_FONT_SIZE_MAX (24) on Enter.
     font_size_input.update_in(visual_cx, |input, window, cx| {

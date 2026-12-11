@@ -13,9 +13,9 @@ use nmd_protocol::state::ResolvedLocale;
 use nmd_ui::{
     ActiveTheme, AnimatedDisclosureSet, AnimatedPresence, Checkbox, CollapsibleReveal,
     ConfirmDialog, ConfirmTone, MAX_TOASTS, ModalDialog, OverlayHost, OverlayLayer, OverlayMotion,
-    Radio, Scrollbar, SegmentOption, SegmentedControl, SubmitShortcut, TextAreaEvent, TextAreaView,
-    TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport, ToggleSwitch,
-    render_rotating_chevron,
+    Radio, Scrollbar, SegmentOption, SegmentedControl, SettingRow, SubmitShortcut, TextAreaEvent,
+    TextAreaView, TextInputEvent, TextInputView, ToastQueue, ToastTone, ToastViewport,
+    ToggleSwitch, ValueStepper, render_rotating_chevron,
 };
 
 #[gpui::test]
@@ -2193,4 +2193,98 @@ fn text_input_and_text_area_context_menus_support_edit_actions_and_masking(
         area_entity.read_with(visual_cx, |area, _| area.text().to_string()),
         "line one\nline two"
     );
+}
+
+#[gpui::test]
+fn value_stepper_renders_reset_on_left_without_shifting_step_buttons(cx: &mut TestAppContext) {
+    cx.update(|cx| nmd_ui::init(cx, WindowAppearance::Light, ResolvedLocale::En));
+
+    struct StepperHarness {
+        value: i32,
+    }
+
+    impl Render for StepperHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let value = self.value;
+
+            div().w(px(420.0)).child(
+                SettingRow::new("Font size").control(
+                    ValueStepper::new("test-stepper", format!("{value} px"))
+                        .decrement_disabled(value <= 10)
+                        .increment_disabled(value >= 20)
+                        .on_decrement(cx.listener(|this, _ev, _window, cx| {
+                            this.value -= 1;
+
+                            cx.notify();
+                        }))
+                        .on_increment(cx.listener(|this, _ev, _window, cx| {
+                            this.value += 1;
+
+                            cx.notify();
+                        }))
+                        .show_reset(value != 14)
+                        .on_reset(cx.listener(|this, _ev, _window, cx| {
+                            this.value = 14;
+
+                            cx.notify();
+                        })),
+                ),
+            )
+        }
+    }
+
+    let (view, visual_cx) = cx.add_window_view(|_window, _cx| StepperHarness { value: 14 });
+
+    visual_cx.run_until_parked();
+
+    assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
+
+    let dec_before = visual_cx
+        .debug_bounds("test-stepper-dec")
+        .expect("dec button bounds");
+
+    let inc_before = visual_cx
+        .debug_bounds("test-stepper-inc")
+        .expect("inc button bounds");
+
+    // Click `+` twice at the exact same screen coordinate: the second click must still hit `+`.
+    let inc_center = inc_before.center();
+
+    visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(view.read_with(visual_cx, |v, _| v.value), 15);
+
+    let reset_bounds = visual_cx
+        .debug_bounds("test-stepper-reset")
+        .expect("reset button should appear after value changes");
+
+    let dec_after = visual_cx
+        .debug_bounds("test-stepper-dec")
+        .expect("dec button bounds after increment");
+
+    let inc_after = visual_cx
+        .debug_bounds("test-stepper-inc")
+        .expect("inc button bounds after increment");
+
+    assert!(reset_bounds.right() < dec_after.left());
+    assert!((dec_after.origin.x - dec_before.origin.x).abs() < px(0.5));
+    assert!((inc_after.origin.x - inc_before.origin.x).abs() < px(0.5));
+
+    visual_cx.simulate_mouse_down(inc_center, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(inc_center, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(view.read_with(visual_cx, |v, _| v.value), 16);
+
+    // Clicking reset restores the default and hides the reset button again.
+    let reset_center = reset_bounds.center();
+
+    visual_cx.simulate_mouse_down(reset_center, MouseButton::Left, Modifiers::none());
+    visual_cx.simulate_mouse_up(reset_center, MouseButton::Left, Modifiers::none());
+    visual_cx.run_until_parked();
+
+    assert_eq!(view.read_with(visual_cx, |v, _| v.value), 14);
+    assert!(visual_cx.debug_bounds("test-stepper-reset").is_none());
 }

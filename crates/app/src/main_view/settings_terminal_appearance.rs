@@ -21,10 +21,10 @@ use nmd_protocol::terminal_theme::{
 };
 use nmd_protocol::theme::ThemeAppearance;
 use nmd_ui::{
-    ActiveTheme, Badge, Button, Disableable, FontSelect, FontSelectEvent, FontSelectPreset,
-    IconButton, IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select,
-    SelectAlign, SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme,
-    ToastTone, UiLocale, UiSize, UiTone, parse_css_color, tr,
+    ActiveTheme, Badge, Button, FontSelect, FontSelectEvent, FontSelectPreset, IconButton,
+    IconName, OVERLAY_PRIORITY_DIALOG, SegmentOption, SegmentedControl, Select, SelectAlign,
+    SelectOption, SettingGroup, SettingRow, TextAreaView, TextInputView, Theme, ToastTone,
+    UiLocale, UiSize, UiTone, ValueStepper, parse_css_color, tr,
 };
 use uuid::Uuid;
 
@@ -813,107 +813,49 @@ impl TerminalAppearanceSection {
                 .unwrap_or(default_mono),
         };
 
-        let mut size_ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                IconButton::new("settings-terminal-font-dec", IconName::Minus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(font_size <= TERMINAL_FONT_SIZE_MIN)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.step_font_size(-1, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .w(px(54.0))
-                    .text_center()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(format!("{font_size} px")),
-            )
-            .child(
-                IconButton::new("settings-terminal-font-inc", IconName::Plus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(font_size >= TERMINAL_FONT_SIZE_MAX)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.step_font_size(1, cx);
-                    })),
-            );
+        let size_ctrl = ValueStepper::new("settings-terminal-font", format!("{font_size} px"))
+            .decrement_disabled(font_size <= TERMINAL_FONT_SIZE_MIN)
+            .increment_disabled(font_size >= TERMINAL_FONT_SIZE_MAX)
+            .on_decrement(cx.listener(|this, _ev, _window, cx| {
+                this.step_font_size(-1, cx);
+            }))
+            .on_increment(cx.listener(|this, _ev, _window, cx| {
+                this.step_font_size(1, cx);
+            }))
+            .show_reset(font_size != TERMINAL_FONT_SIZE_DEFAULT)
+            .on_reset(cx.listener(|this, _ev, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.patch_terminal_preferences(
+                        TerminalPreferencesPatch {
+                            font_size: Some(TERMINAL_FONT_SIZE_DEFAULT),
+                            ..TerminalPreferencesPatch::default()
+                        },
+                        cx,
+                    );
+                });
+            }));
 
-        if font_size != TERMINAL_FONT_SIZE_DEFAULT {
-            size_ctrl = size_ctrl.child(
-                IconButton::new("settings-terminal-font-reset", IconName::RotateCcw)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.patch_terminal_preferences(
-                                TerminalPreferencesPatch {
-                                    font_size: Some(TERMINAL_FONT_SIZE_DEFAULT),
-                                    ..TerminalPreferencesPatch::default()
-                                },
-                                cx,
-                            );
-                        });
-                    })),
-            );
-        }
-
-        let mut lh_ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                IconButton::new("settings-terminal-lh-dec", IconName::Minus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(line_height <= TERMINAL_LINE_HEIGHT_MIN + 0.005)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.step_line_height(-TERMINAL_LINE_HEIGHT_STEP, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .w(px(54.0))
-                    .text_center()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.fg_primary)
-                    .child(format!("{line_height:.2}")),
-            )
-            .child(
-                IconButton::new("settings-terminal-lh-inc", IconName::Plus)
-                    .size(UiSize::Sm)
-                    .outline()
-                    .disabled(line_height >= TERMINAL_LINE_HEIGHT_MAX - 0.005)
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.step_line_height(TERMINAL_LINE_HEIGHT_STEP, cx);
-                    })),
-            );
-
-        if (line_height - TERMINAL_LINE_HEIGHT_DEFAULT).abs() > 0.005 {
-            lh_ctrl = lh_ctrl.child(
-                IconButton::new("settings-terminal-lh-reset", IconName::RotateCcw)
-                    .size(UiSize::Sm)
-                    .ghost()
-                    .on_click(cx.listener(|this, _ev, _window, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.patch_terminal_preferences(
-                                TerminalPreferencesPatch {
-                                    line_height: Some(TERMINAL_LINE_HEIGHT_DEFAULT),
-                                    ..TerminalPreferencesPatch::default()
-                                },
-                                cx,
-                            );
-                        });
-                    })),
-            );
-        }
+        let lh_ctrl = ValueStepper::new("settings-terminal-lh", format!("{line_height:.2}"))
+            .decrement_disabled(line_height <= TERMINAL_LINE_HEIGHT_MIN + 0.005)
+            .increment_disabled(line_height >= TERMINAL_LINE_HEIGHT_MAX - 0.005)
+            .on_decrement(cx.listener(|this, _ev, _window, cx| {
+                this.step_line_height(-TERMINAL_LINE_HEIGHT_STEP, cx);
+            }))
+            .on_increment(cx.listener(|this, _ev, _window, cx| {
+                this.step_line_height(TERMINAL_LINE_HEIGHT_STEP, cx);
+            }))
+            .show_reset((line_height - TERMINAL_LINE_HEIGHT_DEFAULT).abs() > 0.005)
+            .on_reset(cx.listener(|this, _ev, _window, cx| {
+                this.store.update(cx, |store, cx| {
+                    store.patch_terminal_preferences(
+                        TerminalPreferencesPatch {
+                            line_height: Some(TERMINAL_LINE_HEIGHT_DEFAULT),
+                            ..TerminalPreferencesPatch::default()
+                        },
+                        cx,
+                    );
+                });
+            }));
 
         let preview = div()
             .w_full()
