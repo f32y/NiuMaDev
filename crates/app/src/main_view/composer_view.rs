@@ -60,11 +60,11 @@ use super::completion_popup::{
     format_mention_replacement, format_skill_replacement, render_completion_popup,
 };
 use super::prompt_cards::{
-    AuthRequiredCardHandlers, PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState,
-    QuestionDraftState, QuestionInputCallbackEvent, effective_choice_options,
-    estimate_auth_required_card_height, estimate_prompt_stack_height, is_safe_http_url,
-    render_auth_required_card, render_permission_card, render_plan_bar, render_question_card,
-    render_url_card, resolve_auth_required_guidance,
+    AuthRequiredCardHandlers, OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers,
+    QuestionDisclosureState, QuestionDraftState, QuestionInputCallbackEvent,
+    effective_choice_options, estimate_auth_required_card_height, estimate_prompt_stack_height,
+    is_safe_http_url, render_auth_required_card, render_permission_card, render_plan_bar,
+    render_question_card, render_url_card, resolve_auth_required_guidance,
 };
 use crate::app_store::{AppStore, ComposerPrefsSlice};
 use crate::runtime_bridge::{RuntimeBridge, now_ms};
@@ -289,10 +289,10 @@ enum ActiveDropdown {
     Mode,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuestionFocusRequest {
     Auto,
     Explicit,
+    OtherInput(String),
 }
 
 const PLAN_DISCLOSURE_KEY: &str = "composer-plan";
@@ -2390,6 +2390,7 @@ impl ComposerView {
             return;
         }
 
+        let is_other = option_id == OTHER_OPTION_SENTINEL;
         let should_auto_advance = draft.pick_choice(&field, option_id, option_index);
 
         if should_auto_advance {
@@ -2413,7 +2414,11 @@ impl ComposerView {
             draft.set_auto_advance_task(task);
         }
 
-        self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
+        if is_other {
+            self.pending_question_focus = Some(QuestionFocusRequest::OtherInput(field.id));
+        } else {
+            self.pending_question_focus = Some(QuestionFocusRequest::Explicit);
+        }
 
         cx.notify();
     }
@@ -2734,13 +2739,22 @@ impl ComposerView {
                 let idx = (digit - 1) as usize;
                 let options = effective_choice_options(active_field, cx);
 
-                let Some(option) = options.get(idx) else {
-                    return false;
-                };
+                if let Some(option) = options.get(idx) {
+                    self.pick_question_choice(&active_field.id, option.id.clone(), idx, cx);
 
-                self.pick_question_choice(&active_field.id, option.id.clone(), idx, cx);
+                    true
+                } else if active_field.allow_other && idx == options.len() {
+                    self.pick_question_choice(
+                        &active_field.id,
+                        OTHER_OPTION_SENTINEL.to_string(),
+                        idx,
+                        cx,
+                    );
 
-                true
+                    true
+                } else {
+                    false
+                }
             }
             _ => false,
         }
@@ -2919,9 +2933,20 @@ impl ComposerView {
             };
 
             let handlers = QuestionCardHandlers {
-                on_pick_choice: Rc::new(move |field_id, option_id, option_index, _window, cx| {
+                on_pick_choice: Rc::new(move |field_id, option_id, option_index, window, cx| {
+                    let is_other = option_id == OTHER_OPTION_SENTINEL;
+
                     entity_pick.update(cx, |this, cx| {
                         this.pick_question_choice(&field_id, option_id, option_index, cx);
+
+                        if is_other
+                            && let Some(handle) = this
+                                .question_draft
+                                .as_ref()
+                                .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
+                        {
+                            window.focus(&handle, cx);
+                        }
                     });
                 }),
                 on_set_step: Rc::new(move |next_step, _window, cx| {
@@ -5030,19 +5055,22 @@ impl Render for ComposerView {
             && let Some(draft) = &self.question_draft
             && !draft.is_collapsed()
         {
-            let should_focus = match focus_request {
-                QuestionFocusRequest::Explicit => true,
+            let target_handle = match focus_request {
+                QuestionFocusRequest::Explicit => Some(draft.active_focus_handle(prompt, cx)),
+                QuestionFocusRequest::OtherInput(field_id) => {
+                    draft.other_input_focus_handle(&field_id, cx)
+                }
                 QuestionFocusRequest::Auto => {
-                    self.input.read(cx).is_empty()
+                    let should_auto = self.input.read(cx).is_empty()
                         && (self.input.focus_handle(cx).is_focused(window)
                             || window.focused(cx).is_none()
-                            || draft.focus_handle().contains_focused(window, cx))
+                            || draft.focus_handle().contains_focused(window, cx));
+
+                    should_auto.then(|| draft.active_focus_handle(prompt, cx))
                 }
             };
 
-            if should_focus {
-                let handle = draft.active_focus_handle(prompt, cx);
-
+            if let Some(handle) = target_handle {
                 window.focus(&handle, cx);
             }
         }

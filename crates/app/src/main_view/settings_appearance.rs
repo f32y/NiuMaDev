@@ -14,7 +14,9 @@ use nmd_protocol::id::ThemeId;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_STEP,
     ChatWidthPreference, FontAntialiasing, LocalePreference, StatusBarItemConfig, StatusBarItemId,
-    ThemePreference, clamp_chat_font_size, normalize_status_bar_items,
+    TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX, TRANSCRIPT_FONT_SIZE_MIN,
+    TRANSCRIPT_FONT_SIZE_STEP, ThemePreference, clamp_chat_font_size, clamp_transcript_font_size,
+    normalize_status_bar_items,
 };
 use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, builtin_themes,
@@ -140,6 +142,8 @@ pub(crate) struct AppearanceSettingsPanel {
     accent_hex_input: Entity<TextInputView>,
     font_size_input: Entity<TextInputView>,
     font_size_blur_sub: Option<Subscription>,
+    transcript_font_size_input: Entity<TextInputView>,
+    transcript_font_size_blur_sub: Option<Subscription>,
     pending_restore_focus: bool,
     ui_font_select: Entity<FontSelect>,
     mono_font_select: Entity<FontSelect>,
@@ -152,6 +156,7 @@ pub(crate) struct AppearanceSettingsPanel {
     theme_json_error: Option<SharedString>,
     last_synced_accent: Option<String>,
     last_synced_font_size: f32,
+    last_synced_transcript_font_size: f32,
     status_bar_active_drag: Option<DraggedStatusBarItem>,
     status_bar_drop_target: Option<StatusBarDropTarget>,
     status_bar_chip_hit_pos: Option<Point<Pixels>>,
@@ -171,6 +176,7 @@ impl AppearanceSettingsPanel {
             initial_mono_font,
             initial_font,
             initial_font_size,
+            initial_transcript_font_size,
             default_ui_label,
             default_mono_label,
         ) = {
@@ -183,6 +189,7 @@ impl AppearanceSettingsPanel {
                 prefs.mono_font_family.clone(),
                 prefs.chat_font_family.clone(),
                 prefs.font_size,
+                prefs.transcript_font_size,
                 ui_font_display_name(store_ref.default_ui_font_family().as_ref()),
                 store_ref.default_mono_font_family().clone(),
             )
@@ -202,6 +209,15 @@ impl AppearanceSettingsPanel {
                 .suffix("px")
                 .placeholder(format_chat_font_size(CHAT_FONT_SIZE_DEFAULT))
                 .value(format_chat_font_size(initial_font_size))
+        });
+
+        let transcript_font_size_input = cx.new(|cx| {
+            TextInputView::new(cx)
+                .rounded_rect()
+                .height(UiSize::Sm.height())
+                .suffix("px")
+                .placeholder(format_chat_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT))
+                .value(format_chat_font_size(initial_transcript_font_size))
         });
 
         let ui_font_select = cx.new(|cx| {
@@ -252,7 +268,7 @@ impl AppearanceSettingsPanel {
         });
 
         let store_sub = cx.observe(&store, |this, store, cx| {
-            let (accent, ui_font, mono_font, font, font_size) = {
+            let (accent, ui_font, mono_font, font, font_size, transcript_font_size) = {
                 let prefs = store.read(cx).preferences();
 
                 (
@@ -261,6 +277,7 @@ impl AppearanceSettingsPanel {
                     prefs.mono_font_family.clone(),
                     prefs.chat_font_family.clone(),
                     prefs.font_size,
+                    prefs.transcript_font_size,
                 )
             };
 
@@ -279,6 +296,19 @@ impl AppearanceSettingsPanel {
 
                 if this.font_size_input.read(cx).text().trim() != expected {
                     this.font_size_input.update(cx, |input, cx| {
+                        input.set_value(&expected, cx);
+                    });
+                }
+            }
+
+            if (this.last_synced_transcript_font_size - transcript_font_size).abs() >= f32::EPSILON
+            {
+                this.last_synced_transcript_font_size = transcript_font_size;
+
+                let expected = format_chat_font_size(transcript_font_size);
+
+                if this.transcript_font_size_input.read(cx).text().trim() != expected {
+                    this.transcript_font_size_input.update(cx, |input, cx| {
                         input.set_value(&expected, cx);
                     });
                 }
@@ -338,6 +368,31 @@ impl AppearanceSettingsPanel {
                 cx.notify();
             }
         });
+
+        let transcript_font_size_sub = cx.subscribe(
+            &transcript_font_size_input,
+            |this, _input, event, cx| match event {
+                TextInputEvent::Changed(value) => {
+                    if let Some(size) = parse_live_font_size_input(value) {
+                        this.last_synced_transcript_font_size = size;
+
+                        this.store.update(cx, |store, cx| {
+                            store.set_transcript_font_size(size, cx);
+                        });
+                    }
+                }
+                TextInputEvent::Submit(_) => {
+                    this.commit_transcript_font_size_input(cx);
+                }
+                TextInputEvent::Escape => {
+                    this.revert_transcript_font_size_input(cx);
+
+                    this.pending_restore_focus = true;
+
+                    cx.notify();
+                }
+            },
+        );
 
         let ui_font_sub = cx.subscribe(
             &ui_font_select,
@@ -451,6 +506,8 @@ impl AppearanceSettingsPanel {
             accent_hex_input,
             font_size_input,
             font_size_blur_sub: None,
+            transcript_font_size_input,
+            transcript_font_size_blur_sub: None,
             pending_restore_focus: false,
             ui_font_select,
             mono_font_select,
@@ -463,6 +520,7 @@ impl AppearanceSettingsPanel {
             theme_json_error: None,
             last_synced_accent: initial_accent,
             last_synced_font_size: initial_font_size,
+            last_synced_transcript_font_size: initial_transcript_font_size,
             status_bar_active_drag: None,
             status_bar_drop_target: None,
             status_bar_chip_hit_pos: None,
@@ -471,6 +529,7 @@ impl AppearanceSettingsPanel {
                 store_sub,
                 accent_sub,
                 font_size_sub,
+                transcript_font_size_sub,
                 ui_font_sub,
                 mono_font_sub,
                 font_sub,
@@ -504,8 +563,14 @@ impl AppearanceSettingsPanel {
         &self.font_size_input
     }
 
+    #[cfg(test)]
+    pub(crate) fn transcript_font_size_input_for_test(&self) -> &Entity<TextInputView> {
+        &self.transcript_font_size_input
+    }
+
     pub fn close_transient_popovers(&mut self, cx: &mut Context<Self>) {
         self.commit_font_size_input(cx);
+        self.commit_transcript_font_size_input(cx);
 
         self.ui_font_select
             .update(cx, |picker, cx| picker.close_immediately(cx));
@@ -677,6 +742,62 @@ impl AppearanceSettingsPanel {
 
         self.store.update(cx, |store, cx| {
             store.set_chat_font_size(next, cx);
+        });
+    }
+
+    fn commit_transcript_font_size_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.transcript_font_size_input.read(cx).text().to_string();
+        let current = self.store.read(cx).preferences().transcript_font_size;
+        let target = parse_clamped_font_size_input(&raw).unwrap_or(current);
+
+        self.last_synced_transcript_font_size = target;
+
+        let normalized = format_chat_font_size(target);
+
+        if self.transcript_font_size_input.read(cx).text() != normalized {
+            self.transcript_font_size_input.update(cx, |input, cx| {
+                input.set_value(&normalized, cx);
+            });
+        }
+
+        if (target - current).abs() >= f32::EPSILON {
+            self.store.update(cx, |store, cx| {
+                store.set_transcript_font_size(target, cx);
+            });
+        }
+    }
+
+    fn revert_transcript_font_size_input(&mut self, cx: &mut Context<Self>) {
+        let current = self.store.read(cx).preferences().transcript_font_size;
+
+        self.last_synced_transcript_font_size = current;
+
+        let text = format_chat_font_size(current);
+
+        if self.transcript_font_size_input.read(cx).text() != text {
+            self.transcript_font_size_input.update(cx, |input, cx| {
+                input.set_value(&text, cx);
+            });
+        }
+    }
+
+    fn step_transcript_font_size(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let current = self.store.read(cx).preferences().transcript_font_size;
+
+        let next = clamp_transcript_font_size(
+            f64::from(current) + f64::from(steps) * f64::from(TRANSCRIPT_FONT_SIZE_STEP),
+        );
+
+        self.last_synced_transcript_font_size = next;
+
+        let normalized = format_chat_font_size(next);
+
+        self.transcript_font_size_input.update(cx, |input, cx| {
+            input.set_value(&normalized, cx);
+        });
+
+        self.store.update(cx, |store, cx| {
+            store.set_transcript_font_size(next, cx);
         });
     }
 
@@ -1630,6 +1751,7 @@ impl AppearanceSettingsPanel {
         let theme = cx.theme();
         let prefs = self.store.read(cx).preferences();
         let font_size = prefs.font_size;
+        let transcript_font_size = prefs.transcript_font_size;
 
         let width_index = match prefs.chat_width {
             ChatWidthPreference::Comfortable => 0,
@@ -1688,6 +1810,49 @@ impl AppearanceSettingsPanel {
 
             this.store.update(cx, |store, cx| {
                 store.set_chat_font_size(CHAT_FONT_SIZE_DEFAULT, cx);
+            });
+        }));
+
+        let transcript_font_size_ctrl = ValueStepper::custom(
+            "settings-transcript-font-size",
+            div()
+                .debug_selector(|| "settings-transcript-font-size-input".to_string())
+                .w(px(80.0))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "up" => {
+                            cx.stop_propagation();
+
+                            this.step_transcript_font_size(1, cx);
+                        }
+                        "down" => {
+                            cx.stop_propagation();
+
+                            this.step_transcript_font_size(-1, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(self.transcript_font_size_input.clone()),
+        )
+        .decrement_disabled(transcript_font_size <= TRANSCRIPT_FONT_SIZE_MIN + f32::EPSILON)
+        .increment_disabled(transcript_font_size >= TRANSCRIPT_FONT_SIZE_MAX - f32::EPSILON)
+        .on_decrement(cx.listener(|this, _event, _window, cx| {
+            this.step_transcript_font_size(-1, cx);
+        }))
+        .on_increment(cx.listener(|this, _event, _window, cx| {
+            this.step_transcript_font_size(1, cx);
+        }))
+        .show_reset((transcript_font_size - TRANSCRIPT_FONT_SIZE_DEFAULT).abs() > f32::EPSILON)
+        .on_reset(cx.listener(|this, _event, _window, cx| {
+            this.last_synced_transcript_font_size = TRANSCRIPT_FONT_SIZE_DEFAULT;
+
+            this.transcript_font_size_input.update(cx, |input, cx| {
+                input.set_value(format_chat_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT), cx);
+            });
+
+            this.store.update(cx, |store, cx| {
+                store.set_transcript_font_size(TRANSCRIPT_FONT_SIZE_DEFAULT, cx);
             });
         }));
 
@@ -1871,6 +2036,10 @@ impl AppearanceSettingsPanel {
                 ),
             )
             .row(SettingRow::new(tr!(cx, "settings.chat_font_size")).control(font_size_ctrl))
+            .row(
+                SettingRow::new(tr!(cx, "settings.chat_transcript_font_size"))
+                    .control(transcript_font_size_ctrl),
+            )
             .row(font_family_block)
             .row(
                 SettingRow::new(tr!(cx, "settings.chat_width")).control(
@@ -2288,6 +2457,15 @@ impl Render for AppearanceSettingsPanel {
             self.font_size_blur_sub =
                 Some(cx.on_blur(&input_focus, window, |this, _window, cx| {
                     this.commit_font_size_input(cx);
+                }));
+        }
+
+        if self.transcript_font_size_blur_sub.is_none() {
+            let input_focus = self.transcript_font_size_input.read(cx).focus_handle(cx);
+
+            self.transcript_font_size_blur_sub =
+                Some(cx.on_blur(&input_focus, window, |this, _window, cx| {
+                    this.commit_transcript_font_size_input(cx);
                 }));
         }
 

@@ -2199,6 +2199,7 @@ fn parse_dsh_user_questions_request(obj: &Map<String, Value>) -> DshNormalizedWa
             options: question_options,
             required: true,
             allow_other,
+            other_field_id: None,
             other_placeholder: None,
             default_value: None,
             min_length: None,

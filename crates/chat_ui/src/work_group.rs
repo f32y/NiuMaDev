@@ -27,6 +27,40 @@ use crate::stream_fade::{StreamFadeLookup, StreamFadeSpec};
 const INITIAL_INPUT_PREVIEW_LINES: usize = 12;
 const INITIAL_OUTPUT_PREVIEW_LINES: usize = 32;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WorkGroupTypography {
+    primary: f32,
+    thought_line_height: f32,
+    step: f32,
+    detail: f32,
+    io_code: f32,
+    io_line_height: f32,
+    meta: f32,
+    badge: f32,
+    header_chevron: f32,
+    group_chevron: f32,
+}
+
+impl WorkGroupTypography {
+    fn from_theme(theme: &Theme) -> Self {
+        let primary = theme.typography.transcript_font_size;
+        let io_code = (primary - 1.5).max(9.5);
+
+        Self {
+            primary,
+            thought_line_height: (primary * 1.54).round(),
+            step: (primary - 0.5).max(10.0),
+            detail: (primary - 1.0).max(9.5),
+            io_code,
+            io_line_height: (io_code * 1.48).round(),
+            meta: (primary - 2.0).max(9.0),
+            badge: (primary - 2.5).max(9.0),
+            header_chevron: (primary - 0.5).max(11.0),
+            group_chevron: (primary - 1.0).max(11.0),
+        }
+    }
+}
+
 pub type WorkToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 pub type WorkCopyHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -63,6 +97,7 @@ pub fn render_work_group(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let typo = WorkGroupTypography::from_theme(theme);
     let is_open = ctx.expanded_groups.is_open(&row.key);
     let is_mounted = ctx.expanded_groups.is_mounted(&row.key);
     let initial_open = ctx.expanded_groups.initial_open(&row.key);
@@ -80,10 +115,14 @@ pub fn render_work_group(
             .flex()
             .items_center()
             .gap(px(5.0))
-            .text_size(px(13.0))
+            .text_size(px(typo.primary))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.warn)
-            .child(Icon::new(IconName::Shield).size(px(13.0)).color(theme.warn))
+            .child(
+                Icon::new(IconName::Shield)
+                    .size(px(typo.primary))
+                    .color(theme.warn),
+            )
             .child(tr!(cx, "chat.phase_waiting_approval"))
             .into_any_element()
     } else if row.streaming {
@@ -99,7 +138,7 @@ pub fn render_work_group(
                         row.focus_label.clone(),
                     )
                     .active(true)
-                    .font_size(px(13.0)),
+                    .font_size(px(typo.primary)),
                 )
                 .child(
                     div().flex_shrink_0().child(
@@ -108,7 +147,7 @@ pub fn render_work_group(
                             elapsed_label,
                         )
                         .active(false)
-                        .font_size(px(13.0)),
+                        .font_size(px(typo.primary)),
                     ),
                 )
                 .into_any_element()
@@ -117,7 +156,7 @@ pub fn render_work_group(
 
             ShimmerText::new(SharedString::from(format!("{}-shimmer", row.key)), label)
                 .active(true)
-                .font_size(px(13.0))
+                .font_size(px(typo.primary))
                 .into_any_element()
         }
     } else {
@@ -130,7 +169,7 @@ pub fn render_work_group(
         };
 
         div()
-            .text_size(px(13.0))
+            .text_size(px(typo.primary))
             .text_color(theme.fg_muted)
             .child(settled_label)
             .into_any_element()
@@ -156,7 +195,7 @@ pub fn render_work_group(
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-chevron", row.key)),
             is_open,
-            px(12.5),
+            px(typo.header_chevron),
             theme.fg_muted,
         ));
 
@@ -279,6 +318,7 @@ fn render_semantic_group(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
+    let typo = WorkGroupTypography::from_theme(theme);
     let is_open = ctx.semantic_groups.is_open(&group.id);
     let is_mounted = ctx.semantic_groups.is_mounted(&group.id);
     let initial_open = ctx.semantic_groups.initial_open(&group.id);
@@ -293,14 +333,14 @@ fn render_semantic_group(
         .gap(px(5.0))
         .min_h(px(24.0))
         .cursor_pointer()
-        .text_size(px(13.0))
+        .text_size(px(typo.primary))
         .text_color(theme.fg_muted)
         .hover(move |s| s.text_color(hover_fg))
         .child(group.summary.clone())
         .child(render_rotating_chevron(
             SharedString::from(format!("{}-sg-chevron", group.id)),
             is_open,
-            px(12.0),
+            px(typo.group_chevron),
             theme.fg_muted,
         ));
 
@@ -362,6 +402,7 @@ fn render_work_step(
     pending_images: &mut Vec<ImageDecodeRequest>,
     cx: &App,
 ) -> AnyElement {
+    let typo = WorkGroupTypography::from_theme(theme);
     let hover_fg = theme.fg_primary;
 
     match step {
@@ -390,8 +431,8 @@ fn render_work_step(
                 .py(px(2.0))
                 .border_l_2()
                 .border_color(theme.border_subtle)
-                .text_size(px(13.0))
-                .line_height(px(20.0))
+                .text_size(px(typo.primary))
+                .line_height(px(typo.thought_line_height))
                 .text_color(theme.fg_muted)
                 .child(text_el)
                 .into_any_element()
@@ -440,7 +481,7 @@ fn render_work_step(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_muted)
                         .child(tr!(cx, "chat.ran_command")),
                 )
@@ -450,7 +491,7 @@ fn render_work_step(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_secondary)
                         .child(summary.clone()),
                 )
@@ -462,7 +503,7 @@ fn render_work_step(
                 row = row.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.5))
+                        .text_size(px(typo.io_code))
                         .text_color(theme.danger)
                         .child(format!("exit {code}")),
                 );
@@ -475,11 +516,11 @@ fn render_work_step(
                         .items_center()
                         .gap(px(3.0))
                         .flex_shrink_0()
-                        .text_size(px(11.0))
+                        .text_size(px(typo.meta))
                         .text_color(theme.fg_muted)
                         .child(
                             Icon::new(IconName::Image)
-                                .size(px(11.5))
+                                .size(px(typo.meta))
                                 .color(theme.fg_muted),
                         )
                         .child(images.len().to_string()),
@@ -579,14 +620,14 @@ fn render_work_step(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_muted)
                         .child(tr!(cx, "chat.analyzed_file")),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.5))
+                        .text_size(px(typo.badge))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(badge.color(theme))
                         .child(badge.label),
@@ -597,7 +638,7 @@ fn render_work_step(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_secondary)
                         .child(display_name.clone()),
                 );
@@ -606,7 +647,7 @@ fn render_work_step(
                 row = row.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.0))
+                        .text_size(px(typo.detail))
                         .text_color(theme.fg_muted)
                         .child(hint.clone()),
                 );
@@ -680,14 +721,14 @@ fn render_work_step(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_muted)
                         .child(verb),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.5))
+                        .text_size(px(typo.badge))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(summary.badge.color(theme))
                         .child(summary.badge.label),
@@ -698,7 +739,7 @@ fn render_work_step(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_secondary)
                         .child(summary.display_name.clone()),
                 )
@@ -708,7 +749,7 @@ fn render_work_step(
                         .items_center()
                         .gap(px(3.0))
                         .flex_shrink_0()
-                        .text_size(px(12.0))
+                        .text_size(px(typo.detail))
                         .font_weight(FontWeight::MEDIUM)
                         .child(
                             div()
@@ -903,7 +944,7 @@ fn render_work_step(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_muted)
                         .child(verb),
                 )
@@ -913,7 +954,7 @@ fn render_work_step(
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(12.5))
+                        .text_size(px(typo.step))
                         .text_color(theme.fg_secondary)
                         .child(label.clone()),
                 );
@@ -938,11 +979,11 @@ fn render_work_step(
                             .items_center()
                             .gap(px(3.0))
                             .flex_shrink_0()
-                            .text_size(px(11.0))
+                            .text_size(px(typo.meta))
                             .text_color(theme.fg_muted)
                             .child(
                                 Icon::new(IconName::Image)
-                                    .size(px(11.5))
+                                    .size(px(typo.meta))
                                     .color(theme.fg_muted),
                             )
                             .child(gallery_items.len().to_string()),
@@ -1046,6 +1087,7 @@ fn format_preview_lines(text: &SharedString, max_lines: usize) -> SharedString {
 fn render_io_copy_button(
     button_id: SharedString,
     copy_payload: SharedString,
+    typo: WorkGroupTypography,
     ctx: &WorkGroupRenderContext<'_>,
     theme: &Theme,
     cx: &App,
@@ -1057,16 +1099,17 @@ fn render_io_copy_button(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .h(px(20.0))
+        .min_h(px(20.0))
         .px(px(6.0))
+        .py(px(2.0))
         .rounded(px(5.0))
-        .text_size(px(11.0))
+        .text_size(px(typo.meta))
         .text_color(theme.fg_muted)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg))
         .child(
             Icon::new(IconName::Copy)
-                .size(px(11.0))
+                .size(px(typo.meta))
                 .color(theme.fg_muted),
         )
         .child(tr!(cx, "chat.copy"));
@@ -1111,6 +1154,8 @@ fn render_tool_io_box(
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
+    let typo = WorkGroupTypography::from_theme(theme);
+
     if input.is_none() && output.is_none() {
         return div()
             .w_full()
@@ -1120,7 +1165,7 @@ fn render_tool_io_box(
             .border_1()
             .border_color(theme.border_subtle)
             .bg(theme.bg_code)
-            .text_size(px(12.0))
+            .text_size(px(typo.detail))
             .text_color(theme.fg_muted)
             .child(tr!(cx, "chat.no_output"))
             .into_any_element();
@@ -1143,6 +1188,7 @@ fn render_tool_io_box(
         let copy_btn = render_io_copy_button(
             SharedString::from(format!("{id}-in-copy")),
             input_text.clone(),
+            typo,
             ctx,
             theme,
             cx,
@@ -1154,13 +1200,14 @@ fn render_tool_io_box(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(26.0))
+                    .min_h(px(26.0))
                     .px(px(10.0))
+                    .py(px(3.0))
                     .border_b_1()
                     .border_color(theme.border_subtle)
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(typo.meta))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.fg_muted)
                             .child(input_label),
@@ -1173,8 +1220,8 @@ fn render_tool_io_box(
                     .px(px(10.0))
                     .py(px(8.0))
                     .font_family(theme.mono_font_family.clone())
-                    .text_size(px(11.5))
-                    .line_height(px(17.0))
+                    .text_size(px(typo.io_code))
+                    .line_height(px(typo.io_line_height))
                     .text_color(theme.fg_primary)
                     .child(input_el),
             );
@@ -1187,6 +1234,7 @@ fn render_tool_io_box(
         let copy_btn = render_io_copy_button(
             SharedString::from(format!("{id}-out-copy")),
             output_text.clone(),
+            typo,
             ctx,
             theme,
             cx,
@@ -1195,8 +1243,9 @@ fn render_tool_io_box(
         let mut header = div()
             .flex()
             .items_center()
-            .h(px(26.0))
+            .min_h(px(26.0))
             .px(px(10.0))
+            .py(px(3.0))
             .border_b_1()
             .border_color(theme.border_subtle);
 
@@ -1206,7 +1255,7 @@ fn render_tool_io_box(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(typo.meta))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.fg_muted)
                         .child(tr!(cx, "chat.output_label")),
@@ -1222,8 +1271,8 @@ fn render_tool_io_box(
                 .px(px(10.0))
                 .py(px(8.0))
                 .font_family(theme.mono_font_family.clone())
-                .text_size(px(11.5))
-                .line_height(px(17.0))
+                .text_size(px(typo.io_code))
+                .line_height(px(typo.io_line_height))
                 .text_color(theme.fg_secondary)
                 .child(output_el),
         );
@@ -1235,11 +1284,76 @@ fn render_tool_io_box(
                 .py(px(8.0))
                 .border_t_1()
                 .border_color(theme.border_subtle)
-                .text_size(px(12.0))
+                .text_size(px(typo.detail))
                 .text_color(theme.fg_muted)
                 .child(tr!(cx, "chat.no_output")),
         );
     }
 
     card.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use nmd_protocol::state::{
+        CHAT_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_LINE_HEIGHT_DEFAULT,
+        TRANSCRIPT_FONT_SIZE_DEFAULT, TRANSCRIPT_FONT_SIZE_MAX, TRANSCRIPT_FONT_SIZE_MIN,
+    };
+    use nmd_protocol::theme::{DiffPalettePreference, ThemeAppearance, builtin_themes};
+    use nmd_ui::{MotionConfig, Theme, ThemeContrast, TypographyScale};
+
+    use super::WorkGroupTypography;
+
+    fn theme_with_transcript_size(size: f32) -> Theme {
+        let builtins = builtin_themes();
+
+        Theme::resolve(
+            &builtins[0],
+            ThemeAppearance::Light,
+            ThemeContrast::Default,
+            None,
+            DiffPalettePreference::FollowTheme,
+            MotionConfig::default(),
+            TypographyScale::new(
+                CHAT_FONT_SIZE_DEFAULT,
+                size,
+                TERMINAL_FONT_SIZE_DEFAULT,
+                TERMINAL_LINE_HEIGHT_DEFAULT,
+            ),
+        )
+    }
+
+    #[test]
+    fn work_group_typography_scales_proportionally_and_respects_floors() {
+        let default_typo = WorkGroupTypography::from_theme(&theme_with_transcript_size(
+            TRANSCRIPT_FONT_SIZE_DEFAULT,
+        ));
+
+        assert!((default_typo.primary - 14.0).abs() < f32::EPSILON);
+        assert!((default_typo.step - 13.5).abs() < f32::EPSILON);
+        assert!((default_typo.detail - 13.0).abs() < f32::EPSILON);
+        assert!((default_typo.io_code - 12.5).abs() < f32::EPSILON);
+        assert!((default_typo.meta - 12.0).abs() < f32::EPSILON);
+        assert!((default_typo.badge - 11.5).abs() < f32::EPSILON);
+
+        let min_typo =
+            WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MIN));
+
+        assert!((min_typo.primary - 10.0).abs() < f32::EPSILON);
+        assert!((min_typo.step - 10.0).abs() < f32::EPSILON);
+        assert!((min_typo.detail - 9.5).abs() < f32::EPSILON);
+        assert!((min_typo.io_code - 9.5).abs() < f32::EPSILON);
+        assert!((min_typo.meta - 9.0).abs() < f32::EPSILON);
+        assert!((min_typo.badge - 9.0).abs() < f32::EPSILON);
+
+        let max_typo =
+            WorkGroupTypography::from_theme(&theme_with_transcript_size(TRANSCRIPT_FONT_SIZE_MAX));
+
+        assert!((max_typo.primary - 24.0).abs() < f32::EPSILON);
+        assert!((max_typo.step - 23.5).abs() < f32::EPSILON);
+        assert!((max_typo.detail - 23.0).abs() < f32::EPSILON);
+        assert!((max_typo.io_code - 22.5).abs() < f32::EPSILON);
+        assert!((max_typo.meta - 22.0).abs() < f32::EPSILON);
+        assert!((max_typo.badge - 21.5).abs() < f32::EPSILON);
+    }
 }

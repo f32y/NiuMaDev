@@ -37,7 +37,7 @@ use nmd_ui::{
 use serde_json::{Number, Value};
 
 const MAX_PREVIEW_CHARS: usize = 1200;
-const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
+pub(crate) const OTHER_OPTION_SENTINEL: &str = "__nmt_other__";
 const MAX_PROMPT_STACK_HEIGHT_PX: f32 = 360.0;
 const PLAN_BAR_HEADER_HEIGHT_PX: f32 = 40.0;
 const PLAN_BAR_MARGIN_BOTTOM_PX: f32 = 6.0;
@@ -806,9 +806,28 @@ impl QuestionDraftState {
         };
 
         match self.fields.get(&field.id) {
+            Some(QuestionFieldDraft::SingleSelect {
+                selected: Some(sel),
+                other_input: Some(input),
+            }) if sel == OTHER_OPTION_SENTINEL => input.focus_handle(cx),
             Some(QuestionFieldDraft::TextArea(input)) => input.focus_handle(cx),
             Some(QuestionFieldDraft::NumberInput(input)) => input.focus_handle(cx),
             _ => self.focus_handle.clone(),
+        }
+    }
+
+    /// Returns the focus handle for a field's inline "Other" text input, if present.
+    pub(crate) fn other_input_focus_handle(&self, field_id: &str, cx: &App) -> Option<FocusHandle> {
+        match self.fields.get(field_id) {
+            Some(QuestionFieldDraft::SingleSelect {
+                other_input: Some(input),
+                ..
+            })
+            | Some(QuestionFieldDraft::MultiSelect {
+                other_input: Some(input),
+                ..
+            }) => Some(input.focus_handle(cx)),
+            _ => None,
         }
     }
 
@@ -830,12 +849,23 @@ impl QuestionDraftState {
                 QuestionFieldKind::SingleSelect,
                 QuestionFieldDraft::SingleSelect { selected, .. },
             ) => {
+                let is_other = option_id == OTHER_OPTION_SENTINEL;
+
                 *selected = Some(option_id);
 
-                true
+                !is_other
             }
-            (QuestionFieldKind::MultiSelect, QuestionFieldDraft::MultiSelect { selected, .. }) => {
-                if !selected.remove(&option_id) {
+            (
+                QuestionFieldKind::MultiSelect,
+                QuestionFieldDraft::MultiSelect {
+                    selected,
+                    use_other,
+                    ..
+                },
+            ) => {
+                if option_id == OTHER_OPTION_SENTINEL {
+                    *use_other = !*use_other;
+                } else if !selected.remove(&option_id) {
                     selected.insert(option_id);
                 }
 
@@ -1122,7 +1152,10 @@ impl QuestionDraftState {
                             let text = input.read(cx).text().trim().to_string();
 
                             if !text.is_empty() {
-                                answers.insert(field.id.clone(), Value::String(text));
+                                let target_id =
+                                    field.other_field_id.as_ref().unwrap_or(&field.id).clone();
+
+                                answers.insert(target_id, Value::String(text));
                             }
                         }
                     } else {
@@ -1144,15 +1177,23 @@ impl QuestionDraftState {
                         .map(|opt| Value::String(opt.id.clone()))
                         .collect();
 
+                    let mut separate_other_written = false;
+
                     if *use_other && let Some(input) = other_input {
                         let text = input.read(cx).text().trim().to_string();
 
                         if !text.is_empty() {
-                            values.push(Value::String(text));
+                            if let Some(other_id) = &field.other_field_id {
+                                answers.insert(other_id.clone(), Value::String(text));
+
+                                separate_other_written = true;
+                            } else {
+                                values.push(Value::String(text));
+                            }
                         }
                     }
 
-                    if !values.is_empty() || field.required {
+                    if !values.is_empty() || (field.required && !separate_other_written) {
                         answers.insert(field.id.clone(), Value::Array(values));
                     }
                 }
@@ -1684,24 +1725,25 @@ pub(crate) fn render_question_card(
         tr!(cx, "prompt.question_title")
     };
 
-    let mut header_left = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .min_w_0()
-        .flex_1()
-        .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent))
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.fg_primary)
-                .child(header_title),
-        );
-
-    if open {
-        header_left = header_left.flex_wrap();
+    let header_left = if open {
+        let mut content = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .flex_1()
+            .child(
+                div()
+                    .debug_selector(|| "question-header-title".to_string())
+                    .min_w_0()
+                    .max_w_full()
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(header_title),
+            );
 
         if let Some(subagent_label) = &prompt.subagent_label
             && let Some(pill) = render_subagent_pill(
@@ -1712,11 +1754,11 @@ pub(crate) fn render_question_card(
                 theme,
             )
         {
-            header_left = header_left.child(pill);
+            content = content.child(pill);
         }
 
         if total > 1 {
-            header_left = header_left.child(
+            content = content.child(
                 div()
                     .debug_selector(|| "question-step-counter".to_string())
                     .child(
@@ -1726,25 +1768,54 @@ pub(crate) fn render_question_card(
         }
 
         if !active_field.required {
-            header_left =
-                header_left.child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral));
+            content = content.child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral));
         }
 
         if pending_count > 1 {
-            header_left = header_left.child(
+            content = content.child(
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.fg_muted)
                     .child(tr!(cx, "prompt.more_pending", count = pending_count - 1)),
             );
         }
+
+        div()
+            .flex()
+            .items_start()
+            .gap(px(6.0))
+            .min_w_0()
+            .flex_1()
+            .child(
+                div()
+                    .pt(px(2.0))
+                    .flex_shrink_0()
+                    .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent)),
+            )
+            .child(content)
     } else {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .flex_1()
+            .child(Icon::new(IconName::Info).size(px(14.0)).color(theme.accent))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.fg_primary)
+                    .child(header_title),
+            );
+
         if total > 1 {
-            header_left = header_left
-                .child(Badge::new(format!("{}/{}", safe_index + 1, total)).tone(UiTone::Accent));
+            row =
+                row.child(Badge::new(format!("{}/{}", safe_index + 1, total)).tone(UiTone::Accent));
         }
 
-        header_left = header_left.child(
+        row.child(
             div()
                 .min_w_0()
                 .flex_1()
@@ -1754,13 +1825,18 @@ pub(crate) fn render_question_card(
                 .text_size(px(12.0))
                 .text_color(theme.fg_muted)
                 .child(preview_title.to_string()),
-        );
-    }
+        )
+    };
 
     let on_toggle = Rc::clone(&handlers.on_set_collapsed);
     let on_cancel = Rc::clone(&handlers.on_cancel);
 
-    let mut header_right = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
+    let mut header_right = div()
+        .debug_selector(|| "question-header-right".to_string())
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .flex_shrink_0();
 
     if open && total > 1 {
         header_right = header_right.child(
@@ -1813,10 +1889,10 @@ pub(crate) fn render_question_card(
         .id("question-header-toggle")
         .debug_selector(|| "question-header-toggle".to_string())
         .flex()
-        .items_center()
         .justify_between()
         .gap(px(8.0))
         .w_full()
+        .min_w_0()
         .px(px(12.0))
         .py(px(8.0))
         .cursor_pointer()
@@ -1826,6 +1902,12 @@ pub(crate) fn render_question_card(
         })
         .child(header_left)
         .child(header_right);
+
+    if open {
+        header = header.items_start();
+    } else {
+        header = header.items_center();
+    }
 
     if disclosure.mounted {
         header = header
@@ -1879,6 +1961,8 @@ pub(crate) fn render_question_card(
         .flex()
         .flex_col()
         .gap(px(8.0))
+        .w_full()
+        .min_w_0()
         .max_h(px(260.0))
         .overflow_y_scroll()
         .px(px(14.0))
@@ -1893,6 +1977,8 @@ pub(crate) fn render_question_card(
     {
         body = body.child(
             div()
+                .w_full()
+                .min_w_0()
                 .text_size(px(12.0))
                 .line_height(px(17.0))
                 .text_color(theme.fg_muted)
@@ -1919,6 +2005,8 @@ pub(crate) fn render_question_card(
         body = body.child(
             div()
                 .debug_selector(|| "question-validation-error".to_string())
+                .w_full()
+                .min_w_0()
                 .text_size(px(11.5))
                 .text_color(theme.danger)
                 .child(error_text.clone()),
@@ -2039,7 +2127,13 @@ pub(crate) fn render_question_card(
         .child(footer_left)
         .child(footer_right);
 
-    let reveal_content = div().flex().flex_col().w_full().child(body).child(footer);
+    let reveal_content = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .child(body)
+        .child(footer);
 
     let height_cb = Rc::clone(&handlers.on_height_change);
     let reveal_id = SharedString::from(format!("question-reveal-{}", prompt.question_request_id));
@@ -2069,7 +2163,10 @@ fn render_question_prompt_markdown(
 ) -> AnyElement {
     let Some(blocks) = draft.prompt_blocks.get(&field.id) else {
         return div()
+            .w_full()
+            .min_w_0()
             .text_size(px(13.0))
+            .line_height(px(19.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(cx.theme().fg_primary)
             .child(field.prompt.clone())
@@ -2078,7 +2175,10 @@ fn render_question_prompt_markdown(
 
     if blocks.is_empty() {
         return div()
+            .w_full()
+            .min_w_0()
             .text_size(px(13.0))
+            .line_height(px(19.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(cx.theme().fg_primary)
             .child(field.prompt.clone())
@@ -2133,7 +2233,7 @@ fn render_active_question_controls(
         return div().into_any_element();
     };
 
-    let mut section = div().flex().flex_col().gap(px(6.0));
+    let mut section = div().flex().flex_col().gap(px(6.0)).w_full().min_w_0();
 
     if field.input_kind == QuestionFieldKind::MultiSelect {
         let mut hint = tr!(cx, "prompt.select_all_that_apply").to_string();
@@ -2182,10 +2282,18 @@ fn render_active_question_controls(
             if field.allow_other
                 && let Some(input) = other_input
             {
-                let active = selected.as_deref() == Some(OTHER_OPTION_SENTINEL)
-                    && !input.read(cx).text().trim().is_empty();
+                let is_selected = selected.as_deref() == Some(OTHER_OPTION_SENTINEL);
 
-                section = section.child(render_inline_other_box(input, active, submitting, cx));
+                section = section.child(render_inline_other_box(
+                    field,
+                    options.len(),
+                    input,
+                    is_selected,
+                    false,
+                    submitting,
+                    Rc::clone(&handlers.on_pick_choice),
+                    cx,
+                ));
             }
         }
         (
@@ -2216,9 +2324,16 @@ fn render_active_question_controls(
             if field.allow_other
                 && let Some(input) = other_input
             {
-                let active = *use_other && !input.read(cx).text().trim().is_empty();
-
-                section = section.child(render_inline_other_box(input, active, submitting, cx));
+                section = section.child(render_inline_other_box(
+                    field,
+                    options.len(),
+                    input,
+                    *use_other,
+                    true,
+                    submitting,
+                    Rc::clone(&handlers.on_pick_choice),
+                    cx,
+                ));
             }
         }
         (QuestionFieldKind::Boolean, QuestionFieldDraft::Boolean(val)) => {
@@ -2327,13 +2442,31 @@ fn render_choice_option_card(
         circle.into_any_element()
     };
 
-    let mut label_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
-        div()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.fg_primary)
-            .child(option.label.clone()),
-    );
+    let dbg_field = field.id.clone();
+    let dbg_opt = option.id.clone();
+    let dbg_field_lbl = field.id.clone();
+    let dbg_opt_lbl = option.id.clone();
+    let dbg_field_kbd = field.id.clone();
+    let dbg_opt_kbd = option.id.clone();
+
+    let mut label_row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .w_full()
+        .min_w_0()
+        .child(
+            div()
+                .debug_selector(move || format!("question-opt-label:{dbg_field_lbl}:{dbg_opt_lbl}"))
+                .min_w_0()
+                .max_w_full()
+                .text_size(px(12.5))
+                .line_height(px(18.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_primary)
+                .child(option.label.clone()),
+        );
 
     if option.recommended == Some(true) {
         label_row = label_row.child(Badge::new(tr!(cx, "prompt.recommended")).tone(UiTone::Accent));
@@ -2355,15 +2488,14 @@ fn render_choice_option_card(
     {
         text_col = text_col.child(
             div()
+                .w_full()
+                .min_w_0()
                 .text_size(px(11.5))
                 .line_height(px(16.0))
                 .text_color(theme.fg_muted)
                 .child(desc.to_string()),
         );
     }
-
-    let dbg_field = field.id.clone();
-    let dbg_opt = option.id.clone();
 
     let mut row = div()
         .id(SharedString::from(format!(
@@ -2375,6 +2507,7 @@ fn render_choice_option_card(
         .items_start()
         .gap(px(10.0))
         .w_full()
+        .min_w_0()
         .px(px(10.0))
         .py(px(8.0))
         .rounded(px(8.0))
@@ -2396,6 +2529,7 @@ fn render_choice_option_card(
     if idx < 9 {
         row = row.child(
             div()
+                .debug_selector(move || format!("question-opt-kbd:{dbg_field_kbd}:{dbg_opt_kbd}"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2430,45 +2564,165 @@ fn render_choice_option_card(
     row.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_inline_other_box(
+    field: &QuestionField,
+    idx: usize,
     input: &Entity<TextInputView>,
-    active: bool,
+    is_selected: bool,
+    is_multi: bool,
     submitting: bool,
+    on_pick: ChoicePickFn,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let hover_bg = theme.bg_control;
+    let hover_border = theme.accent.opacity(0.6);
 
-    let mut wrap = div()
-        .debug_selector(|| "question-other-box".to_string())
+    let indicator: AnyElement = if is_multi {
+        let mut box_el = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded(px(4.0))
+            .border_1();
+
+        if is_selected {
+            box_el = box_el.border_color(theme.accent).bg(theme.accent).child(
+                Icon::new(IconName::Check)
+                    .size(px(11.0))
+                    .color(theme.accent_fg),
+            );
+        } else {
+            box_el = box_el
+                .border_color(theme.fg_muted.opacity(0.55))
+                .bg(theme.bg_panel);
+        }
+
+        box_el.into_any_element()
+    } else {
+        let mut circle = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded_full()
+            .border_1();
+
+        if is_selected {
+            circle = circle
+                .border_color(theme.accent)
+                .bg(theme.accent)
+                .child(div().size(px(6.0)).rounded_full().bg(theme.accent_fg));
+        } else {
+            circle = circle
+                .border_color(theme.fg_muted.opacity(0.55))
+                .bg(theme.bg_panel);
+        }
+
+        circle.into_any_element()
+    };
+
+    let mut input_wrap = div().w_full().min_w_0().child(input.clone());
+
+    if is_multi && is_selected {
+        input_wrap = input_wrap.on_mouse_down(MouseButton::Left, |_event, _window, cx| {
+            cx.stop_propagation();
+        });
+    }
+
+    let content_col = div()
         .flex()
         .flex_col()
         .gap(px(5.0))
+        .min_w_0()
+        .flex_1()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .text_size(px(12.5))
+                        .line_height(px(18.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.fg_primary)
+                        .child(tr!(cx, "prompt.other_custom_answer")),
+                )
+                .child(Badge::new(tr!(cx, "prompt.optional")).tone(UiTone::Neutral)),
+        )
+        .child(input_wrap);
+
+    let mut wrap = div()
+        .id(SharedString::from(format!("question-other-{}", field.id)))
+        .debug_selector(|| "question-other-box".to_string())
+        .flex()
+        .items_start()
+        .gap(px(10.0))
         .w_full()
+        .min_w_0()
         .px(px(10.0))
         .py(px(8.0))
         .rounded(px(8.0))
         .border_1()
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "prompt.other_custom_answer")),
-        )
-        .child(input.clone());
+        .child(div().pt(px(2.0)).flex_shrink_0().child(indicator))
+        .child(content_col);
 
-    if active {
+    if is_selected {
         wrap = wrap
             .border_color(theme.accent)
-            .bg(theme.accent_soft.opacity(0.35));
+            .bg(theme.accent_soft.opacity(0.6));
     } else {
         wrap = wrap
             .border_color(theme.border_subtle)
-            .bg(theme.bg_control.opacity(0.4));
+            .bg(theme.bg_control.opacity(0.4))
+            .hover(move |s| s.border_color(hover_border).bg(hover_bg));
+    }
+
+    if idx < 9 {
+        wrap = wrap.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .min_w(px(20.0))
+                .h(px(20.0))
+                .px(px(4.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_panel)
+                .font_family(theme.mono_font_family.clone())
+                .text_size(px(10.5))
+                .text_color(theme.fg_muted)
+                .child(format!("{}", idx + 1)),
+        );
     }
 
     if submitting {
         wrap = wrap.opacity(0.6);
+    } else {
+        let field_id = field.id.clone();
+
+        wrap = wrap
+            .cursor_pointer()
+            .on_click(move |_event: &ClickEvent, window, cx| {
+                on_pick(
+                    field_id.clone(),
+                    OTHER_OPTION_SENTINEL.to_string(),
+                    idx,
+                    window,
+                    cx,
+                );
+            });
     }
 
     wrap.into_any_element()

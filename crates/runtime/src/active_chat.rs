@@ -5127,15 +5127,32 @@ fn build_question_receipt(
                 .questions
                 .iter()
                 .map(|field| {
-                    let answer_text = answers
+                    let primary_answer = answers
                         .get(&field.id)
                         .map(|value| format_field_answer(field, value))
                         .unwrap_or_default();
 
+                    let write_in_answer = field
+                        .other_field_id
+                        .as_deref()
+                        .and_then(|other_id| answers.get(other_id))
+                        .map(|value| format_field_answer(field, value))
+                        .map(|text| text.trim().to_string())
+                        .filter(|text| !text.is_empty());
+
+                    let has_primary = answers.contains_key(&field.id);
+                    let has_write_in = write_in_answer.is_some();
+
+                    let answer_text = match (primary_answer.trim(), write_in_answer) {
+                        ("", Some(write_in)) => format!("{write_in} (write-in)"),
+                        (primary, Some(write_in)) => format!("{primary}, {write_in} (write-in)"),
+                        (primary, None) => primary.to_string(),
+                    };
+
                     QuestionAnswerReceiptEntry {
                         question: field.prompt.clone(),
                         answer: answer_text,
-                        skipped: (!answers.contains_key(&field.id)).then_some(true),
+                        skipped: (!(has_primary || has_write_in)).then_some(true),
                     }
                 })
                 .collect();
@@ -8397,6 +8414,7 @@ mod tests {
                     ],
                     required: true,
                     allow_other: false,
+                    other_field_id: None,
                     other_placeholder: None,
                     default_value: None,
                     min_length: None,
@@ -8411,6 +8429,7 @@ mod tests {
                     options: Vec::new(),
                     required: false,
                     allow_other: false,
+                    other_field_id: None,
                     other_placeholder: None,
                     default_value: None,
                     min_length: None,
@@ -8438,6 +8457,7 @@ mod tests {
                     ],
                     required: false,
                     allow_other: false,
+                    other_field_id: None,
                     other_placeholder: None,
                     default_value: None,
                     min_length: None,
@@ -8452,6 +8472,7 @@ mod tests {
                     options: Vec::new(),
                     required: false,
                     allow_other: false,
+                    other_field_id: None,
                     other_placeholder: None,
                     default_value: None,
                     min_length: None,
@@ -8496,6 +8517,53 @@ mod tests {
             "Update CI, Update release workflows, Also update docs (write-in)"
         );
         assert_eq!(receipt.entries[1].skipped, None);
+
+        // Verify receipts also resolve write-in answers when fields are already folded via `other_field_id`.
+        use nmd_protocol::chat::fold_optional_freeform_fields;
+
+        let folded_prompt = QuestionPrompt {
+            questions: fold_optional_freeform_fields(prompt.questions),
+            ..prompt
+        };
+
+        assert_eq!(folded_prompt.questions.len(), 2);
+
+        let mut folded_answers = BTreeMap::new();
+
+        folded_answers.insert(
+            "q1_freeform".to_string(),
+            Value::String("Use a workspace crate".to_string()),
+        );
+
+        folded_answers.insert(
+            "q2".to_string(),
+            Value::Array(vec![Value::String("ci".to_string())]),
+        );
+
+        folded_answers.insert(
+            "q2_freeform".to_string(),
+            Value::String("Also update docs".to_string()),
+        );
+
+        let folded_receipt = build_question_receipt(
+            &folded_prompt,
+            &QuestionDecision::Accepted {
+                answers: folded_answers,
+            },
+            2,
+        );
+
+        assert_eq!(folded_receipt.entries.len(), 2);
+        assert_eq!(
+            folded_receipt.entries[0].answer,
+            "Use a workspace crate (write-in)"
+        );
+        assert_eq!(folded_receipt.entries[0].skipped, None);
+        assert_eq!(
+            folded_receipt.entries[1].answer,
+            "Update CI, Also update docs (write-in)"
+        );
+        assert_eq!(folded_receipt.entries[1].skipped, None);
     }
 
     #[tokio::test]

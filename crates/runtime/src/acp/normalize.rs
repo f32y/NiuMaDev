@@ -6,7 +6,7 @@ use nmd_protocol::chat::{
     ContextUsage, PermissionOption, PermissionOptionKind, PermissionPrompt, PlanStep,
     PlanStepPriority, PlanStepStatus, QuestionField, QuestionFieldKind, QuestionOption,
     QuestionPrompt, QuestionPromptSource, SlashCommand, ToolCallKind, ToolCallStatus, ToolDiff,
-    ToolLocation, UrlPrompt, format_assistant_reply_preview,
+    ToolLocation, UrlPrompt, fold_optional_freeform_fields, format_assistant_reply_preview,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::McpPermissionTarget;
@@ -1704,6 +1704,7 @@ fn parse_elicitation_form_fields(schema: &Value) -> Vec<QuestionField> {
             options,
             required: required_keys.contains(&field_id.as_str()),
             allow_other: false,
+            other_field_id: None,
             other_placeholder: None,
             default_value,
             min_length,
@@ -1712,7 +1713,7 @@ fn parse_elicitation_form_fields(schema: &Value) -> Vec<QuestionField> {
         });
     }
 
-    fields
+    fold_optional_freeform_fields(fields)
 }
 
 fn extract_schema_choices(obj: &Map<String, Value>) -> Vec<QuestionOption> {

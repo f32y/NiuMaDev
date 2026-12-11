@@ -21,6 +21,11 @@ pub const CHAT_FONT_SIZE_MAX: f32 = 24.0;
 pub const CHAT_FONT_SIZE_DEFAULT: f32 = 14.0;
 pub const CHAT_FONT_SIZE_STEP: f32 = 0.5;
 
+pub const TRANSCRIPT_FONT_SIZE_MIN: f32 = CHAT_FONT_SIZE_MIN;
+pub const TRANSCRIPT_FONT_SIZE_MAX: f32 = CHAT_FONT_SIZE_MAX;
+pub const TRANSCRIPT_FONT_SIZE_DEFAULT: f32 = CHAT_FONT_SIZE_DEFAULT;
+pub const TRANSCRIPT_FONT_SIZE_STEP: f32 = CHAT_FONT_SIZE_STEP;
+
 pub const MAX_FONT_FAMILY_LENGTH: usize = 240;
 
 pub const DEFAULT_SIDEBAR_WIDTH: u32 = 268;
@@ -338,6 +343,16 @@ pub fn clamp_chat_font_size(value: f64) -> f32 {
     (snapped as f32).clamp(CHAT_FONT_SIZE_MIN, CHAT_FONT_SIZE_MAX)
 }
 
+pub fn clamp_transcript_font_size(value: f64) -> f32 {
+    if !value.is_finite() {
+        return TRANSCRIPT_FONT_SIZE_DEFAULT;
+    }
+
+    let snapped = (value * 2.0).round() / 2.0;
+
+    (snapped as f32).clamp(TRANSCRIPT_FONT_SIZE_MIN, TRANSCRIPT_FONT_SIZE_MAX)
+}
+
 fn sanitize_font_token(raw_token: &str) -> String {
     let mut stripped = String::with_capacity(raw_token.len());
 
@@ -453,6 +468,8 @@ pub struct AppPreferences {
     pub font_antialiasing: FontAntialiasing,
     pub chat_font_family: Option<String>,
     pub font_size: f32,
+    #[serde(default = "default_transcript_font_size")]
+    pub transcript_font_size: f32,
     pub chat_width: ChatWidthPreference,
     pub status_bar_items: Vec<StatusBarItemConfig>,
     pub reduce_motion: bool,
@@ -502,6 +519,7 @@ pub fn create_default_preferences() -> AppPreferences {
         font_antialiasing: FontAntialiasing::Subpixel,
         chat_font_family: None,
         font_size: CHAT_FONT_SIZE_DEFAULT,
+        transcript_font_size: TRANSCRIPT_FONT_SIZE_DEFAULT,
         chat_width: ChatWidthPreference::Comfortable,
         status_bar_items: create_default_status_bar_items(),
         reduce_motion: false,
@@ -525,6 +543,10 @@ pub fn create_default_preferences() -> AppPreferences {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_transcript_font_size() -> f32 {
+    TRANSCRIPT_FONT_SIZE_DEFAULT
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -590,6 +612,8 @@ pub struct AppPreferencesPatch {
     pub chat_font_family: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_font_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_width: Option<ChatWidthPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -704,6 +728,10 @@ impl AppPreferences {
 
         if let Some(font_size) = patch.font_size {
             self.font_size = clamp_chat_font_size(f64::from(font_size));
+        }
+
+        if let Some(transcript_font_size) = patch.transcript_font_size {
+            self.transcript_font_size = clamp_transcript_font_size(f64::from(transcript_font_size));
         }
 
         if let Some(chat_width) = patch.chat_width {

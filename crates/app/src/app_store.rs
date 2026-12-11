@@ -22,7 +22,7 @@ use nmd_protocol::state::{
     DEFAULT_STATUS_BAR_ITEMS, DesktopUiStatePatch, FontAntialiasing, FrameRateLimit,
     LocalePreference, PersistedWindowBounds, ResolvedLocale, SendShortcut, StatusBarItemConfig,
     StatusBarItemId, ThemeContrastPreference, ThemePreference, UpdateChannel, clamp_chat_font_size,
-    normalize_font_family_preference, normalize_status_bar_items,
+    clamp_transcript_font_size, normalize_font_family_preference, normalize_status_bar_items,
 };
 use nmd_protocol::terminal::{
     DEFAULT_TERMINAL_DRAWER_HEIGHT, MAX_TERMINAL_DRAWER_HEIGHT, MIN_TERMINAL_DRAWER_HEIGHT,
@@ -1519,6 +1519,7 @@ impl AppStore {
 
         let typography = TypographyScale::new(
             self.preferences.font_size,
+            self.preferences.transcript_font_size,
             self.preferences.terminal.font_size,
             self.preferences.terminal.line_height,
         );
@@ -4265,6 +4266,24 @@ impl AppStore {
 
         self.persist_preferences(AppPreferencesPatch {
             font_size: Some(clamped),
+            ..AppPreferencesPatch::default()
+        });
+
+        self.apply_theme(cx);
+        self.notify_if_visible(cx);
+    }
+
+    pub fn set_transcript_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_transcript_font_size(f64::from(size));
+
+        if (self.preferences.transcript_font_size - clamped).abs() < f32::EPSILON {
+            return;
+        }
+
+        self.preferences.transcript_font_size = clamped;
+
+        self.persist_preferences(AppPreferencesPatch {
+            transcript_font_size: Some(clamped),
             ..AppPreferencesPatch::default()
         });
 

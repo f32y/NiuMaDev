@@ -584,6 +584,7 @@
     "font_antialiasing_grayscale": "灰度",
     "font_antialiasing_off": "关闭",
     "chat_font_size": "对话字号",
+    "chat_transcript_font_size": "对话过程字号",
     "chat_font_family": "对话字体",
     "font_system_default": "系统默认",
     "font_default_with_name": "默认（%{name}）",

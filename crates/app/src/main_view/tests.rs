@@ -2212,6 +2212,7 @@ impl AgentClient for MockInteractiveClient {
                         ],
                         required: true,
                         allow_other: false,
+                        other_field_id: None,
                         other_placeholder: None,
                         default_value: None,
                         min_length: None,
@@ -9678,6 +9679,67 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         "Escape from font size input should revert draft without dismissing Settings"
     );
 
+    // Verify independent Chat transcript font size defaults to 14px, supports manual input + arrow stepping, and renders reset on the left.
+    let transcript_font_size_input = settings_dialog.read_with(visual_cx, |dialog, cx| {
+        dialog
+            .appearance_panel_for_test()
+            .read(cx)
+            .transcript_font_size_input_for_test()
+            .clone()
+    });
+
+    assert_eq!(
+        transcript_font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "14"
+    );
+
+    assert!(
+        visual_cx
+            .debug_bounds("settings-transcript-font-size-reset")
+            .is_none(),
+        "Transcript font size reset button should be hidden at default 14px"
+    );
+
+    transcript_font_size_input.update_in(visual_cx, |input, window, cx| {
+        input.clear(window, cx);
+
+        let handle = input.focus_handle(cx);
+
+        window.focus(&handle, cx);
+    });
+
+    visual_cx.simulate_input("16.5");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert!((cx.theme().typography.transcript_font_size - 16.5).abs() < 0.01);
+    });
+
+    let transcript_reset_bounds = visual_cx
+        .debug_bounds("settings-transcript-font-size-reset")
+        .expect("Transcript reset button should appear when size differs from default");
+
+    let transcript_dec_bounds = visual_cx
+        .debug_bounds("settings-transcript-font-size-dec")
+        .expect("Transcript decrement button should remain rendered");
+
+    assert!(
+        transcript_reset_bounds.right() < transcript_dec_bounds.left(),
+        "Transcript reset button should appear to the left of the minus button"
+    );
+
+    visual_cx.simulate_keystrokes("up");
+    visual_cx.run_until_parked();
+
+    visual_cx.update(|_window, cx| {
+        assert!((cx.theme().typography.transcript_font_size - 17.0).abs() < 0.01);
+    });
+
+    assert_eq!(
+        transcript_font_size_input.read_with(visual_cx, |input, _| input.text().to_string()),
+        "17"
+    );
+
     // Seed system fonts and verify FontSelect search, Enter commit, and Escape dismissal without closing Settings.
     visual_cx.update(|_window, cx| {
         set_system_font_catalog(
@@ -9817,6 +9879,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
         store.set_mono_font_family(Some("Cascadia Mono"), cx);
         store.set_font_antialiasing(FontAntialiasing::Off, cx);
         store.set_chat_font_size(18.5, cx);
+        store.set_transcript_font_size(15.5, cx);
         store.set_chat_font_family(Some("Georgia"), cx);
         store.set_code_theme("dracula", cx);
         store.set_diff_palette(DiffPalettePreference::ColorblindSafe, cx);
@@ -9830,6 +9893,7 @@ async fn settings_appearance_custom_themes_typography_and_status_bar_roundtrip(
 
         assert_eq!(theme.id, ThemeId::from("amber-lab"));
         assert!((theme.typography.chat_font_size - 18.5).abs() < 0.01);
+        assert!((theme.typography.transcript_font_size - 15.5).abs() < 0.01);
         assert_eq!(theme.ui_font_family.as_ref(), "Inter");
         assert_eq!(theme.mono_font_family.as_ref(), "Cascadia Mono");
         assert_eq!(theme.chat_font_family.as_deref(), Some("Georgia"));
@@ -11570,6 +11634,7 @@ impl AgentClient for MockWizardAndStackClient {
                             ],
                             required: true,
                             allow_other: true,
+                            other_field_id: None,
                             other_placeholder: None,
                             default_value: None,
                             min_length: None,
@@ -11584,6 +11649,7 @@ impl AgentClient for MockWizardAndStackClient {
                             options: Vec::new(),
                             required: true,
                             allow_other: false,
+                            other_field_id: None,
                             other_placeholder: None,
                             default_value: None,
                             min_length: None,
@@ -11598,6 +11664,7 @@ impl AgentClient for MockWizardAndStackClient {
                             options: Vec::new(),
                             required: false,
                             allow_other: false,
+                            other_field_id: None,
                             other_placeholder: None,
                             default_value: None,
                             min_length: None,
@@ -11631,6 +11698,7 @@ impl AgentClient for MockWizardAndStackClient {
                             ],
                             required: true,
                             allow_other: false,
+                            other_field_id: None,
                             other_placeholder: None,
                             default_value: None,
                             min_length: None,
@@ -23005,5 +23073,440 @@ async fn live_composer_mouse_click_model_switch_updates_backend_and_turn_after_p
         prompt_models.lock().as_slice(),
         &["model-1".to_string(), "model-2".to_string()],
         "turn 2 must execute on the newly selected model-2"
+    );
+}
+
+#[gpui::test]
+async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &mut TestAppContext) {
+    use nmd_protocol::chat::fold_optional_freeform_fields;
+
+    struct LongQuestionClient {
+        events_tx: mpsc::UnboundedSender<ClientEvent>,
+        answer_out: Arc<Mutex<Option<QuestionDecision>>>,
+    }
+
+    impl AgentClient for LongQuestionClient {
+        fn initialize(&self) -> BoxFuture<'_, Result<InitializeOutcome, RuntimeError>> {
+            Box::pin(async {
+                Ok(InitializeOutcome {
+                    agent_name: Some("WrapMock".to_string()),
+                    agent_version: Some("1.0".to_string()),
+                    capabilities: ClientCapabilities::default(),
+                })
+            })
+        }
+
+        fn start_chat(
+            &self,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async {
+                Ok(ChatSessionStart {
+                    external_chat_id: ExternalChatId::from("ext-wrap-1"),
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn load_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn resume_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn fork_chat(
+            &self,
+            external_chat_id: ExternalChatId,
+            _cwd: String,
+            _additional_dirs: Vec<String>,
+            _mcp_servers: Vec<McpServerConfig>,
+        ) -> BoxFuture<'_, Result<ChatSessionStart, RuntimeError>> {
+            Box::pin(async move {
+                Ok(ChatSessionStart {
+                    external_chat_id,
+                    config_options: Vec::new(),
+                    commands: Vec::new(),
+                })
+            })
+        }
+
+        fn list_chats(
+            &self,
+            _cwd: Option<String>,
+        ) -> BoxFuture<'_, Result<Vec<ListedExternalChat>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn send_prompt(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _submission: PromptSubmission,
+        ) -> BoxFuture<'_, Result<PromptOutcome, RuntimeError>> {
+            let tx = self.events_tx.clone();
+            let answer_out = Arc::clone(&self.answer_out);
+
+            Box::pin(async move {
+                let q1_text = "新增的「Chat transcript 字体大小」希望覆盖对话中的哪些区域？（目前用户气泡与助手 Markdown 正文已由「Chat font size」控制，默认 14px，为了测试超长标题在卡片头部是否会自动换行而不会覆盖右侧进度提示或超出卡片边界，这里额外补充一段较长的说明文本）";
+                let q2_text = "过程记录中不同层级文字应如何跟随该字号变化？";
+
+                let raw_fields = vec![
+                    QuestionField {
+                        id: "q1".to_string(),
+                        header: Some(q1_text.to_string()),
+                        prompt: q1_text.to_string(),
+                        input_kind: QuestionFieldKind::SingleSelect,
+                        options: vec![
+                            QuestionOption {
+                                id: "all".to_string(),
+                                label: "(Recommended) 对话流中的所有过程/工具记录（思考过程、工具调用步骤与输入输出、任务清单、后台任务、子代理、产物与 Diff 摘要等，这是一段专门用来验证超长单选选项文本能够在不超出右侧快捷键角标和卡片边框的情况下自动换行的测试文案）".to_string(),
+                                description: None,
+                                recommended: Some(true),
+                            },
+                            QuestionOption {
+                                id: "workgroup".to_string(),
+                                label: "仅 WorkGroup（思考过程文本、Worked for 标题、工具调用行及输入输出框）".to_string(),
+                                description: None,
+                                recommended: None,
+                            },
+                        ],
+                        required: false,
+                        allow_other: false,
+                        other_field_id: None,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    },
+                    QuestionField {
+                        id: "q1_freeform".to_string(),
+                        header: None,
+                        prompt: format!("Optional free-form answer to: {q1_text}"),
+                        input_kind: QuestionFieldKind::Text,
+                        options: Vec::new(),
+                        required: false,
+                        allow_other: false,
+                        other_field_id: None,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    },
+                    QuestionField {
+                        id: "q2".to_string(),
+                        header: Some(q2_text.to_string()),
+                        prompt: q2_text.to_string(),
+                        input_kind: QuestionFieldKind::SingleSelect,
+                        options: vec![QuestionOption {
+                            id: "scale".to_string(),
+                            label: "按固定差值联动缩放".to_string(),
+                            description: None,
+                            recommended: Some(true),
+                        }],
+                        required: false,
+                        allow_other: false,
+                        other_field_id: None,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    },
+                    QuestionField {
+                        id: "q2_freeform".to_string(),
+                        header: None,
+                        prompt: format!("Optional free-form answer to: {q2_text}"),
+                        input_kind: QuestionFieldKind::Text,
+                        options: Vec::new(),
+                        required: false,
+                        allow_other: false,
+                        other_field_id: None,
+                        other_placeholder: None,
+                        default_value: None,
+                        min_length: None,
+                        min_items: None,
+                        max_items: None,
+                    },
+                ];
+
+                let questions = fold_optional_freeform_fields(raw_fields);
+                let (q_tx, q_rx) = oneshot::channel();
+
+                let _ = tx.send(ClientEvent::QuestionRequested {
+                    prompt: QuestionPrompt {
+                        question_request_id: "q-wrap-fold-1".to_string(),
+                        source: QuestionPromptSource::ElicitationForm,
+                        tool_call_id: None,
+                        message: Some("The agent has 2 questions.".to_string()),
+                        questions,
+                        subagent_id: None,
+                        subagent_label: None,
+                    },
+                    responder: q_tx,
+                });
+
+                let decision = q_rx.await.unwrap_or(QuestionDecision::Cancelled);
+
+                *answer_out.lock() = Some(decision);
+
+                Ok(PromptOutcome {
+                    stop_reason: PromptStopReason::EndTurn,
+                    usage: None,
+                })
+            })
+        }
+
+        fn cancel_turn(
+            &self,
+            _external_chat_id: ExternalChatId,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_mode(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _mode_id: String,
+        ) -> BoxFuture<'_, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn set_config_option(
+            &self,
+            _external_chat_id: ExternalChatId,
+            _config_id: String,
+            _value: String,
+        ) -> BoxFuture<'_, Result<Vec<ChatConfigOption>, RuntimeError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn close(&self) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct LongQuestionFactory {
+        answer_out: Arc<Mutex<Option<QuestionDecision>>>,
+    }
+
+    impl AgentClientFactory for LongQuestionFactory {
+        fn spawn_client(
+            &self,
+            _request: ClientSpawnRequest,
+        ) -> BoxFuture<
+            '_,
+            Result<(SharedAgentClient, mpsc::UnboundedReceiver<ClientEvent>), RuntimeError>,
+        > {
+            let answer_out = Arc::clone(&self.answer_out);
+
+            Box::pin(async move {
+                let (events_tx, events_rx) = mpsc::unbounded_channel();
+
+                let client: SharedAgentClient = Arc::new(LongQuestionClient {
+                    events_tx,
+                    answer_out,
+                });
+
+                Ok((client, events_rx))
+            })
+        }
+    }
+
+    init_test_app(cx);
+
+    let dir = TempDir::new().expect("temp data dir");
+    let answer_out: Arc<Mutex<Option<QuestionDecision>>> = Arc::new(Mutex::new(None));
+
+    let bridge = RuntimeBridge::open_in_memory_with_factory(
+        dir.path(),
+        Some(Arc::new(LongQuestionFactory {
+            answer_out: Arc::clone(&answer_out),
+        })),
+    )
+    .expect("open in-memory bridge");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    for _ in 0..80 {
+        visual_cx.run_until_parked();
+
+        if bridge.runtime().is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+
+    let store = view.read_with(visual_cx, |v, _| v.store().clone());
+
+    let ws = store.update(visual_cx, |store, cx| {
+        store
+            .add_workspace(
+                dir.path().to_string_lossy().to_string(),
+                Some("Repo".to_string()),
+                cx,
+            )
+            .expect("add workspace")
+    });
+
+    store.update(visual_cx, |store, cx| {
+        store
+            .create_chat(Some(ws.id.clone()), None, Some("Wrap Chat".to_string()), cx)
+            .expect("create chat");
+    });
+
+    visual_cx.run_until_parked();
+
+    let composer = view.read_with(visual_cx, |v, cx| {
+        v.workspace_view().read(cx).composer_view().clone()
+    });
+
+    composer.update_in(visual_cx, |composer, window, cx| {
+        composer.set_draft_text("ask me", window, cx);
+        composer.submit_current(window, cx);
+    });
+
+    for _ in 0..100 {
+        visual_cx.run_until_parked();
+
+        if visual_cx.debug_bounds("question-prompt-card").is_some() {
+            break;
+        }
+
+        visual_cx
+            .background_executor
+            .timer(Duration::from_millis(15))
+            .await;
+    }
+
+    let card_bounds = visual_cx
+        .debug_bounds("question-prompt-card")
+        .expect("question card bounds");
+
+    let header_title_bounds = visual_cx
+        .debug_bounds("question-header-title")
+        .expect("question header title bounds");
+
+    let header_right_bounds = visual_cx
+        .debug_bounds("question-header-right")
+        .expect("question header right bounds");
+
+    let opt_row_bounds = visual_cx
+        .debug_bounds("question-opt:q1:all")
+        .expect("option 1 row bounds");
+
+    let opt_label_bounds = visual_cx
+        .debug_bounds("question-opt-label:q1:all")
+        .expect("option 1 label bounds");
+
+    let opt_kbd_bounds = visual_cx
+        .debug_bounds("question-opt-kbd:q1:all")
+        .expect("option 1 kbd bounds");
+
+    let other_box_bounds = visual_cx
+        .debug_bounds("question-other-box")
+        .expect("inline optional other box should render at bottom of choices");
+
+    assert!(
+        header_title_bounds.right() <= header_right_bounds.left() + px(1.0),
+        "Header title must wrap and stay left of header_right (title={header_title_bounds:?}, right={header_right_bounds:?})"
+    );
+    assert!(
+        header_title_bounds.right() <= card_bounds.right() + px(1.0),
+        "Header title must not overflow the card right edge"
+    );
+    assert!(
+        opt_label_bounds.right() <= opt_kbd_bounds.left() + px(1.0),
+        "Option label must wrap and stay left of shortcut badge (label={opt_label_bounds:?}, kbd={opt_kbd_bounds:?})"
+    );
+    assert!(
+        opt_label_bounds.right() <= opt_row_bounds.right() + px(1.0)
+            && opt_row_bounds.right() <= card_bounds.right() + px(1.0),
+        "Option label and row must stay within card bounds"
+    );
+    assert!(
+        opt_row_bounds.size.height > px(42.0),
+        "Long option label should wrap onto multiple lines instead of clipping (row={opt_row_bounds:?})"
+    );
+    assert!(
+        other_box_bounds.top() > opt_row_bounds.bottom(),
+        "Inline optional write-in option should appear below the choice options"
+    );
+
+    // Click the inline Optional option box, type a custom answer, and press Enter to advance to Q2 (not a separate Q1 freeform step!).
+    visual_cx.simulate_click(other_box_bounds.center(), Modifiers::none());
+    visual_cx.run_until_parked();
+
+    visual_cx.simulate_input("自定义范围");
+    visual_cx.simulate_keystrokes("enter");
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx.debug_bounds("question-opt:q2:scale").is_some(),
+        "Confirming Q1 must advance directly to Q2 (2 total steps, not 4)"
+    );
+
+    // Pick Q2 option 1 via shortcut key -> auto-submits the 2-question form.
+    visual_cx.simulate_keystrokes("1");
+    visual_cx.run_until_parked();
+
+    visual_cx
+        .background_executor
+        .advance_clock(Duration::from_millis(240));
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        pump_until(visual_cx, |_| answer_out.lock().is_some()).await,
+        "2-question form should submit after answering Q2"
+    );
+
+    let mut expected = BTreeMap::new();
+
+    expected.insert(
+        "q1_freeform".to_string(),
+        Value::String("自定义范围".to_string()),
+    );
+
+    expected.insert("q2".to_string(), Value::String("scale".to_string()));
+
+    assert_eq!(
+        answer_out.lock().clone(),
+        Some(QuestionDecision::Accepted { answers: expected })
     );
 }

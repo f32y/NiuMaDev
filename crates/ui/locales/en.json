@@ -584,6 +584,7 @@
     "font_antialiasing_grayscale": "Grayscale",
     "font_antialiasing_off": "Off",
     "chat_font_size": "Chat font size",
+    "chat_transcript_font_size": "Chat transcript font size",
     "chat_font_family": "Chat font family",
     "font_system_default": "System Default",
     "font_default_with_name": "Default (%{name})",

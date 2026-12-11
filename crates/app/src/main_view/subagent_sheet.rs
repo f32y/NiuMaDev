@@ -32,9 +32,9 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::prompt_cards::{
-    PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState, QuestionDraftState,
-    QuestionInputCallbackEvent, is_safe_http_url, render_permission_card, render_question_card,
-    render_url_card,
+    OTHER_OPTION_SENTINEL, PromptSubagentContext, QuestionCardHandlers, QuestionDisclosureState,
+    QuestionDraftState, QuestionInputCallbackEvent, is_safe_http_url, render_permission_card,
+    render_question_card, render_url_card,
 };
 use crate::runtime_bridge::{
     DEFAULT_HISTORY_TAIL_SIZE, HISTORY_PAGE_SIZE, OpenedSubagent, RuntimeBridge,
@@ -1879,9 +1879,20 @@ impl SubagentSheet {
             };
 
             let handlers = QuestionCardHandlers {
-                on_pick_choice: Rc::new(move |field_id, option_id, option_index, _window, cx| {
+                on_pick_choice: Rc::new(move |field_id, option_id, option_index, window, cx| {
+                    let is_other = option_id == OTHER_OPTION_SENTINEL;
+
                     entity_pick.update(cx, |this, cx| {
                         this.pick_question_choice(&field_id, option_id, option_index, cx);
+
+                        if is_other
+                            && let Some(handle) = this
+                                .question_draft
+                                .as_ref()
+                                .and_then(|draft| draft.other_input_focus_handle(&field_id, cx))
+                        {
+                            window.focus(&handle, cx);
+                        }
                     });
                 }),
                 on_set_step: Rc::new(move |next_step, _window, cx| {

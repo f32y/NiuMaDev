@@ -8,7 +8,8 @@ use nmd_protocol::id::ThemeId;
 use nmd_protocol::state::{
     CHAT_FONT_SIZE_DEFAULT, CHAT_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX,
     TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT_DEFAULT, TERMINAL_LINE_HEIGHT_MAX,
-    TERMINAL_LINE_HEIGHT_MIN, clamp_chat_font_size,
+    TERMINAL_LINE_HEIGHT_MIN, TRANSCRIPT_FONT_SIZE_DEFAULT, clamp_chat_font_size,
+    clamp_transcript_font_size,
 };
 use nmd_protocol::theme::{
     CustomThemeFile, DiffPalettePreference, ThemeAppearance, ThemeDiffConfig, ThemeVariantConfig,
@@ -174,6 +175,7 @@ impl Default for MotionConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TypographyScale {
     pub chat_font_size: f32,
+    pub transcript_font_size: f32,
     pub code_font_size: f32,
     pub chat_line_height: f32,
     pub terminal_font_size: f32,
@@ -181,8 +183,14 @@ pub struct TypographyScale {
 }
 
 impl TypographyScale {
-    pub fn new(chat_font_size: f32, terminal_font_size: u8, terminal_line_height: f32) -> Self {
+    pub fn new(
+        chat_font_size: f32,
+        transcript_font_size: f32,
+        terminal_font_size: u8,
+        terminal_line_height: f32,
+    ) -> Self {
         let chat = clamp_chat_font_size(f64::from(chat_font_size));
+        let transcript = clamp_transcript_font_size(f64::from(transcript_font_size));
         let code = (chat - 1.0).max(CHAT_FONT_SIZE_MIN);
 
         let line_height = if chat <= 12.0 {
@@ -200,6 +208,7 @@ impl TypographyScale {
 
         Self {
             chat_font_size: chat,
+            transcript_font_size: transcript,
             code_font_size: code,
             chat_line_height: line_height,
             terminal_font_size: f32::from(term_size),
@@ -212,6 +221,7 @@ impl Default for TypographyScale {
     fn default() -> Self {
         Self::new(
             CHAT_FONT_SIZE_DEFAULT,
+            TRANSCRIPT_FONT_SIZE_DEFAULT,
             TERMINAL_FONT_SIZE_DEFAULT,
             TERMINAL_LINE_HEIGHT_DEFAULT,
         )

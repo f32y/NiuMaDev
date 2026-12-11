@@ -5,6 +5,7 @@ use nmd_protocol::chat::{
     PermissionOptionKind, PermissionPrompt, PlanStep, PlanStepStatus, QuestionField,
     QuestionFieldKind, QuestionOption, QuestionPrompt, QuestionPromptSource, SlashCommand,
     SlashCommandKind, ToolCallKind, ToolDiff, ToolLocation, UrlPrompt,
+    fold_optional_freeform_fields,
 };
 use nmd_protocol::id::ToolCallId;
 use nmd_protocol::mcp::{McpServerConfig, McpTransportConfig};
@@ -1084,6 +1085,7 @@ pub fn parse_ask_user_question_prompt(
             options: question_opts,
             required: true,
             allow_other: true,
+            other_field_id: None,
             other_placeholder: None,
             default_value: None,
             min_length: None,
@@ -1484,6 +1486,7 @@ fn parse_form_schema_fields(schema: &Value) -> Vec<QuestionField> {
             options,
             required: required_keys.contains(&field_id.as_str()),
             allow_other: false,
+            other_field_id: None,
             other_placeholder: None,
             default_value: None,
             min_length: None,
@@ -1492,7 +1495,7 @@ fn parse_form_schema_fields(schema: &Value) -> Vec<QuestionField> {
         });
     }
 
-    fields
+    fold_optional_freeform_fields(fields)
 }
 
 fn extract_enum_options(obj: &Map<String, Value>) -> Vec<QuestionOption> {
