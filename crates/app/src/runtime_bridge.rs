@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
@@ -16,9 +16,9 @@ use nmd_chat_ui::{ImageByteLoader, ImageSourceRef, LoadedImageBytes, read_local_
 use nmd_protocol::chat::{
     ArtifactStatus, BackgroundTask, BackgroundTaskOutputSnapshot, BlobRef, ChatBackendMeta,
     ChatConfigOption, ChatPatch, ChatPhase, ChatSnapshot, ConversationOutline, FileReference,
-    PermissionDecision, QuestionDecision, RewindCapabilities, RewindRuntimeOutcome, RewindScope,
-    SlashCommand, SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, UrlDecision,
-    ViewCursor, ViewSlots, derive_last_model_activity_at_ms, is_thought_level_option_id,
+    PermissionDecision, QuestionDecision, RewindRuntimeOutcome, RewindScope, SlashCommand,
+    SubagentStopOutcome, SubagentViewSnapshot, TranscriptItem, UrlDecision,
+    is_thought_level_option_id,
 };
 use nmd_protocol::error::DomainErrorCode;
 use nmd_protocol::id::{
@@ -47,40 +47,27 @@ use nmd_protocol::workspace::{
     ExternalChatSyncStatus, WorkspaceConfig, WorkspaceGitBranch,
 };
 use nmd_remote::RemoteHostService;
-use nmd_runtime::active_chat::{ActiveChat, dismiss_superseded_artifact_reviews};
-use nmd_runtime::agent_client::normalize_chat_title;
+use nmd_runtime::active_chat::ActiveChat;
 use nmd_runtime::app_runtime::{
     AgentClientFactory, AppRuntime, AppRuntimeConfig, ResumeChatRequest, RewindRuntimeRequest,
-    default_builtin_providers, fork_local_chat_in_db, rename_chat_in_db,
+    default_builtin_providers,
 };
 use nmd_runtime::builtin_mcp::discover_mcp_bridge_binary;
 use nmd_runtime::error::RuntimeError;
 use nmd_runtime::external_sessions::{
     DEFAULT_MAX_FILES_PER_SOURCE, ExternalScanRootsOverride, build_local_activity_sync_status,
-    commit_external_scan_cache_updates, dismiss_chat_external_sync, hydrate_external_chat_file,
-    import_external_chat_into_db, inspect_chat_external_sync, load_external_scan_db_snapshot,
-    merge_remote_external_chats, preview_external_chat_file, read_file_watermark,
-    run_parallel_external_disk_scan,
+    commit_external_scan_cache_updates, dismiss_chat_external_sync, import_external_chat_into_db,
+    inspect_chat_external_sync, load_external_scan_db_snapshot, merge_remote_external_chats,
+    preview_external_chat_file, run_parallel_external_disk_scan,
 };
-use nmd_runtime::load_background_task_output_blocking;
 use nmd_runtime::login_env::LoginShellEnv;
-use nmd_runtime::mcp_approvals::McpApprovalStore;
-use nmd_runtime::metrics_tracker::parse_cached_turn_metrics;
 use nmd_runtime::provider_ops::{
     OnboardingHarnessCandidate, PendingChatOptions, apply_driver_dir_env, apply_resolved_env,
     detect_onboarding_harnesses as run_detect_onboarding_harnesses, is_provider_runtime_equal,
     normalize_provider_mode_id, resolve_effective_provider_env, resolve_provider_default_mode,
     resolve_saved_model_choice, sanitize_endpoint_for_log,
-    verify_provider_draft as run_verify_provider_draft,
 };
-use nmd_runtime::subagent_coordinator::{
-    SubagentStreamHandle, load_dormant_subagent_page, load_dormant_subagent_snapshot,
-};
-use nmd_runtime::thought_level_memory::{
-    ModelThoughtLevelMemory, collect_changed_model_thought_level_slugs,
-    did_provider_default_thought_level_change, is_thought_level_option,
-};
-use nmd_runtime::view_publisher::{DEFAULT_COALESCE_MS, DEFAULT_PAGE_SIZE};
+use nmd_runtime::thought_level_memory::{ModelThoughtLevelMemory, is_thought_level_option};
 use nmd_runtime::workspace::{
     DiscoveredExternalMcp, GitBranchReader, McpImportConflictStrategy, McpImportReport,
     ParsedMcpImport, WORKSPACE_PRETRUST_TARGET_KEY, WorkspaceFileIndex, WorkspaceFileSearchResult,
@@ -88,6 +75,9 @@ use nmd_runtime::workspace::{
     discover_external_mcp_configs, import_mcp_servers_into_db, prepare_workspace_pre_trust,
     read_git_branch_for_dir, resolve_agent_trust_preset, should_pre_trust_workspace,
     sort_mcp_servers, validate_mcp_http_url,
+};
+use nmd_runtime::{
+    DEFAULT_COALESCE_MS, SubagentStreamHandle, load_background_task_output_blocking,
 };
 use nmd_storage::blob_store::{BlobPruneResult, BlobStore, BlobStoreStats};
 use nmd_storage::database::SqliteDatabase;
@@ -138,14 +128,12 @@ impl PromptActionError {
     }
 }
 
-/// Result of attaching a conversation view to either a live `AppRuntime` broadcast stream or an
-/// immediate SQLite snapshot before runtime startup finishes.
+/// Result of attaching a conversation view to the `AppRuntime` broadcast stream.
 pub enum AttachedChat {
     Live {
         snapshot: ChatSnapshot,
         patches_rx: broadcast::Receiver<ChatPatch>,
     },
-    OfflineSnapshot(ChatSnapshot),
 }
 
 /// Attached live or dormant read-only subagent stream held by `SubagentSheet`.
@@ -193,13 +181,11 @@ struct RuntimeBridgeInner {
     trust_agent_home: Option<PathBuf>,
     db: Arc<Mutex<SqliteDatabase>>,
     blobs: Arc<BlobStore>,
-    html_renders: Arc<HtmlRenderStore>,
     themes: Arc<ThemeStore>,
     cipher: Arc<SecretCipher>,
-    file_index: Arc<WorkspaceFileIndex>,
-    git_branch: GitBranchReader,
-    client_factory: Option<Arc<dyn AgentClientFactory>>,
-    runtime: Mutex<Option<Arc<AppRuntime>>>,
+    has_custom_client_factory: bool,
+    runtime: Arc<AppRuntime>,
+    runtime_services_ready: AtomicBool,
     runtime_error: Mutex<Option<String>>,
     terminal_registry: Mutex<Option<Arc<TerminalRuntimeRegistry>>>,
     remote_host: Mutex<Option<RemoteHostService>>,
@@ -208,9 +194,6 @@ struct RuntimeBridgeInner {
     chat_start_locks: Arc<Mutex<HashMap<ChatId, Arc<AsyncMutex<()>>>>>,
     provider_option_templates: Arc<Mutex<HashMap<ProviderId, Vec<ChatConfigOption>>>>,
     workspace_commands_cache: Arc<Mutex<WorkspaceCommandsCache>>,
-    thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
-    mcp_approvals: Arc<Mutex<McpApprovalStore>>,
-    desired_coalesce_ms: AtomicU64,
     external_scan_roots_override: Arc<Mutex<Option<ExternalScanRootsOverride>>>,
     #[cfg(test)]
     onboarding_candidates_override: Arc<Mutex<Option<Vec<OnboardingHarnessCandidate>>>>,
@@ -312,23 +295,38 @@ impl RuntimeBridge {
         cipher: Arc<SecretCipher>,
         client_factory: Option<Arc<dyn AgentClientFactory>>,
     ) -> Result<Self> {
-        seed_default_providers_if_empty(&db)?;
+        let db = Arc::new(Mutex::new(db));
+        let blobs = Arc::new(blobs);
+        let html_renders = Arc::new(html_renders);
+        let has_custom_client_factory = client_factory.is_some();
 
-        let mcp_approvals = Arc::new(Mutex::new(McpApprovalStore::load_from_db(&db)));
+        let mut config = AppRuntimeConfig::new(
+            Arc::clone(&db),
+            Arc::clone(&blobs),
+            Arc::clone(&html_renders),
+        );
+
+        config.cipher = Arc::clone(&cipher);
+        config.client_factory = client_factory;
+        config.coalesce_ms = DEFAULT_COALESCE_MS;
+        config.mcp_bridge_binary = discover_mcp_bridge_binary();
+        config.debug_log_dir = data_dir.as_ref().map(|dir| dir.join("logs"));
+
+        let runtime = AppRuntime::new(config);
+
+        runtime.ensure_default_providers()?;
 
         Ok(Self {
             inner: Arc::new(RuntimeBridgeInner {
                 data_dir,
                 trust_agent_home,
-                db: Arc::new(Mutex::new(db)),
-                blobs: Arc::new(blobs),
-                html_renders: Arc::new(html_renders),
+                db,
+                blobs,
                 themes: Arc::new(themes),
                 cipher,
-                file_index: Arc::new(WorkspaceFileIndex::default()),
-                git_branch: GitBranchReader::new(),
-                client_factory,
-                runtime: Mutex::new(None),
+                has_custom_client_factory,
+                runtime,
+                runtime_services_ready: AtomicBool::new(false),
                 runtime_error: Mutex::new(None),
                 terminal_registry: Mutex::new(None),
                 remote_host: Mutex::new(None),
@@ -337,9 +335,6 @@ impl RuntimeBridge {
                 chat_start_locks: Arc::new(Mutex::new(HashMap::new())),
                 provider_option_templates: Arc::new(Mutex::new(HashMap::new())),
                 workspace_commands_cache: Arc::new(Mutex::new(HashMap::new())),
-                thought_level_memory: Arc::new(Mutex::new(ModelThoughtLevelMemory::new())),
-                mcp_approvals,
-                desired_coalesce_ms: AtomicU64::new(DEFAULT_COALESCE_MS),
                 external_scan_roots_override: Arc::new(Mutex::new(None)),
                 #[cfg(test)]
                 onboarding_candidates_override: Arc::new(Mutex::new(None)),
@@ -352,7 +347,10 @@ impl RuntimeBridge {
     }
 
     pub fn runtime(&self) -> Option<Arc<AppRuntime>> {
-        self.inner.runtime.lock().clone()
+        self.inner
+            .runtime_services_ready
+            .load(Ordering::Acquire)
+            .then(|| Arc::clone(&self.inner.runtime))
     }
 
     pub fn remote_host(&self) -> Option<RemoteHostService> {
@@ -418,18 +416,12 @@ impl RuntimeBridge {
     }
 
     pub fn desired_stream_coalesce_ms(&self) -> u64 {
-        self.inner.desired_coalesce_ms.load(Ordering::Relaxed)
+        self.inner.runtime.stream_coalesce_ms()
     }
 
     /// Updates the backend streaming coalesce interval for active and newly attached chats.
     pub fn set_stream_coalesce_ms(&self, coalesce_ms: u64) {
-        self.inner
-            .desired_coalesce_ms
-            .store(coalesce_ms, Ordering::Relaxed);
-
-        if let Some(runtime) = self.runtime() {
-            runtime.set_stream_coalesce_ms(coalesce_ms);
-        }
+        self.inner.runtime.set_stream_coalesce_ms(coalesce_ms);
     }
 
     pub fn runtime_error(&self) -> Option<String> {
@@ -437,7 +429,7 @@ impl RuntimeBridge {
     }
 
     pub fn file_index(&self) -> &WorkspaceFileIndex {
-        &self.inner.file_index
+        self.inner.runtime.file_index()
     }
 
     pub fn blob_store(&self) -> &Arc<BlobStore> {
@@ -479,15 +471,10 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(WorkspaceFileSearchResult, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let fallback_index = Arc::clone(&self.inner.file_index);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime {
-                runtime.file_index().search(&workspace, &query, limit).await
-            } else {
-                fallback_index.search(&workspace, &query, limit).await
-            }
+            runtime.file_index().search(&workspace, &query, limit).await
         });
 
         cx.spawn(async move |cx| {
@@ -509,18 +496,13 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Option<FileReference>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let fallback_index = Arc::clone(&self.inner.file_index);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime {
-                runtime
-                    .file_index()
-                    .resolve_file_ref(&workspace, &raw_path)
-                    .await
-            } else {
-                fallback_index.resolve_file_ref(&workspace, &raw_path).await
-            }
+            runtime
+                .file_index()
+                .resolve_file_ref(&workspace, &raw_path)
+                .await
         });
 
         cx.spawn(async move |cx| {
@@ -532,35 +514,22 @@ impl RuntimeBridge {
     }
 
     pub fn git_branch(&self) -> &GitBranchReader {
-        &self.inner.git_branch
+        self.inner.runtime.git_branch()
     }
 
-    /// Starts `AppRuntime` on the background Tokio executor without blocking initial window paint.
+    /// Starts async background services (`BuiltinMcpServer`, `RemoteHostService`) on Tokio
+    /// without blocking initial window paint.
     pub fn boot_async_runtime(
         &self,
         cx: &mut App,
         on_finished: impl FnOnce(Result<(), String>, &mut AsyncApp) + 'static,
     ) {
         let bridge = self.clone();
-
-        let mut config = AppRuntimeConfig::new(
-            Arc::clone(&self.inner.db),
-            Arc::clone(&self.inner.blobs),
-            Arc::clone(&self.inner.html_renders),
-        );
-
-        config.cipher = Arc::clone(&self.inner.cipher);
-        config.client_factory = self.inner.client_factory.clone();
-        config.coalesce_ms = self.inner.desired_coalesce_ms.load(Ordering::Relaxed);
-        config.mcp_bridge_binary = discover_mcp_bridge_binary();
-        config.thought_level_memory = Some(Arc::clone(&self.inner.thought_level_memory));
-        config.mcp_approvals = Some(Arc::clone(&self.inner.mcp_approvals));
-        config.debug_log_dir = self.inner.data_dir.as_ref().map(|dir| dir.join("logs"));
-
+        let runtime = Arc::clone(&self.inner.runtime);
         let in_memory_mode = self.inner.data_dir.is_none();
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            let runtime = AppRuntime::start(config).await?;
+            runtime.start_services().await?;
 
             let remote_host = if in_memory_mode {
                 RemoteHostService::start_with_options(
@@ -580,20 +549,19 @@ impl RuntimeBridge {
                 .ok()
             };
 
-            Ok::<_, RuntimeError>((runtime, remote_host))
+            Ok::<_, RuntimeError>(remote_host)
         });
 
         cx.spawn(async move |cx| {
             let outcome = match tokio_task.await {
-                Ok(Ok((runtime, remote_host))) => {
-                    let latest_coalesce_ms =
-                        bridge.inner.desired_coalesce_ms.load(Ordering::Relaxed);
-
-                    runtime.set_stream_coalesce_ms(latest_coalesce_ms);
-
-                    *bridge.inner.runtime.lock() = Some(runtime);
+                Ok(Ok(remote_host)) => {
                     *bridge.inner.remote_host.lock() = remote_host;
                     *bridge.inner.runtime_error.lock() = None;
+
+                    bridge
+                        .inner
+                        .runtime_services_ready
+                        .store(true, Ordering::Release);
 
                     Ok(())
                 }
@@ -739,53 +707,15 @@ impl RuntimeBridge {
     }
 
     pub fn list_always_allowed_mcp_servers(&self) -> Vec<McpServerApproval> {
-        self.inner.mcp_approvals.lock().list_approvals()
+        self.inner.runtime.list_always_allowed_mcp_servers()
     }
 
     pub fn revoke_mcp_server_approval(&self, server_name: &str) -> Result<bool> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.revoke_mcp_server_approval(server_name)?);
-        }
-
-        let (removed, persisted) = {
-            let mut store = self.inner.mcp_approvals.lock();
-
-            let removed = store.revoke_always_allow(server_name);
-
-            (removed, removed.then(|| store.to_persisted()))
-        };
-
-        if let Some(persisted) = persisted {
-            self.inner
-                .db
-                .lock()
-                .set_mcp_approvals(&persisted, now_ms())?;
-        }
-
-        Ok(removed)
+        Ok(self.inner.runtime.revoke_mcp_server_approval(server_name)?)
     }
 
     pub fn clear_all_mcp_server_approvals(&self) -> Result<bool> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.clear_all_mcp_server_approvals()?);
-        }
-
-        let (cleared, persisted) = {
-            let mut store = self.inner.mcp_approvals.lock();
-
-            let cleared = store.clear_all();
-
-            (cleared, cleared.then(|| store.to_persisted()))
-        };
-
-        if let Some(persisted) = persisted {
-            self.inner
-                .db
-                .lock()
-                .set_mcp_approvals(&persisted, now_ms())?;
-        }
-
-        Ok(cleared)
+        Ok(self.inner.runtime.clear_all_mcp_server_approvals()?)
     }
 
     pub fn discover_external_mcp(
@@ -1074,38 +1004,18 @@ impl RuntimeBridge {
             (redacted, runtime_changed, prev_models)
         };
 
-        if let Some(runtime) = self.runtime() {
-            runtime.invalidate_thought_level_memory_on_provider_update(
+        self.inner
+            .runtime
+            .invalidate_thought_level_memory_on_provider_update(
                 &redacted.id,
                 prev_models.as_ref(),
                 redacted.models.as_ref(),
             );
 
-            runtime.sync_provider_mcp_auto_allow(&redacted);
-        } else if did_provider_default_thought_level_change(
-            prev_models.as_ref(),
-            redacted.models.as_ref(),
-        ) {
-            self.inner
-                .thought_level_memory
-                .lock()
-                .clear_for_provider(&redacted.id);
-        } else {
-            let changed_slugs = collect_changed_model_thought_level_slugs(
-                prev_models.as_ref(),
-                redacted.models.as_ref(),
-            );
+        self.inner.runtime.sync_provider_mcp_auto_allow(&redacted);
 
-            if !changed_slugs.is_empty() {
-                let mut memory = self.inner.thought_level_memory.lock();
-
-                for slug in changed_slugs {
-                    memory.clear_for_model(&redacted.id, &slug);
-                }
-            }
-        }
-
-        if runtime_changed && let Some(runtime) = self.runtime() {
+        if runtime_changed {
+            let runtime = Arc::clone(&self.inner.runtime);
             let provider_id = redacted.id.clone();
 
             gpui_tokio::Tokio::spawn(cx, async move {
@@ -1133,7 +1043,8 @@ impl RuntimeBridge {
             db.delete_provider(provider_id)?
         };
 
-        if deleted && let Some(runtime) = self.runtime() {
+        if deleted {
+            let runtime = Arc::clone(&self.inner.runtime);
             let target = provider_id.clone();
 
             gpui_tokio::Tokio::spawn(cx, async move {
@@ -1172,16 +1083,15 @@ impl RuntimeBridge {
             db.delete_provider_secrets(provider_id)?;
         }
 
-        if let Some(runtime) = self.runtime() {
-            runtime.sync_provider_mcp_auto_allow(&template);
+        self.inner.runtime.sync_provider_mcp_auto_allow(&template);
 
-            let target = provider_id.clone();
+        let runtime = Arc::clone(&self.inner.runtime);
+        let target = provider_id.clone();
 
-            gpui_tokio::Tokio::spawn(cx, async move {
-                runtime.invalidate_provider_pools(Some(&target)).await;
-            })
-            .detach();
-        }
+        gpui_tokio::Tokio::spawn(cx, async move {
+            runtime.invalidate_provider_pools(Some(&target)).await;
+        })
+        .detach();
 
         Ok(template)
     }
@@ -1210,12 +1120,12 @@ impl RuntimeBridge {
             redact_env_vars_for_client(&prepared.sanitized_env, &prepared.encrypted_secrets)
         };
 
-        if let Some(runtime) = self.runtime() {
-            gpui_tokio::Tokio::spawn(cx, async move {
-                runtime.invalidate_provider_pools(None).await;
-            })
-            .detach();
-        }
+        let runtime = Arc::clone(&self.inner.runtime);
+
+        gpui_tokio::Tokio::spawn(cx, async move {
+            runtime.invalidate_provider_pools(None).await;
+        })
+        .detach();
 
         Ok(redacted)
     }
@@ -1227,43 +1137,19 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(ProviderStatusSnapshot, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
-        let cipher = Arc::clone(&self.inner.cipher);
+        let runtime = Arc::clone(&self.inner.runtime);
         let fallback_id = draft.id.clone();
 
-        let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime
-                && let Ok(snap) = runtime.verify_provider_draft(&draft).await
-            {
-                return snap;
-            }
-
-            let (provider_secrets, global_env, global_secrets) = {
-                let guard = db.lock();
-
-                (
-                    guard.list_provider_secrets(&draft.id).unwrap_or_default(),
-                    guard.get_global_env().unwrap_or_default(),
-                    guard.list_global_secrets().unwrap_or_default(),
-                )
-            };
-
-            run_verify_provider_draft(
-                &draft,
-                &provider_secrets,
-                &global_env,
-                &global_secrets,
-                &cipher,
-                true,
-            )
-            .await
-        });
+        let tokio_task =
+            gpui_tokio::Tokio::spawn(
+                cx,
+                async move { runtime.verify_provider_draft(&draft).await },
+            );
 
         cx.spawn(async move |cx| {
-            let snapshot = tokio_task
-                .await
-                .unwrap_or_else(|err| ProviderStatusSnapshot {
+            let snapshot = match tokio_task.await {
+                Ok(Ok(snap)) => snap,
+                Ok(Err(err)) => ProviderStatusSnapshot {
                     provider_id: fallback_id,
                     status: ProviderStatusState::Error,
                     installed: false,
@@ -1272,7 +1158,18 @@ impl RuntimeBridge {
                     checked_at_ms: now_ms(),
                     error: Some(format!("Verification failed: {err}")),
                     discovered_models: None,
-                });
+                },
+                Err(err) => ProviderStatusSnapshot {
+                    provider_id: fallback_id,
+                    status: ProviderStatusState::Error,
+                    installed: false,
+                    resolved_path: None,
+                    version: None,
+                    checked_at_ms: now_ms(),
+                    error: Some(format!("Verification failed: {err}")),
+                    discovered_models: None,
+                },
+            };
 
             on_result(snapshot, cx);
         })
@@ -1351,84 +1248,10 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Vec<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
-        let cipher = Arc::clone(&self.inner.cipher);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime
-                && let Ok(snaps) = runtime.probe_all_providers().await
-            {
-                return snaps;
-            }
-
-            let (providers, global_env, global_secrets, mut model_caches, secrets_by_provider) = {
-                let guard = db.lock();
-                let providers = guard.list_providers().unwrap_or_default();
-                let global_env = guard.get_global_env().unwrap_or_default();
-
-                let global_secrets = guard.list_global_secrets().unwrap_or_default();
-
-                let model_caches = guard.list_provider_model_caches().unwrap_or_default();
-
-                let mut secrets_by_provider = BTreeMap::new();
-
-                for provider in &providers {
-                    let secrets = guard
-                        .list_provider_secrets(&provider.id)
-                        .unwrap_or_default();
-
-                    secrets_by_provider.insert(provider.id.clone(), secrets);
-                }
-
-                (
-                    providers,
-                    global_env,
-                    global_secrets,
-                    model_caches,
-                    secrets_by_provider,
-                )
-            };
-
-            let mut handles = Vec::with_capacity(providers.len());
-
-            for provider in providers {
-                let provider_secrets = secrets_by_provider
-                    .get(&provider.id)
-                    .cloned()
-                    .unwrap_or_default();
-
-                let global_env_clone = global_env.clone();
-                let global_secrets_clone = global_secrets.clone();
-                let cipher_clone = Arc::clone(&cipher);
-                let cached = model_caches.remove(&provider.id);
-
-                handles.push(tokio::spawn(async move {
-                    let mut snap = run_verify_provider_draft(
-                        &provider,
-                        &provider_secrets,
-                        &global_env_clone,
-                        &global_secrets_clone,
-                        &cipher_clone,
-                        false,
-                    )
-                    .await;
-
-                    snap.discovered_models = cached;
-
-                    snap
-                }));
-            }
-
-            let mut snapshots = Vec::with_capacity(handles.len());
-
-            for handle in handles {
-                if let Ok(snap) = handle.await {
-                    snapshots.push(snap);
-                }
-            }
-
-            snapshots
+            runtime.probe_all_providers().await.unwrap_or_default()
         });
 
         cx.spawn(async move |cx| {
@@ -1446,59 +1269,10 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Option<ProviderStatusSnapshot>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
-        let cipher = Arc::clone(&self.inner.cipher);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = gpui_tokio::Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime {
-                return runtime.probe_provider(&provider_id).await.ok();
-            }
-
-            let (provider, provider_secrets, global_env, global_secrets, cached) = {
-                let guard = db.lock();
-
-                let provider = guard
-                    .list_providers()
-                    .ok()?
-                    .into_iter()
-                    .find(|entry| entry.id == provider_id)?;
-
-                let provider_secrets = guard
-                    .list_provider_secrets(&provider_id)
-                    .unwrap_or_default();
-
-                let global_env = guard.get_global_env().unwrap_or_default();
-
-                let global_secrets = guard.list_global_secrets().unwrap_or_default();
-
-                let cached = guard
-                    .list_provider_model_caches()
-                    .ok()
-                    .and_then(|mut map| map.remove(&provider_id));
-
-                (
-                    provider,
-                    provider_secrets,
-                    global_env,
-                    global_secrets,
-                    cached,
-                )
-            };
-
-            let mut snap = run_verify_provider_draft(
-                &provider,
-                &provider_secrets,
-                &global_env,
-                &global_secrets,
-                &cipher,
-                false,
-            )
-            .await;
-
-            snap.discovered_models = cached;
-
-            Some(snap)
+            runtime.probe_provider(&provider_id).await.ok()
         });
 
         cx.spawn(async move |cx| {
@@ -1545,21 +1319,20 @@ impl RuntimeBridge {
 
     pub fn upsert_workspace(&self, workspace: &WorkspaceConfig) -> Result<()> {
         self.inner.db.lock().upsert_workspace(workspace, None)?;
-        self.inner.file_index.invalidate(Some(&workspace.id));
 
-        if let Some(runtime) = self.runtime() {
-            runtime.file_index().invalidate(Some(&workspace.id));
-        }
+        self.inner
+            .runtime
+            .file_index()
+            .invalidate(Some(&workspace.id));
 
         Ok(())
     }
 
     pub fn delete_workspace(&self, workspace_id: &WorkspaceId) -> Result<Vec<ChatId>> {
-        self.inner.file_index.invalidate(Some(workspace_id));
-
-        if let Some(runtime) = self.runtime() {
-            runtime.file_index().invalidate(Some(workspace_id));
-        }
+        self.inner
+            .runtime
+            .file_index()
+            .invalidate(Some(workspace_id));
 
         Ok(self.inner.db.lock().delete_workspace(workspace_id)?)
     }
@@ -1657,11 +1430,10 @@ impl RuntimeBridge {
         }
 
         for workspace_id in &purge.workspace_ids {
-            self.inner.file_index.invalidate(Some(workspace_id));
-
-            if let Some(runtime) = self.runtime() {
-                runtime.file_index().invalidate(Some(workspace_id));
-            }
+            self.inner
+                .runtime
+                .file_index()
+                .invalidate(Some(workspace_id));
         }
 
         if let Some(registry) = self.terminal_registry() {
@@ -1694,49 +1466,10 @@ impl RuntimeBridge {
             .map(|m| m.custom_models.iter().map(|c| c.slug.as_str()).collect())
             .unwrap_or_default();
 
-        let record = if let Some(runtime) = self.runtime() {
-            runtime.create_local_chat(workspace_id, provider, cwd, title)?
-        } else {
-            let now = now_ms();
-            let chat_id = ChatId::from(Uuid::new_v4().to_string());
-
-            let resolved_title = title
-                .as_deref()
-                .map(normalize_chat_title)
-                .unwrap_or_default();
-
-            let record = ChatRecord {
-                chat_id: chat_id.clone(),
-                workspace_id: workspace_id.clone(),
-                provider_id: Some(provider.id.clone()),
-                provider_kind: provider.kind(),
-                external_chat_id: ExternalChatId::from(format!("local-{}", chat_id.as_str())),
-                cwd,
-                title: resolved_title,
-                custom_title: None,
-                lifecycle: ChatLifecycle::Open,
-                hibernated: false,
-                chat_kind: ChatKind::Main,
-                parent_chat_id: None,
-                forked_from_turn: None,
-                forked_from_item_id: None,
-                pending_handoff_text: None,
-                tab_order: now as i64,
-                last_mode_id: None,
-                last_model_id: None,
-                last_thought_level: None,
-                usage: None,
-                plan: Vec::new(),
-                backend_meta: ChatBackendMeta::default(),
-                created_at_ms: now,
-                updated_at_ms: now,
-                archived_at_ms: None,
-            };
-
-            self.inner.db.lock().upsert_chat(&record)?;
-
-            record
-        };
+        let record = self
+            .inner
+            .runtime
+            .create_local_chat(workspace_id, provider, cwd, title)?;
 
         debug!(
             chat_id = record.chat_id.as_str(),
@@ -1762,18 +1495,10 @@ impl RuntimeBridge {
         title: Option<String>,
         up_to_turn: Option<u32>,
     ) -> Result<ChatRecord> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.fork_local_chat(source_chat_id, title, up_to_turn)?);
-        }
-
-        let db = self.inner.db.lock();
-
-        Ok(fork_local_chat_in_db(
-            &db,
-            source_chat_id,
-            title,
-            up_to_turn,
-        )?)
+        Ok(self
+            .inner
+            .runtime
+            .fork_local_chat(source_chat_id, title, up_to_turn)?)
     }
 
     pub fn rename_chat(
@@ -1781,13 +1506,7 @@ impl RuntimeBridge {
         chat_id: &ChatId,
         custom_title: Option<&str>,
     ) -> Result<Option<ChatRecord>> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.rename_chat(chat_id, custom_title)?);
-        }
-
-        let db = self.inner.db.lock();
-
-        Ok(rename_chat_in_db(&db, chat_id, custom_title)?)
+        Ok(self.inner.runtime.rename_chat(chat_id, custom_title)?)
     }
 
     pub fn update_chat_provider(
@@ -1814,9 +1533,11 @@ impl RuntimeBridge {
 
         drop(db);
 
-        if let Some(runtime) = self.runtime() {
-            runtime.update_dormant_chat_provider(chat_id, provider.id.clone(), provider.kind());
-        }
+        self.inner.runtime.update_dormant_chat_provider(
+            chat_id,
+            provider.id.clone(),
+            provider.kind(),
+        );
 
         Ok(Some(record))
     }
@@ -2092,39 +1813,19 @@ impl RuntimeBridge {
         self.clear_pending_chat_options(chat_id);
         self.inner.pending_warm_chats.lock().remove(chat_id);
 
-        if let Some(runtime) = self.runtime() {
-            let epoch = runtime.begin_hibernate_chat(chat_id);
-            let target = chat_id.clone();
+        let runtime = Arc::clone(&self.inner.runtime);
+        let epoch = runtime.begin_hibernate_chat(chat_id);
+        let target = chat_id.clone();
 
-            gpui_tokio::Tokio::handle(cx).spawn(async move {
-                runtime.finish_hibernate_chat(&target, epoch).await;
-            });
-        } else {
-            let _ = self.inner.db.lock().update_chat(
-                chat_id,
-                &ChatRecordPatch {
-                    hibernated: Some(true),
-                    ..ChatRecordPatch::default()
-                },
-            );
-        }
+        gpui_tokio::Tokio::handle(cx).spawn(async move {
+            runtime.finish_hibernate_chat(&target, epoch).await;
+        });
     }
 
     /// Synchronously clears the persisted hibernation flag and queues a background harness warm-up
     /// to run once the conversation view is attached.
     pub fn mark_chat_resumed(&self, chat_id: &ChatId) {
-        if let Some(runtime) = self.runtime() {
-            runtime.begin_resume_chat(chat_id);
-        } else {
-            let _ = self.inner.db.lock().update_chat(
-                chat_id,
-                &ChatRecordPatch {
-                    hibernated: Some(false),
-                    ..ChatRecordPatch::default()
-                },
-            );
-        }
-
+        self.inner.runtime.begin_resume_chat(chat_id);
         self.inner.pending_warm_chats.lock().insert(chat_id.clone());
     }
 
@@ -2145,7 +1846,7 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Result<(), PromptActionError>, &mut AsyncApp) + 'static,
     ) {
-        if self.inner.client_factory.is_none() && !Path::new(&cwd).is_dir() {
+        if !self.inner.has_custom_client_factory && !Path::new(&cwd).is_dir() {
             return;
         }
 
@@ -2161,10 +1862,7 @@ impl RuntimeBridge {
         let tokio_task = Tokio::spawn(cx, async move {
             let _start_guard = start_lock.lock().await;
 
-            if runtime
-                .get_active_chat(&chat_id)
-                .is_some_and(|chat| chat.is_live())
-            {
+            if runtime.is_chat_live(&chat_id) {
                 return Ok(());
             }
 
@@ -2196,7 +1894,7 @@ impl RuntimeBridge {
     }
 
     pub fn thought_level_memory(&self) -> &Arc<Mutex<ModelThoughtLevelMemory>> {
-        &self.inner.thought_level_memory
+        self.inner.runtime.thought_level_memory()
     }
 
     pub fn record_manual_thought_level(
@@ -2205,10 +1903,11 @@ impl RuntimeBridge {
         model_slug: &str,
         thought_level: &str,
     ) {
-        self.inner
-            .thought_level_memory
-            .lock()
-            .set(provider_id, model_slug, thought_level);
+        self.inner.runtime.thought_level_memory().lock().set(
+            provider_id,
+            model_slug,
+            thought_level,
+        );
     }
 
     pub fn pending_chat_options(&self, chat_id: &ChatId) -> Option<PendingChatOptions> {
@@ -2331,70 +2030,22 @@ impl RuntimeBridge {
     }
 
     pub fn attach_chat(&self, chat_id: &ChatId, page_size: usize) -> Result<AttachedChat> {
-        if let Some(runtime) = self.runtime() {
-            let (snapshot, patches_rx) = runtime.attach_chat(chat_id, Some(page_size))?;
+        let (snapshot, patches_rx) = self.inner.runtime.attach_chat(chat_id, Some(page_size))?;
 
-            return Ok(AttachedChat::Live {
-                snapshot,
-                patches_rx,
-            });
-        }
-
-        let db = self.inner.db.lock();
-        let record = db.get_chat(chat_id)?.context("conversation not found")?;
-
-        let mut page = db.get_transcript_tail(chat_id, page_size)?;
-
-        dismiss_superseded_artifact_reviews(&mut page.items);
-
-        let start_index = page.cursor_start_index();
-        let end_index = start_index + page.items.len();
-
-        let last_model_activity_at_ms = derive_last_model_activity_at_ms(&page.items);
-        let turn_metrics = parse_cached_turn_metrics(&record.backend_meta);
-
-        let subagents = db
-            .list_chat_subagents(chat_id)
-            .ok()
-            .map(|rows| rows.into_iter().map(|rec| rec.summary).collect::<Vec<_>>())
-            .filter(|list| !list.is_empty());
-
-        let title = record.effective_title().to_string();
-
-        let snapshot = ChatSnapshot {
-            chat_id: record.chat_id,
-            cursor: ViewCursor {
-                revision: 0,
-                start_index,
-                end_index,
-                total_items: page.total_items,
-            },
-            items: page.items,
-            slots: ViewSlots {
-                phase: ChatPhase::Idle,
-                title,
-                plan: record.plan,
-                usage: record.usage,
-                turn_metrics,
-                last_model_activity_at_ms,
-                subagents,
-                rewind_capabilities: Some(RewindCapabilities::for_provider_kind(
-                    record.provider_kind,
-                )),
-                ..ViewSlots::default()
-            },
-        };
-
-        Ok(AttachedChat::OfflineSnapshot(snapshot))
+        Ok(AttachedChat::Live {
+            snapshot,
+            patches_rx,
+        })
     }
 
     pub fn patches_since(&self, chat_id: &ChatId, from_revision: u64) -> Option<Vec<ChatPatch>> {
-        self.runtime()?.chat_patches_since(chat_id, from_revision)
+        self.inner
+            .runtime
+            .chat_patches_since(chat_id, from_revision)
     }
 
     pub fn is_chat_live(&self, chat_id: &ChatId) -> bool {
-        self.runtime()
-            .is_some_and(|runtime| runtime.is_chat_live(chat_id))
+        self.inner.runtime.is_chat_live(chat_id)
     }
 
     /// Ensures the chat has a live agent process attached, then submits the prompt (or steers).
@@ -2665,10 +2316,7 @@ impl RuntimeBridge {
 
             let _start_guard = start_lock.lock().await;
 
-            if !runtime
-                .get_active_chat(&chat_id)
-                .is_some_and(|chat| chat.is_live())
-            {
+            if !runtime.is_chat_live(&chat_id) {
                 pending_options_map
                     .lock()
                     .entry(chat_id)
@@ -2714,10 +2362,7 @@ impl RuntimeBridge {
 
             let _start_guard = start_lock.lock().await;
 
-            if !runtime
-                .get_active_chat(&chat_id)
-                .is_some_and(|chat| chat.is_live())
-            {
+            if !runtime.is_chat_live(&chat_id) {
                 debug!(
                     chat_id = chat_id.as_str(),
                     config_id = config_id.as_str(),
@@ -2923,27 +2568,12 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Option<OpenedSubagent>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime {
-                return runtime
-                    .open_subagent(&chat_id, subagent_id, page_size)
-                    .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle });
-            }
-
-            let snapshot = load_dormant_subagent_snapshot(
-                &chat_id,
-                &subagent_id,
-                page_size.unwrap_or(DEFAULT_PAGE_SIZE),
-                &db.lock(),
-            )?;
-
-            Some(OpenedSubagent {
-                snapshot,
-                handle: SubagentStreamHandle::read_only(subagent_id),
-            })
+            runtime
+                .open_subagent(&chat_id, subagent_id, page_size)
+                .map(|(snapshot, handle)| OpenedSubagent { snapshot, handle })
         });
 
         cx.spawn(async move |cx| {
@@ -2963,31 +2593,10 @@ impl RuntimeBridge {
         cx: &mut App,
         on_result: impl FnOnce(Option<ChatSnapshot>, &mut AsyncApp) + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
+        let runtime = Arc::clone(&self.inner.runtime);
 
         let tokio_task = Tokio::spawn(cx, async move {
-            if let Some(runtime) = runtime {
-                return runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size);
-            }
-
-            let db_guard = db.lock();
-
-            let summary = db_guard
-                .list_chat_subagents(&chat_id)
-                .ok()?
-                .into_iter()
-                .find(|rec| rec.summary.subagent_id == subagent_id)?
-                .summary;
-
-            load_dormant_subagent_page(
-                &chat_id,
-                &subagent_id,
-                &summary,
-                before_index,
-                page_size,
-                &db_guard,
-            )
+            runtime.load_subagent_page(&chat_id, &subagent_id, before_index, page_size)
         });
 
         cx.spawn(async move |cx| {
@@ -3516,100 +3125,28 @@ impl RuntimeBridge {
         on_result: impl FnOnce(Result<(ChatRecord, ExternalChatSyncStatus), String>, &mut AsyncApp)
         + 'static,
     ) {
-        let runtime = self.runtime();
-        let db = Arc::clone(&self.inner.db);
-        let blobs = Arc::clone(&self.inner.blobs);
+        let runtime = Arc::clone(&self.inner.runtime);
 
-        if let Some(runtime) = runtime {
-            let mcp_servers = {
-                let guard = db.lock();
-
-                guard
-                    .list_mcp_servers(&self.inner.cipher)
-                    .unwrap_or_default()
-            };
-
-            let tokio_task = Tokio::spawn(cx, async move {
-                runtime
-                    .reload_external_chat(&chat_id, provider, mcp_servers)
-                    .await
-                    .map_err(|err| err.to_string())
-            });
-
-            cx.spawn(async move |cx| {
-                let outcome = match tokio_task.await {
-                    Ok(res) => res,
-                    Err(err) => Err(format!("Reload task failed: {err}")),
-                };
-
-                on_result(outcome, cx);
-            })
-            .detach();
-
-            return;
-        }
-
-        // Fallback when runtime is still initializing: hydrate directly into SQLite.
-        let bg_task = cx.background_executor().spawn(async move {
-            let guard = db.lock();
-
-            let mut record = guard
-                .get_chat(&chat_id)
-                .map_err(|err| err.to_string())?
-                .ok_or_else(|| "Conversation not found".to_string())?;
-
-            let import_meta =
-                record.backend_meta.external_import.clone().ok_or_else(|| {
-                    "Conversation is not an imported external session".to_string()
-                })?;
-
-            let file_path = import_meta
-                .file_path
-                .clone()
-                .ok_or_else(|| "External session has no local file".to_string())?;
-
-            let items =
-                hydrate_external_chat_file(import_meta.source, Path::new(&file_path), &blobs);
-
-            if !items.is_empty() {
-                guard
-                    .replace_transcript(&chat_id, &items)
-                    .map_err(|err| err.to_string())?;
-            }
-
-            if let Some(meta) = record.backend_meta.external_import.as_mut() {
-                if let Some(disk) = read_file_watermark(Path::new(&file_path)) {
-                    meta.synced_mtime_ms = Some(disk.mtime_ms);
-                    meta.synced_size_bytes = Some(disk.size_bytes);
-                }
-
-                meta.dismissed_mtime_ms = None;
-                meta.dismissed_size_bytes = None;
-                meta.last_local_write_at_ms = None;
-            }
-
-            let reload_now = now_ms();
-
-            record.updated_at_ms = record.updated_at_ms.max(reload_now);
+        let mcp_servers = {
+            let guard = self.inner.db.lock();
 
             guard
-                .update_chat(
-                    &chat_id,
-                    &ChatRecordPatch {
-                        backend_meta: Some(record.backend_meta.clone()),
-                        updated_at_ms: Some(record.updated_at_ms),
-                        ..ChatRecordPatch::default()
-                    },
-                )
-                .map_err(|err| err.to_string())?;
+                .list_mcp_servers(&self.inner.cipher)
+                .unwrap_or_default()
+        };
 
-            let status = inspect_chat_external_sync(&record, now_ms());
-
-            Ok((record, status))
+        let tokio_task = Tokio::spawn(cx, async move {
+            runtime
+                .reload_external_chat(&chat_id, provider, mcp_servers)
+                .await
+                .map_err(|err| err.to_string())
         });
 
         cx.spawn(async move |cx| {
-            let outcome = bg_task.await;
+            let outcome = match tokio_task.await {
+                Ok(res) => res,
+                Err(err) => Err(format!("Reload task failed: {err}")),
+            };
 
             on_result(outcome, cx);
         })
@@ -3657,9 +3194,9 @@ impl RuntimeBridge {
     }
 
     pub fn set_external_sync_monitoring_enabled(&self, enabled: bool) {
-        if let Some(runtime) = self.runtime() {
-            runtime.set_external_sync_monitoring_enabled(enabled);
-        }
+        self.inner
+            .runtime
+            .set_external_sync_monitoring_enabled(enabled);
     }
 
     pub fn patch_app_state(
@@ -3667,28 +3204,14 @@ impl RuntimeBridge {
         preferences_patch: Option<AppPreferencesPatch>,
         desktop_ui_patch: Option<DesktopUiStatePatch>,
     ) -> Result<PatchedAppState> {
-        let monitor_toggle = preferences_patch
-            .as_ref()
-            .and_then(|patch| patch.monitor_external_session_changes);
-
-        let patched = self.inner.db.lock().patch_persisted_app_state(
-            preferences_patch,
-            desktop_ui_patch,
-            now_ms(),
-        )?;
-
-        if let Some(enabled) = monitor_toggle {
-            self.set_external_sync_monitoring_enabled(enabled);
-        }
-
-        Ok(patched)
+        Ok(self
+            .inner
+            .runtime
+            .patch_app_state(preferences_patch, desktop_ui_patch)?)
     }
 
     pub fn load_full_transcript(&self, chat_id: &ChatId) -> Result<Vec<TranscriptItem>> {
-        if let Some(snapshot) = self
-            .runtime()
-            .and_then(|runtime| runtime.chat_snapshot(chat_id, None))
-        {
+        if let Some(snapshot) = self.inner.runtime.chat_snapshot(chat_id, None) {
             return Ok(snapshot.items);
         }
 
@@ -3702,11 +3225,7 @@ impl RuntimeBridge {
     }
 
     pub fn load_history_tail(&self, chat_id: &ChatId, page_size: usize) -> Result<TranscriptPage> {
-        Ok(self
-            .inner
-            .db
-            .lock()
-            .get_transcript_tail(chat_id, page_size)?)
+        Ok(self.inner.runtime.load_history_tail(chat_id, page_size)?)
     }
 
     pub fn load_history_page(
@@ -3715,23 +3234,14 @@ impl RuntimeBridge {
         before_seq: usize,
         page_size: usize,
     ) -> Result<TranscriptPage> {
-        Ok(self.inner.db.lock().get_transcript_page_before(
-            chat_id,
-            before_seq as i64,
-            page_size,
-        )?)
+        Ok(self
+            .inner
+            .runtime
+            .load_history_page_before(chat_id, before_seq as i64, page_size)?)
     }
 
     pub fn outline(&self, chat_id: &ChatId) -> Result<ConversationOutline> {
-        if let Some(runtime) = self.runtime() {
-            return Ok(runtime.outline(chat_id)?);
-        }
-
-        self.inner
-            .db
-            .lock()
-            .get_conversation_outline(chat_id)?
-            .context("conversation outline not found")
+        Ok(self.inner.runtime.outline(chat_id)?)
     }
 
     /// Loads all history pages from `before_seq` back through `target_seq` in one batched result.
@@ -3848,20 +3358,6 @@ pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
-}
-
-fn seed_default_providers_if_empty(db: &SqliteDatabase) -> Result<()> {
-    if !db.list_providers()?.is_empty() {
-        return Ok(());
-    }
-
-    let now = now_ms();
-
-    for provider in default_builtin_providers() {
-        db.upsert_provider(&provider, now)?;
-    }
-
-    Ok(())
 }
 
 #[derive(Clone, Debug, Default)]

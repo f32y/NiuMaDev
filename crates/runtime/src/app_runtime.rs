@@ -41,7 +41,7 @@ use nmd_storage::secret_cipher::{
 };
 use parking_lot::Mutex;
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, broadcast, mpsc};
 use tokio::time::timeout;
 use tracing::warn;
 use uuid::Uuid;
@@ -503,7 +503,7 @@ pub struct AppRuntime {
     blobs: Arc<BlobStore>,
     html_renders: Arc<HtmlRenderStore>,
     cipher: Arc<SecretCipher>,
-    mcp_server: Arc<BuiltinMcpServer>,
+    mcp_server: OnceCell<Arc<BuiltinMcpServer>>,
     client_factory: Arc<dyn AgentClientFactory>,
     active_chats: Mutex<HashMap<ChatId, Arc<ActiveChat>>>,
     chat_lifecycle_states: Mutex<HashMap<ChatId, ChatLifecycleState>>,
@@ -511,7 +511,7 @@ pub struct AppRuntime {
     thought_level_memory: Arc<Mutex<ModelThoughtLevelMemory>>,
     mcp_approvals: Arc<Mutex<McpApprovalStore>>,
     host_events: HostEventBus,
-    tokio_handle: Option<TokioHandle>,
+    tokio_handle: Mutex<Option<TokioHandle>>,
     file_index: WorkspaceFileIndex,
     git_branch: GitBranchReader,
     coalesce_ms: AtomicU64,
@@ -521,9 +521,10 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    pub async fn start(config: AppRuntimeConfig) -> Result<Arc<Self>, RuntimeError> {
+    /// Synchronously constructs an `AppRuntime` backed by SQLite, stores, and workspace caches
+    /// so UI callers can use storage/cache APIs immediately before async services boot.
+    pub fn new(config: AppRuntimeConfig) -> Arc<Self> {
         let html_renders = Arc::clone(&config.html_renders);
-        let mcp_server = BuiltinMcpServer::start(config.html_renders).await?;
 
         let client_factory = config
             .client_factory
@@ -545,12 +546,12 @@ impl AppRuntime {
             .get_persisted_app_state()
             .is_ok_and(|state| state.preferences.monitor_external_session_changes);
 
-        Ok(Arc::new(Self {
+        Arc::new(Self {
             db: config.db,
             blobs: config.blobs,
             html_renders,
             cipher: config.cipher,
-            mcp_server,
+            mcp_server: OnceCell::new(),
             client_factory,
             active_chats: Mutex::new(HashMap::new()),
             chat_lifecycle_states: Mutex::new(HashMap::new()),
@@ -558,14 +559,56 @@ impl AppRuntime {
             thought_level_memory,
             mcp_approvals,
             host_events: HostEventBus::new(),
-            tokio_handle: TokioHandle::try_current().ok(),
+            tokio_handle: Mutex::new(TokioHandle::try_current().ok()),
             file_index: WorkspaceFileIndex::default(),
             git_branch: GitBranchReader::new(),
             coalesce_ms: AtomicU64::new(config.coalesce_ms),
             external_sync_monitoring_enabled: AtomicBool::new(external_sync_monitoring_enabled),
             mcp_bridge_binary: config.mcp_bridge_binary,
             debug_log_dir: config.debug_log_dir,
-        }))
+        })
+    }
+
+    /// Starts async background services (the built-in MCP server and Tokio handle propagation)
+    /// for a runtime constructed via [`Self::new`]. Safe to call multiple times.
+    pub async fn start_services(&self) -> Result<(), RuntimeError> {
+        if let Ok(handle) = TokioHandle::try_current() {
+            *self.tokio_handle.lock() = Some(handle.clone());
+
+            let chats: Vec<Arc<ActiveChat>> = self.active_chats.lock().values().cloned().collect();
+
+            for active in chats {
+                active.set_tokio_handle(Some(handle.clone()));
+                self.ensure_chat_event_observer(&active, Some(handle.clone()));
+            }
+        }
+
+        let _ = self.ensure_mcp_server().await?;
+
+        Ok(())
+    }
+
+    pub async fn start(config: AppRuntimeConfig) -> Result<Arc<Self>, RuntimeError> {
+        let runtime = Self::new(config);
+
+        runtime.start_services().await?;
+
+        Ok(runtime)
+    }
+
+    async fn ensure_mcp_server(&self) -> Result<Arc<BuiltinMcpServer>, RuntimeError> {
+        let server = self
+            .mcp_server
+            .get_or_try_init(|| BuiltinMcpServer::start(Arc::clone(&self.html_renders)))
+            .await?;
+
+        Ok(Arc::clone(server))
+    }
+
+    fn revoke_mcp_chat(&self, chat_id: &ChatId) {
+        if let Some(server) = self.mcp_server.get() {
+            server.revoke_chat(chat_id);
+        }
     }
 
     pub fn stream_coalesce_ms(&self) -> u64 {
@@ -629,17 +672,28 @@ impl AppRuntime {
     fn resolve_tokio_handle(&self) -> Option<TokioHandle> {
         TokioHandle::try_current()
             .ok()
-            .or_else(|| self.tokio_handle.clone())
+            .or_else(|| self.tokio_handle.lock().clone())
+    }
+
+    fn ensure_chat_event_observer(
+        &self,
+        active: &Arc<ActiveChat>,
+        runtime_handle: Option<TokioHandle>,
+    ) {
+        let Some(handle) = runtime_handle.or_else(|| self.resolve_tokio_handle()) else {
+            return;
+        };
+
+        if active.claim_host_observer_slot() {
+            spawn_chat_event_observer(Arc::clone(active), self.host_events.clone(), Some(handle));
+        }
     }
 
     fn register_active_chat(&self, chat_id: ChatId, active: Arc<ActiveChat>) {
-        active.set_tokio_handle(self.resolve_tokio_handle());
+        let handle = self.resolve_tokio_handle();
 
-        spawn_chat_event_observer(
-            Arc::clone(&active),
-            self.host_events.clone(),
-            self.tokio_handle.clone(),
-        );
+        active.set_tokio_handle(handle.clone());
+        self.ensure_chat_event_observer(&active, handle);
 
         self.active_chats.lock().insert(chat_id.clone(), active);
 
@@ -651,8 +705,8 @@ impl AppRuntime {
         &self.cipher
     }
 
-    pub fn mcp_server(&self) -> &Arc<BuiltinMcpServer> {
-        &self.mcp_server
+    pub fn mcp_server(&self) -> Option<&Arc<BuiltinMcpServer>> {
+        self.mcp_server.get()
     }
 
     pub fn file_index(&self) -> &WorkspaceFileIndex {
@@ -1575,7 +1629,7 @@ impl AppRuntime {
         Ok(sanitize_additional_dirs(cwd, &workspace.additional_dirs))
     }
 
-    fn prepare_chat_mcp_servers(
+    async fn prepare_chat_mcp_servers(
         &self,
         provider: &ProviderConfig,
         chat_id: &ChatId,
@@ -1594,6 +1648,8 @@ impl AppRuntime {
             return Ok(user_servers);
         }
 
+        let mcp_server = self.ensure_mcp_server().await?;
+
         let workspace_roots: Vec<PathBuf> = build_workspace_roots(cwd, additional_dirs)
             .into_iter()
             .map(PathBuf::from)
@@ -1611,9 +1667,9 @@ impl AppRuntime {
             let roots_key = build_workspace_roots(cwd, additional_dirs).join("\0");
             let scope_key = format!("dsh:{roots_key}:file_read={allow_html_file_read}");
 
-            self.mcp_server.issue_shared_grant(&scope_key, grant)?
+            mcp_server.issue_shared_grant(&scope_key, grant)?
         } else {
-            self.mcp_server.issue_grant(grant)?
+            mcp_server.issue_grant(grant)?
         };
 
         let mut merged = Vec::with_capacity(user_servers.len() + 1);
@@ -1634,14 +1690,16 @@ impl AppRuntime {
         let additional_dirs =
             self.resolve_workspace_additional_dirs(&request.workspace_id, &request.cwd)?;
 
-        let merged_mcp = self.prepare_chat_mcp_servers(
-            &request.provider,
-            &chat_id,
-            &request.cwd,
-            &additional_dirs,
-            request.allow_html_file_read,
-            request.mcp_servers,
-        )?;
+        let merged_mcp = self
+            .prepare_chat_mcp_servers(
+                &request.provider,
+                &chat_id,
+                &request.cwd,
+                &additional_dirs,
+                request.allow_html_file_read,
+                request.mcp_servers,
+            )
+            .await?;
 
         let debug_log_path = self.resolve_debug_log_path(&request.provider);
 
@@ -1662,7 +1720,7 @@ impl AppRuntime {
         let (client, events_rx) = match spawned {
             Ok(pair) => pair,
             Err(error) => {
-                self.mcp_server.revoke_chat(&chat_id);
+                self.revoke_mcp_chat(&chat_id);
 
                 return Err(error);
             }
@@ -1672,7 +1730,7 @@ impl AppRuntime {
             Ok(outcome) => outcome,
             Err(error) => {
                 client.close().await;
-                self.mcp_server.revoke_chat(&chat_id);
+                self.revoke_mcp_chat(&chat_id);
 
                 return Err(error);
             }
@@ -1685,7 +1743,7 @@ impl AppRuntime {
             Ok(started) => started,
             Err(error) => {
                 client.close().await;
-                self.mcp_server.revoke_chat(&chat_id);
+                self.revoke_mcp_chat(&chat_id);
 
                 return Err(error);
             }
@@ -1731,7 +1789,7 @@ impl AppRuntime {
 
         if let Err(error) = upsert_result {
             client.close().await;
-            self.mcp_server.revoke_chat(&chat_id);
+            self.revoke_mcp_chat(&chat_id);
 
             return Err(RuntimeError::Storage(error));
         }
@@ -1812,14 +1870,16 @@ impl AppRuntime {
         let additional_dirs =
             self.resolve_workspace_additional_dirs(&record.workspace_id, &record.cwd)?;
 
-        let merged_mcp = self.prepare_chat_mcp_servers(
-            &request.provider,
-            &request.chat_id,
-            &record.cwd,
-            &additional_dirs,
-            request.allow_html_file_read,
-            request.mcp_servers,
-        )?;
+        let merged_mcp = self
+            .prepare_chat_mcp_servers(
+                &request.provider,
+                &request.chat_id,
+                &record.cwd,
+                &additional_dirs,
+                request.allow_html_file_read,
+                request.mcp_servers,
+            )
+            .await?;
 
         let debug_log_path = self.resolve_debug_log_path(&request.provider);
 
@@ -1839,7 +1899,7 @@ impl AppRuntime {
         {
             Ok(pair) => pair,
             Err(error) => {
-                self.mcp_server.revoke_chat(&request.chat_id);
+                self.revoke_mcp_chat(&request.chat_id);
                 self.record_resume_auth_failure(&request.chat_id, &error);
 
                 return Err(error);
@@ -1850,7 +1910,7 @@ impl AppRuntime {
             Ok(outcome) => outcome,
             Err(error) => {
                 client.close().await;
-                self.mcp_server.revoke_chat(&request.chat_id);
+                self.revoke_mcp_chat(&request.chat_id);
                 self.record_resume_auth_failure(&request.chat_id, &error);
 
                 return Err(error);
@@ -1897,7 +1957,7 @@ impl AppRuntime {
                     Ok(started) => (started, true, None),
                     Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                         client.close().await;
-                        self.mcp_server.revoke_chat(&request.chat_id);
+                        self.revoke_mcp_chat(&request.chat_id);
                         self.record_resume_auth_failure(&request.chat_id, &error);
 
                         return Err(error);
@@ -1916,7 +1976,7 @@ impl AppRuntime {
                             Ok(fallback) => (fallback, false, None),
                             Err(start_error) => {
                                 client.close().await;
-                                self.mcp_server.revoke_chat(&request.chat_id);
+                                self.revoke_mcp_chat(&request.chat_id);
                                 self.record_resume_auth_failure(&request.chat_id, &start_error);
 
                                 return Err(start_error);
@@ -1932,7 +1992,7 @@ impl AppRuntime {
                     Ok(started) => (started, false, None),
                     Err(error) => {
                         client.close().await;
-                        self.mcp_server.revoke_chat(&request.chat_id);
+                        self.revoke_mcp_chat(&request.chat_id);
                         self.record_resume_auth_failure(&request.chat_id, &error);
 
                         return Err(error);
@@ -1974,7 +2034,7 @@ impl AppRuntime {
                 Ok(started) => (started, None),
                 Err(error) if error.code() == DomainErrorCode::AuthRequired => {
                     client.close().await;
-                    self.mcp_server.revoke_chat(&request.chat_id);
+                    self.revoke_mcp_chat(&request.chat_id);
                     self.record_resume_auth_failure(&request.chat_id, &error);
 
                     return Err(error);
@@ -1993,7 +2053,7 @@ impl AppRuntime {
                         Ok(fallback) => fallback,
                         Err(start_error) => {
                             client.close().await;
-                            self.mcp_server.revoke_chat(&request.chat_id);
+                            self.revoke_mcp_chat(&request.chat_id);
                             self.record_resume_auth_failure(&request.chat_id, &start_error);
 
                             return Err(start_error);
@@ -2065,7 +2125,7 @@ impl AppRuntime {
 
         let Some(updated_record) = updated_record else {
             client.close().await;
-            self.mcp_server.revoke_chat(&request.chat_id);
+            self.revoke_mcp_chat(&request.chat_id);
 
             return Err(RuntimeError::not_found(format!(
                 "Chat {} not found",
@@ -2237,14 +2297,16 @@ impl AppRuntime {
         let additional_dirs = self
             .resolve_workspace_additional_dirs(&source_record.workspace_id, &source_record.cwd)?;
 
-        let merged_mcp = self.prepare_chat_mcp_servers(
-            &request.provider,
-            &new_chat_id,
-            &source_record.cwd,
-            &additional_dirs,
-            request.allow_html_file_read,
-            request.mcp_servers,
-        )?;
+        let merged_mcp = self
+            .prepare_chat_mcp_servers(
+                &request.provider,
+                &new_chat_id,
+                &source_record.cwd,
+                &additional_dirs,
+                request.allow_html_file_read,
+                request.mcp_servers,
+            )
+            .await?;
 
         let debug_log_path = self.resolve_debug_log_path(&request.provider);
 
@@ -2264,7 +2326,7 @@ impl AppRuntime {
         {
             Ok(pair) => pair,
             Err(error) => {
-                self.mcp_server.revoke_chat(&new_chat_id);
+                self.revoke_mcp_chat(&new_chat_id);
 
                 return Err(error);
             }
@@ -2274,7 +2336,7 @@ impl AppRuntime {
             Ok(outcome) => outcome,
             Err(error) => {
                 client.close().await;
-                self.mcp_server.revoke_chat(&new_chat_id);
+                self.revoke_mcp_chat(&new_chat_id);
 
                 return Err(error);
             }
@@ -2326,7 +2388,7 @@ impl AppRuntime {
                         Ok(fallback) => (fallback, false),
                         Err(start_error) => {
                             client.close().await;
-                            self.mcp_server.revoke_chat(&new_chat_id);
+                            self.revoke_mcp_chat(&new_chat_id);
 
                             return Err(start_error);
                         }
@@ -2341,7 +2403,7 @@ impl AppRuntime {
                 Ok(started) => (started, false),
                 Err(error) => {
                     client.close().await;
-                    self.mcp_server.revoke_chat(&new_chat_id);
+                    self.revoke_mcp_chat(&new_chat_id);
 
                     return Err(error);
                 }
@@ -2417,7 +2479,7 @@ impl AppRuntime {
             Ok(page) => page.items,
             Err(error) => {
                 client.close().await;
-                self.mcp_server.revoke_chat(&new_chat_id);
+                self.revoke_mcp_chat(&new_chat_id);
 
                 return Err(RuntimeError::Storage(error));
             }
@@ -2552,11 +2614,7 @@ impl AppRuntime {
         };
 
         if was_inserted {
-            spawn_chat_event_observer(
-                Arc::clone(&registered),
-                self.host_events.clone(),
-                self.tokio_handle.clone(),
-            );
+            self.ensure_chat_event_observer(&registered, None);
 
             self.host_events.emit(HostEvent::ChatSummaryChanged {
                 chat_id: chat_id.clone(),
@@ -2710,14 +2768,16 @@ impl AppRuntime {
         let additional_dirs =
             self.resolve_workspace_additional_dirs(&active_workspace_id, &active_cwd)?;
 
-        let merged_mcp = self.prepare_chat_mcp_servers(
-            &request.provider,
-            &request.chat_id,
-            &active_cwd,
-            &additional_dirs,
-            request.allow_html_file_read,
-            request.mcp_servers,
-        )?;
+        let merged_mcp = self
+            .prepare_chat_mcp_servers(
+                &request.provider,
+                &request.chat_id,
+                &active_cwd,
+                &additional_dirs,
+                request.allow_html_file_read,
+                request.mcp_servers,
+            )
+            .await?;
 
         active
             .rewind_to_turn(
@@ -2945,7 +3005,7 @@ impl AppRuntime {
             return;
         }
 
-        self.mcp_server.revoke_chat(chat_id);
+        self.revoke_mcp_chat(chat_id);
 
         if let Some(active) = self.get_active_chat(chat_id) {
             active.hibernate().await;
@@ -2976,7 +3036,7 @@ impl AppRuntime {
         let provider_id = request.provider.id.clone();
         let _lifecycle = self.lock_chat_lifecycle(&chat_id).await;
 
-        self.mcp_server.revoke_chat(&chat_id);
+        self.revoke_mcp_chat(&chat_id);
 
         if let Some(active) = self.get_active_chat(&chat_id) {
             active.prepare_reconnect().await;
@@ -3040,7 +3100,7 @@ impl AppRuntime {
 
     async fn close_chat_locked(&self, chat_id: &ChatId, persist_checkpoint: bool) {
         self.bump_chat_lifecycle_epoch(chat_id, false);
-        self.mcp_server.revoke_chat(chat_id);
+        self.revoke_mcp_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
 
@@ -3057,7 +3117,7 @@ impl AppRuntime {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
         self.bump_chat_lifecycle_epoch(chat_id, false);
-        self.mcp_server.revoke_chat(chat_id);
+        self.revoke_mcp_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
 
@@ -3076,7 +3136,7 @@ impl AppRuntime {
         let _lifecycle = self.lock_chat_lifecycle(chat_id).await;
 
         self.bump_chat_lifecycle_epoch(chat_id, false);
-        self.mcp_server.revoke_chat(chat_id);
+        self.revoke_mcp_chat(chat_id);
 
         let removed = self.active_chats.lock().remove(chat_id);
 
@@ -3401,7 +3461,10 @@ impl AppRuntime {
         }
 
         self.client_factory.shutdown().await;
-        self.mcp_server.shutdown().await;
+
+        if let Some(mcp_server) = self.mcp_server.get() {
+            mcp_server.shutdown().await;
+        }
     }
 
     fn require_active_chat(&self, chat_id: &ChatId) -> Result<Arc<ActiveChat>, RuntimeError> {

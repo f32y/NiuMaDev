@@ -621,6 +621,7 @@ pub struct ActiveChat {
     last_local_external_activity_ms: Arc<AtomicU64>,
     allow_local_external_watermark_sync: Arc<AtomicBool>,
     external_sync_monitoring_enabled: Arc<AtomicBool>,
+    host_observer_attached: AtomicBool,
     in_flight_subagent_loads: Mutex<HashSet<SubagentId>>,
 }
 
@@ -831,6 +832,7 @@ impl ActiveChat {
             last_local_external_activity_ms: Arc::new(AtomicU64::new(0)),
             allow_local_external_watermark_sync: Arc::new(AtomicBool::new(true)),
             external_sync_monitoring_enabled: Arc::new(AtomicBool::new(false)),
+            host_observer_attached: AtomicBool::new(false),
             in_flight_subagent_loads: Mutex::new(HashSet::new()),
         });
 
@@ -1241,6 +1243,10 @@ impl ActiveChat {
         if let Some(handle) = handle {
             *self.tokio_handle.lock() = Some(handle);
         }
+    }
+
+    pub(crate) fn claim_host_observer_slot(&self) -> bool {
+        !self.host_observer_attached.swap(true, Ordering::AcqRel)
     }
 
     fn resolve_tokio_handle(&self) -> Option<TokioHandle> {

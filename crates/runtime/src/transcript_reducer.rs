@@ -69,20 +69,12 @@ impl TranscriptReducer {
         reducer
     }
 
-    pub fn publisher(&self) -> &ViewPublisher {
-        &self.publisher
-    }
-
     pub fn publisher_mut(&mut self) -> &mut ViewPublisher {
         &mut self.publisher
     }
 
     pub fn turn_counter(&self) -> u32 {
         self.turn_counter
-    }
-
-    pub fn set_turn_counter(&mut self, turn: u32) {
-        self.turn_counter = turn;
     }
 
     pub fn next_turn(&mut self) -> u32 {

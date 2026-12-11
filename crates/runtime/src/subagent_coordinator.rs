@@ -251,14 +251,6 @@ impl SubagentCoordinator {
             .any(|entry| entry.summary.status.is_active())
     }
 
-    pub fn active_ids(&self) -> Vec<SubagentId> {
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.summary.status.is_active())
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
     /// Merges an incremental `SubagentDelta` into coordinator state, updates its host card
     /// (main transcript or parent subagent stream), and synchronizes `ViewSlots.subagents`.
     pub fn upsert(

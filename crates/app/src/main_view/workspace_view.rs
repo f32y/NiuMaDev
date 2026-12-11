@@ -1419,16 +1419,6 @@ impl WorkspaceView {
 
                 (true, Some(task), has_unloaded_history, Some(title))
             }
-            Ok(AttachedChat::OfflineSnapshot(snapshot)) => {
-                let has_unloaded_history = snapshot.cursor.start_index > 0;
-                let title = snapshot.slots.title.clone();
-
-                pane.update(cx, |pane, cx| {
-                    pane.apply_snapshot(snapshot, cx);
-                });
-
-                (false, None, has_unloaded_history, Some(title))
-            }
             Err(err) => {
                 self.overlays.update(cx, |overlays, cx| {
                     overlays.push_toast(

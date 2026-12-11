@@ -23,7 +23,7 @@ use nmd_protocol::chat::{
 };
 use nmd_protocol::id::{BackgroundTaskId, ChatId, SubagentId};
 use nmd_protocol::state::{ChatWidthPreference, FrameRateLimit};
-use nmd_runtime::subagent_coordinator::SubagentStreamHandle;
+use nmd_runtime::SubagentStreamHandle;
 use nmd_ui::{
     ActiveTheme, AgentDotSpinner, AnimatedDisclosureSet, Badge, Button, Disableable, Icon,
     IconName, Theme, UiLocale, UiSize, UiTone, blend_hsla, tooltip_text, tr,
