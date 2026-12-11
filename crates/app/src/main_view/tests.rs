@@ -23522,3 +23522,139 @@ async fn question_card_wraps_long_text_and_folds_optional_freeform_inline(cx: &m
         Some(QuestionDecision::Accepted { answers: expected })
     );
 }
+
+#[gpui::test]
+async fn provider_env_editor_uses_preset_select_and_type_dropdown_after_checkbox(
+    cx: &mut TestAppContext,
+) {
+    init_test_app(cx);
+
+    let data_dir = TempDir::new().expect("data dir");
+    let bridge = RuntimeBridge::open_in_memory(data_dir.path()).expect("open runtime");
+
+    let (view, visual_cx) = cx.add_window_view(|window, cx| {
+        MainView::new_with_bridge(Instant::now(), bridge.clone(), window, cx)
+    });
+
+    visual_cx.run_until_parked();
+
+    let (overlays, settings_dialog) = view.read_with(visual_cx, |main_view, _| {
+        (
+            main_view.overlays().clone(),
+            main_view.settings_dialog().clone(),
+        )
+    });
+
+    overlays.update(visual_cx, |overlays, cx| {
+        overlays.open_settings(cx);
+    });
+
+    let panel = settings_dialog.update(visual_cx, |dlg, cx| {
+        dlg.set_section_for_test(SettingsSection::Providers, cx);
+
+        dlg.providers_panel_for_test().clone()
+    });
+
+    visual_cx.run_until_parked();
+
+    let claude_id = ProviderId::from("claude");
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_provider_for_test(claude_id.clone(), cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    assert!(
+        visual_cx
+            .debug_bounds("env-preset-select-Provider")
+            .is_some(),
+        "quick-add preset dropdown must render"
+    );
+    assert!(
+        visual_cx.debug_bounds("env-preset-add-Provider").is_some(),
+        "quick-add plus button must render beside the preset dropdown"
+    );
+    assert!(
+        visual_cx.debug_bounds("env-preset-Provider-0").is_none(),
+        "legacy quick-add chip buttons must be removed"
+    );
+
+    // Select the second Claude preset (ANTHROPIC_AUTH_TOKEN) and add it via the quick-add action.
+    panel.update(visual_cx, |panel, cx| {
+        panel.select_env_preset_for_test(1, cx);
+        panel.add_selected_env_preset_for_test(cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let row_ids = panel.read_with(visual_cx, |panel, _| panel.provider_env_row_ids_for_test());
+
+    assert_eq!(row_ids.len(), 1);
+
+    let row_id = row_ids[0].clone();
+
+    assert!(
+        visual_cx
+            .debug_bounds("env-table-header-Provider")
+            .is_some(),
+        "env table header must render when rows exist"
+    );
+
+    let checkbox_bounds = visual_cx
+        .debug_bounds("env-checkbox-row-0")
+        .expect("checkbox bounds");
+
+    let type_bounds = visual_cx
+        .debug_bounds("env-type-row-0")
+        .expect("type select bounds");
+
+    let name_bounds = visual_cx
+        .debug_bounds("env-name-row-0")
+        .expect("name input bounds");
+
+    assert!(
+        checkbox_bounds.right() <= type_bounds.left() && type_bounds.right() <= name_bounds.left(),
+        "Type dropdown must sit between the left checkbox and name input (cb={checkbox_bounds:?}, type={type_bounds:?}, name={name_bounds:?})"
+    );
+
+    // Switch Type to Unset and verify persistence, then switch back to Set.
+    panel.update(visual_cx, |panel, cx| {
+        panel.set_env_row_unset_for_test(&row_id, true, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let env_after_unset = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&claude_id)
+            .expect("claude present")
+            .env
+            .clone()
+    });
+
+    assert_eq!(env_after_unset.len(), 1);
+    assert_eq!(env_after_unset[0].name, "ANTHROPIC_AUTH_TOKEN");
+    assert_eq!(env_after_unset[0].unset, Some(true));
+
+    panel.update(visual_cx, |panel, cx| {
+        panel.set_env_row_unset_for_test(&row_id, false, cx);
+    });
+
+    visual_cx.run_until_parked();
+
+    let env_after_set = view.read_with(visual_cx, |main_view, cx| {
+        main_view
+            .store()
+            .read(cx)
+            .provider_by_id(&claude_id)
+            .expect("claude present")
+            .env
+            .clone()
+    });
+
+    assert_eq!(env_after_set.len(), 1);
+    assert_eq!(env_after_set[0].unset, None);
+}

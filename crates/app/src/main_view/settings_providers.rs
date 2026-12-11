@@ -76,11 +76,13 @@ enum EnvEditorTarget {
     Global,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ActiveSelectMenu {
     Permission,
     Model,
     Effort,
+    EnvPreset(EnvEditorTarget),
+    EnvRowType(EnvEditorTarget, String),
 }
 
 struct EnvRowDraft {
@@ -149,6 +151,7 @@ struct ProviderDraft {
     cache_minutes_input: Entity<TextInputView>,
     model_search_input: Entity<TextInputView>,
     env_rows: Vec<EnvRowDraft>,
+    selected_env_preset_index: usize,
     text_dirty: bool,
     env_dirty: bool,
     verifying: bool,
@@ -160,6 +163,7 @@ struct ProviderDraft {
 struct GlobalEnvDraft {
     rows: Vec<EnvRowDraft>,
     last_saved: Vec<ProviderEnvVar>,
+    selected_preset_index: usize,
     dirty: bool,
 }
 
@@ -345,6 +349,7 @@ impl ProvidersSettingsPanel {
             global_env_draft: GlobalEnvDraft {
                 rows: Vec::new(),
                 last_saved: Vec::new(),
+                selected_preset_index: 0,
                 dirty: false,
             },
             active_select: None,
@@ -367,6 +372,7 @@ impl ProvidersSettingsPanel {
         panel.global_env_draft = GlobalEnvDraft {
             rows: panel.build_env_rows(&initial_global_env, EnvEditorTarget::Global, cx),
             last_saved: initial_global_env,
+            selected_preset_index: 0,
             dirty: false,
         };
 
@@ -429,6 +435,11 @@ impl ProvidersSettingsPanel {
                         .as_ref()
                         .is_some_and(|draft| draft.refreshing_models);
 
+                    let existing_preset_index = self
+                        .provider_draft
+                        .as_ref()
+                        .map_or(0, |draft| draft.selected_env_preset_index);
+
                     let needs_rebuild = self
                         .provider_draft
                         .as_ref()
@@ -440,6 +451,7 @@ impl ProvidersSettingsPanel {
                         next_draft.verify_result = existing_verify;
                         next_draft.verifying = existing_verifying;
                         next_draft.refreshing_models = existing_refreshing;
+                        next_draft.selected_env_preset_index = existing_preset_index;
 
                         self.provider_draft = Some(next_draft);
                     }
@@ -626,6 +638,7 @@ impl ProvidersSettingsPanel {
             cache_minutes_input,
             model_search_input,
             env_rows,
+            selected_env_preset_index: 0,
             text_dirty: false,
             env_dirty: false,
             verifying: false,
@@ -1672,7 +1685,83 @@ impl ProvidersSettingsPanel {
         cx.notify();
     }
 
+    fn set_selected_env_preset_index(
+        &mut self,
+        target: EnvEditorTarget,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            EnvEditorTarget::Provider => {
+                if let Some(draft) = &mut self.provider_draft {
+                    draft.selected_env_preset_index = index;
+                }
+            }
+            EnvEditorTarget::Global => {
+                self.global_env_draft.selected_preset_index = index;
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn add_selected_env_preset(&mut self, target: EnvEditorTarget, cx: &mut Context<Self>) {
+        let (presets, selected_index): (&[&str], usize) = match target {
+            EnvEditorTarget::Provider => {
+                let Some(draft) = &self.provider_draft else {
+                    return;
+                };
+
+                (
+                    quick_add_env_presets(Some(draft.base.kind())),
+                    draft.selected_env_preset_index,
+                )
+            }
+            EnvEditorTarget::Global => (
+                quick_add_env_presets(None),
+                self.global_env_draft.selected_preset_index,
+            ),
+        };
+
+        let Some(&preset_key) = presets.get(selected_index).or_else(|| presets.first()) else {
+            return;
+        };
+
+        self.add_env_row(target, Some(preset_key), cx);
+
+        let existing_names: HashSet<String> = match target {
+            EnvEditorTarget::Provider => self
+                .provider_draft
+                .as_ref()
+                .map(|draft| {
+                    draft
+                        .env_rows
+                        .iter()
+                        .map(|row| row.name_input.read(cx).text().trim().to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            EnvEditorTarget::Global => self
+                .global_env_draft
+                .rows
+                .iter()
+                .map(|row| row.name_input.read(cx).text().trim().to_string())
+                .collect(),
+        };
+
+        let next_index = (1..=presets.len())
+            .map(|offset| (selected_index + offset) % presets.len())
+            .find(|&idx| !existing_names.contains(presets[idx]))
+            .unwrap_or(selected_index);
+
+        self.set_selected_env_preset_index(target, next_index, cx);
+    }
+
     fn remove_env_row(&mut self, target: EnvEditorTarget, row_id: &str, cx: &mut Context<Self>) {
+        if self.active_select == Some(ActiveSelectMenu::EnvRowType(target, row_id.to_string())) {
+            self.active_select = None;
+        }
+
         match target {
             EnvEditorTarget::Provider => {
                 if let Some(draft) = &mut self.provider_draft {
@@ -1701,17 +1790,22 @@ impl ProvidersSettingsPanel {
         }
     }
 
-    fn toggle_env_row_unset(
+    fn set_env_row_unset(
         &mut self,
         target: EnvEditorTarget,
         row_id: &str,
+        unset: bool,
         cx: &mut Context<Self>,
     ) {
         let placeholder_unset = tr!(cx, "providers_page.env_unset_placeholder");
         let placeholder_value = tr!(cx, "providers_page.env_value_placeholder");
 
         if let Some(row) = self.find_env_row_mut(target, row_id) {
-            row.unset = !row.unset;
+            if row.unset == unset {
+                return;
+            }
+
+            row.unset = unset;
 
             if row.unset {
                 row.sensitive = false;
@@ -4416,7 +4510,8 @@ impl ProvidersSettingsPanel {
     fn render_env_section(&self, target: EnvEditorTarget, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
 
-        let (rows, presets): (&[EnvRowDraft], &[&str]) = match target {
+        let (rows, presets, selected_preset_index): (&[EnvRowDraft], &[&str], usize) = match target
+        {
             EnvEditorTarget::Provider => {
                 let Some(draft) = &self.provider_draft else {
                     return div().into_any_element();
@@ -4425,11 +4520,13 @@ impl ProvidersSettingsPanel {
                 (
                     draft.env_rows.as_slice(),
                     quick_add_env_presets(Some(draft.base.kind())),
+                    draft.selected_env_preset_index,
                 )
             }
             EnvEditorTarget::Global => (
                 self.global_env_draft.rows.as_slice(),
                 quick_add_env_presets(None),
+                self.global_env_draft.selected_preset_index,
             ),
         };
 
@@ -4503,45 +4600,92 @@ impl ProvidersSettingsPanel {
                     ),
             );
 
-        let mut presets_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.fg_muted)
-                .child(tr!(cx, "providers_page.env_quick_add")),
-        );
+        let presets_row: Option<AnyElement> = if presets.is_empty() {
+            None
+        } else {
+            let clamped_preset_index = selected_preset_index.min(presets.len().saturating_sub(1));
+            let selected_preset_key = presets[clamped_preset_index];
+            let selected_already_added = name_counts.contains_key(selected_preset_key);
+            let added_label = tr!(cx, "providers_page.env_preset_added");
 
-        let hover_bg = theme.bg_control_hover;
+            let preset_options: Vec<SelectOption> = presets
+                .iter()
+                .map(|&preset_key| {
+                    let opt = SelectOption::new(preset_key);
 
-        for (idx, &preset_key) in presets.iter().enumerate() {
-            let already_added = name_counts.contains_key(preset_key);
-
-            presets_row = presets_row.child(
-                div()
-                    .id(SharedString::from(format!("env-preset-{target:?}-{idx}")))
-                    .px(px(7.0))
-                    .py(px(2.5))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .bg(theme.bg_panel)
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(px(10.5))
-                    .text_color(if already_added {
-                        theme.fg_muted
+                    if name_counts.contains_key(preset_key) {
+                        opt.trailing_mono(added_label.clone())
                     } else {
-                        theme.fg_primary
-                    })
-                    .when(!already_added, |el| {
-                        el.cursor_pointer()
-                            .hover(move |style| style.bg(hover_bg))
-                            .on_click(cx.listener(move |this, _event, _window, cx| {
-                                this.add_env_row(target, Some(preset_key), cx);
-                            }))
-                    })
-                    .when(already_added, |el| el.opacity(0.5))
-                    .child(format!("+ {preset_key}")),
-            );
-        }
+                        opt
+                    }
+                })
+                .collect();
+
+            let preset_select_open =
+                self.active_select == Some(ActiveSelectMenu::EnvPreset(target));
+
+            let preset_add_debug = format!("env-preset-add-{target:?}");
+
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.fg_muted)
+                            .child(tr!(cx, "providers_page.env_quick_add")),
+                    )
+                    .child(
+                        Select::new(
+                            format!("env-preset-select-{target:?}"),
+                            preset_options,
+                            clamped_preset_index,
+                            preset_select_open,
+                        )
+                        .align(SelectAlign::Left)
+                        .min_width(px(240.0))
+                        .menu_width(px(300.0))
+                        .priority(PROVIDERS_SELECT_PRIORITY)
+                        .on_open_change(cx.listener(move |this, &open: &bool, _window, cx| {
+                            this.active_select =
+                                open.then_some(ActiveSelectMenu::EnvPreset(target));
+
+                            cx.notify();
+                        }))
+                        .on_select(cx.listener(
+                            move |this, &index: &usize, _window, cx| {
+                                this.active_select = None;
+
+                                this.set_selected_env_preset_index(target, index, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || preset_add_debug.clone())
+                            .child(
+                                IconButton::new(
+                                    SharedString::from(format!("env-preset-add-btn-{target:?}")),
+                                    IconName::Plus,
+                                )
+                                .size(UiSize::Md)
+                                .soft()
+                                .rounded_full()
+                                .disabled(selected_already_added)
+                                .on_click(cx.listener(
+                                    move |this, _event, _window, cx| {
+                                        this.active_select = None;
+
+                                        this.add_selected_env_preset(target, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        };
 
         let table: AnyElement = if rows.is_empty() {
             div()
@@ -4557,6 +4701,44 @@ impl ProvidersSettingsPanel {
                 .child(tr!(cx, "providers_page.env_empty"))
                 .into_any_element()
         } else {
+            let header_debug = format!("env-table-header-{target:?}");
+
+            let table_header = div()
+                .debug_selector(move || header_debug.clone())
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .w_full()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded_t(px(9.0))
+                .bg(theme.bg_canvas)
+                .border_b_1()
+                .border_color(theme.border_subtle)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.fg_muted)
+                .child(div().w(px(16.0)).flex_shrink_0())
+                .child(
+                    div()
+                        .w(px(92.0))
+                        .flex_shrink_0()
+                        .child(tr!(cx, "providers_page.env_col_type")),
+                )
+                .child(
+                    div()
+                        .w(px(164.0))
+                        .flex_shrink_0()
+                        .child(tr!(cx, "providers_page.env_col_name")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(tr!(cx, "providers_page.env_col_value")),
+                )
+                .child(div().w(px(54.0)).flex_shrink_0());
+
             let mut list = div()
                 .flex()
                 .flex_col()
@@ -4564,7 +4746,13 @@ impl ProvidersSettingsPanel {
                 .rounded(px(10.0))
                 .border_1()
                 .border_color(theme.border_subtle)
-                .bg(theme.bg_panel);
+                .bg(theme.bg_panel)
+                .child(table_header);
+
+            let set_label = tr!(cx, "providers_page.env_mode_set");
+            let unset_label = tr!(cx, "providers_page.env_mode_unset");
+            let set_desc = tr!(cx, "providers_page.env_mode_set_desc");
+            let unset_desc = tr!(cx, "providers_page.env_mode_unset_desc");
 
             for (index, row) in rows.iter().enumerate() {
                 let row_id = row.id.clone();
@@ -4581,10 +4769,19 @@ impl ProvidersSettingsPanel {
                 let has_typed_value = !row.value_input.read(cx).text().is_empty();
 
                 let id_enable = row_id.clone();
-                let id_unset = row_id.clone();
+                let id_type_open = row_id.clone();
+                let id_type_select = row_id.clone();
                 let id_secret = row_id.clone();
                 let id_reveal = row_id.clone();
                 let id_remove = row_id.clone();
+
+                let type_select_open = self.active_select
+                    == Some(ActiveSelectMenu::EnvRowType(target, row_id.clone()));
+
+                let type_options = vec![
+                    SelectOption::with_description(set_label.clone(), set_desc.clone()),
+                    SelectOption::with_description(unset_label.clone(), unset_desc.clone()),
+                ];
 
                 let mut meta_badges = div().flex().items_center().gap(px(6.0));
                 let mut has_meta = false;
@@ -4614,44 +4811,81 @@ impl ProvidersSettingsPanel {
                     );
                 }
 
+                let id_checkbox_debug = format!("env-checkbox-row-{index}");
+                let id_type_debug = format!("env-type-row-{index}");
+                let id_name_debug = format!("env-name-row-{index}");
+
                 let mut controls_row = div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .w_full()
                     .child(
-                        Checkbox::new(
-                            SharedString::from(format!("env-enabled-{row_id}")),
-                            row.enabled,
-                        )
-                        .on_toggle(cx.listener(
-                            move |this, &checked: &bool, _window, cx| {
-                                this.toggle_env_row_enabled(target, &id_enable, checked, cx);
-                            },
-                        )),
+                        div()
+                            .debug_selector(move || id_checkbox_debug.clone())
+                            .flex_shrink_0()
+                            .child(
+                                Checkbox::new(
+                                    SharedString::from(format!("env-enabled-{row_id}")),
+                                    row.enabled,
+                                )
+                                .on_toggle(cx.listener(
+                                    move |this, &checked: &bool, _window, cx| {
+                                        this.toggle_env_row_enabled(
+                                            target, &id_enable, checked, cx,
+                                        );
+                                    },
+                                )),
+                            ),
                     )
                     .child(
                         div()
+                            .debug_selector(move || id_type_debug.clone())
+                            .w(px(92.0))
+                            .flex_shrink_0()
+                            .child(
+                                Select::new(
+                                    SharedString::from(format!("env-type-{row_id}")),
+                                    type_options,
+                                    usize::from(row.unset),
+                                    type_select_open,
+                                )
+                                .align(SelectAlign::Left)
+                                .min_width(px(92.0))
+                                .menu_width(px(236.0))
+                                .priority(PROVIDERS_SELECT_PRIORITY)
+                                .on_open_change(cx.listener(
+                                    move |this, &open: &bool, _window, cx| {
+                                        this.active_select = open.then(|| {
+                                            ActiveSelectMenu::EnvRowType(
+                                                target,
+                                                id_type_open.clone(),
+                                            )
+                                        });
+
+                                        cx.notify();
+                                    },
+                                ))
+                                .on_select(cx.listener(
+                                    move |this, &selected: &usize, _window, cx| {
+                                        this.active_select = None;
+
+                                        this.set_env_row_unset(
+                                            target,
+                                            &id_type_select,
+                                            selected == 1,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || id_name_debug.clone())
                             .w(px(164.0))
                             .flex_shrink_0()
                             .child(row.name_input.clone()),
-                    )
-                    .child(
-                        Button::new(
-                            SharedString::from(format!("env-mode-{row_id}")),
-                            if row.unset {
-                                tr!(cx, "providers_page.env_mode_unset")
-                            } else {
-                                tr!(cx, "providers_page.env_mode_set")
-                            },
-                        )
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .on_click(cx.listener(
-                            move |this, _event, _window, cx| {
-                                this.toggle_env_row_unset(target, &id_unset, cx);
-                            },
-                        )),
                     )
                     .child(div().flex_1().min_w_0().child(row.value_input.clone()))
                     .child(
@@ -4711,7 +4945,7 @@ impl ProvidersSettingsPanel {
                     .child(controls_row);
 
                 if has_meta {
-                    row_container = row_container.child(div().pl(px(24.0)).child(meta_badges));
+                    row_container = row_container.child(div().pl(px(22.0)).child(meta_badges));
                 }
 
                 if index > 0 {
@@ -4730,7 +4964,7 @@ impl ProvidersSettingsPanel {
             .gap(px(8.0))
             .w_full()
             .child(header)
-            .child(presets_row)
+            .when_some(presets_row, |el, row| el.child(row))
             .child(table)
             .into_any_element()
     }
@@ -5878,6 +6112,49 @@ impl ProvidersSettingsPanel {
     #[cfg(test)]
     pub(crate) fn select_global_env_for_test(&mut self, cx: &mut Context<Self>) {
         self.select_global_env(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_env_preset_for_test(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = match self.selection {
+            RailSelection::Provider(_) => EnvEditorTarget::Provider,
+            RailSelection::GlobalEnv => EnvEditorTarget::Global,
+        };
+
+        self.set_selected_env_preset_index(target, index, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_selected_env_preset_for_test(&mut self, cx: &mut Context<Self>) {
+        let target = match self.selection {
+            RailSelection::Provider(_) => EnvEditorTarget::Provider,
+            RailSelection::GlobalEnv => EnvEditorTarget::Global,
+        };
+
+        self.add_selected_env_preset(target, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_env_row_unset_for_test(
+        &mut self,
+        row_id: &str,
+        unset: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let target = match self.selection {
+            RailSelection::Provider(_) => EnvEditorTarget::Provider,
+            RailSelection::GlobalEnv => EnvEditorTarget::Global,
+        };
+
+        self.set_env_row_unset(target, row_id, unset, cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn provider_env_row_ids_for_test(&self) -> Vec<String> {
+        self.provider_draft
+            .as_ref()
+            .map(|draft| draft.env_rows.iter().map(|row| row.id.clone()).collect())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
