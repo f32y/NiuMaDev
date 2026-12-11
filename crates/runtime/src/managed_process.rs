@@ -8,11 +8,15 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(windows)]
+use nmd_process::KillOnCloseJob;
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+#[cfg(windows)]
+use tracing::warn;
 
 use crate::error::RuntimeError;
 
@@ -91,6 +95,8 @@ pub struct ProcessLaunchSpec {
 pub struct ManagedProcess {
     pid: Option<u32>,
     child: Mutex<Option<Child>>,
+    #[cfg(windows)]
+    windows_job: Mutex<Option<KillOnCloseJob>>,
     stderr_buffer: Arc<Mutex<StderrRingBuffer>>,
     stderr_task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -137,9 +143,44 @@ impl ManagedProcess {
             command.process_group(0);
         }
 
+        configure_background_command(&mut command);
+
+        #[cfg(windows)]
+        let pending_windows_job = match KillOnCloseJob::new() {
+            Ok(job) => Some(job),
+            Err(error) => {
+                warn!(
+                    program = %spec.program.display(),
+                    %error,
+                    "failed to create Windows Job Object for managed process; falling back to direct child kill"
+                );
+
+                None
+            }
+        };
+
         let mut child = command.spawn()?;
 
         let pid = child.id();
+
+        #[cfg(windows)]
+        let windows_job = pending_windows_job.and_then(|job| {
+            let raw_handle = child.raw_handle()?;
+
+            match unsafe { job.assign_handle(raw_handle) } {
+                Ok(()) => Some(job),
+                Err(error) => {
+                    warn!(
+                        program = %spec.program.display(),
+                        ?pid,
+                        %error,
+                        "failed to assign managed process to Windows Job Object; falling back to direct child kill"
+                    );
+
+                    None
+                }
+            }
+        });
 
         let stdin = child
             .stdin
@@ -162,6 +203,8 @@ impl ManagedProcess {
             Self {
                 pid,
                 child: Mutex::new(Some(child)),
+                #[cfg(windows)]
+                windows_job: Mutex::new(windows_job),
                 stderr_buffer,
                 stderr_task: Mutex::new(stderr_task),
             },
@@ -185,6 +228,7 @@ impl ManagedProcess {
         };
 
         if let Ok(Some(_)) = child.try_wait() {
+            self.close_windows_job();
             self.finish_stderr_task().await;
 
             return;
@@ -203,11 +247,26 @@ impl ManagedProcess {
                 send_unix_group_signal(pid, libc::SIGKILL);
             }
 
+            // Closing the Windows Job Object first terminates the child and every descendant
+            // process immediately via `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+            self.close_windows_job();
+
             let _ = child.kill().await;
             let _ = child.wait().await;
+        } else {
+            // Even after the root process exits cleanly, close the job so any lingering
+            // descendant processes (such as MCP servers or background tools) are cleaned up.
+            self.close_windows_job();
         }
 
         self.finish_stderr_task().await;
+    }
+
+    fn close_windows_job(&self) {
+        #[cfg(windows)]
+        {
+            drop(self.windows_job.lock().take());
+        }
     }
 
     async fn finish_stderr_task(&self) {
@@ -226,6 +285,11 @@ impl Drop for ManagedProcess {
             && self.child.get_mut().is_some()
         {
             send_unix_group_signal(pid, libc::SIGKILL);
+        }
+
+        #[cfg(windows)]
+        {
+            drop(self.windows_job.get_mut().take());
         }
 
         if let Some(handle) = self.stderr_task.get_mut().take() {
@@ -271,6 +335,11 @@ fn spawn_stderr_reader(
     })
 }
 
+/// Configures platform-specific creation flags for headless background child processes.
+pub(crate) fn configure_background_command(command: &mut Command) {
+    nmd_process::configure_no_window(command.as_std_mut());
+}
+
 #[cfg(unix)]
 fn send_unix_group_signal(pid: u32, signal: libc::c_int) {
     let Ok(pgid) = libc::pid_t::try_from(pid) else {
@@ -280,5 +349,205 @@ fn send_unix_group_signal(pid: u32, signal: libc::c_int) {
     // Negative PID targets the entire process group created via `process_group(0)`.
     unsafe {
         libc::kill(-pgid, signal);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::time::Duration;
+    use std::{env, thread};
+
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::time::timeout;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    use super::{DEFAULT_TERMINATE_GRACE, ManagedProcess, ProcessLaunchSpec};
+
+    const CONSOLE_PROBE_ENV: &str = "NMD_TEST_CONSOLE_WINDOW_PROBE";
+    const CONSOLE_PROBE_PREFIX: &str = "CONSOLE_HWND=";
+    const TREE_PARENT_ENV: &str = "NMD_TEST_JOB_TREE_PARENT";
+    const TREE_GRANDCHILD_ENV: &str = "NMD_TEST_JOB_TREE_GRANDCHILD";
+    const GRANDCHILD_PID_PREFIX: &str = "GRANDCHILD_PID=";
+
+    #[test]
+    #[ignore = "helper entry point spawned by managed_process_spawns_without_console_window_on_windows"]
+    fn child_console_window_probe() {
+        if env::var_os(CONSOLE_PROBE_ENV).is_none() {
+            return;
+        }
+
+        // SAFETY: `GetConsoleWindow` takes no pointers and returns null under `CREATE_NO_WINDOW`.
+        let hwnd = unsafe { GetConsoleWindow() };
+
+        println!("{CONSOLE_PROBE_PREFIX}{}", hwnd as usize);
+    }
+
+    #[test]
+    #[ignore = "helper entry point spawned by managed_process_windows_job_cleans_up_descendant_process_tree"]
+    fn child_job_tree_parent_probe() {
+        if env::var_os(TREE_PARENT_ENV).is_none() {
+            return;
+        }
+
+        let current_exe = env::current_exe().expect("resolve test executable in child");
+
+        let mut grandchild = StdCommand::new(current_exe)
+            .args([
+                "--exact",
+                "managed_process::tests::child_job_tree_grandchild_sleeper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(TREE_GRANDCHILD_ENV, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn grandchild sleeper");
+
+        println!("{GRANDCHILD_PID_PREFIX}{}", grandchild.id());
+
+        // Block on the grandchild until the parent closes the ManagedProcess job object.
+        let _ = grandchild.wait();
+    }
+
+    #[test]
+    #[ignore = "helper entry point spawned by child_job_tree_parent_probe"]
+    fn child_job_tree_grandchild_sleeper() {
+        if env::var_os(TREE_GRANDCHILD_ENV).is_none() {
+            return;
+        }
+
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn managed_process_spawns_without_console_window_on_windows() {
+        let current_exe = env::current_exe().expect("resolve test executable");
+
+        let mut child_env = BTreeMap::new();
+
+        child_env.insert(CONSOLE_PROBE_ENV.to_string(), "1".to_string());
+
+        let (process, _stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
+            program: current_exe,
+            args: vec![
+                "--exact".to_string(),
+                "managed_process::tests::child_console_window_probe".to_string(),
+                "--ignored".to_string(),
+                "--nocapture".to_string(),
+            ],
+            cwd: None,
+            env: child_env,
+            unset_env: Vec::new(),
+            debug_log_path: None,
+        })
+        .expect("spawn console window probe");
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut observed_hwnd = None;
+
+        while let Ok(Ok(Some(line))) = timeout(Duration::from_secs(5), lines.next_line()).await {
+            if let Some(raw_hwnd) = line.strip_prefix(CONSOLE_PROBE_PREFIX) {
+                observed_hwnd = raw_hwnd.trim().parse::<usize>().ok();
+
+                break;
+            }
+        }
+
+        process.terminate(DEFAULT_TERMINATE_GRACE).await;
+
+        assert_eq!(
+            observed_hwnd,
+            Some(0),
+            "ManagedProcess::spawn must pass CREATE_NO_WINDOW so child has no visible console window"
+        );
+    }
+
+    #[tokio::test]
+    async fn managed_process_windows_job_cleans_up_descendant_process_tree() {
+        let current_exe = env::current_exe().expect("resolve test executable");
+
+        let mut child_env = BTreeMap::new();
+
+        child_env.insert(TREE_PARENT_ENV.to_string(), "1".to_string());
+
+        let (process, _stdin, stdout) = ManagedProcess::spawn(&ProcessLaunchSpec {
+            program: current_exe,
+            args: vec![
+                "--exact".to_string(),
+                "managed_process::tests::child_job_tree_parent_probe".to_string(),
+                "--ignored".to_string(),
+                "--nocapture".to_string(),
+            ],
+            cwd: None,
+            env: child_env,
+            unset_env: Vec::new(),
+            debug_log_path: None,
+        })
+        .expect("spawn job tree parent probe");
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut grandchild_pid = None;
+
+        while let Ok(Ok(Some(line))) = timeout(Duration::from_secs(5), lines.next_line()).await {
+            if let Some(raw_pid) = line.strip_prefix(GRANDCHILD_PID_PREFIX) {
+                grandchild_pid = raw_pid.trim().parse::<u32>().ok();
+
+                break;
+            }
+        }
+
+        let grandchild_pid = grandchild_pid.expect("receive grandchild pid from child probe");
+
+        // Open a waitable handle to the grandchild before teardown so we can verify its exit.
+        let grandchild_handle = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                grandchild_pid,
+            )
+        };
+
+        assert!(
+            !grandchild_handle.is_null(),
+            "open grandchild process handle"
+        );
+
+        let in_job = {
+            let job_guard = process.windows_job.lock();
+
+            let job = job_guard
+                .as_ref()
+                .expect("ManagedProcess should own a Windows Job Object");
+
+            unsafe { job.contains_process(grandchild_handle) }
+                .expect("IsProcessInJob call should succeed")
+        };
+
+        assert!(
+            in_job,
+            "grandchild spawned by ManagedProcess must inherit the session Job Object"
+        );
+
+        // Terminating with a short grace closes the Job Object and must kill the grandchild too.
+        process.terminate(Duration::from_millis(50)).await;
+
+        let wait_result = unsafe { WaitForSingleObject(grandchild_handle, 5_000) };
+
+        unsafe {
+            CloseHandle(grandchild_handle);
+        }
+
+        assert_eq!(
+            wait_result, WAIT_OBJECT_0,
+            "closing ManagedProcess Job Object must terminate descendant processes"
+        );
     }
 }

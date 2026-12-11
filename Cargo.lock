@@ -4669,6 +4669,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmd_process"
+version = "3.0.46"
+dependencies = [
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nmd_profiling"
 version = "3.0.46"
 dependencies = [
@@ -4749,6 +4757,7 @@ dependencies = [
  "hex",
  "imara-diff",
  "libc",
+ "nmd_process",
  "nmd_protocol",
  "nmd_storage",
  "parking_lot",
@@ -4763,6 +4772,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4803,6 +4813,7 @@ dependencies = [
  "libc",
  "libghostty-vt-sys",
  "memchr",
+ "nmd_process",
  "nmd_protocol",
  "parking_lot",
  "rustc-hash 2.1.4",

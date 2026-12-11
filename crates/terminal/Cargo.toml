@@ -15,6 +15,7 @@ futures.workspace = true
 image.workspace = true
 libghostty-vt-sys.workspace = true
 memchr.workspace = true
+nmd_process.workspace = true
 nmd_protocol.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
@@ -27,16 +28,7 @@ uuid.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_IO",
-    "Win32_System_JobObjects",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Pipes",
-    "Win32_System_Threading",
-] }
+windows-sys.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

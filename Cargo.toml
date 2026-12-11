@@ -4,6 +4,7 @@ members = [
     "crates/app",
     "crates/chat_ui",
     "crates/mobile",
+    "crates/process",
     "crates/profiling",
     "crates/protocol",
     "crates/remote",
@@ -112,6 +113,7 @@ merman = { version = "=0.10.0-alpha.1", default-features = false, features = [
 ] }
 mimalloc = "0.1.48"
 nmd_chat_ui = { path = "crates/chat_ui" }
+nmd_process = { path = "crates/process" }
 nmd_profiling = { path = "crates/profiling" }
 nmd_protocol = { path = "crates/protocol" }
 nmd_remote = { path = "crates/remote", default-features = false }
@@ -175,6 +177,12 @@ windows-core = "0.62"
 windows-registry = "0.6.1"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
 wtransport = "0.7.2"

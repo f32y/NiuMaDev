@@ -694,12 +694,7 @@ async fn probe_wsl_distros(wsl_executable: &str) -> Vec<String> {
         .stderr(Stdio::null())
         .kill_on_drop(true);
 
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    nmd_process::configure_no_window(cmd.as_std_mut());
 
     let Ok(Ok(output)) = timeout(WSL_PROBE_TIMEOUT, cmd.output()).await else {
         return Vec::new();

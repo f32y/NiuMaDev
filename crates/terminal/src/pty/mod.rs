@@ -15,8 +15,6 @@ mod windows;
 #[cfg(windows)]
 mod windows_child;
 #[cfg(windows)]
-mod windows_job;
-#[cfg(windows)]
 mod windows_pipes;
 
 use std::path::PathBuf;

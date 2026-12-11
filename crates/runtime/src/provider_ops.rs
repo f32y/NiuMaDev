@@ -35,6 +35,7 @@ use crate::dsh::normalize::{
     extract_pinned_dsh_package_version, parse_dsh_command_line,
 };
 use crate::login_env::LoginShellEnv;
+use crate::managed_process::configure_background_command;
 use crate::thought_level_memory::{
     ModelThoughtLevelMemory, is_thought_level_option, is_thought_level_option_id,
 };
@@ -1103,6 +1104,8 @@ async fn probe_resolved_cli_version(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
+
+    configure_background_command(&mut cmd);
 
     for (key, value) in full_env {
         cmd.env(key, value);

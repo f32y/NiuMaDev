@@ -1,4 +1,4 @@
-pub use crate::pty::windows_job::ProcessTree;
+pub use nmd_process::ProcessTree;
 
 use std::ffi::{self, OsStr, OsString};
 use std::future::Future;
@@ -13,6 +13,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use std::{env, mem, ptr};
 
+use nmd_process::KillOnCloseJob;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::timeout;
@@ -30,7 +31,6 @@ use windows_sys::core::{HRESULT, PWSTR};
 use windows_sys::{s, w};
 
 use crate::pty::windows_child::ChildExitWatcher;
-use crate::pty::windows_job::KillOnCloseJob;
 use crate::pty::windows_pipes::{ConinPipe, ConoutPipe, conin_pair, conout_pair};
 use crate::pty::{AsyncPty, PtySize, PtySpawnOptions};
 
